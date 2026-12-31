@@ -22,7 +22,7 @@ if(WIN32)
 endif()
 mm_target(mm_serve_fake_runner)
 
-foreach(case routing defaults preview_routing video_preview_routing generic_text_encoder server_text_encoder idle lru budget default_budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget load_option recording_load_option serve_set batch_seats one_batch_seat h3_budget h3_budget_given h3_budget_all offload_auto offload_auto_own_limit offload_auto_unknown offload_auto_fits port_taken ready_signs ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off page_phone page_prepared earlier_pack page_text_encoder page_media_settings page_boxes page_steps page_typing page_same_request page_missing_runner page_unavailable_pack page_quiet page_quiet_cloud page_cloud_stop page_destination page_rename_voice page_find_across page_speech page_choices limits allowed_origin saved_voices memory memory_load interrupt run run_refused)
+foreach(case routing defaults preview_routing video_preview_routing video_size generic_text_encoder server_text_encoder idle lru budget default_budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget load_option recording_load_option serve_set batch_seats one_batch_seat h3_budget h3_budget_given h3_budget_all offload_auto offload_auto_own_limit offload_auto_unknown offload_auto_fits port_taken ready_signs ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off page_phone page_prepared earlier_pack page_text_encoder page_media_settings page_boxes page_draw page_steps page_typing page_same_request page_missing_runner page_unavailable_pack page_quiet page_quiet_cloud page_cloud_stop page_destination page_rename_voice page_find_across page_speech page_choices limits allowed_origin saved_voices memory memory_load interrupt run run_refused)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
@@ -30,7 +30,7 @@ foreach(case routing defaults preview_routing video_preview_routing generic_text
   set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 endforeach()
 set_tests_properties(mm_serve_queue PROPERTIES TIMEOUT 90)  # its held-stream failsafe is 60 seconds
-set_tests_properties(mm_serve_page mm_serve_page_phone mm_serve_page_prepared mm_serve_page_text_encoder mm_serve_page_media_settings mm_serve_page_boxes mm_serve_page_steps mm_serve_page_typing mm_serve_page_same_request mm_serve_page_missing_runner mm_serve_page_unavailable_pack mm_serve_page_quiet mm_serve_page_quiet_cloud mm_serve_page_cloud_stop mm_serve_page_destination mm_serve_page_rename_voice mm_serve_page_find_across mm_serve_page_speech mm_serve_page_choices mm_serve_limits PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
+set_tests_properties(mm_serve_page mm_serve_page_phone mm_serve_page_prepared mm_serve_page_text_encoder mm_serve_page_media_settings mm_serve_page_boxes mm_serve_page_draw mm_serve_page_steps mm_serve_page_typing mm_serve_page_same_request mm_serve_page_missing_runner mm_serve_page_unavailable_pack mm_serve_page_quiet mm_serve_page_quiet_cloud mm_serve_page_cloud_stop mm_serve_page_destination mm_serve_page_rename_voice mm_serve_page_find_across mm_serve_page_speech mm_serve_page_choices mm_serve_limits PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
 if(MM_SANITIZE STREQUAL "thread")
   # Leave the instrumented large multipart request its existing time budget.
   set_tests_properties(mm_serve_image_form PROPERTIES RUN_SERIAL TRUE COST 250)
@@ -48,13 +48,15 @@ if(NOT WIN32)  # the graphics cards are a stand-in nvidia-smi, a script
 endif()
 foreach(case playground stuck recording_seats cpu_recording_seats cpu_seats
              memory_turns memory_batch memory_one_by_one memory_session memory_gone memory_limit memory_beside
-             memory_shutdown memory_run)
+             memory_shutdown memory_run
+             memory_kept memory_kept_card memory_kept_mac memory_dropped runner_ends memory_unlisted default_budget_mac page_engine_stops busy_runner)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
       "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
   set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 endforeach()
+set_tests_properties(mm_serve_page_engine_stops PROPERTIES TIMEOUT 90)  # it starts a browser
 
 if(WIN32)
   # Each fixture can launch several runners. Keep the Windows fixtures from competing for their short deadlines.
@@ -84,6 +86,8 @@ if(MM_NODE)
   set_tests_properties(mm_serve_page_pictures PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_model_suggestion COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/model_suggestion_test.mjs")
   set_tests_properties(mm_serve_page_model_suggestion PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_engine_ended COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/engine_ended_test.mjs")
+  set_tests_properties(mm_serve_page_engine_ended PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_voices COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/voices_test.mjs")
   set_tests_properties(mm_serve_page_voices PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_microphone COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/microphone_test.mjs")

@@ -223,6 +223,8 @@ class RunnerPool {
     bool phone = false;
     std::string shared_on;  // the device whose memory it shares; empty for a phone, which holds one runner
     bool shared = false;  // whether the runner was told to keep to its estimate
+    bool spent = false;  // it works no more or is about to end: it takes no more requests, and the next one gets a new runner
+    bool out_of_memory = false;  // the next runner loads after the idle ones have made way
     int telling = 0;      // /v1/device calls to the runner that it has not answered
   };
 
@@ -320,11 +322,15 @@ class RunnerPool {
       slot.busy = true;
       slot.requests.insert(&lease);
       wake();  // the next waiter may fit too
+    } else {  // `retire` may have dropped it since it was admitted, and the engine may be ending
+      while (slot.unloading) wait_for_change(lock, connected);
+      slot.busy = true;
+      slot.requests.insert(&lease);
     }
 
     // Two requests can find that the runner has died. Files that are being deleted load on no device.
     while (slot.loading || removing_.contains(slot.id)) wait_for_change(lock, connected);
-    if (slot.runner && runner_alive(*slot.runner)) {
+    if (slot.runner && runner_alive(*slot.runner) && !slot.spent) {
       start = "warm";
     } else {
       start = "cold";
@@ -353,14 +359,17 @@ class RunnerPool {
       // A device holds one copy of a precision: an idle one with another text encoder makes way.
       unload_idle(lock, [&](const Slot& other) { return other.id == slot.id && other.device == slot.device; });
       check_open();
-      const double estimate = memory_gb(precision, device.backend);
+      // A precision without a figure counts as the size of its files.
+      double estimate = memory_gb(precision, device.backend);
+      const bool known = estimate > 0;
+      if (!known) estimate = std::max(unestimated_runner_gib, download_size(precision.files) / double(1 << 30));
 #ifdef __APPLE__
       if (device.backend == "cpu") warn_low_memory(model, precision, device, "", model.id, true);
 #endif
       // The iPhone runner app hosts one runner at a time (a new launch replaces the old one), so a phone model
       // claims the whole budget: an idle model is unloaded first and a busy one makes the request wait.
       const bool turn = reserve(
-          lease, !device.phone.empty() ? limit_ : (estimate > 0 ? estimate : unestimated_runner_gib) + runner_context_gib,
+          lease, !device.phone.empty() ? limit_ : estimate + runner_context_gib,
           key, lock, connected, waited, !device.phone.empty());
       slot.shared_on = device.phone.empty() ? device.name : "";
       slot.shared = false;
@@ -371,6 +380,7 @@ class RunnerPool {
           return entry.second.telling && entry.second.shared_on == slot.shared_on;
         });
       });
+      if (slot.out_of_memory) unload_idle(lock, [&](const Slot& other) { return other.device == slot.device; });
       lock.unlock();
       try {
         // No failed load unloads idle models for such a runner, so they make room before it starts.
@@ -421,7 +431,7 @@ class RunnerPool {
             const double own = settings->value("max_vram_gb", 21.0);  // 0: all that is free
             (*settings)["max_vram_gb"] = own > 0 ? std::min(own, limit_) : limit_;
           } else if (runner == "minimax-h3-image" ||
-                     (runner != "wan" && offload == "auto" && (estimate <= 0 || slot.memory_gb >= limit_))) {
+                     (runner != "wan" && offload == "auto" && (!known || slot.memory_gb >= limit_))) {
             if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
             (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
           }
@@ -459,6 +469,7 @@ class RunnerPool {
             auto runner = start_runner(precision.runner, path, options);
             lock.lock();
             slot.runner.emplace(std::move(runner));
+            slot.spent = slot.out_of_memory = false;
             slot.phone = !device.phone.empty();
             slot.turn_ends = Clock::now();
             lease.load = slot.turn_ends - lease.began;
@@ -491,11 +502,29 @@ class RunnerPool {
     lease.log_path = slot.runner->log_path;
   }
 
+  // Whether the process of this lease's runner still runs.
+  bool alive(const Lease& lease) {
+    std::lock_guard lock(mutex_);
+    const Slot& slot = *lease.slot;
+    return slot.runner && slot.runner->port == lease.port && runner_alive(*slot.runner);
+  }
+
+  // The runner of this lease takes no more requests, because nothing works in it any more or because it is about to end.
+  // The next request stops it, without waiting for the others that it has: one of them can be a live session.
+  void retire(const Lease& lease, bool out_of_memory) {
+    std::lock_guard lock(mutex_);
+    Slot& slot = *lease.slot;
+    if (!slot.runner || slot.runner->port != lease.port || slot.spent) return;  // another request was first
+    slot.spent = true;
+    slot.out_of_memory = out_of_memory;
+    std::erase_if(slot.requests, [&](const Lease* other) { return other != &lease; });
+  }
+
   void expire() {
     std::unique_lock lock(mutex_);
     for (auto& [key, slot] : slots_) {
       if (closing_) return;
-      if (idle(slot) && Clock::now() - slot.last_used >= keep_alive_) {
+      if (idle(slot) && (slot.spent || Clock::now() - slot.last_used >= keep_alive_)) {
         slot.busy = true;
         unload(slot, lock);
         slot.busy = false;
@@ -579,7 +608,7 @@ class RunnerPool {
  private:
   // Whether the runner can take one more request now.
   static bool open(const Slot& slot) {
-    return !slot.held && (!slot.busy || (slot.runner && !slot.loading && !slot.unloading &&
+    return !slot.held && (!slot.busy || (slot.runner && !slot.loading && !slot.unloading && !slot.spent &&
                                          slot.requests.size() < size_t(slot.seats) && runner_alive(*slot.runner)));
   }
 
@@ -825,8 +854,7 @@ class RunnerPool {
       remove_waiter(lease);
     } else {
       slot.last_used = Clock::now();
-      slot.requests.erase(&lease);
-      if (slot.requests.empty()) slot.busy = false;
+      if (slot.requests.erase(&lease) && slot.requests.empty()) slot.busy = false;  // `retire` may have dropped it
     }
     wake();
   }
@@ -1005,10 +1033,34 @@ struct RequestLog {
   fs::path runner_log;
   std::uintmax_t runner_log_start = 0;  // where the lines of this request begin
   std::string cut;  // why an answer that began with status 200 is not whole
+  std::string hint, code;  // what to do about it, and which failure it was
   bool resizes_pictures = false;  // an edit by a model that gives every picture the side `output_resolution`
   std::function<std::string(bool loaded)> smaller_precision;  // for an out-of-memory hint, see smaller_precision_hint
+  std::function<std::optional<bool>(bool gone)> ended;  // see runner_ended
+  std::function<bool()> alive;  // whether the process of its runner is still there
 };
 thread_local RequestLog request_log;
+
+// Whether this request's runner got no more memory, which often stands only in its log.
+bool out_of_memory() { return runner_out_of_memory(request_log.runner_log, request_log.runner_log_start); }
+
+// Whether this request, which failed, has a runner that is no good any more, so that the next request gets a new one.
+// `cut`: its connection ended early. A runner that crashed can take connections for a moment longer.
+// `gone`: a connection to it has just shown that, so it is not asked again. A runner that runs and does not answer,
+// as on a busy computer, has not ended.
+bool runner_ended(bool cut = false, bool gone = false) {
+  if (!request_log.ended) return false;
+  for (int attempt = 0; attempt < (cut ? 10 : 0); ++attempt, std::this_thread::sleep_for(20ms)) {
+    const auto ended = request_log.ended(gone);
+    if (!ended || *ended) return ended.value_or(false);
+  }
+  return request_log.ended(gone).value_or(false);
+}
+
+// The code of a failure. The first two promise that the next request gets a new runner.
+std::string failure_code(bool ended, bool full) {
+  return !ended ? "runner_error" : full ? "runner_out_of_memory" : "runner_unavailable";
+}
 
 // `hint`, and the smaller precision of this request's model that would fit, if there is one.
 std::string memory_hint(std::string hint, bool loaded) {
@@ -1042,6 +1094,8 @@ void log_request(const httplib::Request& req, const httplib::Response& res, bool
     if (request_log.start != "-" && res.status < 400) entry["loaded"] = request_log.start == "cold";
     if (!request_log.cut.empty()) {
       entry["error"] = log_field(request_log.cut);
+      if (!request_log.hint.empty()) entry["hint"] = request_log.hint;
+      if (!request_log.code.empty()) entry["code"] = request_log.code;
     } else if (res.status >= 400) {
       const auto body = json::parse(res.body, nullptr, false);
       if (body.is_object() && body.contains("error") && body["error"].is_object() && body["error"].value("message", json()).is_string())
@@ -1601,6 +1655,29 @@ std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Requ
     return std::pair{std::string(std::istreambuf_iterator<char>(file), {}), saved->words};
 }
 
+// Refuses a recording that this model cannot copy, before the model is loaded.
+void check_recording(const Model& model, const Precision& precision, const json& fields) {
+    const auto recording = fields.find("reference_audio_b64");
+    if (recording == fields.end() || !recording->is_string()) return;
+    std::string wav;
+    if (!vc::decode_reference_base64(recording->get_ref<const std::string&>(), wav)) wav.clear();
+    const auto words = fields.find("reference_text");
+    if (const auto problem = recording_problem(model, precision, wav, words != fields.end() && words->is_string() &&
+            words->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos))
+        invalid_proxy_input(problem->error, problem->hint);
+}
+
+// Whether a speech request brings a recording to copy, or names a saved voice.
+bool copies_voice(const httplib::Request& request, const Model& model) {
+    const bool generic = request.path == "/v1/generate";
+    if (request.method != "POST" || (!generic && request.path != "/v1/audio/speech")) return false;
+    const auto body = proxy_json(request);
+    const auto inputs = generic ? body.value("inputs", json()) : body;
+    const auto fields = generic ? body.value("params", json()) : body;
+    return inputs.contains(generic ? voice_fields(model).audio : "reference_audio_b64") ||
+           (fields.is_object() && saved_for(request, model, fields));
+}
+
 ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision,
                                std::string_view backend, bool phone) {
     const auto body = proxy_json(request);
@@ -1797,6 +1874,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input");
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
+    if (speech) check_recording(model, precision, fields);
     try {
         ForwardRequest forward{std::move(target), fields.dump(), "application/json"};
         forward.load = load_options(model, fields);
@@ -1965,6 +2043,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         }
     }
     if (speech) {
+        check_recording(model, precision, body);
         // Some engines answer a value that they refuse as if they had failed. Every other number goes to the engine,
         // also one that /v1/generate does not take: programs that speak OpenAI's language send what they always sent.
         for (const auto& [name, param] : model.params) {
@@ -1976,13 +2055,18 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
             if (param.type == "int" && !value->is_number_integer()) continue;  // the engine's to judge
             auto error = engine_error(model, param, *value, backend);
             if (error.starts_with("--set ")) error.erase(0, 6);
-            if (!error.empty()) invalid_proxy_input(error, "see accepted params at GET /v1/models/" + model.id);
+            if (!error.empty()) {
+                throw ServeError{400, std::move(error), "see accepted params at GET /v1/models/" + model.id,
+                                 "invalid_request", inside ? param.server.substr(8) : param.server};
+            }
         }
         apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
             [&](const std::string& field, const json& value) { body[field] = value; });
     }
     // OpenAI's "auto" size leaves the choice to the model, as omitting it does.
     if (const auto size = body.find("size"); image && size != body.end() && *size == "auto") body.erase(size);
+    if (const auto error = video_size_error(model, body, backend); !error.empty())
+        invalid_proxy_input(error, "see accepted params at GET /v1/models/" + model.id);
     std::string content;
     try {
         content = body.dump();
@@ -2413,10 +2497,11 @@ public:
     std::shared_ptr<void> lease;
 };
 
+// One connection to a runner, given up after `limit_us`. `refused`: nothing listens on its port.
 #ifdef _WIN32
-// A runner listens on this machine, so a blocking connect completes at once. cpp-httplib connects without blocking and
-// waits in WSAPoll, which in the router reports the connection only at a later clock tick: about 10 ms a request.
-socket_t connect_local(int port) {
+// cpp-httplib waits for a connection in WSAPoll, which in the router reports it only at a later clock tick: about 10 ms
+// a request. This waits in select().
+socket_t connect_local(int port, int limit_us, bool& refused) {
     const socket_t socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
                                        WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
     if (socket == INVALID_SOCKET) return socket;
@@ -2429,13 +2514,53 @@ socket_t connect_local(int port) {
     to.sin_family = AF_INET;
     to.sin_port = htons(static_cast<u_short>(port));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    wire::set_nonblocking(socket, true);
     if (::connect(socket, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) != 0) {
-        closesocket(socket);
-        return INVALID_SOCKET;
+        const int error = WSAGetLastError();
+        fd_set open, failed;
+        FD_ZERO(&open);
+        FD_ZERO(&failed);
+        FD_SET(socket, &open);
+        FD_SET(socket, &failed);
+        timeval limit{limit_us / 1'000'000, limit_us % 1'000'000};
+        const bool waits = error == WSAEWOULDBLOCK;
+        const bool answered = waits && select(0, nullptr, &open, &failed, &limit) > 0;
+        if (!answered || !FD_ISSET(socket, &open)) {
+            refused = answered || error == WSAECONNREFUSED;
+            closesocket(socket);
+            return INVALID_SOCKET;
+        }
     }
+    wire::set_nonblocking(socket, false);
+    return socket;
+}
+#else
+socket_t connect_local(int port, int limit_us, bool& refused) {
+    auto error = httplib::Error::Unknown;
+    const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
+                                                   limit_us / 1'000'000, limit_us % 1'000'000, 30, 0, 30, 0, "", error);
+    refused = socket == INVALID_SOCKET && error == httplib::Error::Connection;
     return socket;
 }
 #endif
+
+struct RunnerSocket {
+    socket_t socket = INVALID_SOCKET;
+    bool gone = false;  // with no socket: the runner has ended, not only kept us waiting
+};
+
+// A runner listens on this machine, where an open port answers in a few milliseconds. One whose process is gone is not
+// tried, which Windows would do for 2 seconds. One that runs and does not answer at once, as on a busy computer, gets
+// those 2 seconds.
+RunnerSocket connect_runner(int port, const std::function<bool()>& alive) {
+    const auto gone = [&] { return alive && !alive(); };
+    if (gone()) return {INVALID_SOCKET, true};
+    bool refused = false;
+    if (const auto socket = connect_local(port, 300'000, refused); socket != INVALID_SOCKET) return {socket};
+    if (refused || gone()) return {INVALID_SOCKET, true};
+    if (const auto socket = connect_local(port, 2'000'000, refused); socket != INVALID_SOCKET) return {socket};
+    return {INVALID_SOCKET, gone()};
+}
 
 std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, const ForwardRequest& forward,
                                               int port, httplib::Response& response, bool websocket) {
@@ -2444,16 +2569,10 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 400, "Invalid request URL.", "Send a valid route and query string.", "invalid_request");
         return {};
     }
-#ifdef _WIN32
-    const auto socket = connect_local(port);
-#else
-    httplib::Error connect_error;
-    const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
-                                                  2, 0, 30, 0, 30, 0, "", connect_error);
-#endif
+    const auto [socket, gone] = connect_runner(port, request_log.alive);
     if (socket == INVALID_SOCKET) {
         error_response(response, 503, "Could not connect to the model runner.",
-                       "Check the runner log and retry.", "runner_unavailable");
+                       "Check the runner log and retry.", failure_code(gone && runner_ended(false, true), false));
         return {};
     }
     auto upstream = std::make_shared<RunnerConnection>(socket, *downstream_stream);
@@ -2498,10 +2617,11 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 499, "the client disconnected", "", "client_disconnected");
         return {};
     }
-    const bool full = runner_out_of_memory(request_log.runner_log, request_log.runner_log_start);
+    const bool full = out_of_memory();
     error_response(response, 503,
                    full ? "The model runner stopped: out of memory." : "The model runner did not return a valid HTTP response.",
-                   full ? memory_hint(kMemoryHint, false) : "Check the runner log and retry.", "runner_unavailable");
+                   full ? memory_hint(kMemoryHint, false) : "Check the runner log and retry.",
+                   failure_code(runner_ended(true), full));
     return {};
 }
 
@@ -2515,14 +2635,23 @@ bool read_runner_body(RunnerConnection& runner, const httplib::ContentReceiverWi
 bool explain_memory(json& answer) {
     if (!answer.is_object() || !answer.contains("error") || !answer["error"].is_object()) return false;
     auto& error = answer["error"];
-    if (!error.value("message", json()).is_string() ||
-        !runner_out_of_memory(request_log.runner_log, request_log.runner_log_start)) return false;
+    if (!error.value("message", json()).is_string() || !out_of_memory()) return false;
     auto message = error["message"].get<std::string>();
     if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
     // Neither the size asked for nor the length changes what resized pictures need.
     error["hint"] = memory_hint(request_log.resizes_pictures
         ? "Use fewer pictures, or set output_resolution (Side of an added picture) to 768 or less."
         : kMemoryHint, true);
+    return true;
+}
+
+// Says in a runner's error why it failed, when that is not the request's fault: memory ran out, or the runner has ended.
+bool explain_error(json& answer) {
+    const bool full = explain_memory(answer);
+    if (!answer.is_object() || !answer.contains("error") || !answer["error"].is_object() || !runner_ended()) return full;
+    auto& error = answer["error"];
+    if (!full) error.update({{"message", "The model runner stopped."}, {"hint", "Retry: the next request starts it again."}});
+    error["code"] = failure_code(true, full);
     return true;
 }
 
@@ -2534,7 +2663,7 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
         return true;
     });
     auto parsed = json::parse(body, nullptr, false);
-    if (runner.response.status >= 500) explain_memory(parsed);
+    if (runner.response.status >= 500) explain_error(parsed);
     const auto lookup = [&](const char* field, std::string fallback) {
         if (!parsed.is_object()) return fallback;
         const auto error = parsed.find("error");
@@ -2637,7 +2766,7 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
                 if (const auto event = events ? part.rfind(kErrorEvent) : part.npos; event != part.npos) {
                     const auto end = std::min(part.find('\n', event), n);
                     auto failed = json::parse(part.substr(event + 6, end - event - 6), nullptr, false);
-                    if (explain_memory(failed)) {
+                    if (explain_error(failed)) {
                         explained.assign(part.substr(0, event + 6)).append(json_text(failed)).append(part.substr(end));
                         last.append(explained);
                         return taken = sink.write(explained.data(), explained.size());
@@ -2669,6 +2798,12 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         if (!whole) {
             request_log.cut = !wire::is_socket_alive(downstream_stream->socket()) ? "the client left during the answer"
                               : taken ? "the model runner stopped during the answer" : "the client stopped reading the answer";
+            if (taken) {  // the answer has begun, so the page asks /v1/requests for the reason
+                const bool full = out_of_memory();
+                if (full) request_log.cut = "the model runner stopped: out of memory";
+                if (full) request_log.hint = memory_hint(kMemoryHint, true);
+                request_log.code = failure_code(runner_ended(true), full);
+            }
         } else if (const auto event = last.rfind(kErrorEvent); event != last.npos) {
             // An event stream names a failure in its last event.
             const auto failed = json::parse(last.substr(event + 6), nullptr, false);
@@ -2746,6 +2881,7 @@ void proxy_websocket(const httplib::Request& request, httplib::Response& respons
         [runner, client, lease = std::move(lease)](size_t, httplib::DataSink&) {
             client->allow_stream();
             relay_websocket(*client, runner->stream);
+            runner_ended();  // the session's messages passed unread
             return false;
         });
 }
@@ -3003,8 +3139,10 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
         return websocket_error(client, error);
     }
     // A Realtime message goes on as it came: its runner has the model from the URL.
-    if (write_websocket_frame(runner->stream, 1, realtime ? text : message.dump(), &mask))
+    if (write_websocket_frame(runner->stream, 1, realtime ? text : message.dump(), &mask)) {
         relay_websocket(client, runner->stream);
+        runner_ended();
+    }
 }
 
 void proxy_deferred_websocket(const httplib::Request& request, httplib::Response& response,
@@ -3655,6 +3793,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     std::string declared;
     const auto weights = whisper_weights(req, *model, declared);
     if (!declared.empty() && selector.find(':') == selector.npos) tag = declared;
+    // One precision of the model copies voices: a request that names no precision gets that one.
+    if (const auto copying = copying_precision(*model); tag.empty() && !copying.empty() && copies_voice(req, *model)) tag = copying;
     auto encoder = model->kind == "image" ? encoder_field(req) : std::string();
     if (encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
     auto device = device_for(asked, model, tag, encoder);
@@ -3694,6 +3834,26 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     request_log.smaller_precision = [model = pending.model, precision = pending.precision,
                                      device = pending.device](bool loaded) {
       return smaller_precision_hint(*model, *precision, device, loaded);
+    };
+    request_log.alive = [&runners, held = std::weak_ptr(lease), phone = !pending.device.phone.empty()] {
+      const auto still = held.lock();
+      return phone || !still || runners.alive(*still);
+    };
+    request_log.ended = [&runners, held = std::weak_ptr(lease), metal = pending.device.backend == "metal",
+                         phone = !pending.device.phone.empty()](bool gone) -> std::optional<bool> {
+      const auto still = held.lock();
+      if (!still || phone) return false;  // a phone is reached through a port that stays open
+      if (!gone && (!metal || !runner_metal_failed(request_log.runner_log, request_log.runner_log_start))) {
+        // One that is ending takes no more connections, but its process can run on for seconds.
+        const auto [socket, ended] = connect_runner(still->port, request_log.alive);
+        if (socket != INVALID_SOCKET) {
+          wire::close_socket(socket);
+          return false;
+        }
+        if (!ended) return std::nullopt;
+      }
+      runners.retire(*still, out_of_memory());
+      return true;
     };
     try {
       runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, pending.forward.load,

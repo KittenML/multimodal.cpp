@@ -111,6 +111,18 @@ int main(int argc, char** argv) {
             "LTX accepted a width outside its step");
     require(mm::validate_request(ltx, {{"size", "512x320"}, {"frames", 25}}, no_inputs, task).empty(),
             "LTX rejected valid dimensions and frame count");
+    for (const auto* model : catalog.all()) {  // H.264 holds 36,864 blocks of 16x16 pixels, in any shape
+      if (model->kind != "video") continue;
+      const auto of_size = [&](const json& size) { return mm::validate_request(*model, size, no_inputs, "t2v"); };
+      for (const char* size : {"4096x2304", "2304x4096", "3072x3072"})
+        require(of_size({{"size", size}}).empty(), model->id + " refused " + size + ": " + of_size({{"size", size}}));
+      for (const json& size : {json{{"size", "4096x4096"}}, json{{"width", 4096}, {"height", 4096}}})
+        require(of_size(size) == "4096x4096 is too large for an H.264 video: at this width the largest size is 4096x2304",
+                model->id + " took a picture that H.264 cannot hold: " + of_size(size));
+      require(mm::video_size_error(*model, {{"size", "8192x8192"}}).empty(), model->id + " named a size that it does not take");
+      require(of_size({{"size", "2560x4096"}}).ends_with(" 2560x3648") || of_size({{"size", "2560x4096"}}).ends_with(" 2560x3680"),
+              model->id + ": " + of_size({{"size", "2560x4096"}}));
+    }
     require(!mm::validate_request(ltx, {}, no_inputs, "flf2v").empty(),
             "LTX accepted first/last frame generation without references");
     require(mm::validate_request(ltx, {}, {{"image", "frame.png"}, {"end_image", "last.png"}}, "flf2v").empty(),
@@ -411,6 +423,8 @@ int main(int argc, char** argv) {
       require(!accepts(ternary, "unlisted") && !accepts(q8, "unlisted") &&
                   mm::render_show(model).find("\nVOICES (q8_0, ternary): 115\nAirportAnnouncer, ") != std::string::npos,
               "KittenTTS 2 should list its voices once, with their number, and refuse unknown ones");
+      require(mm::render_show(model).find("wav, 1 to 30 s, q8_0 only") != std::string::npos,
+              "KittenTTS 2 should say which recordings it copies, and with which precision");
       const auto refusal = [&](const mm::Precision& pack, const std::string& name) {
         return mm::validate_request(model, {{"voice", name}}, {{"text", "Hello."}}, "tts", &pack);
       };
@@ -683,6 +697,22 @@ int main(int argc, char** argv) {
     require(mm::default_max_memory_gib(128 * gib, 0) == usual && mm::default_max_memory_gib(0, 0) == usual,
             "a large or unknown memory keeps 24 GB");
     require(mm::default_max_memory_gib(16 * gib, 24) == usual, "a card with more memory than the computer counts");
+    // Metal's own figures: Apple names 21 GB of 32 and 48 of 64. Logs of an M1 with 16 GB say 11453.25 MB.
+    for (const auto& [ram, gpu] : std::map<std::uint64_t, double>{{8, 5.33}, {16, 10.67}, {24, 16}, {32, 21.33}, {64, 48}})
+      require(std::abs(static_cast<double>(mm::metal_memory(ram * gib, 0)) / gib - gpu) < 0.01, "the GPU's part of a Mac's memory");
+    require(mm::metal_memory(16 * gib, 14336) == 14 * gib && mm::metal_memory(16 * gib, 99999) == 16 * gib,
+            "a limit that the user has set counts, up to the whole memory");
+    require(mm::default_max_memory_gib(mm::metal_memory(16 * gib, 0), 0) < 10.67 + 0.01, "a Mac's budget is the GPU's part");
+    const auto fits_mac = [&](const char* tag, std::uint64_t ram) {
+      return mm::minimum_memory_gb(find(catalog, "flux").precisions.at(tag), "metal") <= static_cast<double>(mm::metal_memory(ram * gib, 0)) / gib;
+    };
+    require(fits_mac("q8_0", 16) && !fits_mac("q8_0", 8) && fits_mac("q4_k", 8), "a 16 GB Mac keeps FLUX.3 in Q8_0, a smaller one takes Q4_K");
+
+    // A Mac's figure is the whole model. Only a model that never holds its weights shows its process footprint.
+    require(mm::render_show(find(catalog, "breeze")).find("whole model") != std::string::npos &&
+                mm::render_show(find(catalog, "breeze")).find("process footprint") == std::string::npos &&
+                mm::render_show(find(catalog, "ltx")).find("process footprint") != std::string::npos,
+            "show must say what a Mac's memory figure counts");
 
     // Kitten TTS runs on CUDA only from the Linux x86-64 CUDA package.
     const auto& kitten = find(catalog, "kitten-tts-2-mini");
@@ -877,8 +907,9 @@ int main(int argc, char** argv) {
                       mm::minimum_memory_gb(precision, "cpu") == linux_peak,
                   "Z-Image Linux x86-64 memory peak and minimum for " + tag);
         } else if (platform == "darwin-arm64") {
-          require(mm::memory_gb(precision, "metal") == (tag == "f32" ? 3.9 : 2.2),
-                  "Z-Image Mac Metal memory peak for " + tag);
+          require(mm::memory_gb(precision, "metal") == generic_peak &&
+                      mm::minimum_memory_gb(precision, "metal") == (tag == "f32" ? 3.9 : 2.2),
+                  "Z-Image Mac Metal memory for " + tag + ", whole and with its layers in the file");
           if (tag != "f32")
             require(mm::memory_gb(precision, "cpu") == 18.9, "Z-Image Mac CPU memory peak for " + tag);
         } else if (platform == "linux-arm64" || platform == "windows") {
@@ -899,9 +930,10 @@ int main(int argc, char** argv) {
                   "alternate text must adjust the selected CPU minimum");
           require(selected->memory_by_backend.at("cpu").source == "estimate",
                   "substituted CPU memory must be an estimate");
-          require(mm::memory_gb(*selected, "metal") == mm::memory_gb(base, "metal") &&
+          require(std::abs(mm::memory_gb(*selected, "metal") - (mm::memory_gb(base, "metal") + delta)) < 1e-9 &&
+                      mm::minimum_memory_gb(*selected, "metal") == mm::minimum_memory_gb(base, "metal") &&
                       selected->memory_by_backend.at("metal").source == "estimate",
-                  "mapped Metal footprint must remain nonnegative and be estimated");
+                  "a Mac's whole model changes with its text encoder, not the least with the encoder in the file");
           const auto& assets = selected->server_config.at("assets");
           require(assets.at("text") == assets.at("tokenizer") &&
                   assets.at("text").get<std::string>().find(std::string("text-encoder-") + name + ".gguf") != std::string::npos,

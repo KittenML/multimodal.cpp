@@ -633,6 +633,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     else std::cout << render_show(*model);
     return 0;
   }
+  // Only one precision of a model may copy a voice: a run with a recording, and no precision, takes that one.
+  const auto voiced = options.command == "run" ? with_saved_voice(*model, request_options) : request_options;
+  const auto copied = voice_fields(*model);
+  const auto recording = std::ranges::find(voiced.inputs, copied.audio, &Assignment::name);
+  const bool copies = !copied.audio.empty() && recording != voiced.inputs.end();
+  if (copies && tag.empty()) tag = copying_precision(*model);
   auto device = select_device(options.device, model, tag, options.text_encoder, false, options.command == "run" || listening);
   // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
   // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
@@ -733,7 +739,6 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   std::string prompt, task, output = options.output;
   bool live = false;  // --play of piped text
   if (options.command == "run") {
-    const auto voiced = with_saved_voice(*model, request_options);
     params = parse_params(*model, voiced.params);
     use_listed_voice(*model, params, &precision);
     prompt = prepare_inputs(*model, voiced, inputs, &live);
@@ -801,6 +806,17 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         static_cast<void>(json(prompt).dump());
       } catch (const json::exception&) {
         throw CliError(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
+      }
+      if (copies && inputs.contains(copied.audio)) {
+        std::string wav, words = params.value(copied.words, "");
+        try {
+          wav = read_input_file(inputs.at(copied.audio).get<std::string>());
+          if (inputs.contains(copied.words_input)) words = read_input_file(inputs.at(copied.words_input).get<std::string>());
+        } catch (const std::exception& error) {
+          throw CliError(1, error.what(), "see its inputs with: multimodal show " + model->id);
+        }
+        if (const auto problem = recording_problem(*model, precision, wav, words.find_first_not_of(" \t\r\n") != words.npos))
+          throw CliError(1, problem->error, problem->hint);
       }
     }
     if (options.json && options.output == "-" && model->kind != "transcription") {

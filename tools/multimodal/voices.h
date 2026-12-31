@@ -33,5 +33,13 @@ bool remove_voice(const std::string& name);
 // audio is empty for a model that copies no voice.
 VoiceFields voice_fields(const Model& model);
 bool built_in_voice(const Model& model, const std::string& name);
+// The precision that copies a voice, or "" when every one does or none does.
+std::string_view copying_precision(const Model& model);
+// Why this precision cannot copy this recording, and what to do about it. Asked before a model is loaded.
+struct RecordingProblem {
+  std::string error, hint;
+};
+std::optional<RecordingProblem> recording_problem(const Model& model, const Precision& precision, std::string_view wav,
+                                                  bool has_words);
 
 }  // namespace mm

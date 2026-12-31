@@ -1,13 +1,13 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
-import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, fromVideo, leaveBox, lengthOf, ltr, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, unref, usePicture, useSettings} from "./pictures.js";
+import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
-import {assembleLines, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, wavHeader} from "./cast.js";
+import {assembleLines, builtIn, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, wavHeader} from "./cast.js";
 import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
 import {leavesOutSilence} from "./transcribe.js";
 import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deploy, forgetKey, openCloud, saveKey} from "./cloud.js";
-import {captureVoiceTokens, checkVoiceTokens, copied, drawCopy, findVoices, gone, linkQueuedReference, lostSound, pickVoice, quiet, sameSound, stopMic, trackReference, useRecording, useVoices} from "./voices.js";
+import {captureVoiceTokens, checkVoiceTokens, copied, drawCopy, dropCopy, findVoices, gone, linkQueuedReference, lostSound, pickVoice, quiet, sameSound, stopMic, trackReference, useRecording, useVoices} from "./voices.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const KIND = {speech: t("Speech"), transcription: t("Transcription"), image: t("Image"), video: t("Video")};
@@ -49,20 +49,39 @@ async function api(path, options = {}) {
     if (error.name === "AbortError") throw error;
     throw {message: t("The server is not answering."), hint: t("Start it again with multimodal serve.")};
   }
-  if (response.ok) return response;
+  if (response.ok) { local.set(response, options.body instanceof FormData ? options.body.get("model") : options.body?.model); return response; }
   const {error} = await response.json().catch(() => ({}));
-  throw error ?? {message: t("The server answered HTTP {0}.", response.status), hint: ""};
+  throw error ? plainly(error) : {message: t("The server answered HTTP {0}.", response.status), hint: ""};
 }
+
+const local = new WeakMap(); // the answers of this server, not those of KittenML Cloud, and their models
+// An engine that the server starts again, in the words of the page. Any other error keeps its own.
+const plainly = error => error.code === "runner_out_of_memory" ? {...error, message: t("The engine ran out of memory. The next request starts it again.")}
+  : error.code === "runner_unavailable" ? {...error, message: t("The engine stopped while it worked. The next request starts it again."), hint: ""} : error;
+// A part of an answer, which breaks off when the engine ends while it works. The server's list of requests says why.
+const partOf = (response, part) => part.catch(async error => {
+  if (!(error instanceof TypeError) || !local.has(response)) throw error;
+  await api("/health"); // or the server itself has ended
+  const {data} = await api("/v1/requests").then(reply => reply.json()).catch(() => ({data: []}));
+  const last = data.find(request => request.model === local.get(response) && request.status === 200 && request.error);
+  throw plainly({code: last ? last.code : "runner_unavailable", message: last?.error, hint: last?.hint ?? ""});
+});
 
 // The events of a streamed answer
 async function* eventsOf(response) {
   let line = "";
   for (const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();;) {
-    const {value, done} = await reader.read();
+    const {value, done} = await partOf(response, reader.read());
     if (done) return;
     const [first, ...more] = value.split("\n");
     line += first;
-    for (const next of more) { if (line.startsWith("data:")) yield JSON.parse(line.slice(5)); line = next; }
+    for (const next of more) {
+      if (line.startsWith("data:")) {
+        const event = JSON.parse(line.slice(5));
+        yield event.error && local.has(response) ? {...event, error: plainly(event.error)} : event;
+      }
+      line = next;
+    }
   }
 }
 
@@ -96,7 +115,19 @@ const needsSetup = (id, p) => !p.available || (p.needs_conversion && !has(id, p.
 const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion);
 // The device that runs a model which the server's own choice of hardware cannot: the processor beside an old card, say.
 const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
+const copyTags = m => m.inputs?.[refRole(m)]?.precisions; // the precisions that copy a voice, where not every one does
+// Those, while the chosen speech model has a voice to copy: a recording, a saved voice, or a line of the text that names one.
+function copying(id) {
+  const m = S.kind === "speech" && S.model === id ? S.manifests[id] : null, only = m && copyTags(m);
+  if (!only) return null;
+  const known = new Map([...Object.values(m.precisions).flatMap(p => p.voices ?? []), ...S.saved].map(x => [plain(x), x]));
+  return S.ref || copied(m) || cast(box.value, known).some(line => S.saved.includes(line.voice)) ? only : null;
+}
+// The same for one line of a result that was made without a copied voice.
+const copyKey = (m, key) => { const only = copyTags(m); return !only || only.includes(key.slice(m.id.length + 1)) ? key : `${m.id}:${only[0]}`; };
 function tagOf(id) {
+  const only = copying(id);
+  if (only) return only.find(tag => tag === S.picked[id]) ?? only[0];
   const m = S.models.get(id), open = tag => m.precisions.some(p => p.id === tag && p.available), picked = open(S.picked[id]) ? S.picked[id] : undefined;
   // A precision that the server puts on the processor beside the GPU is not picked over one that runs on the GPU.
   const here = tag => m.precisions.some(p => p.id === tag && p.available && p.device !== "cpu");
@@ -133,7 +164,7 @@ function short(m, p, memoryOnly = false) {
   if (!c) return "";
   const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => n.toFixed(n < 10 ? 1 : 0) + " GB";
   const at = placeOf(m, p), card = (c.devices?.find(d => d.id === at) ?? (at === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, need = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9;
-  if (have && need > have * 1.05 && !(card && c.offload)) return card
+  if (have && need > have * 1.05 && !(card && at !== "metal" && c.offload)) return at === "metal" ? t("Needs about {0} of memory, and the GPU of this Mac can use {1}.", gb(need), gb(have)) : card
     ? t("Needs about {0} of memory, and this graphics card has {1}.", gb(need), gb(have))
     : t("Needs about {0} of memory, and this computer has {1}.", gb(need), gb(have));
   return !memoryOnly && bytes > c.disk_free_gb * 1e9 ? t("The download needs {0} of disk space, and {1} are free.", gb(bytes / 1e9), gb(c.disk_free_gb)) : "";
@@ -155,9 +186,12 @@ function modelSuggestion(kind) {
   if (!selected || !known(selected) || !hasMemory(model, selected) || !short(model, selected, true)) return;
   const candidates = list(kind).filter(m => m.id !== model.id && !WORDLESS.includes(m.id) && m.precisions?.length)
     .map(m => ({model: m, precision: precisionOf(m.id)}))
-    .filter(({model: m, precision: p}) => p && p.available && !p.needs_conversion && known(p) && hasMemory(m, p) && !short(m, p))
-    .sort((a, b) => Number(has(b.model.id, b.precision.id)) - Number(has(a.model.id, a.precision.id)) || memory(a.precision) - memory(b.precision));
-  return candidates[0]?.model;
+    .filter(({model: m, precision: p}) => p && p.available && !p.needs_conversion && known(p) && hasMemory(m, p) && !short(m, p));
+  const first = (all, size) => all.sort((a, b) => Number(has(b.model.id, b.precision.id)) - Number(has(a.model.id, a.precision.id)) || size(a.precision) - size(b.precision))[0]?.model;
+  // A Mac first gets a model that fits whole. One that reads weights from its files comes after that, and only with the
+  // 16 GB that such a model was tried with.
+  const whole = ({model: m, precision: p}) => placeOf(m, p) !== "metal" || !short(m, {...p, minimum_memory_gb: undefined}, true);
+  return first(candidates.filter(whole), memory) ?? (S.computer.ram_gb > 16 ? first(candidates, p => p.memory_gb) : undefined);
 }
 function advice(m) {
   // Never a larger download than the one that does not fit, unless it streams its weights or both figures were measured.
@@ -170,6 +204,7 @@ const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
+    const computer = S.computer ? null : api("/v1/system").then(reply => reply.json()).catch(() => null);
     const {data} = await (await api("/v1/models")).json();
     await restored; // fetch in parallel, but install the saved take snapshot before exposing controls
     const initial = new Map(data.map(m => [m.id, m])), listings = new Map([["", initial]]);
@@ -188,12 +223,16 @@ const refresh = () => refreshing ??= (async () => {
     S.models = models;
     S.runOn = runOn;
     S.modelListings = listings;
+    // Without a model of the user's own, a screen starts with a downloaded one, or with one that fits this computer.
+    const unset = kind => S.models.get(S[kind].model)?.kind !== kind;
+    if (Object.keys(FIRST_MODEL).some(unset)) S.computer ??= await computer;
     for (const [kind, first] of Object.entries(FIRST_MODEL)) {
       const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
-      if (S.models.get(S[kind].model)?.kind !== kind) {
-        const previous = S[kind].model, next = (best.find(m => m.pulled) ?? best[0])?.id;
-        if (kind in PICTURES && previous !== next) resetPreview(kind);
-        S[kind].model = next;
+      if (unset(kind)) {
+        const previous = S[kind].model, pulled = best.find(m => m.pulled)?.id;
+        S[kind].model = pulled ?? best[0]?.id;
+        if (!pulled) S[kind].model = modelSuggestion(kind)?.id ?? S[kind].model;
+        if (kind in PICTURES && previous !== S[kind].model) resetPreview(kind);
       }
       if (S[kind].model) await manifest(S[kind].model);
     }
@@ -605,7 +644,7 @@ function params(m, all) {
   if (out.boxes && !(out.boxes = sentBoxes(out.boxes)).length) delete out.boxes;
   if (out.sigmas && (out.sigmas = levels(out.sigmas)).length) delete out.steps; else delete out.sigmas; // as `multimodal run` sends them
   if (soundOnly(m)) out[SOUND_ONLY] = true;
-  if (copied(m)) out.voice = copied(m); else if (refRole(m) && !m.params.voice?.values?.includes(out.voice)) delete out.voice;
+  if (copied(m)) out.voice = copied(m); else if (refRole(m) && (S.ref || !builtIn(m, out.voice))) delete out.voice; // a recording takes its place
   return out;
 }
 // The same settings under the names the API has for them
@@ -890,11 +929,11 @@ function squeeze(heights) { // grows from the left until the player is full, the
   return Array.from({length: n}, (_, i) => +Math.max(...heights.slice(Math.floor(i * per), Math.max(Math.floor((i + 1) * per), Math.floor(i * per) + 1))).toFixed(2));
 }
 
-const voiceOf = m => presetVoices(m).length && !refRole(m) || voices(m).length ? voiceName(value(m, "voice"))[0] : copied(m) || (refRole(m) && S.ref ? `Voice from ${S.ref.name}` : "");
+const voiceOf = m => copied(m) || (refRole(m) && S.ref ? `Voice from ${S.ref.name}` : presetVoices(m).length && !refRole(m) || voices(m).length ? voiceName(value(m, "voice"))[0] : "");
 const readers = (m, lines) => [...new Set(lines.map(({voice}) => !voice ? voiceOf(m) || m.name : voices(m).includes(voice) ? voiceName(voice)[0] : voice))].join(", ");
 const nextSpeechTakeId = () => Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1);
 function speechTake(m, key, text, lines, format) {
-  const role = refRole(m), voice = lines.length ? readers(m, lines) : voiceOf(m), first = lines[0]?.voice || m.params.voice && value(m, "voice");
+  const role = refRole(m), voice = lines.length ? readers(m, lines) : voiceOf(m), first = lines[0]?.voice || !(role && S.ref) && m.params.voice && value(m, "voice");
   const tone = (hasVoice(m, first) ? voices(m).indexOf(partsOf(first)[0]) : letters(lines[0]?.voice || copied(m) || (role && S.ref ? S.ref.name : m.id))) % TONES;
   return {
     kind: "speech", tone,
@@ -928,7 +967,7 @@ const speechQueue = [];
 let speechQueueId = 0;
 // The saved voices that a text is read with
 const savedVoices = (m, lines, chosen) => refRole(m) ? [...new Set((lines.length ? lines.map(line => line.voice || chosen) : [chosen])
-  .filter(voice => voice && !m.params.voice?.values?.includes(voice)))] : [];
+  .filter(voice => voice && !builtIn(m, voice)))] : [];
 
 function speak(replay) {
   const text = replay ?? box.value.trim();
@@ -1022,10 +1061,10 @@ async function runSpeech(item, foreground = false) {
     if (piecewise) for (const line of lines.length ? lines : [{text}]) {
       mix.line(line.pause);
       const response = await request(line);
-      if (!stream) { mix.hear((await decode(await response.blob(), rate)).pcm); continue; }
+      if (!stream) { mix.hear((await decode(await partOf(response, response.blob()), rate)).pcm); continue; }
       let odd = new Uint8Array(0);
       for (const reader = response.body.getReader();;) {
-        const {value: bytes, done} = await reader.read();
+        const {value: bytes, done} = await partOf(response, reader.read());
         if (done) break;
         const all = new Uint8Array(odd.length + bytes.length);
         all.set(odd); all.set(bytes, odd.length);
@@ -1038,7 +1077,8 @@ async function runSpeech(item, foreground = false) {
       sound = new Blob([wavHeader(meter.count * 2, rate), ...parts], {type: "audio/wav"});
       take.bars = squeeze(meter.heights);
     } else {
-      sound = await (await request({text})).blob();
+      const response = await request({text});
+      sound = await partOf(response, response.blob());
       try {
         const heard = await new OfflineAudioContext(1, 1, rate).decodeAudioData(await sound.arrayBuffer());
         meter.every = Math.round(heard.sampleRate / 50);
@@ -1085,7 +1125,7 @@ function finishSpeech() {
 
 async function makeLine(m, body, line, rate, signal) {
   const response = await requestSpeech(m, body, line, signal);
-  return clipPCM((await decode(await response.blob(), rate)).pcm, rate);
+  return clipPCM((await decode(await partOf(response, response.blob()), rate)).pcm, rate);
 }
 
 async function lineTakeFields(result, rate, parts) {
@@ -1227,11 +1267,12 @@ async function remakeLine(take, line, signal) {
   const m = await manifest(take.model);
   if (!line.voice && take.ref && !sameSound(take)) throw Error(lostSound(take));
   const voice = line.voice || take.set.voice || take.lineEdit.params.voice;
-  if (voice && refRole(m) && !m.params.voice?.values?.includes(voice)) await checkSavedVoices(m, [voice], signal);
+  const copies = voice && refRole(m) && !builtIn(m, voice);
+  if (copies) await checkSavedVoices(m, [voice], signal);
   let set = take.lineEdit.params;
   if (take.lineEdit.reference && !take.ref && take.set.voice) set = lineSet(m, set, take.set.voice);
   const inputs = !line.voice && take.ref ? await speechInputs(m, S.ref, S.refText) : undefined;
-  const body = {model: take.key, ...sentDevice(take), params: {...set, response_format: "wav"}, inputs};
+  const body = {model: copies || inputs ? copyKey(m, take.key) : take.key, ...sentDevice(take), params: {...set, response_format: "wav"}, inputs};
   return makeLine(m, body, line, take.rate, signal);
 }
 
@@ -1764,7 +1805,7 @@ function drawVoices() {
   }
   $("#voice-find").hidden = all.length <= 12;
   $("#voice-find").value = "";
-  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<h2 id="voice-count" aria-live="polite">${t("{0} voices", all.length)}</h2>${blends(m) ? `<label class="check"><input type="checkbox" id="blend-on" aria-describedby="blend" ${blending(m) ? "checked" : ""}> ${t("Blend voices")}</label><p class="dim" id="blend" aria-live="polite" ${blending(m) ? "" : "hidden"}>${blendLine(m)}</p>` : ""}<div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${partsOf(value(m, "voice")).includes(x)}"><span><b${vietnamese(name)}>${esc(name).replace(/(\p{Ll})(?=\p{Lu})/gu, "$1<wbr>")}</b> <small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>` : "") + (all.some(voice => speaks(m, voice)) ? `<p class="dim">${t("Japanese voices need the {0} precision and the MeCab library.", JAPANESE)}</p>` : ""));
+  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<h2 id="voice-count" aria-live="polite">${t("{0} voices", all.length)}</h2>${blends(m) ? `<label class="check"><input type="checkbox" id="blend-on" aria-describedby="blend" ${blending(m) ? "checked" : ""}> ${t("Blend voices")}</label><p class="dim" id="blend" aria-live="polite" ${blending(m) ? "" : "hidden"}>${blendLine(m)}</p>` : ""}<div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${!(S.ref && refRole(m)) && partsOf(value(m, "voice")).includes(x)}"><span><b${vietnamese(name)}>${esc(name).replace(/(\p{Ll})(?=\p{Lu})/gu, "$1<wbr>")}</b> <small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>` : "") + (all.some(voice => speaks(m, voice)) ? `<p class="dim">${t("Japanese voices need the {0} precision and the MeCab library.", JAPANESE)}</p>` : ""));
   drawCast();
 }
 // With "Blend voices" on, a card adds its voice to the chosen ones or takes it away. One always stays.
@@ -1796,8 +1837,10 @@ function voiceButton(m) {
   const region = index >= 0 && !(S.ref && refRole(m)) && !copied(m) ? voiceName(id)[1] : "";
   return `<button type="button" class="chip" id="c-voice" popovertarget="voice-sheet" data-tone="${index % TONES}" aria-label="${esc(t("Voice: {0}", name + (region ? ", " + region : "")))}">${glyph(name)}<span>${esc(name)}${region ? `<small>${region}</small>` : ""}</span>${icon("down")}</button>`;
 }
+let castTag = "";
 function drawCast() { // who will read the text
-  const el = $("#cast"), m = S.manifests[S.model];
+  const el = $("#cast"), m = S.manifests[S.model], tag = S.kind === "speech" && m ? tagOf(m.id) : "";
+  if (tag !== castTag) { castTag = tag; drawDock(); drawSettings(); } // a line that names a saved voice can change it
   drawScript(m);
   drawTags(S.kind === "speech" ? m : null);
   drawLineMode(m);
@@ -1821,12 +1864,12 @@ function drawLineMode(m) {
   button.hidden = S.kind !== "speech" || !m || inCloud(m.id) || !ready(m.id) || !box.value.trim().includes("\n");
   button.disabled = !!S.speech.job;
 }
-// A setting that cannot act now is greyed out, with one line that says what it needs.
+// A setting that cannot act now is greyed out, with one line that says what it needs. A height that the width limits says so there.
 function showNeeds(m) {
   if (!(m.kind in PICTURES)) return;
   for (const el of $$("#fields [data-param]")) {
-    const {param} = el.dataset, text = needs(m, param), row = el.closest("label"), was = document.getElementById("needs-" + param);
-    el.disabled = !!text && !(param === "negative_prompt" && m.id.startsWith("qwen-image")); // there Guidance waits for these words
+    const {param} = el.dataset, waits = needs(m, param), text = waits || param === "height" && heightLimit(m) || "", row = el.closest("label"), was = document.getElementById("needs-" + param);
+    el.disabled = !!waits && !(param === "negative_prompt" && m.id.startsWith("qwen-image")); // there Guidance waits for these words
     if (text === (was?.textContent ?? "")) continue;
     was?.remove();
     if (!text) { el.removeAttribute("aria-describedby"); continue; }
@@ -1842,7 +1885,7 @@ function drawSettings() {
   delivery?.remove(); // Speech and transcription share the same switch id.
   $("#settings").hidden = !shown;
   swap($("#fields"), shown ? settingsHTML(m) : "");
-  if (shown) showNeeds(m);
+  if (shown) { showNeeds(m); layBoxes(m); }
   if (shown && S.kind === "speech") {
     $("#script-count").after($("#stream-row"));
     if (focused) $("#stream")?.focus({preventScroll: true});
@@ -2196,7 +2239,7 @@ async function showHow(id, remote) {
 const runOn = (m, label = false) => (S.runOn[m.id] || m.devices.some(d => d !== m.device)) ? `<select id="d-${esc(m.id)}" data-run-on="${esc(m.id)}" aria-label="${esc(t("Run {0} on", m.name))}"><option value="">${label ? t("Run on: Automatic") : t("Automatic")}</option>${m.devices.map(d => `<option value="${esc(d)}" ${d === S.runOn[m.id] ? "selected" : ""}>${esc(deviceName(d))}</option>`).join("")}</select>` : "";
 const loadedOn = () => (S.loaded?.models ?? []).map(x => `${x.id} ${x.device}`).join();
 const placesOf = m => (S.loaded?.models ?? []).filter(x => x.id.split(":")[0] === m.id).map(x => t("{0} on {1}", x.id.split(":")[1], deviceName(x.device))).join(", ");
-const precisions = m => usable(m).length ? `<select id="p-${esc(m.id)}" data-precision="${esc(m.id)}" aria-label="${esc(t("Precision of {0}", m.name))}">${usable(m).map(p => withEncoder(m.id, p)).map(p => `<option value="${esc(p.id)}" ${p.id === tagOf(m.id) ? "selected" : ""}>${esc(p.id)}${p.download_bytes ? ", " + size(p.download_bytes) : ""}</option>`).join("")}</select>` : "<span></span>";
+const precisions = m => usable(m).length ? `<select id="p-${esc(m.id)}" data-precision="${esc(m.id)}" aria-label="${esc(t("Precision of {0}", m.name))}">${usable(m).map(p => withEncoder(m.id, p)).map(p => `<option value="${esc(p.id)}" ${p.id === tagOf(m.id) ? "selected" : copying(m.id)?.includes(p.id) === false ? "disabled" : ""}>${esc(p.id)}${p.download_bytes ? ", " + size(p.download_bytes) : ""}</option>`).join("")}</select>` : "<span></span>";
 function encoders(m) {
   const tag = tagOf(m.id), {text_encoder: own, text_encoders: all} = precisionAt(m.id, tag), now = encoderOf(m.id, tag) || own;
   return all ? `<label>${t("Text encoder")}<select id="e-${esc(m.id)}" data-encoder="${esc(m.id)}" aria-describedby="encoder-help">${Object.entries(all).map(([name, {file_bytes}]) => `<option value="${esc(name)}" ${name === now ? "selected" : ""}>${esc(name)}${file_bytes ? ", " + size(file_bytes) : ""}</option>`).join("")}</select></label><p class="dim" id="encoder-help">${t("It reads your prompt. A smaller one needs less memory.")}</p>` : "";
@@ -2553,7 +2596,14 @@ document.addEventListener("click", async event => {
   else if (d.view) { S.view = d.view; openMenu("code"); }
   else if (d.menu) { if (S.menu === d.menu) closeMenu(d.menu); else if (d.menu !== "memory" || S.loaded) openMenu(d.menu); }
   else if (d.voice && blending(S.manifests[S.model])) { blendVoice(S.manifests[S.model], d.voice); drawDock(); drawCast(); drawSettings(); }
-  else if (d.voice) { (S.values[S.model] ??= {}).voice = d.voice; only("[data-voice]", button); sheet.togglePopover(false); drawDock(); drawCast(); drawSettings(); $("#c-voice")?.focus(); }
+  else if (d.voice) {
+    const copied = dropCopy(S.manifests[S.model]);
+    (S.values[S.model] ??= {}).voice = d.voice;
+    if (copied) drawBox(); else { only("[data-voice]", button); drawDock(); drawCast(); }
+    drawSettings();
+    sheet.togglePopover(false);
+    $("#c-voice")?.focus();
+  }
   else if (d.pick) { where(d.pick, !!d.cloud); await pickModel(d.pick); closeMenu(); drawBox(); drawEmpty(); $("#c-model").focus(); }
   else if (d.catalog) browseModels(S.kind, d.catalog);
   else if (d.act === "more-models") browseModels(S.kind);
@@ -2707,6 +2757,8 @@ document.addEventListener("change", ({target: el}) => {
     const shapes = $("#voices").cloneNode();
     shapes.innerHTML = drawShapes(S.manifests[S.model]);
     renew($("#voices"), shapes);
+    layBoxes(S.manifests[S.model]);
+    if ($("#f-height")) $("#f-height").value = value(S.manifests[S.model], "height"); // a wide video may have lowered it
   }
   else if (el.dataset.precision) {
     const id = el.dataset.precision;
@@ -2769,6 +2821,14 @@ document.addEventListener("focusin", event => {
 });
 document.addEventListener("pointerdown", event => {
   if (S.menu && !menu.contains(event.target) && !event.target.closest("[data-menu]")) closeMenu();
+  startDrag(event);
+});
+document.addEventListener("pointermove", moveDrag);
+for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, event => {
+  const i = endDrag(event);
+  if (i === undefined) return;
+  drawSettings();
+  $(`#box-${i}`).focus();
 });
 narrow.addEventListener("change", () => side(false));
 document.addEventListener("pointerup", event => {
@@ -2923,7 +2983,7 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who, needsWords};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who, needsWords};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {

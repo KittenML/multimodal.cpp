@@ -82,7 +82,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `size`, or `width` and `height` | 32 to 4096, multiples of 32 | 768x448 |
+| `size`, or `width` and `height` | 32 to 4096, multiples of 32, up to 4096x2304, 3072x3072 or 2304x4096 | 768x448 |
 | `num_frames` | 1 to 625, one plus a multiple of 4 | 49; 25 on CPUs and Apple silicon |
 | `fps` | 1 to 120 | 24 |
 | `steps` | 1 to 250 | 20 |

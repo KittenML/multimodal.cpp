@@ -258,6 +258,7 @@ bool memory_failure(std::string_view text) {
     return mentions(text, "out of memory") || mentions(text, "out_of_memory") ||
            mentions(text, "failed to allocate") || mentions(text, "does not fit") || mentions(text, "bad_alloc") ||
            mentions(text, "cannot allocate memory") || mentions(text, "could not map") ||
+           mentions(text, "insufficient memory") ||  // Metal
            mentions(text, "resource allocation failed") || mentions(text, "not enough memory or address space");
 }
 
@@ -1023,16 +1024,26 @@ std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, st
     return describe_failure(runner.log_path, model, false, runner.process_->exit_detail, std::move(message));
 }
 
-bool runner_out_of_memory(const fs::path& path, std::uintmax_t from) {
+namespace {
+bool log_mentions(const fs::path& path, std::uintmax_t from, std::initializer_list<std::string_view> signs) {
     std::ifstream log(path, std::ios::binary);
     log.seekg(static_cast<std::streamoff>(from));
     for (std::string line; std::getline(log, line);) {
         const auto text = lower(line);
-        for (const std::string_view sign : {"out of memory", "failed to allocate", "cannot allocate memory", "bad_alloc",
-                                            "resource allocation failed"})
+        for (const auto sign : signs)
             if (mentions(text, sign)) return true;
     }
     return false;
+}
+}  // namespace
+
+bool runner_out_of_memory(const fs::path& path, std::uintmax_t from) {
+    return log_mentions(path, from, {"out of memory", "failed to allocate", "cannot allocate memory", "bad_alloc",
+                                     "resource allocation failed", "insufficient memory"});
+}
+
+bool runner_metal_failed(const fs::path& path, std::uintmax_t from) {
+    return log_mentions(path, from, {"kiogpucommandbuffer", "error state from a previous command buffer"});
 }
 
 void stop_runner(RunnerHandle& runner) noexcept {

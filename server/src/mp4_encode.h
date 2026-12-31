@@ -76,6 +76,7 @@ std::string write_mp4(Video video, int width, int height, int fps, bool include_
   for (std::string_view name : {"libx264", "libopenh264", "mpeg4"}) {
     const auto* encoder = avcodec_find_encoder_by_name(name.data());
     if (!encoder) continue;
+    if (name == "mpeg4" && !open_errors.empty()) break;  // no browser plays it: only for an FFmpeg without H.264
     codec_guard.reset(avcodec_alloc_context3(encoder));
     if (!codec_guard) throw std::bad_alloc();
     auto* candidate = codec_guard.get();

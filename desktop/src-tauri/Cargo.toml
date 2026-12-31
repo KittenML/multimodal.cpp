@@ -13,9 +13,13 @@ e2e = [] # test hook: runs $E2E_SCRIPT in the page. Never in the installers.
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+arboard = { version = "3", default-features = false }
+cpal = "0.18"
+global-hotkey = "0.8"
 serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
+unicode-segmentation = "1"
 ureq = "3"
 uuid = { version = "1", features = ["v4"] }
 
@@ -23,8 +27,16 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pulseaudio"] } # also PipeWire; else ALSA
 webkit2gtk = "3"
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["xtest"] }
+zbus = "5"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+enigo = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSRunningApplication", "NSWorkspace", "libc"] }
 
 [profile.release]
 codegen-units = 1

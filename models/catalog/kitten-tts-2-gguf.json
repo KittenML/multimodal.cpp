@@ -9,12 +9,15 @@
   "license": "Stellon Labs Community License",
   "license_url": "https://huggingface.co/KittenML/kitten-tts-2/blob/c93cb7c271baa51d9ae8204d5277988906f235a2/LICENSE.md",
   "gated": false,
-  "tasks": ["tts"],
+  "tasks": ["tts", "clone"],
   "inputs": {
-    "text": {"types": ["txt"], "main": true}
+    "text": {"types": ["txt"], "main": true},
+    "ref_audio": {"types": ["wav"], "tasks": ["clone"], "server": "reference_audio_b64", "required": true, "precisions": ["q8_0"], "min_seconds": 1, "max_seconds": 30, "needs_words": true},
+    "ref_text": {"types": ["txt"], "tasks": ["clone"], "server": "reference_text"}
   },
   "params": {
     "voice": {"type": "enum", "values": ["Bruno"], "default": "Bruno", "flag": "--voice", "server": "voice"},
+    "reference_text": {"type": "string", "server": "reference_text"},
     "preset": {"type": "enum", "values": ["stable", "expressive"], "server": "preset"},
     "seed": {"type": "int", "min": 0, "max": 9223372036854775807, "flag": "--seed", "server": "seed"},
     "temperature": {"type": "float", "min": 0.3, "max": 2, "server": "temperature"},
@@ -59,7 +62,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["KittenTTS-2-GGUF/kitten-tts-2-q8_0.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 6.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 6.1}, "cuda": {"memory_gb": 6.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 6.78, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 6.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 6.1}, "cuda": {"memory_gb": 6.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 6.78, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}, "metal": {"memory_gb": 5.7, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "kitten-tts-2-gguf",
         "backend": "multimodal",
@@ -138,7 +141,7 @@
     "tts": "now",
     "preset_voices": "partial",
     "expression_tags": "now",
-    "clone": "future",
+    "clone": "partial",
     "stream": "partial",
     "languages": "partial",
     "speed": "partial"

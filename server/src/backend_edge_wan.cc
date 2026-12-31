@@ -4,6 +4,7 @@
 #include "mp4_encode.h"
 #include "offload_option.h"
 #include "util.h"
+#include "vc/h264.h"
 #include "video_input.h"
 
 #include <edge-dit.h>
@@ -416,6 +417,8 @@ class EdgeVideoBackend final : public Backend {
     if (width < 32 || height < 32 || width > 4096 || height > 4096 || width % 32 || height % 32)
       return invalid_setting("width", ltx_ ? "LTX dimensions must be multiples of 32 between 32 and 4096"
                                            : "Wan dimensions must be multiples of 32 between 32 and 4096");
+    if (const auto why = vc::h264_size_error(width, height, two_stages_ && !editing ? 64 : 32); size_known && !why.empty())
+      return invalid_setting("height", why);
     if (frames < 1 || frames > 625 || (frames - 1) % (ltx_ ? 8 : 4))
       return invalid_setting("num_frames", ltx_ ? "LTX takes one frame plus a multiple of eight"
                                                 : "Wan takes one frame plus a multiple of four");

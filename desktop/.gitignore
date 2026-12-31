@@ -1,3 +1,5 @@
 src-tauri/target/
 src-tauri/icons/
 src-tauri/gen/
+/ui/licences.html
+/ui/figtree.woff2

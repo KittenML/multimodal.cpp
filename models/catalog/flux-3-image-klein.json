@@ -258,7 +258,8 @@
         "metal": {
           "memory_gb": 12.2492,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "process footprint (lifetime peak)"
+          "memory_gb_scope": "with the text encoder in memory; it is read from the file (minimum: process footprint of a 512x512 edit on a 16 GB Mac)",
+          "minimum_gb": 6.24
         }
       },
       "server_config": {
@@ -318,6 +319,7 @@
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
+      "fallback_on": ["metal"],
       "files": [
         "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q4_k.gguf",
         "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
@@ -339,7 +341,8 @@
         "metal": {
           "memory_gb": 9.7963,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "process footprint (lifetime peak)"
+          "memory_gb_scope": "with the text encoder in memory; it is read from the file (minimum: process footprint of a 512x512 edit on a 16 GB Mac)",
+          "minimum_gb": 3.78
         }
       },
       "server_config": {

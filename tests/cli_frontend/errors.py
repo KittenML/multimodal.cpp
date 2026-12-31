@@ -94,6 +94,12 @@ def main(executable, published_catalog=None, backend="cpu"):
             "use --models qwen3-tts-custom; a request picks the precision, as qwen3-tts-custom:f32",
         ),
     ]
+    if published_catalog:
+        for name in ("ltx-2.5-dev", "wan2.2-ti2v-5b"):  # refused before anything is downloaded
+            keys = ", ".join(sorted(json.loads((catalog / f"{name}.json").read_text(encoding="utf-8"))["params"]))
+            cases.append((["run", name, "a kite", "--device", "cpu", "--size", "4096x4096"], 1,
+                          "4096x4096 is too large for an H.264 video: at this width the largest size is 4096x2304",
+                          "valid --set keys: " + keys))
     if backend == "cuda":
         cases += [
             (

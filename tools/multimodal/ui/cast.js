@@ -16,6 +16,9 @@ function voicePrefix(text, voices) {
   return {colon, voice: voices.get(plain(text.slice(0, Math.max(colon, 0))))};
 }
 
+// Whether a voice comes with the model: some precisions list more of them than the setting does.
+export const builtIn = (m, voice) => [m.params.voice?.values, ...Object.values(m.precisions ?? {}).map(p => p.voices)].some(all => all?.includes(voice));
+
 // Where an emotion goes: in front of the words it is for. That is the start of the cursor's line, after the name of a voice,
 // or the last pause or [voice:NAME] before the cursor, because an emotion counts up to the next one. It replaces those there.
 export function placeEmotion(text, cursor, emotion, emotions, voices) {

@@ -9,6 +9,7 @@ export const PICTURES = {image: t("Describe a picture and see it"), video: t("De
 const SHAPES = [["Square", 1, t("Square")], ["Landscape", 4 / 3, t("Landscape")], ["Portrait", 3 / 4, t("Portrait")], ["Wide", 16 / 9, t("Wide")], ["Tall", 9 / 16, t("Tall")]];
 const STEP = 32; // the page's sides are multiples of 32, or of a model's larger step
 const PIXELS = 160e6; // the most a video may have in all its frames
+const PICTURE = 36864 * 256; // and in one of them, or it cannot be saved as H.264
 const queue = [];
 // Keep only request settings and references to the already prepared Blobs in this tab.
 const failed = new WeakMap(), retrying = new WeakMap(), revealRetry = new WeakSet();
@@ -67,8 +68,12 @@ const sidesOf = m => ["width", "height"].map(side => onDevice(m, m.params[side])
 function sizeFor(m, ratio, area = areaOf(m) || 1024 * 1024) { // no area: a model with no size of its own
   const [width, height] = sidesOf(m), w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
   const side = (v, p) => { const step = Math.max(STEP, p.step ?? STEP); return Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / step) * step)); };
-  return [side(w, width), side(h, height)];
+  const wide = side(w, width);
+  return [wide, Math.min(side(h, height), tallest(m, wide))];
 }
+// Beside a wide picture it is the height that gives way.
+const tallest = (m, w) => { const {max, step = 1} = onDevice(m, m.params.height); return m.kind === "video" ? Math.min(max, Math.floor(PICTURE / Math.min(w, m.params.width.max) / step) * step) : max; };
+export const heightLimit = m => { const most = m.kind === "video" ? tallest(m, value(m, "width")) : Infinity; return most < onDevice(m, m.params.height).max ? t("An H.264 video of this width can be up to {0} high.", most) : ""; };
 // A clip is one frame plus a multiple of the model's step.
 const longest = (m, w, h) => { const {max, step = 1} = m.params.frames; return Math.min(max, step * Math.floor((PIXELS / (w * h) - 1) / step) + 1); };
 export const lengthOf = (m, frames) => t("{0} seconds", (frames / (value(m, "fps") || m.params.fps.default)).toFixed(1));
@@ -100,6 +105,7 @@ export function drawShapes(m) {
     return `<h2>${t("Video to change")}</h2><div class="pair">${[t("From second"), t("To second")].map((name, i) => `<label>${name}<input type="number" id="f-${PART[i]}" data-param="${PART[i]}" step="any" min="0" max="${film.seconds ?? m.params[PART[i]].max}" value="${now[i]}"${i ? ` placeholder="${t("End")}"` : ""}></label>`).join("")}</div>
       <p class="dim">${t("Only this part changes. Describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.")}</p>`;
   }
+  if (value(m, "height") > tallest(m, value(m, "width"))) set(m, {width: value(m, "width"), height: tallest(m, value(m, "width"))});
   const {frames} = m.params, [width, height] = sidesOf(m), w = value(m, "width"), h = value(m, "height"), now = frames && Math.min(Math.max(value(m, "frames"), 1 + (frames.step ?? 1)), longest(m, w, h));
   if (frames && now !== Number(value(m, "frames"))) set(m, {frames: now});
   const areas = [1, 2.25, 4].map(k => k * width.default * height.default).filter(area => area <= width.max * height.max);
@@ -164,25 +170,82 @@ export function drawRefs(m) {
 // Things with a place of their own. The engine takes a box as [top, left, bottom, right] from 0 to 1; the page shows percent.
 const SIDES = [[1, t("Left")], [0, t("Top")], [3, t("Right")], [2, t("Bottom")]];
 const percent = side => String(+(side * 100).toFixed(1)); // the engine rounds to a tenth too
+const mark = ({desc}, i) => `<div data-mark="${i}"><span dir="auto">${esc(desc || i + 1)}</span><i></i></div>`;
+// The browser takes no style from the markup here. A smaller thing lies on top of a larger one.
+function lay(i, [top, left, bottom, right]) {
+  const el = $(`#draw [data-mark="${i}"]`);
+  if (el) el.style.cssText = `inset:${[top, 1 - right, 1 - bottom, left].map(side => side * 100 + "%").join(" ")};z-index:${1 + Math.round(999 * (1 - (right - left) * (bottom - top)))}`;
+  return el;
+}
+export function layBoxes(m) {
+  const ratio = value(m, "width") / value(m, "height"), area = $("#draw");
+  if (!area) return;
+  area.style.cssText = `aspect-ratio:${ratio};width:min(100%,${Math.round(340 * ratio)}px)`;
+  (value(m, "boxes") || []).forEach(({bbox}, i) => lay(i, bbox));
+}
 export function boxList(m) {
   const row = ({desc, bbox}, i) => `<div class="place" role="group" aria-label="${esc(desc || i + 1)}"><input type="text" id="box-${i}" data-box="${i}" aria-label="${t("What to draw there")}" placeholder="${t("What to draw there")}" value="${esc(desc)}"><button type="button" class="icon" data-act="box-delete" data-row="${i}" aria-label="${esc(t("Remove {0}", desc || i + 1))}" title="${t("Remove")}">${icon("close")}</button>${SIDES.map(([side, name]) =>
     `<label>${name}<input type="number" id="box-${i}-${side}" data-box="${i} ${side}" min="0" max="100" step="any" value="${percent(bbox[side])}"></label>`).join("")}</div>`;
-  const rows = value(m, "boxes") || [];
-  return `<div class="places" role="group" aria-labelledby="boxes"><h2 id="boxes">${t("Things and their places")}</h2>${rows.length ? `<p class="dim">${t("In percent of the picture, from its top left corner.")}</p>` : ""}${rows.map(row).join("")}${rows.length < 64 ? `<button type="button" class="chip" id="box-add" data-act="box-add">${t("Add a thing")}</button>` : ""}</div>`; // the engine takes 64
+  const rows = value(m, "boxes") || [], under = S[m.kind].refs.image?.[0]?.url;
+  return `<div class="places" role="group" aria-labelledby="boxes"><h2 id="boxes">${t("Things and their places")}</h2>${rows.length ? `<p class="dim">${t("Drag across the picture to place a thing, then say what it is.")}</p>
+    <div id="draw" aria-hidden="true">${under ? `<img src="${under}" alt="">` : ""}${rows.map(mark).join("")}</div><p class="dim">${t("In percent of the picture, from its top left corner.")}</p>` : ""}${rows.map(row).join("")}${rows.length < 64 ? `<button type="button" class="chip" id="box-add" data-act="box-add">${t("Add a thing")}</button>` : ""}</div>`; // the engine takes 64
 }
 // Every change makes a new list: a finished picture keeps the one it was made with. A field without a number moves nothing.
 export function setBox(m, i, side, v) {
   if (side !== undefined && (!v.trim() || !Number.isFinite(Number(v)))) return;
   const at = Math.round(Math.min(100, Math.max(0, v)) * 10) / 1000;
-  set(m, {boxes: value(m, "boxes").map((box, row) => row !== i ? box : side === undefined ? {...box, desc: v} : {...box, bbox: box.bbox.map((old, edge) => edge === side ? at : old)})});
+  changeBox(m, i, box => side === undefined ? {...box, desc: v} : {...box, bbox: box.bbox.map((old, edge) => edge === side ? at : old)});
+}
+function changeBox(m, i, change) {
+  const boxes = value(m, "boxes").map((box, row) => row === i ? change(box) : box);
+  set(m, {boxes});
+  const el = lay(i, boxes[i].bbox);
+  if (el) el.firstChild.textContent = boxes[i].desc || i + 1;
 }
 // On leaving, the field shows the side that is sent: the nearest one that fits, or the one before if it holds no number.
 export function leaveBox(m, i, side, el) {
   setBox(m, i, side, el.value || el.defaultValue);
   el.value = el.defaultValue = percent(value(m, "boxes")[i].bbox[side]);
 }
-export function addBox(m) { set(m, {boxes: [...value(m, "boxes") || [], {bbox: [.25, .25, .75, .75], desc: ""}]}); }
+export function addBox(m, bbox = [.25, .25, .75, .75]) { set(m, {boxes: [...value(m, "boxes") || [], {bbox, desc: ""}]}); }
 export function removeBox(m, i) { set(m, {boxes: value(m, "boxes").filter((_, at) => at !== i)}); }
+// A drag on the picture makes a thing. On a thing it moves it, and on its corner it changes its size; the fields below follow.
+// Beside the things a finger that goes up or down scrolls the page, as anywhere else.
+let drag = null;
+const spot = event => { const {top, left, width, height} = $("#draw").getBoundingClientRect(); return [(event.clientY - top) / height, (event.clientX - left) / width]; };
+export function startDrag(event) {
+  if (event.button || !event.isPrimary || !event.target.closest("#draw")) return;
+  const m = S.manifests[S.model], boxes = value(m, "boxes") || [], on = event.target.closest("[data-mark]"), i = on ? Number(on.dataset.mark) : boxes.length, [y, x] = spot(event);
+  if (i < 64) drag = {m, i, id: event.pointerId, y, x, fresh: !on, sizes: !on || event.target.matches("i"), from: on ? boxes[i].bbox : [y, x, y, x]};
+}
+export function moveDrag(event) {
+  if (!drag || event.pointerId !== drag.id) return;
+  if (!$("#draw")) { drag = null; return; } // another page was opened
+  const {m, i, fresh, sizes, from: [top, left, bottom, right]} = drag, [y, x] = spot(event).map((at, axis) => at - (axis ? drag.x : drag.y));
+  const area = $("#draw"), fit = (low, high, by) => Math.min(high, Math.max(low, by));
+  if (!drag.box && Math.hypot(y * area.clientHeight, x * area.clientWidth) < 4) return; // so far it is a click
+  const [down, across] = [fit(-top, 1 - bottom, y), fit(-left, 1 - right, x)], [low, far] = [fit(0, 1, bottom + y), fit(0, 1, right + x)];
+  drag.box = (sizes ? [Math.min(top, low), Math.min(left, far), Math.max(top, low), Math.max(left, far)] : [top + down, left + across, bottom + down, right + across]).map(side => Math.round(side * 1000) / 1000);
+  if (!fresh) moveBox(m, i, drag.box);
+  else if (!lay(i, drag.box)) { area.insertAdjacentHTML("beforeend", mark({}, i)); lay(i, drag.box); }
+}
+function moveBox(m, i, bbox) {
+  changeBox(m, i, box => ({...box, bbox}));
+  bbox.forEach((side, edge) => { const el = $(`#box-${i}-${edge}`); if (el) el.value = el.defaultValue = percent(side); });
+}
+// Gives the number of the thing whose words come next: a new one, or one that was only clicked.
+export function endDrag(event) {
+  if (!drag || event.pointerId !== drag.id) return;
+  const {m, i, fresh, from, box} = drag, cancelled = event.type === "pointercancel";
+  drag = null;
+  if (!fresh) {
+    if (cancelled && box) moveBox(m, i, from);
+    return box || cancelled ? undefined : i;
+  }
+  if (!box || cancelled || box[2] - box[0] < .01 || box[3] - box[1] < .01) return void $(`#draw [data-mark="${i}"]`)?.remove();
+  addBox(m, box);
+  return i;
+}
 export const sentBoxes = boxes => boxes.map(({bbox, desc}) => ({bbox, desc: desc.trim()}));
 // What stops Generate in these settings: the field, what is wrong there and what helps
 function unusable({sigmas = [], boxes = []}) {
@@ -490,14 +553,14 @@ async function work() {
     });
   } catch (error) {
     const cancelled = error.name === "AbortError" || job.stop.signal.aborted;
-    const offer = snapshot && !cancelled && !replay && !last?.b64_json && terminal?.code === "media_generation_failed";
+    const offer = snapshot && !cancelled && !replay && !last?.b64_json && ["media_generation_failed", "runner_out_of_memory"].includes(terminal?.code);
     if (offer) failed.set(take, {snapshot, message: terminal.message || (take.kind === "video" ? t("Video generation failed.") : t("Picture generation failed."))});
     else {
       if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
       drop(take);
     }
     giveBack(take.kind, take.text);
-    if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json
+    if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json && !["runner_unavailable", "runner_out_of_memory"].includes(error.code)
       ? {message: t("The picture outcome is unknown."), hint: t("The connection ended without a result or a confirmed generation error.")}
       : take.refs.video && /too large|longer than/.test(error.message) ? tooLong() // the engine names settings that a video to change hides
       : error.message ? error : {message: String(error), hint: ""};

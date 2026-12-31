@@ -9,6 +9,7 @@
 
 #include "vc/ready.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -37,12 +38,36 @@ void wait_for_release(const fs::path& state, std::chrono::seconds limit = 5s) {
     std::this_thread::sleep_for(10ms);
 }
 
-void stream(tcp::socket& socket, const std::string& kind, const fs::path& state) {
+std::atomic<bool> draining{false};
+std::atomic<bool> metal_failed{false};
+
+// As ggml does on a Mac: after one command of the GPU has failed, nothing works in this process any more.
+void fail_on_metal(bool memory = true) {
+  std::cerr << (metal_failed.exchange(true) ? "backend is in error state from a previous command buffer failure"
+                : memory ? "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+                         : "error: Caused GPU Hang Error (00000003:kIOGPUCommandBufferCallbackErrorHang)") << std::endl;
+}
+
+// Like a runner that was asked to end: it takes no more connections at once, and its process ends later.
+void drain(int port) {
+  draining = true;
+  net::io_context context;
+  boost::system::error_code ignored;
+  tcp::socket(context).connect({net::ip::address_v4::loopback(), static_cast<unsigned short>(port)}, ignored);  // wakes accept()
+  std::thread([] {
+    std::this_thread::sleep_for(2s);
+    std::_Exit(0);
+  }).detach();
+  std::this_thread::sleep_for(100ms);  // the port is closed by then
+}
+
+void stream(tcp::socket& socket, const std::string& kind, const fs::path& state, int port) {
   const bool sse = kind != "pcm" && kind != "pcm-queue";
-  const std::string first = sse ? "data: first\n\n" : "first";
-  if (kind == "sse-memory") std::cerr << "cudaMalloc failed: out of memory\n";
+  const std::string first = kind == "sse-die" ? "data: {\"step\":1,\"steps\":4}\n\n" : sse ? "data: first\n\n" : "first";
+  if (kind == "sse-memory" || kind == "sse-full") std::cerr << "cudaMalloc failed: out of memory\n";
+  if (kind == "sse-metal") fail_on_metal();
   const std::string last = kind == "sse-error" ? "data: {\"error\":{\"message\":\"no memory left\"},\"type\":\"error\"}\n\n"
-                           : kind == "sse-memory" ? "data: {\"error\":{\"message\":\"decode failed\"},\"type\":\"error\"}\n\n"
+                           : kind == "sse-memory" || kind == "sse-metal" ? "data: {\"error\":{\"message\":\"decode failed\"},\"type\":\"error\"}\n\n"
                            : sse ? "data: last\n\n" : "last";
   http::response<http::empty_body> res{http::status::ok, 11};
   res.set(http::field::content_type, sse ? "text/event-stream" : "audio/pcm");
@@ -57,6 +82,8 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state)
   wait_for_release(state, kind == "pcm-queue" ? 60s : 5s);
 
   if (kind == "sse-stop") return;
+  if (kind == "sse-die" || kind == "sse-full") std::_Exit(42);
+  if (kind == "sse-drain") return drain(port);
   // The blank line after the event may come in the next read.
   const auto split = last.size() - (kind == "sse-memory");
   net::write(socket, http::make_chunk(net::buffer(last.data(), split)));
@@ -125,6 +152,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       ws.write(net::buffer(created));
       for (;;) {
         ws.read(buffer);
+        if (beast::buffers_to_string(buffer.data()).find("fail on Metal") != std::string::npos) fail_on_metal();
         ws.text(ws.got_text());
         ws.write(buffer.data());
         buffer.consume(buffer.size());
@@ -142,7 +170,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       std::ofstream(state / ("request-" + id), std::ios::app) << target << '\t' << input << '\n';
       if (input == "stuck later")
         while (!fs::exists(state / "release")) std::this_thread::sleep_for(10ms);
-      if (input == "stuck stream") stream(socket, "sse-stuck", state);
+      if (input == "stuck stream") stream(socket, "sse-stuck", state, port);
       if (input == "stuck once" || input == "stuck stream") {
         socket.close();  // like a runner with 20 GB of GPU memory: its connections end seconds before it does
         std::this_thread::sleep_for(1500ms);
@@ -150,7 +178,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       std::_Exit(input == "stuck otherwise" ? 42 : std::atoi(std::getenv("ED_LTX_STUCK_EXIT")));
     }
     if (input == "pcm" || input == "pcm-queue" || input.starts_with("sse") || input == "stuck stream") {
-      stream(socket, input == "stuck stream" ? "sse" : input, state);
+      stream(socket, input == "stuck stream" ? "sse" : input, state, port);
       return;
     }
     if (input == "follow") {
@@ -190,8 +218,16 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";
     } else if (input == "instruct") {
+      res.result(http::status::bad_request);
+      res.body() = R"({"error":{"message":"unsupported OmniVoice instruct items: sad","code":"invalid_request","param":"instructions"}})";
+    } else if (input == "drain") {
+      drain(port);
       res.result(http::status::service_unavailable);
-      res.body() = R"({"error":{"message":"unsupported OmniVoice instruct items: sad","code":"runner_error"}})";
+      res.body() = R"({"error":{"message":"cancelled","code":"request_cancelled"}})";
+    } else if (input.starts_with("metal") || metal_failed) {
+      fail_on_metal(input != "metal hang");
+      res.result(http::status::internal_server_error);
+      res.body() = R"({"error":{"message":"GGML graph compute failed on MTL0","code":"media_generation_failed"}})";
     } else if (input == "fail" || input == "memory" || (body.is_object() && body.value("prompt", json()) == "memory")) {
       if (input != "fail") std::cerr << "cudaMalloc failed: out of memory\n";
       res.result(http::status::internal_server_error);
@@ -270,6 +306,9 @@ int main(int argc, char** argv) {
     const fs::path state(dir);
     std::ofstream(state / ("start-" + id), std::ios::app) << port << '\n';
     std::ofstream(state / ("threads-" + id)) << threads;
+#ifndef _WIN32
+    std::ofstream(state / ("pid-" + id)) << getpid();
+#endif
     if (const char* keep = std::getenv("ED_LTX_KEEP_LOADED")) std::ofstream(state / "keep-loaded") << keep;
     if (const char* visible = std::getenv("CUDA_VISIBLE_DEVICES")) std::ofstream(state / ("visible-" + id), std::ios::app) << visible << '\n';
     while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))
@@ -303,6 +342,7 @@ int main(int argc, char** argv) {
       if (fs::exists(state / "no-port")) throw boost::system::system_error(net::error::address_in_use);
       const tcp::endpoint endpoint(net::ip::make_address(host), static_cast<unsigned short>(port));
       acceptor = tcp::acceptor(context, endpoint, reuse);
+      if (const char* backlog = std::getenv("MM_SERVE_TEST_BACKLOG")) acceptor.listen(std::atoi(backlog));
     } catch (const boost::system::system_error& e) {  // as the runners say it
       // Lines that alone would name another cause must not hide this one.
       std::cerr << "failed to allocate a scratch buffer, trying a smaller one\nunsupported type combination" << std::endl;
@@ -317,7 +357,13 @@ int main(int argc, char** argv) {
       while (fs::exists(state) && !fs::exists(state / "stop")) std::this_thread::sleep_for(20ms);
       std::_Exit(0);
     }).detach();
-    for (;;) std::thread(serve, acceptor.accept(), id, port, state).detach();
+    for (;;) {
+      auto socket = acceptor.accept();
+      if (draining) break;
+      std::thread(serve, std::move(socket), id, port, state).detach();
+    }
+    acceptor.close();
+    std::this_thread::sleep_for(1min);
   } catch (const std::exception& e) {
     std::cerr << "fake runner startup error: " << e.what() << '\n';
     return 1;

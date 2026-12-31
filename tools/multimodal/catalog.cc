@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "android.h"
+#include "vc/h264.h"
 #include "vc/voice_alias.h"
 
 #include <algorithm>
@@ -135,12 +136,11 @@ void add_text_encoders(Model& model, const json& encoders) {
           copy->memory_gb_source = "estimate";
         }
         for (auto& [backend, peak] : copy->memory_by_backend) {
-          // Metal's measured process footprint uses mapped text weights; subtracting their file size can make it negative.
+          // On a Mac the minimum is of a model that reads its text encoder from the file: another size does not move it.
+          const double gb = peak.gb + more;
+          const double least = peak.minimum_gb <= 0 ? 0 : backend == "metal" ? std::min(peak.minimum_gb, gb) : peak.minimum_gb + more;
           // Retain the baseline when a file-size delta cannot estimate both the peak and any minimum.
-          if (backend != "metal" && peak.gb + more > 0 && (peak.minimum_gb <= 0 || peak.minimum_gb + more > 0)) {
-            peak.gb += more;
-            if (peak.minimum_gb > 0) peak.minimum_gb += more;
-          }
+          if (gb > 0 && (peak.minimum_gb <= 0 || least > 0)) peak.gb = gb, peak.minimum_gb = least;
           peak.source = "estimate";
         }
         others.emplace(name, std::move(copy));
@@ -939,6 +939,11 @@ double default_max_memory_gib(std::uint64_t ram, double cards_gib) {
   return ram > 0 ? std::min(most, have) : most;
 }
 
+std::uint64_t metal_memory(std::uint64_t ram, std::uint64_t limit_mb) {
+  if (limit_mb > 0) return std::min(ram, limit_mb << 20);
+  return ram > (std::uint64_t{32} << 30) ? ram / 4 * 3 : ram / 3 * 2;
+}
+
 std::string format_memory_gb(double gib) {
   const double gb = gib * gib_in_gb;
   std::ostringstream out;
@@ -1188,6 +1193,26 @@ void use_listed_voice(const Model& model, json& params, const Precision* precisi
   if (found != voices.end()) *voice = *found;
 }
 
+std::string video_size_error(const Model& model, const json& params, std::string_view backend) {
+  if (model.kind != "video" || !model.params.contains("width") || !model.params.contains("height")) return {};
+  const auto side = [&](const char* name) -> std::int64_t {
+    const auto& param = model.params.at(name);
+    const auto given = params.find(name);
+    const auto value = given == params.end() || given->is_null() ? param_default(param, backend) : *given;
+    return value.is_number_integer() ? value.get<std::int64_t>() : 0;
+  };
+  auto width = side("width"), height = side("height");
+  if (const auto size = params.find("size"); size != params.end() && size->is_string()) {
+    const auto& text = size->get_ref<const std::string&>();
+    const auto separator = std::min(text.find('x'), text.size() - 1);
+    width = dimension(std::string_view(text).substr(0, separator)).value_or(0);
+    height = dimension(std::string_view(text).substr(separator + 1)).value_or(0);
+  }
+  const auto& [most_across, most_down] = std::pair(model.params.at("width").max, model.params.at("height").max);
+  if (width > most_across.value_or(width) || height > most_down.value_or(height)) return {};  // refused for its range
+  return vc::h264_size_error(width, height, static_cast<std::int64_t>(model.params.at("height").step.value_or(16)));
+}
+
 std::string validate_request(const Model& model, const json& params, const json& inputs,
                              std::string_view task, const Precision* precision, std::string_view backend) {
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
@@ -1206,6 +1231,7 @@ std::string validate_request(const Model& model, const json& params, const json&
     }
     if (auto error = refused(model, found->second, value, precision, backend); !error.empty()) return error;
   }
+  if (auto error = params.is_object() ? video_size_error(model, params, backend) : std::string(); !error.empty()) return error;
   for (const auto& [role, value] : inputs.items()) {
     const auto accepted = model.inputs.find(role);
     if (accepted == model.inputs.end())
@@ -1335,7 +1361,7 @@ std::string render_show(const Model& model) {
       const auto peak = precision.memory_by_backend.find(backend);
       if (peak != precision.memory_by_backend.end() && peak->second.gb > 0) {
         auto scope = peak->second.scope;
-        if (scope.empty()) scope = backend == "cpu" ? "host RSS" : backend == "metal" ? "process footprint" : "device";
+        if (scope.empty()) scope = backend == "cpu" ? "host RSS" : backend == "metal" ? "whole model" : "device";
         memory.push_back({tag, backend, format_memory_gb(peak->second.gb), scope, peak->second.source});
       }
     }
@@ -1386,9 +1412,12 @@ std::string render_show(const Model& model) {
       auto label = role;
       if (definition.value("main", false)) label += " (main)";
       if (!status.empty()) label += " (" + status + ")";
-      inputs.push_back({std::move(label),
-                        join(definition.value("types", std::vector<std::string>{})),
-                        join(definition.value("tasks", model.tasks))});
+      auto types = join(definition.value("types", std::vector<std::string>{}));
+      if (definition.contains("max_seconds"))
+        types += ", " + definition.value("min_seconds", json(0)).dump() + " to " + definition.at("max_seconds").dump() + " s";
+      if (definition.contains("precisions"))
+        types += ", " + join(definition.at("precisions").get<std::vector<std::string>>()) + " only";
+      inputs.push_back({std::move(label), std::move(types), join(definition.value("tasks", model.tasks))});
     }
     table(out, inputs);
   }
