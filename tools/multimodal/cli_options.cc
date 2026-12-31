@@ -378,17 +378,45 @@ std::string command_output(const std::vector<std::string>& args) {
   return {};
 }
 
-// The GPUs as nvidia-smi lists them: by slot.
-std::vector<std::string> smi_uuids() {
-  static Kept<std::vector<std::string>> uuids;
-  return uuids([] {
-    std::istringstream rows(command_output({"nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader"}));
-    std::vector<std::string> found;
-    for (std::string row; std::getline(rows, row);) {
-      if (row.starts_with("GPU-")) found.push_back(row);
-    }
-    return found;
-  });
+struct GpuMemory {  // in GiB
+  double free, total;
+};
+
+struct Card {
+  std::string uuid, name;
+  std::optional<GpuMemory> memory;
+};
+
+// The GPUs as nvidia-smi lists them now: by slot. Each start of nvidia-smi takes about 40 ms, so one question asks for
+// all of this. compute_cap is not in it: an nvidia-smi that is too old to know that field answers nothing at all.
+std::vector<Card> smi_cards() {
+  std::istringstream rows(command_output(
+      {"nvidia-smi", "--query-gpu=uuid,memory.free,memory.total,name", "--format=csv,noheader,nounits"}));
+  std::vector<Card> found;
+  for (std::string row; std::getline(rows, row);) {
+    if (!row.starts_with("GPU-")) continue;
+    const auto next = [&] {
+      auto field = row.substr(0, row.find(", "));
+      row.erase(0, field.size() + 2);
+      return field;
+    };
+    Card card{next(), {}, {}};
+    double free = 0, total = 0;
+    if (std::sscanf(row.c_str(), "%lf, %lf", &free, &total) == 2 && std::isfinite(free) && free >= 0)
+      card.memory = GpuMemory{free / 1024, total / 1024};
+    next();
+    next();
+    card.name = row;  // the last field, as a name can hold a comma
+    found.push_back(std::move(card));
+  }
+  return found;
+}
+
+// Its first answer. The cards, their names and their total memory do not change while the process runs. The free memory
+// in it is that of the start: only first_memory() gives it out, and what a later decision needs comes from smi_cards().
+std::vector<Card> first_cards() {
+  static Kept<std::vector<Card>> cards;
+  return cards([] { return smi_cards(); });
 }
 
 // The same GPUs as cuda:N counts them, which is how the CUDA driver, and so every runner, does: those that
@@ -397,10 +425,15 @@ std::vector<std::string> smi_uuids() {
 std::optional<std::vector<std::string>> cuda_uuids() {
   static Kept<std::optional<std::vector<std::string>>> uuids;
   return uuids([]() -> std::optional<std::vector<std::string>> {
-    const auto slots = smi_uuids();
+    const auto slots = first_cards();
     if (slots.empty()) return {};  // CUDA counts no GPU, too, when its driver is not running
-    // One GPU has no order: CUDA is not asked, unless a list can hide that GPU.
-    if (slots.size() == 1 && !std::getenv("CUDA_VISIBLE_DEVICES")) return slots;
+    // The driver takes longer to start than nvidia-smi, so it is asked only for the order of several GPUs and about a
+    // list that is not one of these: it reads those by rules of its own.
+    const char* const set = std::getenv("CUDA_VISIBLE_DEVICES");
+    const std::string list = set ? set : slots.size() == 1 ? "0" : "all";
+    if (list.empty() || list == "-1") return std::vector<std::string>{};
+    for (const auto& card : slots)
+      if (list == card.uuid || (list == "0" && slots.size() == 1)) return std::vector{card.uuid};
     std::vector<std::string> found;
 #ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for the driver
     if (const char* order = std::getenv("MULTIMODAL_TEST_CUDA_ORDER")) {
@@ -441,39 +474,34 @@ std::optional<std::vector<std::string>> cuda_uuids() {
   });
 }
 
-std::string cuda_value(std::string_view field, int index) {
-  // nvidia-smi's row for cuda:N.
-  if (const auto cards = cuda_uuids(); cards && index < static_cast<int>(cards->size())) {
-    const auto& slots = smi_uuids();
-    const auto row = std::find(slots.begin(), slots.end(), cards->at(index));
-    if (row != slots.end()) index = static_cast<int>(row - slots.begin());
+// Which of nvidia-smi's rows is cuda:N. A single row has no order, so then nothing is asked to find out.
+std::size_t cuda_slot(int index, std::size_t rows) {
+  if (const auto cards = rows > 1 ? cuda_uuids() : std::nullopt; cards && index < static_cast<int>(cards->size())) {
+    const auto slots = first_cards();
+    const auto slot = std::find_if(slots.begin(), slots.end(),
+                                   [&](const Card& card) { return card.uuid == cards->at(index); });
+    if (slot != slots.end()) return static_cast<std::size_t>(slot - slots.begin());
   }
-  std::istringstream rows(
-      command_output({"nvidia-smi", "--query-gpu=" + std::string(field), "--format=csv,noheader,nounits"}));
-  std::string row;
-  while (std::getline(rows, row)) {
-    if (index-- == 0) return row;
-  }
-  return {};
+  return static_cast<std::size_t>(index);
 }
 
-struct GpuMemory {  // in GiB
-  double free, total;
-};
+std::optional<Card> cuda_card(const std::vector<Card>& cards, int index) {
+  const auto slot = cuda_slot(index, cards.size());
+  return slot < cards.size() ? std::optional(cards[slot]) : std::nullopt;
+}
 
 std::optional<GpuMemory> cuda_memory(int index) {
-  double free = 0, total = 0;
-  const auto value = cuda_value("memory.free,memory.total", index);
-  if (std::sscanf(value.c_str(), "%lf, %lf", &free, &total) == 2 && std::isfinite(free) && free >= 0) {
-    return GpuMemory{free / 1024, total / 1024};
-  }
-  return {};
+  const auto card = cuda_card(smi_cards(), index);
+  return card ? card->memory : std::nullopt;
 }
 
 std::optional<std::pair<int, int>> cuda_capability(int index) {
+  std::istringstream answer(command_output({"nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader,nounits"}));
+  std::vector<std::string> rows;
+  for (std::string row; std::getline(answer, row);) rows.push_back(row);
+  const auto slot = cuda_slot(index, rows.size());
   int major = 0, minor = 0;
-  const auto value = cuda_value("compute_cap", index);
-  if (std::sscanf(value.c_str(), "%d.%d", &major, &minor) == 2 && major > 0 && minor >= 0) {
+  if (slot < rows.size() && std::sscanf(rows[slot].c_str(), "%d.%d", &major, &minor) == 2 && major > 0 && minor >= 0) {
     return std::pair{major, minor};
   }
   return {};
@@ -629,6 +657,9 @@ std::optional<GpuMemory> gpu_memory(const Device& device) {
 
 // The card's memory as this process first saw it: `serve` asks at startup, before its own models take some.
 std::optional<GpuMemory> first_memory(const Device& device) {
+  if (device.backend == "cuda") {
+    if (const auto card = cuda_card(first_cards(), device.index)) return card->memory;
+  }
   static std::mutex mutex;
   static std::map<std::pair<std::string, int>, std::optional<GpuMemory>> seen;
   const std::lock_guard lock(mutex);
@@ -702,9 +733,9 @@ std::vector<std::string> gpu_lists(const std::string& backend) {
   return lists;
 }
 
-// Says that those settings hide every GPU, or "". Only a running driver can tell, as it has its own rules for such a list:
-// a Docker build has none, and downloads for the GPU that its image will run on. The first answer stays: HIP looks for the
-// driver once, so in a server that was started before the driver it goes on counting no GPU.
+// Says that those settings hide every GPU, or "". Without a running driver nothing is said: a Docker build has none, and
+// downloads for the GPU that its image will run on. The first answer stays: HIP looks for the driver once, so in a server
+// that was started before the driver it goes on counting no GPU.
 std::string hidden_gpus() {
   static Kept<std::string> hidden;
   return hidden([]() -> std::string {
@@ -723,7 +754,7 @@ std::string hidden_gpus() {
 std::string hardware_name(const Device& device) {
   std::string name;
   if (device.backend == "cuda") {
-    name = cuda_value("name", device.index);
+    if (const auto card = cuda_card(first_cards(), device.index)) name = card->name;
 #if defined(__APPLE__)
   } else {
     char brand[128] = {};
@@ -1090,7 +1121,7 @@ std::vector<Choice> device_choices() {
     if (const auto cards = build == "cuda" ? cuda_uuids() : std::nullopt) {
       for (int i = 0; i < static_cast<int>(cards->size()); ++i) {
         const Device device{"cuda", "CUDA", "cuda:" + std::to_string(i), i};
-        const auto memory = cuda_memory(i);
+        const auto memory = first_memory(device);
         found.push_back({device.name, hardware_name(device), cards->at(i), memory ? memory->total : 0});
       }
     }
@@ -1180,7 +1211,7 @@ std::string driver_fix(const std::string& backend) {
   std::string in_container, command;
   if (backend == "cuda") {
     // A loaded driver may well work while nvidia-smi fails or is slow: gpu_note() says that, and nothing is refused.
-    if (!pci_gpu("0x10de") || fs::exists(system_path("/proc/driver/nvidia/version"), error) || !smi_uuids().empty())
+    if (!pci_gpu("0x10de") || fs::exists(system_path("/proc/driver/nvidia/version"), error) || !first_cards().empty())
       return {};
     in_container = "install the NVIDIA driver on the host, then start the container with --gpus all";
     command = "sudo apt-get update && sudo ubuntu-drivers install && sudo reboot";
@@ -1212,7 +1243,7 @@ std::string driver_fix(const std::string& backend) {
 static bool smi_is_silent() {
   std::error_code error;
   return pci_gpu("0x10de") && fs::exists(system_path("/proc/driver/nvidia/version"), error) && on_path("nvidia-smi") &&
-         smi_uuids().empty();
+         first_cards().empty();
 }
 #endif
 
@@ -1625,7 +1656,7 @@ double default_max_memory(const std::string& requested) {
     for (const auto& choice : device_choices()) cards += choice.memory_gb;
   }
   if (cards == 0) {  // with --device, or with a list of visible cards, when serve offers none to choose from
-    if (const auto card = gpu_memory(select_device(requested))) cards = card->total;
+    if (const auto card = first_memory(select_device(requested))) cards = card->total;
   }
   return default_max_memory_gib(total_ram(), cards);
 }
@@ -1639,7 +1670,7 @@ json system_info(const Device& device, const fs::path& home) {
     if (!device.phone.empty()) return result;
     if (unusable_virtual_gpu()) result["virtual_gpu"] = true;  // why the page lists no GPU
     result["device"]["name"] = hardware_name(device);
-    if (const auto memory = gpu_memory(device)) result["device"]["memory_gb"] = gb(memory->total * gib_in_gb * 1e9);
+    if (const auto memory = first_memory(device)) result["device"]["memory_gb"] = gb(memory->total * gib_in_gb * 1e9);
     if (const auto ram = total_ram()) result["ram_gb"] = gb(static_cast<double>(ram));
     for (const auto& choice : device_choices()) {
       json one = {{"id", choice.id}, {"name", choice.name}};

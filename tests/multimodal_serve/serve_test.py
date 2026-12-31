@@ -3305,8 +3305,11 @@ INVITES = "https://api.kittenml.com/v1/waitlist"  # no test sends anything there
 # nvidia-smi for one card, which has little memory free once the file `held` is there.
 HELD_SMI = """import os, sys
 from pathlib import Path
-held = (Path(os.environ["MM_SERVE_TEST_STATE"]) / "held").exists()
-card = {"uuid": "GPU-one", "name": "GPU", "memory.total": "8192", "memory.free": "100" if held else "8000",
+state = Path(os.environ["MM_SERVE_TEST_STATE"])
+held = (state / "held").exists()
+with (state / "queries").open("a") as log:
+    print(sys.argv[1], file=log)
+card = {"uuid": "GPU-one", "name": "GPU, small [8 GB]", "memory.total": "8192", "memory.free": "100" if held else "8000",
         "compute_cap": "8.9"}
 print(", ".join(card[field] for field in sys.argv[1].split("=", 1)[1].split(",")))
 """
@@ -3314,6 +3317,9 @@ print(", ".join(card[field] for field in sys.argv[1].split("=", 1)[1].split(",")
 
 # nvidia-smi for two unlike cards, which it lists by slot.
 STAND_IN_SMI = """import os, sys
+from pathlib import Path
+with (Path(os.environ["MM_SERVE_TEST_STATE"]) / "queries").open("a") as log:
+    print(sys.argv[1], file=log)
 cards = [{"uuid": "GPU-slow", "name": "Small GPU", "memory.total": "8192", "memory.free": "8000", "compute_cap": "8.6"},
          {"uuid": "GPU-fast", "name": "Big GPU", "memory.total": "24564", "memory.free": "24000", "compute_cap": "8.9"}]
 for card in cards:
@@ -3456,7 +3462,7 @@ def devices(router):
 
 def devices_hidden(router):
     """CUDA_VISIBLE_DEVICES hides the only card, which nvidia-smi still lists: the processor is used, and that is said."""
-    why = 'no graphics card is visible with CUDA_VISIBLE_DEVICES="-1"'
+    why = f'no graphics card is visible with CUDA_VISIBLE_DEVICES="{router.start["env"]["CUDA_VISIBLE_DEVICES"]}"'
     model = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
     assert model["device"] == "cpu" and model["devices"] == ["cpu"], model
     system = expect_ok(router.request("/v1/system"))
@@ -3481,6 +3487,15 @@ def devices_listed(router):
     for device, sees in (("cuda:0", "1,0"), ("cuda:1", "GPU-fast")):
         expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi", "device": device}))
         assert (router.state / f"visible-{RUNNERS[VOICE]}").read_text().split()[-1] == sees, (device, sees)
+
+
+def devices_asked(router, *cards):
+    """Each start of nvidia-smi takes time: the server that starts has asked once, for all cards and all that it needs."""
+    asked = (router.state / "queries").read_text().splitlines()
+    assert len(asked) == 1, asked
+    system = expect_ok(router.request("/v1/system"))
+    assert [(d["name"], d["memory_gb"]) for d in system["devices"][:-1]] == list(cards), system
+    assert (router.state / "queries").read_text().splitlines() == asked, "asked again for what cannot change"
 
 
 def devices_held(router, held, name, refused):
@@ -5148,8 +5163,16 @@ def main():
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
-        "devices_hidden": (devices_hidden, [], {"short_card": True, "visible": ("-1", "")}),
+        # Where the stand-in for the CUDA driver says the opposite, a server that asked it would fail the test.
+        "devices_hidden": (devices_hidden, [], {"short_card": True, "visible": ("-1", "GPU-one")}),
+        "devices_hidden_empty": (devices_hidden, [], {"short_card": True, "visible": ("", "GPU-one")}),
+        "devices_hidden_high": (devices_hidden, [], {"short_card": True, "visible": ("1", "")}),
         "devices_listed": (devices_listed, [], {"gpus": True, "visible": ("1,0", "GPU-slow,GPU-fast")}),
+        "devices_asked": (lambda router: devices_asked(router, ("GPU, small [8 GB]", 8.59)), [], {"short_card": True}),
+        "devices_asked_listed": (lambda router: devices_asked(router, ("GPU, small [8 GB]", 8.59)), [],
+                                 {"short_card": True, "visible": ("0", "")}),
+        "devices_asked_uuid": (lambda router: devices_asked(router, ("Big GPU", 25.76)), [], {"gpus": True, "visible": ("GPU-fast", "")}),
+        "devices_asked_two": (lambda router: devices_asked(router, ("Big GPU", 25.76), ("Small GPU", 8.59)), [], {"gpus": True}),
         "devices_card": (lambda router: devices_held(router, "cuda:1", "Small GPU", ["cuda:0", "cpu"]),
                          ["--device", "cuda:1"], {"gpus": True}),
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
