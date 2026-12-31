@@ -32,7 +32,7 @@
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-bf16.gguf"],
-      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 1.59, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 1.67, "memory_gb_source": "measured"}, "windows": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 1.51, "memory_gb_source": "measured"}},
+      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 1.59, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 1.67, "memory_gb_source": "measured"}, "windows": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "ios-arm64": {"memory_gb": 3.23, "memory_gb_source": "measured", "memory_gb_scope": "footprint, 300 s recording"}},
       "memory_by_backend": {
         "cuda": {"memory_gb": 2.23, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 2.23, "memory_gb_source": "measured"}
@@ -54,7 +54,7 @@
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-f32.gguf"],
-      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 1.58, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 1.67, "memory_gb_source": "measured"}, "windows": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 1.51, "memory_gb_source": "measured"}},
+      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 1.58, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 1.67, "memory_gb_source": "measured"}, "windows": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "ios-arm64": {"memory_gb": 3.23, "memory_gb_source": "measured", "memory_gb_scope": "footprint, 300 s recording"}},
       "memory_by_backend": {
         "cuda": {"memory_gb": 3.65, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 3.54, "memory_gb_source": "measured"}
@@ -76,7 +76,7 @@
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-f16.gguf"],
-      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 1.58, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 1.66, "memory_gb_source": "measured"}, "windows": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 1.51, "memory_gb_source": "measured"}},
+      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 1.58, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 1.66, "memory_gb_source": "measured"}, "windows": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "ios-arm64": {"memory_gb": 3.23, "memory_gb_source": "measured", "memory_gb_scope": "footprint, 300 s recording"}},
       "memory_by_backend": {
         "cuda": {"memory_gb": 2.23, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 2.21, "memory_gb_source": "measured"}
@@ -98,7 +98,7 @@
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf"],
-      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 0.91, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 0.99, "memory_gb_source": "measured"}, "windows": {"memory_gb": 0.85, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 0.85, "memory_gb_source": "measured"}},
+      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 0.91, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 0.99, "memory_gb_source": "measured"}, "windows": {"memory_gb": 0.85, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 0.85, "memory_gb_source": "measured"}, "ios-arm64": {"memory_gb": 3.23, "memory_gb_source": "measured", "memory_gb_scope": "footprint, 300 s recording"}},
       "memory_by_backend": {
         "cuda": {"memory_gb": 1.55, "memory_gb_source": "measured"},
         "rocm": {"memory_gb": 1.51, "memory_gb_source": "measured"}

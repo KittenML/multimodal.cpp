@@ -25,30 +25,6 @@ SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm
 # there; the test fails until you do. Keep the blank lines: they let pull requests delete neighbouring entries without a
 # conflict. NOT RUN means that nobody has seen it finish or fail there.
 GAPS = {
-    ("macos-arm64-metal", "qwen3-forced-aligner", "bf16"),  # NOT RUN there
-    ("macos-arm64-metal", "qwen3-forced-aligner", "f32"),  # NOT RUN there
-    ("macos-arm64-metal", "qwen3-forced-aligner", "f16"),  # NOT RUN there
-    ("macos-arm64-metal", "qwen3-forced-aligner", "q8_0"),  # NOT RUN there
-    ("macos-arm64-cpu", "qwen3-forced-aligner", "bf16"),  # NOT RUN there
-    ("macos-arm64-cpu", "qwen3-forced-aligner", "f32"),  # NOT RUN there
-    ("macos-arm64-cpu", "qwen3-forced-aligner", "f16"),  # NOT RUN there
-    ("macos-arm64-cpu", "qwen3-forced-aligner", "q8_0"),  # NOT RUN there
-    ("windows-x64-cpu", "qwen3-forced-aligner", "bf16"),  # NOT RUN there
-    ("windows-x64-cpu", "qwen3-forced-aligner", "f32"),  # NOT RUN there
-    ("windows-x64-cpu", "qwen3-forced-aligner", "f16"),  # NOT RUN there
-    ("windows-x64-cpu", "qwen3-forced-aligner", "q8_0"),  # NOT RUN there
-    ("windows-x64-cuda", "qwen3-forced-aligner", "bf16"),  # NOT RUN there
-    ("windows-x64-cuda", "qwen3-forced-aligner", "f32"),  # NOT RUN there
-    ("windows-x64-cuda", "qwen3-forced-aligner", "f16"),  # NOT RUN there
-    ("windows-x64-cuda", "qwen3-forced-aligner", "q8_0"),  # NOT RUN there
-    ("android-arm64", "qwen3-forced-aligner", "bf16"),  # NOT RUN there
-    ("android-arm64", "qwen3-forced-aligner", "f32"),  # NOT RUN there
-    ("android-arm64", "qwen3-forced-aligner", "f16"),  # NOT RUN there
-    ("android-arm64", "qwen3-forced-aligner", "q8_0"),  # NOT RUN there
-    ("ios-arm64", "qwen3-forced-aligner", "bf16"),  # NOT RUN there
-    ("ios-arm64", "qwen3-forced-aligner", "f32"),  # NOT RUN there
-    ("ios-arm64", "qwen3-forced-aligner", "f16"),  # NOT RUN there
-    ("ios-arm64", "qwen3-forced-aligner", "q8_0"),  # NOT RUN there
 
     ("linux-x64-cpu", "ast-audioset", "q8_0"),  # the engine sometimes crashes there (#451)
 
