@@ -950,6 +950,7 @@ void diffusion(const Device& backend, const MiniMaxH3Weights& model, const Modul
     layers->keep(resident_denoising_layers, automatic);
   }
   std::vector<int32_t> indices(tokens);
+  if (step_done) step_done(0, int(kSteps));
   for (size_t step = 0; step < kSteps; ++step) {
     const auto sampling = minimax_h3_image_step(layout, step);
     set_tensor<float>(images, patches);

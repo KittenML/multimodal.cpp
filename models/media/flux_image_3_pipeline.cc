@@ -424,6 +424,7 @@ struct FluxImage3Pipeline::Model {
     } else {
       for (size_t axis = 0; axis < 4; ++axis) set(positions.axes[axis], position[axis].data());
     }
+    if (step_done) step_done(0);
     for (int step = 0; step < steps; ++step) {
       check_cancel();
       const auto current = schedule(step, steps, flow_shift);

@@ -157,6 +157,8 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .load{display:flex;align-items:center;gap:10px;color:var(--dim);font-variant-numeric:tabular-nums}
 .load progress{width:90px}
 .problem{padding:10px 14px;border-radius:10px;background:var(--warn)}
+.fields .beside p{display:block}
+@media(min-width:861px){.beside{display:none}}
 .problem b{display:block;color:var(--bad);font-weight:600}
 .problem b::first-letter{text-transform:uppercase}
 #alert:empty,#voices:empty{display:none}
@@ -199,6 +201,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .shape{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8}
 #recorder{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
 .capture{display:flex;align-items:center;gap:12px;flex-basis:100%}
+#mic-action{flex-shrink:0}
 #mic-action button{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:var(--act);color:var(--on)}
 #mic-action button:disabled{background:var(--edge);color:var(--dim)}
 #mic-action [data-act=stop]{background:var(--bad);color:var(--card)}

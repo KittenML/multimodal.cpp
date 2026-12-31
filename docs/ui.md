@@ -48,7 +48,7 @@ With models that support live transcription, words appear as you speak, or after
 
 The KittenASR Enhanced models also show how the words were said: the tone, such as Happy, pauses, sounds such as a chuckle, and emphasis from 1 (light) to 3 (strong). Switch between **Emotion-aware** and **Clean text**. You can download the text with these markers or without them.
 
-For models that offer **Speaker labels** in Settings, choose a diarization model and download it from **Models** if needed. With labels on, words appear when the recording is finished. The labels are included when you copy or export the transcript.
+For models that offer **Speaker labels** in Settings, choose a diarization model and download it from **Models** if needed. The labels are included when you copy or export the transcript.
 
 The player, here and on the Speech screen, has a **Playback speed** from 0.75× to 2×, to read along faster or to check a word slowly. It changes only what you hear, not the saved file.
 

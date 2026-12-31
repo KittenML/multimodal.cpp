@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, precisionOf, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, onDevice, params, placed, precisionOf, problem, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -46,12 +46,11 @@ export function needs(m, name) {
     case "strength": return m.kind === "video" ? files("image", "end_image") ? "" : t("Needs a first or last frame.")
       : m.id === "flux-2-klein-4b" ? files("mask") ? "" : t("Needs a mask.") : files("image") ? "" : t("Needs a picture.");
     case "audio_start_time": return files("audio") ? "" : t("Needs a sound.");
-    case "snapback": return files("image") ? "" : t("Needs a picture.");
-    case "output_resolution": return files("image") || !value(m, "width") || !value(m, "height") ? "" : t("Needs a picture."); // it also sizes a picture that has no size
+    case "snapback": case "output_resolution": return files("image") ? "" : t("Needs a picture.");
     case "guidance_scale": return qwen && !value(m, "negative_prompt") ? t("Needs text under Leave out.") : "";
     case "negative": case "negative_prompt": case "cfg_normalization": case "cfg_truncation": {
       if (qwen && !value(m, "negative_prompt")) return ""; // Guidance waits for it
-      const guidance = "guidance" in m.params ? "guidance" : "guidance_scale", set = value(m, guidance), now = Number(set === "" ? m.params[guidance].default : set);
+      const now = Number(value(m, "guidance" in m.params ? "guidance" : "guidance_scale"));
       const off = m.id === "z-image-turbo" ? 0 : 1; // a clip follows any other guidance, also a smaller one
       return (m.kind === "video" ? now !== off : now > off) ? "" : t("Needs Guidance above {0}.", off);
     }
@@ -64,8 +63,9 @@ const MOST = 18 * 2 ** 20; // bytes of files in one request
 // A very wide or tall picture is clamped to the longest side, which loses area. While its size stands, the area is the one before.
 const sizedBy = m => S.before[m.id]?.now === `${value(m, "width")}x${value(m, "height")}` ? S.before[m.id].was : null;
 const areaOf = (m, was = sizedBy(m)) => ["width", "height"].reduce((area, side) => area * (was ? was[side] ?? m.params[side].default : value(m, side)), 1);
+const sidesOf = m => ["width", "height"].map(side => onDevice(m, m.params[side]));
 function sizeFor(m, ratio, area = areaOf(m) || 1024 * 1024) { // no area: a model with no size of its own
-  const {width, height} = m.params, w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
+  const [width, height] = sidesOf(m), w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
   const side = (v, p) => { const step = Math.max(STEP, p.step ?? STEP); return Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / step) * step)); };
   return [side(w, width), side(h, height)];
 }
@@ -100,7 +100,7 @@ export function drawShapes(m) {
     return `<h2>${t("Video to change")}</h2><div class="pair">${[t("From second"), t("To second")].map((name, i) => `<label>${name}<input type="number" id="f-${PART[i]}" data-param="${PART[i]}" step="any" min="0" max="${film.seconds ?? m.params[PART[i]].max}" value="${now[i]}"${i ? ` placeholder="${t("End")}"` : ""}></label>`).join("")}</div>
       <p class="dim">${t("Only this part changes. Describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.")}</p>`;
   }
-  const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), now = frames && Math.min(Math.max(value(m, "frames"), 1 + (frames.step ?? 1)), longest(m, w, h));
+  const {frames} = m.params, [width, height] = sidesOf(m), w = value(m, "width"), h = value(m, "height"), now = frames && Math.min(Math.max(value(m, "frames"), 1 + (frames.step ?? 1)), longest(m, w, h));
   if (frames && now !== Number(value(m, "frames"))) set(m, {frames: now});
   const areas = [1, 2.25, 4].map(k => k * width.default * height.default).filter(area => area <= width.max * height.max);
   const sizes = [...new Set([[w, h], ...areas.map(area => sizeFor(m, w / h, area))].map(size => size.join(" x ")))].sort((a, b) => a.split(" x ")[0] - b.split(" x ")[0]);
@@ -265,7 +265,8 @@ export async function addRefs(files, role) {
       // One new file may replace the one that is there. The rest of a drop may not.
       if (list.length >= most && (most > 1 || file !== files[0])) {
         const all = role ? most : fits.reduce((sum, [name, input]) => sum + (name === "mask" ? 0 : input.max_items ?? 1), 0);
-        throw {message: all > 1 ? t("This model takes up to {0} pictures.", all) : t("This model takes one file of this kind."), hint: t("The others were not added.")};
+        if (!stale()) at.problem = {message: all > 1 ? t("This model takes up to {0} pictures.", all) : t("This model takes one file of this kind."), hint: t("The others were not added.")};
+        continue; // a file of another kind may still have its place
       }
       if (most === 1 && latest.get(list) > order) continue;
       if (most === 1) latest.set(list, order);
@@ -394,7 +395,10 @@ export async function create() {
     at.problem = {message, hint};
     drawBox();
     $("#settings").open = true;
-    return $("#" + field).focus();
+    const el = $("#" + field);
+    el.focus();
+    // On a phone the message beside Generate is out of sight from here.
+    return (el.closest(".place") ?? el.parentNode).insertAdjacentHTML("afterend", `<div class="beside" aria-hidden="true">${problem(at.problem)}</div>`);
   }
   const preview = previews[kind], requestedPreview = preview.enabled && canPreview(m, there);
   const requestedPreviewGeneration = preview.generation;
@@ -431,7 +435,7 @@ function add(what) {
 async function work() {
   if (now || !queue.length) return;
   const take = queue.shift(), job = now = {take, stop: new AbortController(), began: performance.now(), step: 0}, watch = setInterval(tell, 500);
-  isCold(job);
+  const asked = isCold(job);
   redraw(take);
   const replay = retrying.get(take);
   retrying.delete(take);
@@ -451,7 +455,7 @@ async function work() {
     if (take.cloud) {
       const [path, body] = cloudRequest(m, {prompt: take.text, params: {...take.set, stream: true}, inputs});
       response = await cloudFetch(path, {body, signal: job.stop.signal, take});
-    } else response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
+    } else await asked, response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
     for await (const event of eventsOf(response)) {
       if (event.error) {
         if (event.type === "error") terminal = event.error;
@@ -563,16 +567,17 @@ async function lastFrame(file) {
 // Results
 function state(take) {
   if (now?.take !== take) return now && now.take.kind !== take.kind ? now.take.kind === "image" ? t("Waiting for the picture to finish") : t("Waiting for the video to finish") : t("Waiting");
-  if (!now.step) {
-    const elapsed = clock((performance.now() - now.began) / 1000);
+  const elapsed = clock((performance.now() - now.began) / 1000);
+  if (!now.steps) {
     if (take.cloud) return cloud.status?.state === "starting" ? t("Cloud is starting, {0}", elapsed) : t("Waiting for a free GPU, {0}", elapsed);
-    return now.cold ? t("Loading the model, {0}", elapsed) : t("Starting, {0}", elapsed);
+    if (isLoading(now)) return t("Loading the model, {0}", elapsed);
+    if (now.cold === undefined) return t("Starting, {0}", elapsed);
+    return Object.keys(take.refs).length ? t("Reading the prompt and your files, {0}", elapsed) : t("Reading the prompt, {0}", elapsed);
   }
-  const step = now.step === now.steps ? t("Finishing") : t("Step {0} of {1}", now.step, now.steps);
+  const step = now.step === now.steps ? t("Finishing") : t("Step {0} of {1}", now.step + 1, now.steps); // the one being computed
   const status = now.preview ? t("Rough preview, {0}", step) : step;
-  if (now.step === now.steps) return status;
   const left = now.step > now.first ? ((now.at - now.since) / (now.step - now.first) * (now.steps - now.step) - (performance.now() - now.at)) / 1000 : 0;
-  return left >= 90 ? t("{0}, {1} min left", status, Math.round(left / 60)) : left >= 1 ? t("{0}, {1} s left", status, Math.round(left)) : status;
+  return left >= 90 ? t("{0}, {1} min left", status, Math.round(left / 60)) : left >= 1 ? t("{0}, {1} s left", status, Math.round(left)) : t("{0}, {1}", status, elapsed);
 }
 function tell() {
   if (!now) return;
@@ -923,7 +928,10 @@ async function edit(take) {
   $("#text").focus();
 }
 export function pictureCommand(take, m, view) {
-  const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => name === "seed" || v !== m.params[name].default)), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isFilm(m.inputs[role]) ? quote(ref.name) : isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
+  // The terminal fills in what is left out: some defaults go by its hardware, and with output_resolution it leaves out the size.
+  const usual = (name, v = take.set[name]) => name !== "seed" && v === m.params[name].default && !Object.values(m.params[name].$backend ?? {}).some(own => "default" in own);
+  const sized = "output_resolution" in take.set && !usual("output_resolution");
+  const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => !usual(name, v) || sized && ["width", "height"].includes(name))), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isFilm(m.inputs[role]) ? quote(ref.name) : isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
   if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.text_encoder ? [`--text-encoder ${take.text_encoder}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(Array.isArray(v) ? jsonText(v) : String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
   const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
   const body = {model: take.key, ...sentDevice(take), ...sentEncoder(take), prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out

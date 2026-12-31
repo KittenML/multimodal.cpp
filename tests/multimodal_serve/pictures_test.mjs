@@ -1,7 +1,7 @@
 // The Images and Video screens (tools/multimodal/ui/pictures.js): sizes and the queue. What the file imports stands in as globals.
 import assert from "node:assert/strict";
 import {File} from "node:buffer"; // not a global before Node 20
-import {readFileSync} from "node:fs";
+import {readFileSync, readdirSync} from "node:fs";
 import "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/pictures.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
 const manifest = id => JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
@@ -11,14 +11,14 @@ const S = {values: {}, before: {}, manifests: {[distilled.id]: distilled, [wan.i
 const choose = async id => { S.video.model = id; };
 Object.assign(globalThis, {S, choose, drawBox() {}, drawDock() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? ""});
 // Enough of a page to queue a result: the elements take anything, and a model that is asked for never arrives.
-const notes = [], listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false};
+const notes = [], listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false, closest: () => null, parentNode: {insertAdjacentHTML() {}}};
 Object.assign(globalThis, {
   $: query => query === "img" || query === "#stage canvas" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
-  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
+  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, isLoading: () => false, onDevice: (m, p) => p, problem: error => error.message, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, paintPreview, pickModel, pickSize, pictureCommand, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, needs, paintPreview, pickModel, pickSize, pictureCommand, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -425,6 +425,12 @@ for (const m of [klein, zimage]) S.models.set(m.id, m);
     await addRefs(files(count));
     assert.deepEqual([Object.values(S[kind].refs).flat().map(ref => ref.name), S[kind].problem?.message], [files(stay).map(file => file.name), says]);
   }
+  const {decode} = globalThis, sounds = ["a.wav", "b.wav"].map(name => new File([], name, {type: "audio/wav"}));
+  globalThis.decode = async () => {};
+  Object.assign(S, {video: {model: ltx.id, refs: {}}}); // two sounds do not keep the picture out
+  await addRefs([...sounds, ...files(1)]);
+  assert.deepEqual([S.video.refs.audio.map(ref => ref.name), S.video.refs.image.map(ref => ref.name), S.video.problem.message], [["a.wav"], ["0.png"], "This model takes one file of this kind."]);
+  globalThis.decode = decode;
   Object.assign(S, {values: {[ltx.id]: {frames: 1}}, video: {model: ltx.id, refs: {}}}); // the page before the slider could keep this
   assert.match(drawShapes(ltx), /id="frames"[^>]* min="9"[^>]* value="9"/);
   assert.equal(S.values[ltx.id].frames, 9);
@@ -601,6 +607,29 @@ assert.equal(S.takes.length, 0, "a lost connection never offers a retry");
 S.kind = "image";
 Object.assign(globalThis, imageMocks);
 
+// From the load to the end the words name what is being done, and a step counts from its start.
+{
+  const usual = {querySelectorAll: document.querySelectorAll, setInterval, isCold, isLoading: globalThis.isLoading, take: S.image.refs}, said = [];
+  let tell, loading;
+  document.querySelectorAll = () => [{set textContent(text) { said.push(text); }}];
+  Object.assign(globalThis, {setInterval: draw => { tell = draw; }, isCold: job => { job.cold = loading; }, isLoading: ({cold}) => cold && loading});
+  for (const [cold, refs, words] of [
+    [true, {}, ["Loading the model", "Reading the prompt"]],
+    [false, {}, ["Reading the prompt"]],
+    [false, {image: [{name: "a.png", blob: new Blob(["x"])}]}, ["Reading the prompt and your files"]],
+    [undefined, {}, ["Starting"]], // it is busy with somebody else's request
+  ]) {
+    said.length = 0;
+    loading = cold;
+    S.image.refs = refs;
+    await make(() => { tell(); if (cold) { loading = false; tell(); } return [{step: 0, steps: 2}, {step: 1, steps: 2}, {step: 2, steps: 2}, {b64_json: "eA=="}]; });
+    assert.deepEqual(said.filter((text, i) => text !== said[i - 1]), [...words, "Step 1 of 2", "Step 2 of 2", "Finishing"].map(text => text + ", 0 s"));
+  }
+  document.querySelectorAll = usual.querySelectorAll;
+  Object.assign(globalThis, {setInterval: usual.setInterval, isCold: usual.isCold, isLoading: usual.isLoading});
+  S.image.refs = usual.take;
+}
+
 // "Unknown" is only for an answer that had started.
 for (const [answer, said] of [
   [() => { throw {message: "The server is not answering."}; }, "The server is not answering."],
@@ -627,6 +656,31 @@ for (const [answer, said] of [
   Object.assign(globalThis, usual);
 }
 
+// Every setting of every picture and video model, stored with another value: without a file only those listed here are sent.
+// A new one either works without a file and belongs in this list, or waits for its file in needs(). With their file all are sent.
+{
+  const alone = new Set(["width", "height", "frames", "fps", "steps", "seed", "embed_settings", "guidance", "guidance_scale", "negative", "negative_prompt", "cfg_normalization", "cfg_truncation",
+    "flow_shift", "sampler", "mu", "std", "alpha", "max_sequence_length", "publisher_precision", "min_generation_area", "pack_weights", "audio"]);
+  const read = new Function("PICTURES", "needs", "usesSetting", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
+  const other = p => p.type === "bool" ? !p.default : p.type === "string" ? "text" : p.type === "enum" ? p.values.find(v => v !== p.default) : p.max;
+  const usual = {inCloud: globalThis.inCloud, value: globalThis.value, values: S.values, refs: {image: S.image.refs, video: S.video.refs}};
+  globalThis.inCloud = () => false;
+  globalThis.value = (m, name) => S.values[m.id]?.[name] ?? "";
+  const media = readdirSync(new URL("../../models/catalog/", import.meta.url)).filter(name => name.endsWith(".json")).map(name => manifest(name.slice(0, -5))).filter(m => ["image", "video"].includes(m.kind));
+  assert.ok(media.length >= 9);
+  for (const m of media) {
+    const all = Object.entries(m.params).filter(([, p]) => !fixed(p) && p.type !== "array").map(([name]) => name);
+    S.values = {[m.id]: Object.fromEntries(all.map(name => [name, other(m.params[name])]))};
+    const sent = refs => { S[m.kind].refs = refs; return Object.keys(read({image: "", video: ""}, needs, (m, name) => !fixed(m.params[name]), m, S, value, () => false, () => false, () => null, () => null)); };
+    assert.deepEqual(sent({}).filter(name => !alone.has(name)), [], `${m.id} without a file`);
+    const files = Object.fromEntries(Object.keys(m.inputs).filter(role => !["prompt", "video"].includes(role)).map(role => [role, [{name: role}]]));
+    assert.deepEqual(new Set(sent(files)), new Set(all), `${m.id} with its files`);
+  }
+  Object.assign(globalThis, {inCloud: usual.inCloud, value: usual.value});
+  Object.assign(S, {values: usual.values});
+  [S.image.refs, S.video.refs] = [usual.refs.image, usual.refs.video];
+}
+
 // Noise levels: typed with commas, sent as numbers in place of Steps, and back with a saved picture.
 {
   assert.ok(!fixed(zimage.params.sigmas));
@@ -638,7 +692,11 @@ for (const [answer, said] of [
   assert.deepEqual(typed("1, half")[0], [1, NaN]);
   Object.assign(globalThis, {inCloud: () => true, cloudTakes: () => false}); // it shows Steps and has no noise levels
   assert.deepEqual(typed("1, 0.6, 0.2"), [undefined, steps.default]);
+  const things = () => read({image: ""}, () => "", () => true, {id: "flux-3-image-klein", kind: "image", params: {boxes: {type: "array"}}}, S, () => [{bbox: [0, 0, 1, 1], desc: "x"}], () => false, () => false, () => null, () => null).boxes;
+  globalThis.sentBoxes = page.sentBoxes;
+  assert.equal(things(), undefined);
   globalThis.inCloud = () => false;
+  assert.equal(things().length, 1);
 
   const usual = {params: globalThis.params, quote: globalThis.quote, said: globalThis.said};
   Object.assign(S, {takes: [], values: {}, image: {model: zimage.id, refs: {}}});
@@ -658,6 +716,9 @@ for (const [answer, said] of [
   const take = await make(() => [{b64_json: "eA=="}]);
   assert.deepEqual(JSON.parse(bodies.at(-1)).params, {sigmas: [1, .6, .2], seed: 5, stream: true});
   assert.match(page.pictureCommand(take, zimage, "Command"), / --set sigmas='\[1,0\.6,0\.2\]'/);
+  globalThis.jsonText = () => "[as-the-shell-needs-it]"; // on Windows other quotes are spelled out
+  assert.match(page.pictureCommand(take, zimage, "Command"), / --set sigmas='\[as-the-shell-needs-it\]'/);
+  globalThis.jsonText = JSON.stringify;
   Object.assign(globalThis, usual);
 
   for (const [saved, back] of [[[1, .6, .2], "1, 0.6, 0.2"], [["<b>"], undefined], ["1", undefined]]) {
@@ -701,7 +762,7 @@ for (const [answer, said] of [
   // Generate stops at a thing without words, width or height, and goes to that field.
   {
     const usual = {params: globalThis.params, $: globalThis.$}, focused = [], add = S.takes.length;
-    globalThis.$ = query => query === "#text" ? {value: "a field", focus() {}} : {focus() { focused.push(query); }};
+    globalThis.$ = query => query === "#text" ? {value: "a field", focus() {}} : {...element, focus() { focused.push(query); }};
     Object.assign(S, {kind: "image", image: {model: m.id, refs: {}}});
     S.manifests[m.id] = m;
     for (const [wrong, field, message] of [

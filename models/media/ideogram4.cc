@@ -678,6 +678,7 @@ struct Ideogram4::Impl {
         const float step = 1.0f / float(r.steps);
         return i < (r.steps + 1) / 2 ? step * float(i) : 1.0f - step * float(r.steps - i);
       };
+      if (progress) progress(0);
       for (int i = r.steps - 1; i >= 0; --i) {
         if (cancel) cancel();
         start = now();

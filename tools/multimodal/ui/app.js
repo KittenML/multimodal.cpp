@@ -432,7 +432,7 @@ async function usePreset(name) {
   drawSettings();
   $(`#fields [data-preset="${CSS.escape(name)}"]`)?.focus({preventScroll: true});
 }
-const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an edited picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels"};
+const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels"};
 const FIRST = ["language", "speed", "instructions", "steps", "seed"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
 // A Kokoro voice speaks one language, which the first letter of its name tells: another language is another voice.
@@ -453,7 +453,7 @@ const hasVoice = (m, voice) => presetVoices(m).includes(voice) || blends(m) && p
 // Some models name no default voice: the first one is chosen, and its card shows it.
 // Transcripts have times, so that they can play in step with their sound: for every word where the model gives them freely.
 const value = (m, name) => (name === "voice" && m.params.voice?.values && !refRole(m) && !hasVoice(m, S.values[m.id]?.voice)
-  ? undefined : chosen(m, name)) ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : m.params[name]?.default) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
+  ? undefined : chosen(m, name)) ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : usual(m, name)) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
 // Settings that have one possible value, that another setting covers, or that belong to a video to change, which has them beside it.
 const fixed = p => p.type === "array" && !["sigmas", "boxes"].includes(p.server) || p.type === "size" || p.status === "planned" || p.min != null && p.min === p.max || Boolean(p.server?.startsWith("retake_"));
 const isRefText = param => param.server === "reference_text";
@@ -559,15 +559,16 @@ const onDevice = (m, p) => {
   if (!more.length) return p;
   const numbers = (...all) => all.filter(Number.isFinite), limits = [p, ...more];
   const min = numbers(...limits.map(x => x.min), ...more.map(x => x.above + .001)), max = numbers(...limits.map(x => x.max));
-  return {...p, min: min.length ? Math.max(...min) : undefined, max: max.length ? Math.min(...max) : undefined, status: own?.status ?? p.status};
+  return {...p, ...own, min: min.length ? Math.max(...min) : undefined, max: max.length ? Math.min(...max) : undefined};
 };
-// What the person chose. A number that only the engine for other hardware takes waits for that hardware.
+// What the person chose. What only the engine for other hardware takes waits for that hardware, and an emptied number is the default.
 const chosen = (m, name) => {
-  const v = S.values[m.id]?.[name], p = m.params[name];
-  if (!p || v == null || v === "" || p.type !== "int" && p.type !== "float") return v;
-  const outside = ({min, max}) => v < min || v > max;
-  return outside(onDevice(m, p)) && !outside(p) ? undefined : v;
+  const v = S.values[m.id]?.[name], p = m.params[name], takes = (p, v) => p.values ? p.values.includes(v) : !(v < p.min || v > p.max);
+  if (v === "" && ["int", "float"].includes(p?.type)) return name === "seed" ? v : undefined;
+  const waits = name => { const v = S.values[m.id]?.[name], p = m.params[name]; return p && v != null && v !== "" && takes(p, v) && !takes(onDevice(m, p), v); };
+  return waits(name) || {width: "height", height: "width"}[name] && (waits("width") || waits("height")) ? undefined : v; // both sides, or the shape changes
 };
+const usual = (m, name) => m.params[name] && onDevice(m, m.params[name]).default;
 const usesSetting = (m, name) => !fixed(onDevice(m, m.params[name])) && onDevice(m, m.params[name]).status !== "unsupported" && (!m.params[name].needs || Boolean(value(m, m.params[name].needs)));
 // The settings of a play's line with a voice of its own: the words of a loaded recording belong to that recording.
 const withoutReference = (m, set) => Object.fromEntries(Object.entries(set).filter(([name]) => name !== SOUND_ONLY && !isRefText(m.params[name] ?? {})));
@@ -1148,8 +1149,17 @@ const isCold = job => job.take.cloud || api("/v1/models/loaded").then(r => r.jso
   const {key, model} = job.take, m = S.models.get(model);
   if (!m) return;
   const place = sentDevice(job.take).device ?? placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
-  job.cold = !data.some(x => x.id === key && x.device === place && x.state !== "loading");
+  const held = data.find(x => x.id === key && x.device === place);
+  if (!["loading", "busy"].includes(held?.state)) job.cold = held?.state !== "idle"; // else it is for another request, and nobody says when this one starts
 }, () => {});
+// The live list says when the load has ended. Until it has the model, the answer above stands.
+function isLoading({take, cold}) {
+  if (take.cloud) return false;
+  const model = S.models.get(take.model);
+  const device = sentDevice(take).device ?? model?.precisions?.find(p => `${take.model}:${p.id}` === take.key)?.device ?? model?.device;
+  const loaded = S.loaded?.models?.find(m => m.id === take.key && m.device === device);
+  return loaded ? loaded.state === "loading" : cold;
+}
 const base64 = bytes => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
 // Any format the browser can play becomes the 16-bit mono sound that the models take.
 async function decode(file, rate) {
@@ -1452,7 +1462,7 @@ const tick = () => { frame ||= requestAnimationFrame(step); };
 function step() {
   frame = 0;
   const {job} = S, wait = job?.take.kind === "transcription" && $("#status");
-  if (wait) { const text = `${job.cold ? t("Loading the model") : t(job.doing)}, ${clock((performance.now() - job.began) / 1000)}`; if (wait.textContent !== text) wait.textContent = text; }
+  if (wait) { const text = `${isLoading(job) ? t("Loading the model") : t(job.doing)}, ${clock((performance.now() - job.began) / 1000)}`; if (wait.textContent !== text) wait.textContent = text; }
   const take = live.take ?? now.take;
   if (take) place(take);
   if (wait || take && playing(take)) tick();
@@ -1513,11 +1523,7 @@ function renderSpeechProgress() {
   }
 
   const {take, began, stop} = job;
-  // Match this request, even if the user has already chosen a different model for the next one.
-  const model = S.models.get(take.model);
-  const device = sentDevice(take).device ?? model?.precisions?.find(p => `${take.model}:${p.id}` === take.key)?.device ?? model?.device;
-  const loaded = !take.cloud && S.loaded?.models?.find(m => m.id === take.key && m.device === device);
-  const loading = !take.seconds && (loaded ? loaded.state === "loading" : job.cold);
+  const loading = !take.seconds && isLoading(job);
   const streaming = live.take === take && take.first != null;
   const phase = stop.signal.aborted ? t("Stopping") : take.done ? t("Finishing")
     : streaming ? !playing(take) ? t("Playback paused") : live.nodes.size ? t("Playing live") : t("Buffering audio")
@@ -2198,7 +2204,27 @@ function rows() {
   return part(t("Downloading"), coming) + part(t("Ready"), mine) + part(t("Available"), available) + part(t("Other models"), other)
     || emptyModelSearch(S.filter, words, "find");
 }
-const swap = (el, html) => { const id = document.activeElement?.id; el.innerHTML = html; if (id) document.getElementById(id)?.focus({preventScroll: true}); };
+// Draws a part of the page anew. A field that a person is typing in stays the same one, with its text and its cursor.
+let swapping = false;
+function swap(el, html) {
+  const old = document.activeElement, typing = el.contains(old) && old.matches("input:not([type=checkbox],[type=radio],[type=range],[type=file]),textarea");
+  if (typing) old.onblur = null;
+  swapping = true; // Chromium says that the field is left as it goes, but nobody left it
+  el.innerHTML = html;
+  swapping = false;
+  const fresh = old?.id && document.getElementById(old.id);
+  if (!fresh) return;
+  if (!typing || fresh.type !== old.type) return fresh.focus({preventScroll: true});
+  // A number may be half typed, and only the field knows that.
+  if (old.value !== fresh.value && old.type !== "number") old.value = fresh.value;
+  for (const name of old.getAttributeNames()) if (!fresh.hasAttribute(name)) old.removeAttribute(name);
+  for (const {name, value} of fresh.attributes) if (name !== "value") old.setAttribute(name, value);
+  const before = old.defaultValue;
+  fresh.replaceWith(old);
+  old.focus({preventScroll: true}); // the browser puts the cursor or the selection back
+  // For the browser the typing starts anew here, so on leaving it may leave out this event.
+  old.onblur = () => { old.onblur = null; if (old.value !== before) old.dispatchEvent(new Event("change", {bubbles: true})); };
+}
 const drawRows = () => { if ($("#rows")) swap($("#rows"), rows()); };
 function drawComputer() {
   const c = S.computer, gb = n => size(n * 1e9), facts = c && [[t("Models run on"), c.device.name + (c.device.memory_gb ? `, ${gb(c.device.memory_gb)}` : "")], [t("Main memory"), c.ram_gb && gb(c.ram_gb)], [t("Models on disk"), [c.models_gb, c.disk_free_gb].map((n, i) => n === undefined ? "" : i ? t("{0} free", gb(n)) : gb(n)).filter(Boolean).join(", ")]];
@@ -2543,6 +2569,7 @@ document.addEventListener("click", async event => {
 });
 document.addEventListener("input", ({target: el}) => {
   const name = el.dataset.param;
+  $(".beside")?.remove(); // it is being corrected
   if (el === box) { claimDraft(); grow(); }
   else if (el.dataset.line) correct(el);
   else if (el.id === "volume") setVolume(Number(el.value) / 100);
@@ -2600,7 +2627,8 @@ function fit(el) {
   if (fits !== typed) el.value = (S.values[S.model] ??= {})[el.dataset.param] = String(fits);
 }
 document.addEventListener("change", ({target: el}) => {
-  if (el.type === "number" && el.dataset.param && el.value !== "") fit(el);
+  if (swapping) return;
+  if (el.type === "number" && el.dataset.param) el.value === "" ? el.value = value(S.manifests[S.model], el.dataset.param) : fit(el);
   else if (el.type === "number" && el.dataset.box) leaveBox(S.manifests[S.model], ...el.dataset.box.split(" ").map(Number), el);
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) { const files = [...el.files]; el.value = ""; useFiles(files); }
@@ -2840,7 +2868,7 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who, needsWords};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who, needsWords};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {

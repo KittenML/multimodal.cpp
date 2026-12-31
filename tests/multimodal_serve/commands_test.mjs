@@ -95,19 +95,28 @@ if (process.platform === "win32") {
   const mithi = JSON.parse(readFileSync(new URL("../../models/catalog/mithi.json", import.meta.url), "utf8"));
   const asr = {id: "asr", params: {vad: {type: "bool"}, vad_threshold: {type: "float", needs: "vad", min: 0, max: 1}}};
   const turbo = {id: "turbo", params: {top_k: {type: "int", min: 0, max: 100, $backend: {cuda: {min: 1, max: 10}}}, speed: {type: "float", min: .25, max: 4, page: {min: .35}},
-    temperature: {type: "float", min: 0, max: 5, engine: {above: 0}}, scale: {type: "float", engine: {min: 0}}}};
+    temperature: {type: "float", min: 0, max: 5, engine: {above: 0}}, scale: {type: "float", engine: {min: 0}},
+    width: {type: "int", min: 32, max: 100, default: 60, $backend: {cuda: {max: 50, default: 40}}}, height: {type: "int", min: 32, max: 100, default: 60, $backend: {cuda: {max: 50, default: 40}}},
+    pack: {type: "enum", values: ["auto", "on"], $backend: {cuda: {values: ["auto"]}}}, seed: {type: "int", default: 5}}};
   const S = {models: new Map([sano, mithi, asr, turbo].map(m => [m.id, {device: "cuda:0"}])), values: {asr: {}, turbo: {top_k: "0", speed: .4}}};
   const from = name => app.slice(app.indexOf(`const ${name} = `), app.indexOf("\n", app.indexOf(`const ${name} = `)));
-  const {usesSetting, onDevice, chosen} = new Function("S", "inCloud", "placeOf", "precisionOf", "value", from("fixed")
-    + app.slice(app.indexOf("const onDevice = "), app.indexOf("// The settings of a play's line")) + "return {usesSetting, onDevice, chosen};")(
+  const {usesSetting, onDevice, chosen, usual} = new Function("S", "inCloud", "placeOf", "precisionOf", "value", from("fixed")
+    + app.slice(app.indexOf("const onDevice = "), app.indexOf("// The settings of a play's line")) + "return {usesSetting, onDevice, chosen, usual};")(
     S, () => false, m => m.device, () => undefined, (m, name) => S.values[m.id]?.[name]);
   assert.deepEqual([usesSetting(sano, "speed"), usesSetting(mithi, "top_p")], [false, false]);
   // The page offers what the engine takes, and a value that only the processor takes waits for the processor.
   const range = name => { const {min, max} = onDevice(turbo, turbo.params[name]); return [min, max]; };
   assert.deepEqual(["top_k", "speed", "temperature", "scale"].map(range), [[1, 10], [.35, 4], [.001, 5], [0, undefined]]);
   assert.deepEqual([chosen(turbo, "top_k"), chosen(turbo, "speed")], [undefined, .4]);
+  // A picture too wide for this hardware goes back on both sides, or it would become a tall one. An emptied number is the default.
+  const kept = (...names) => names.map(name => chosen(turbo, name));
+  S.values.turbo = {width: 90, height: 45, pack: "on"};
+  assert.deepEqual([...kept("width", "height", "pack"), usual(turbo, "width")], [undefined, undefined, undefined, 40]);
+  S.values.turbo = {width: 45, height: 33, pack: "auto", speed: "", seed: ""};
+  assert.deepEqual(kept("width", "height", "pack", "speed", "seed"), [45, 33, "auto", undefined, ""]);
+  S.values.turbo = {top_k: "0", width: 90, height: 45, pack: "on"};
   for (const entry of S.models.values()) entry.device = "cpu";
-  assert.deepEqual([range("top_k"), chosen(turbo, "top_k")], [[0, 100], "0"]);
+  assert.deepEqual([range("top_k"), ...kept("top_k", "width", "height", "pack"), usual(turbo, "width")], [[0, 100], "0", 90, 45, "on", 60]);
   assert.deepEqual([usesSetting(sano, "speed"), usesSetting(mithi, "top_p")], [true, true]);
   assert.equal(usesSetting(asr, "vad_threshold"), false);
   S.values.asr.vad = true;

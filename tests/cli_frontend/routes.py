@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -75,7 +76,7 @@ class Runner(BaseHTTPRequestHandler):
     def json_reply(self, body, status=200):
         self.reply(json.dumps(body).encode(), "application/json", status)
 
-    def stream(self, content_type, frames, pause=False, complete=True, pause_after=None):
+    def stream(self, content_type, frames, pause=False, complete=True, pause_after=()):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Transfer-Encoding", "chunked")
@@ -87,7 +88,7 @@ class Runner(BaseHTTPRequestHandler):
                 deadline = time.monotonic() + 5
                 while not Path("release-stream").exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
-            if index == pause_after:
+            if index in pause_after:
                 time.sleep(1.2)  # the progress line starts after half a second
         if complete:
             self.wfile.write(b"0\r\n\r\n")
@@ -196,9 +197,10 @@ class Runner(BaseHTTPRequestHandler):
                 return
             assert body["model"] == "fake-video", body
             if body.get("stream"):  # a terminal follows the steps
-                steps = [b'data: {"type":"video_generation.progress","step":%d,"steps":4}\n\n' % n for n in (1, 2)]
+                time.sleep(1.2)
+                steps = [b'data: {"type":"video_generation.progress","step":%d,"steps":4}\n\n' % n for n in (0, 2)]
                 result = {"type": "video_generation.completed", "b64_json": base64.b64encode(MP4).decode()}
-                self.stream("text/event-stream", [*steps, b"data: " + json.dumps(result).encode() + b"\n\n"], pause_after=1)
+                self.stream("text/event-stream", [*steps, b"data: " + json.dumps(result).encode() + b"\n\n"], pause_after=(0, 1))
                 return
             assert body["num_frames"] == 9, body
             assert body["task"] == "i2v" and base64.b64decode(body["image"]) == PNG, body
@@ -733,7 +735,7 @@ def test(executable, root):
 
         shown = on_a_terminal("video", "a kite", "-o", "steps.mp4")
         assert (root / "steps.mp4").read_bytes() == MP4, shown
-        assert b"[========--------]" in shown and b"step 2 of 4" in shown, shown
+        assert re.search(rb"reading the prompt\r.*step 1 of 4 +\r.*\[========--------\].*step 3 of 4", shown), shown
         print("PASS a terminal shows the steps of a video")
         weights.write_bytes(whisper_gguf(ftype=0))
         shown = on_a_terminal("whisper-turbo:f32", "ref.wav", "--set", "weights=" + str(weights), "-o", "given.txt")

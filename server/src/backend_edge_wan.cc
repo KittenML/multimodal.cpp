@@ -654,7 +654,18 @@ class EdgeVideoBackend final : public Backend {
     return {};
   }
 
-  ed_status_t generate(ed_video_generation_params_t& params, ed_video_t& video, [[maybe_unused]] bool preview) {
+  ed_status_t generate(ed_video_generation_params_t& params, ed_video_t& video, bool preview) {
+    std::promise<void> finished;
+    auto watch = std::async(std::launch::async, [&, done = finished.get_future()] {
+      for (int last = -1; done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;) {
+        const int steps = ed_context_progress_total_steps(context_.get());
+        const int step = ed_context_progress_current_step(context_.get());  // -1 until the first one starts
+        if (preview && step > 0) break;  // the other steps come with their previews
+        if (steps && step > last && step <= steps) worker_.progress(last = step, steps);
+      }
+    });
+    // Ends the watch before its future is destroyed, which waits for it, also when the engine throws.
+    const auto stop = std::shared_ptr<void>(nullptr, [&](void*) { finished.set_value(); });
 #ifdef ED_WAN_PREVIEW
     if (preview) {
       struct Frame {
@@ -682,17 +693,6 @@ class EdgeVideoBackend final : public Backend {
       return status;
     }
 #endif
-    // Other requests get progress without a picture.
-    std::promise<void> finished;
-    auto watch = std::async(std::launch::async, [&, done = finished.get_future()] {
-      for (int last = 0; done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;) {
-        const int step = ed_context_progress_current_step(context_.get());
-        const int steps = ed_context_progress_total_steps(context_.get());
-        if (step > last && step <= steps) worker_.progress(last = step, steps);
-      }
-    });
-    // Ends the watch before its future is destroyed, which waits for it, also when the engine throws.
-    const auto stop = std::shared_ptr<void>(nullptr, [&](void*) { finished.set_value(); });
     return ed_generate_video(context_.get(), &params, &video);
   }
 

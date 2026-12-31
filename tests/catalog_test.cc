@@ -766,6 +766,27 @@ int main(int argc, char** argv) {
                   (std::string(platform) == "linux-x86_64" ? "f32" : ""),
               std::string("Wrong NVIDIA default for Turbo cloning on ") + platform);
     }
+    // Qwen Image makes large pictures only on an NVIDIA GPU under Linux x86-64 (qwen_image_21_limits).
+    for (const std::string platform : {"linux-x86_64", "linux-arm64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const auto* id : {"qwen-image-2.1", "qwen-image-2.1-turbo"})
+        for (const std::string backend : {"cpu", "cuda", "rocm", "metal"})
+          for (const std::string side : {"width", "height", "output_resolution", "size"}) {
+            const auto takes = [&](int size) {
+              const auto asked = side == "size" ? json(std::to_string(size) + "x512") : json(size);
+              return mm::validate_request(find(there, id), {{side, asked}}, nullptr, {}, nullptr, backend).empty();
+            };
+            require(takes(1024) && takes(2048) == (platform == "linux-x86_64" && backend == "cuda"),
+                    std::string("Wrong largest ") + side + " for " + id + " on " + backend + ", " + platform);
+          }
+    }
+    const auto& minimax = find(catalog, "minimax-h3-image");
+    for (const auto& [backend, takes] : {std::pair{"cuda", true}, std::pair{"cpu", false}, std::pair{"rocm", false}})
+      require(mm::validate_request(minimax, {{"pack_weights", "on"}}, nullptr, {}, nullptr, backend).empty() == takes &&
+                  mm::validate_request(minimax, {{"pack_weights", "off"}}, nullptr, {}, nullptr, backend).empty(),
+              std::string("pack_weights is for NVIDIA GPUs, not ") + backend);
     // Turbo on an NVIDIA card under Windows: the ggml plugin where Linux has a runner of its own, and the CPU when the
     // card has too little free memory.
     for (const std::string platform : {"linux-x86_64", "windows"}) {

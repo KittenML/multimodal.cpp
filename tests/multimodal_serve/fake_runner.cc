@@ -67,6 +67,28 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state)
   net::write(socket, http::make_chunk_last());
 }
 
+// Sends each line that the test adds to the file "events", and ends with the one that has the picture.
+void follow(tcp::socket& socket, const fs::path& state) {
+  http::response<http::empty_body> res{http::status::ok, 11};
+  res.set(http::field::content_type, "text/event-stream");
+  res.keep_alive(false);
+  res.chunked(true);
+  http::response_serializer<http::empty_body> headers(res);
+  std::ifstream events;
+  const auto deadline = Clock::now() + 30s;
+  for (std::string line; Clock::now() < deadline && line.find("b64_json") == line.npos;) {
+    if (!events.is_open()) events.open(state / "events");
+    if (!std::getline(events, line)) {
+      events.clear();
+      std::this_thread::sleep_for(10ms);
+      continue;
+    }
+    if (!headers.is_header_done()) http::write_header(socket, headers);
+    net::write(socket, http::make_chunk(net::buffer("data: " + line + "\n\n")));
+  }
+  net::write(socket, http::make_chunk_last());
+}
+
 // What a speaker model answers. Several recordings come in one request, and only then can they be compared.
 json speakers(const std::string& form) {
   size_t files = 0;
@@ -130,6 +152,10 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     if (input == "pcm" || input == "pcm-queue" || input.starts_with("sse") || input == "stuck stream") {
       stream(socket, input == "stuck stream" ? "sse" : input, state);
       return;
+    }
+    if (input == "follow") {
+      std::ofstream(state / "bodies", std::ios::app) << body.dump() << '\n';
+      return follow(socket, state);
     }
     if (body.is_object() && body.value("prompt", json()) == "hold") wait_for_release(state);
 

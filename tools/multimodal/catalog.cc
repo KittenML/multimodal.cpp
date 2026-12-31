@@ -204,7 +204,7 @@ Model load_model(const std::filesystem::path& path) {
     const auto by_backend = entry.value("$backend", json::object());
     for (const auto& [backend, patch] : by_backend.items()) {
       if (patch.contains("default")) param.backend_def[backend] = patch.at("default");
-      if (patch.contains("min") || patch.contains("max") || patch.contains("above") || patch.contains("status"))
+      if (patch.contains("min") || patch.contains("max") || patch.contains("above") || patch.contains("status") || patch.contains("values"))
         param.backend_limits[backend] = patch;
     }
     param.engine_limits = entry.value("engine", json::object());
@@ -1079,6 +1079,7 @@ Param param_on(const Param& param, std::string_view backend) {
     if (own.contains("max")) result.max = std::min(own.at("max").get<double>(), result.max.value_or(INFINITY));
     if (own.contains("above")) result.above = own.at("above").get<double>();
     result.status = own.value("status", result.status);
+    result.values = own.value("values", result.values);
   };
   narrow(param.engine_limits);
   if (const auto own = param.backend_limits.find(backend); own != param.backend_limits.end()) narrow(own->second);
@@ -1391,6 +1392,7 @@ std::string render_show(const Model& model) {
       auto values = join(param.values);
       const auto range = [](const Param& here) {
         if (here.status == "unsupported") return here.status;
+        if (!here.min && !here.max && !here.above) return join(here.values);
         if (here.min && here.max && *here.min == *here.max) return number(*here.min);
         const bool above = here.above && *here.above >= here.min.value_or(*here.above);
         return (above ? "above " + number(*here.above) : here.min ? number(*here.min) : "-") + " to " +
