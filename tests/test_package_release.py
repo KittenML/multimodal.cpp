@@ -419,6 +419,22 @@ if os.name != "nt":
             names = {path.name for path in copied if "cudnn" not in path.name}
             assert {"libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"} <= names and len(names) == count, names
 
+# hipBLAS as AMD ships it links rocSOLVER, so the package needs both. Built without it, rocSOLVER stays out.
+if os.name != "nt":
+    with TemporaryDirectory() as directory:
+        rocm = Path(directory) / "rocm"
+        for name in ("amdhip64", "hipblas", "rocblas", "hipblaslt", "rocrand", "hsa-runtime64", "amd_comgr",
+                     "rocsolver", "roctracer64", "roctx64", "rocprofiler-register", "rocroller"):
+            (rocm / "lib" / name).mkdir(parents=True)
+            (rocm / "lib" / f"lib{name}.so.1").touch()
+        for linked in (b"librocsolver.so.0", b""):
+            (rocm / "lib/libhipblas.so.1").write_bytes(linked)
+            common = Path(directory) / f"runtime-{len(linked)}"
+            common.mkdir()
+            package_runtime.gpu_runtime(Path(directory) / f"stage-{len(linked)}", common, "rocm", lambda *_: None,
+                                        {"ROCM_PATH": str(rocm), "HIPARCHS": "gfx1100"}, None, False)
+            assert (common / "librocsolver.so.1").exists() == bool(linked) and (common / "libhipblas.so.1").exists()
+
 # A Linux Arm64 runner built for Armv8.2 is marked, so the CLI refuses it on a CPU without those instructions.
 for name, recipe in platforms["linux-arm64-cpu"].items():
     assert bool(recipe.get("needs_armv8_2")) == ("armv8.2-a+dotprod" in json.dumps(recipe)), name

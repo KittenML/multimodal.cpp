@@ -71,7 +71,7 @@ fi
 case "${MULTIMODAL_BACKEND:-cpu}" in
   rocm)
     "${apt[@]}" install -y --no-install-recommends \
-      hipblas-dev hipblaslt-dev rocblas-dev=5.2.0.70204-93~24.04 rocrand-dev hipcub-dev
+      hipblas-dev hipblaslt-dev rocblas-dev=5.2.0.70204-93~24.04 rocrand-dev hipcub-dev rocm-cmake
     ;;
   cuda)
     "${apt[@]}" install -y --no-install-recommends \
