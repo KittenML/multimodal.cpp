@@ -1535,7 +1535,7 @@ class MiniMaxH3ImageRuntime::Impl {
 
   static Backend open_backend(const std::string& name, int threads) {
     if (threads < 0 || threads > 256) throw std::invalid_argument("MiniMax-H3 threads must be between 0 and 256");
-    ggml_backend_load_all();
+    load_backends();
     Backend result(ggml_backend_init_by_name(name.c_str(), nullptr), ggml_backend_free);
     if (!result) throw std::invalid_argument("MiniMax-H3 backend unavailable " + name);
     if (threads && is_cpu_backend(result.get())) set_cpu_threads(result.get(), threads);

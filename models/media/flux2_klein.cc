@@ -714,9 +714,11 @@ class Graph {
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
 };
 
-FluxImage3TextShape text_shape(const std::vector<int>& layers, bool fused) {
+FluxImage3TextShape text_shape(const std::vector<int>& layers, bool fused,
+                               const decltype(Flux2KleinOptions::tokenizer)& tokenizer) {
   if (layers.size() != 3) throw std::invalid_argument("FLUX.2 Klein conditions on exactly three text layers");
-  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n", true, fused, true};
+  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n", true, fused, true,
+          tokenizer.valid() ? tokenizer.get() : nullptr};
 }
 
 // VAE statistics of the 128 patched channels (publisher: the VAE's bn layer).
@@ -835,7 +837,7 @@ struct Flux2Klein::Model {
         })),
         text(text_path, text_device, options.text_float32, options.stream_text ? device : nullptr, false,
              options.pin_text_weights, false, false,
-             text_shape(options.text_layers, options.fused_kernels && has_dit_ops(text_device))),
+             text_shape(options.text_layers, options.fused_kernels && has_dit_ops(text_device), options.tokenizer)),
         denoiser(loading.get()), vae(vae_path, device, options.direct_vae_decode, options.direct_vae_encode, options.fused_kernels && has_dit_ops(device)),
         scratch(device),
         float16_sums(options.float16_sums && has_fast_f16_sums(device)),

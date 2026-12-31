@@ -185,7 +185,7 @@ std::vector<float> read_floats(ggml_tensor* tensor) {
 
 Backend cpu_backend(int threads) {
   if (threads < 1 || threads > 128) throw std::invalid_argument("invalid Qwen Image CPU thread count");
-  ggml_backend_load_all();
+  load_backends();
   Backend backend(ggml_backend_init_by_name("CPU", nullptr), &ggml_backend_free);
   if (!backend) throw std::runtime_error("Qwen Image GGML CPU backend is unavailable");
   set_cpu_threads(backend.get(), threads);

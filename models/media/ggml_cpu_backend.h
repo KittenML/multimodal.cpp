@@ -6,6 +6,11 @@
 
 namespace vc::media {
 
+// Once per process: ggml looks through all of its backend files again at every call, for some 25 ms.
+inline void load_backends() {
+  [[maybe_unused]] static const bool loaded = (ggml_backend_load_all(), true);
+}
+
 inline bool is_cpu_backend(ggml_backend_t backend) {
   return ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU;
 }
