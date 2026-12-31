@@ -3,6 +3,9 @@
 #include "cpu_gemm.h"
 #include "dit_ops.h"
 #include "fast_f16_sums.h"
+#if defined(MM_FLUX_APPLE_SME)
+#include "flux_image_3_sme.h"
+#endif
 
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -437,13 +440,28 @@ void flux_image_3_activation_planes(ggml_context* context, ggml_tensor* output, 
   }
 }
 
-void flux_image_3_float32_weights(ggml_context* context, ggml_tensor* output, ggml_backend* blas, ggml_cgraph* ordered) {
+void flux_image_3_float32_weights(ggml_context* context, ggml_tensor* output, ggml_backend* blas, ggml_cgraph* ordered,
+                                  [[maybe_unused]] ggml_backend* device) {
+#if defined(MM_FLUX_APPLE_SME)
+#if defined(MM_FLUX_CBLAS)
+  // The existing panel op uses OpenBLAS directly. Its accumulation order can differ from Accelerate.
+  const bool sme = !blas && flux_sme::supported(device);
+#else
+  const bool sme = flux_sme::supported(device);
+#endif
+#endif
   auto* graph = ggml_new_graph_custom(context, 16384, false);
   ggml_build_forward_expand(graph, output);
   for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
     auto* node = ggml_graph_node(graph, i);
     auto* weight = node->src[0];
     if (node->op != GGML_OP_MUL_MAT || weight->op != GGML_OP_NONE || weight->type == GGML_TYPE_F32) continue;
+#if defined(MM_FLUX_APPLE_SME)
+    if (sme && flux_sme::rewrite(context, node, blas)) {
+      if (ordered) ggml_build_forward_expand(ordered, node);
+      continue;
+    }
+#endif
     if (!blas || !ggml_backend_supports_op(blas, node)) {
       node->src[0] = ggml_cast(context, weight, GGML_TYPE_F32);
       if (ordered) {  // the cast right after the matmul's input, so one FP32 weight copy is alive at a time

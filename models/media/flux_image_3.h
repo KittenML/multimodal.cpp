@@ -81,12 +81,12 @@ struct FluxImage3DenoiserWeights {
 // Denoise one sample. Streams are target latents, ordered reference latents,
 // and text context. The reference stream can be absent for text-to-image.
 // Makes every MUL_MAT under output whose weight leaf is not F32 compute in FP32, so compact (Q8_0 or BF16) storage
-// computes like F32 storage. Call before building the real graph. Without blas each matmul reads an in-graph F32 copy;
-// pass the real graph as ordered and each cast lands right before its matmul, so one F32 weight copy is alive at a time.
+// computes like F32 storage. Call before building the real graph. On macOS, supported SME projections expand only
+// a panel at a time. Otherwise pass the real graph as ordered to put each cast right before its matmul.
 // A matmul the blas backend accepts keeps its packed weight: with OpenBLAS linked (MM_FLUX_CBLAS) it becomes a panel
 // op (cache-sized FP32 panels, per-thread SGEMM); otherwise ggml-blas expands it into one reused FP32 buffer.
 void flux_image_3_float32_weights(ggml_context* context, ggml_tensor* output, ggml_backend* blas = nullptr,
-                                  ggml_cgraph* ordered = nullptr);
+                                  ggml_cgraph* ordered = nullptr, ggml_backend* device = nullptr);
 // CPU only: rewrites every MUL_MAT under output whose weight leaf is Q8_0 into an AVX2 kernel that reads the
 // GGUF blocks in place and computes in FP32 (exact dequantization, FP32 FMA sums), instead of an in-graph F32
 // copy of the weight. Returns false (graph unchanged) without AVX2/FMA/F16C. Call before flux_image_3_float32_weights.

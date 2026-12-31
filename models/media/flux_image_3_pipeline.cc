@@ -294,6 +294,7 @@ struct FluxImage3Pipeline::Model {
                             const std::function<void(std::span<const float>)>& preview) const {
     auto data = context(1 << 20);
     auto operations = context(24 << 20);
+    auto* packed_cpu = denoiser.packed_cpu_matmuls() ? backend : nullptr;
     auto streams = denoiser.streams();
     const std::array<int64_t, 3> counts{int64_t(width) * height, int64_t(reference_tokens.size() / kPackedChannels),
                                       int64_t(text_tokens.size() / kTextChannels)};
@@ -311,7 +312,7 @@ struct FluxImage3Pipeline::Model {
       if (activation_planes > 1) flux_image_3_activation_planes(text_operations.get(), hidden, activation_planes, backend);
       if (float32_compute && !cpu_kernels) {  // the CPU kernels have no ggml matmul here
         if (is_cpu_backend(backend)) flux_image_3_cpu_q8_matmuls(text_operations.get(), hidden);
-        flux_image_3_float32_weights(text_operations.get(), hidden, blas);
+        flux_image_3_float32_weights(text_operations.get(), hidden, blas, nullptr, packed_cpu);
       } else if (float16_activations) {
         flux_image_3_float32_weights(text_operations.get(), hidden);
       }
@@ -366,7 +367,7 @@ struct FluxImage3Pipeline::Model {
     if (activation_planes > 1) flux_image_3_activation_planes(operations.get(), next, activation_planes, backend);
     if (float32_compute && !cpu_kernels) {
       if (is_cpu_backend(backend)) flux_image_3_cpu_q8_matmuls(operations.get(), next);
-      flux_image_3_float32_weights(operations.get(), next, blas);
+      flux_image_3_float32_weights(operations.get(), next, blas, nullptr, packed_cpu);
     }
     if (dense_quantized) flux_image_3_dense_matmuls(operations.get(), next, backend);
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
