@@ -213,10 +213,16 @@ class RunnerPool {
     std::optional<RunnerHandle> runner;
     Clock::time_point last_used;
     double memory_gb = 0;
-    std::list<std::condition_variable> waiters;  // one each: with hundreds waiting, waking all of them costs more than the answer
+    struct Waiter {
+      bool talk;
+      std::condition_variable turn;
+      explicit Waiter(bool talk) : talk(talk) {}
+    };
+    std::list<Waiter> waiters;  // one each: with hundreds waiting, waking all of them costs more than the answer
     bool busy = false;
     std::set<Lease*> requests;      // admitted to the runner; busy also covers an unload
     int seats = 1;                  // requests the runner takes at once
+    int talks = 0;                  // live transcriptions it takes beside those; 0: each takes a seat
     bool held = false;              // takes no more requests: another model waits for its memory
     Clock::time_point turn_ends;    // until then it is not held
     Clock::time_point short_since;  // since when requests for it wait for memory; zero when none does
@@ -238,10 +244,13 @@ class RunnerPool {
     Lease& operator=(const Lease&) = delete;
     RunnerPool& owner_;
     Slot* slot = nullptr;
-    std::optional<std::list<std::condition_variable>::iterator> waiter;
+    std::optional<std::list<Slot::Waiter>::iterator> waiter;
     bool selecting = false;
     bool live = false;  // nobody knows when it ends: a WebSocket session, or a request that outlasted one in line
+    bool alone = false;  // a video to upscale: no other request goes to its runner until it ends
+    bool talk = false;  // a live transcription
     bool waits = true;  // for memory that others use; one that does not is refused at once
+    std::function<void()> waiting;  // called once, without the lock, when it has to wait for others
     Clock::time_point arrived;
     double memory_gb = 0;  // what it stands in line for
     Clock::time_point began;  // when it got that memory
@@ -270,9 +279,12 @@ class RunnerPool {
   }
 
   std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device, bool live,
-                               std::shared_ptr<Lease> lease, const fs::path& weights, const std::string& offload) {
+                               std::shared_ptr<Lease> lease, const fs::path& weights, const std::string& offload,
+                               bool alone = false) {
     if (!lease) lease = std::make_shared<Lease>(*this);
     lease->live = live;
+    lease->alone = alone;
+    lease->talk = live && model.kind == "transcription";
     lease->arrived = Clock::now();
     const std::string id = model.id + ":" + precision.tag;
     std::lock_guard lock(mutex_);
@@ -294,9 +306,9 @@ class RunnerPool {
     }
     slot.id = id;
     slot.device = device.name;
-    if (!open(slot) || !slot.waiters.empty()) {
+    if (!open(slot, lease->talk, alone) || !next(slot, lease->talk, slot.waiters.end())) {
       if (waiting_ >= queue_limit_) overloaded();
-      lease->waiter = slot.waiters.emplace(slot.waiters.end());
+      lease->waiter = slot.waiters.emplace(slot.waiters.end(), lease->talk);
       ++waiting_;
 #ifdef MM_TEST_QUEUE_LIMIT
       if (std::getenv("MULTIMODAL_TEST_QUEUE_LIMIT")) std::fputs("test: model request queued\n", stderr);
@@ -318,8 +330,9 @@ class RunnerPool {
     check_open();
     const bool waited = stuck || lease.waiter;
     if (lease.waiter) {
-      while (!closing_ && (!open(slot) || *lease.waiter != slot.waiters.begin()) && connected())
-        (*lease.waiter)->wait_for(lock, disconnect_poll_interval);
+      const auto ready = [&] { return open(slot, lease.talk, lease.alone) && next(slot, lease.talk, *lease.waiter); };
+      if (!ready()) tell_waiting(lease, lock);
+      while (!closing_ && !ready() && connected()) (*lease.waiter)->turn.wait_for(lock, disconnect_poll_interval);
       check_open();
       if (!connected()) throw client_gone();
       remove_waiter(lease);
@@ -435,8 +448,13 @@ class RunnerPool {
         // not ended yet. On an NVIDIA or AMD card that finishes its step first, in a minute at most.
         entry["queue_timeout_ms"] = 600'000;
         slot.seats = model.kind == "image" || device.backend != "cpu" || cpu_seats ? entry.value("max_inflight", 1) : 1;
+        // A model that hears each stretch of speech by itself has nothing to do for a talk in between, so other requests
+        // and talks take turns with it.
+        slot.talks = entry.value("live_max_inflight", 0);
+        entry.erase("live_max_inflight");
         // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
-        if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
+        if (model.kind == "transcription" && (slot.talks || entry.contains("max_inflight")))
+          entry["max_inflight"] = 16 * (slot.seats + 1) + slot.talks;
         if (options_.threads) set_threads(entry, options_.threads);
         const auto wanted = slot.offload.empty() ? offload : offload_value(slot.offload);
         set_offload(entry, wanted, device);
@@ -644,10 +662,30 @@ class RunnerPool {
   }
 
  private:
-  // Whether the runner can take one more request now.
-  static bool open(const Slot& slot) {
-    return !slot.held && (!slot.busy || (slot.runner && !slot.loading && !slot.unloading && !slot.spent &&
-                                         slot.requests.size() < size_t(slot.seats) && runner_alive(*slot.runner)));
+  // Whether the runner can take one more request now, or one more live transcription. A request that is
+  // alone takes an empty runner, and nothing joins it.
+  static bool open(const Slot& slot, bool talk, bool alone) {
+    if (slot.held || !slot.busy) return !slot.held;
+    if (!slot.runner || slot.loading || slot.unloading || slot.spent || !runner_alive(*slot.runner)) return false;
+    if ((alone && !slot.requests.empty()) ||
+        std::any_of(slot.requests.begin(), slot.requests.end(), [](const Lease* other) { return other->alone; }))
+      return false;
+    if (!slot.talks) return slot.requests.size() < size_t(slot.seats);
+    const auto same = std::count_if(slot.requests.begin(), slot.requests.end(), [&](const Lease* one) { return one->talk == talk; });
+    return same < (talk ? slot.talks : slot.seats);
+  }
+
+  // Whether nobody before this place in the line waits for the same.
+  static bool next(const Slot& slot, bool talk, std::list<Slot::Waiter>::const_iterator place) {
+    return std::none_of(slot.waiters.begin(), place, [&](const Slot::Waiter& one) { return !slot.talks || one.talk == talk; });
+  }
+
+  // Lets a request know that it has to wait. Without the lock: its client may be slow to take the news.
+  static void tell_waiting(Lease& lease, std::unique_lock<std::mutex>& lock) {
+    if (!lease.waiting) return;
+    lock.unlock();
+    std::exchange(lease.waiting, {})();
+    lock.lock();
   }
 
   static bool idle(const Slot& slot) {
@@ -774,6 +812,10 @@ class RunnerPool {
         if (!lease.waits)
           throw ServeError{503, "not enough free memory for " + key + " beside " + users(),
                            "free some memory, or raise --max-memory", "memory_busy"};
+        if (lease.waiting) {
+          tell_waiting(lease, lock);
+          continue;  // others may have made room
+        }
         if (!counted) {
           if (!waited && waiting_ >= queue_limit_) overloaded();
           ++waiting_;
@@ -879,7 +921,10 @@ class RunnerPool {
   void wake() {
     changed_.notify_all();
     for (auto& [_, slot] : slots_)
-      if (!slot.waiters.empty()) slot.waiters.front().notify_one();
+      for (const bool talk : {false, true}) {
+        const auto first = std::find_if(slot.waiters.begin(), slot.waiters.end(), [&](const auto& one) { return one.talk == talk; });
+        if (first != slot.waiters.end()) first->turn.notify_one();
+      }
   }
 
   void remove_waiter(Lease& lease) {
@@ -1119,8 +1164,8 @@ std::string memory_hint(std::string hint, bool loaded) {
   return hint + (hint.ends_with('.') ? " " + named + "." : "; " + named);
 }
 
-std::string log_field(std::string_view value) {
-  std::string out(value.substr(0, 160));
+std::string log_field(std::string_view value, size_t limit = 160) {
+  std::string out(value.substr(0, limit));
   for (char& ch : out) {
     if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = '?';
   }
@@ -1143,7 +1188,7 @@ void log_request(const httplib::Request& req, const httplib::Response& res, bool
     if (!request_log.model.empty()) entry["model"] = log_field(request_log.model);
     if (request_log.start != "-" && res.status < 400) entry["loaded"] = request_log.start == "cold";
     if (!request_log.cut.empty()) {
-      entry["error"] = log_field(request_log.cut);
+      entry["error"] = log_field(request_log.cut, 1000);  // an engine's message says what to change
       if (!request_log.hint.empty()) entry["hint"] = request_log.hint;
       if (!request_log.code.empty()) entry["code"] = request_log.code;
     } else if (res.status >= 400) {
@@ -1760,6 +1805,8 @@ std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Requ
     return std::pair{std::string(std::istreambuf_iterator<char>(file), {}), saved->words};
 }
 
+bool video_bytes(const std::string& encoded);
+
 // Refuses a recording that this model cannot copy, before the model is loaded.
 void check_recording(const Model& model, const Precision& precision, const json& fields) {
     const auto recording = fields.find("reference_audio_b64");
@@ -1791,7 +1838,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     if (!inputs.is_object() || !given.is_object())
         invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name",
                             inputs.is_object() ? "params" : "inputs");
-    if (model.kind == "image" || model.kind == "video") {
+    if (model.kind == "image" || model.kind == "video" || model.kind == "upscale") {
         static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params", "device", "offload", "preview"};
         for (const auto& [key, value] : body.items()) {
             const bool no_effect = value.is_null() || key == "user" || (key == "stream" && value == false) ||
@@ -1995,7 +2042,16 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         forward.load = load_options(model, fields);
         return forward;
     }
-    if (!fields.contains(text_field) || fields[text_field] == "")
+    if (model.kind == "upscale") {  // a picture or a video, and no prompt
+        if (!fields.contains("image")) invalid_proxy_input("a picture or video is required", "send inputs.image", "inputs");
+        if (video_bytes(fields["image"].get_ref<const std::string&>())) {
+            fields["video"] = std::move(fields["image"]);
+            fields.erase("image");
+            fields.erase("prompt");
+            target = "/v1/videos/upscale";
+        }
+    }
+    else if (!fields.contains(text_field) || fields[text_field] == "")
         invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input", "prompt");
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
@@ -2007,6 +2063,15 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     } catch (const json::type_error&) {
         invalid_proxy_input("invalid text input", "encode UTF-8 text as base64 or provide a text URL");
     }
+}
+
+// Whether base64 data starts as a video container does: MP4 or MOV, Matroska or WebM, AVI, FLV or GIF.
+bool video_bytes(const std::string& encoded) {
+    const auto start = httplib::detail::base64_encode("\x1a\x45\xdf");
+    if (encoded.starts_with(start) || encoded.starts_with("R0lGOD") || encoded.starts_with("RkxW")) return true;  // Matroska, GIF, FLV
+    if (encoded.size() < 16) return false;
+    if (encoded.compare(6, 4, "Z0eX") == 0) return true;  // "ftyp" at byte 4
+    return encoded.starts_with("UklGR") && encoded.compare(11, 5, "BVkkg") == 0;  // RIFF....AVI
 }
 
 // One more field in a forwarded multipart body.
@@ -2059,7 +2124,7 @@ std::string runner_field(const httplib::Request& request, const std::string& nam
 }
 
 ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision,
-                           std::string_view backend, bool phone) {
+                           std::string_view backend, bool phone, size_t max_body) {
     if (request.path == "/v1/generate") return generic_request(request, model, precision, backend, phone);
     const std::string_view path = request.path;
     const auto query_at = request.target.find('?');
@@ -2074,8 +2139,10 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     const bool asr = path == "/v1/audio/transcriptions" || path == "/v1/audio/translations" ||
                      path == "/v1/audio/transcriptions/stream" || path == "/v1/realtime";
     const bool image = path == "/v1/images/generations" || path == "/v1/images/edits";
+    const bool upscale = path == "/v1/images/upscale" || path == "/v1/videos/upscale";
     if ((speech && model.kind != "speech") || (asr && model.kind != "transcription") ||
-        (image && model.kind != "image") || (!speech && !asr && !image && model.kind != "video"))
+        (image && model.kind != "image") || (upscale && model.kind != "upscale") ||
+        (!speech && !asr && !image && !upscale && model.kind != "video"))
         invalid_proxy_input("model '" + model.id + "' cannot serve this route", "see the model's route at GET /v1/models/" + model.id,
                             "model");
 
@@ -2201,7 +2268,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     } catch (const json::type_error&) {
         invalid_proxy_input("form fields must be UTF-8 text", "encode the prompt as UTF-8");
     }
-    if (content.size() > max_request_body)
+    if (content.size() > max_body)
         throw ServeError{413, "images are too large to forward", "send smaller images", "request_too_large"};
     ForwardRequest forward{std::move(target), std::move(content), "application/json"};
     forward.load = load_options(model, body);
@@ -2712,6 +2779,7 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         headers.emplace("Upgrade", "websocket");
     } else {
         headers.emplace("Content-Length", std::to_string(forward.body.size()));
+        headers.emplace("TE", vc::kStreamError);
         if (!forward.content_type.empty()) {
             headers.erase("Content-Type");
             headers.emplace("Content-Type", forward.content_type);
@@ -2783,6 +2851,31 @@ bool explain_error(json& answer) {
     return true;
 }
 
+struct ErrorText {
+    std::string message, hint, code, param;
+};
+
+// What the router says of a runner's error: its own words, with a code and a hint where it gave none.
+ErrorText error_text(const json& parsed, int status) {
+    const auto lookup = [&](const char* field, std::string fallback) {
+        if (!parsed.is_object()) return fallback;
+        const auto error = parsed.find("error");
+        if (error == parsed.end() || !error->is_object()) return fallback;
+        const auto value = error->find(field);
+        return value != error->end() && value->is_string() ? value->get<std::string>() : fallback;
+    };
+    const auto param = lookup("param", "");
+    const auto message = lookup("message", "The model runner returned HTTP " + std::to_string(status) + ".");
+    const auto attributes = instructions_hint(message);
+    return {message,
+            !attributes.empty() ? attributes
+                : lookup("hint", status >= 500 ? "Check the runner log and retry."
+                                 : param == "voice" ? "GET /v1/audio/voices lists the voices."
+                                 : param.empty() ? "Check the request and model parameters."
+                                                 : "Check the value of '" + param + "'."),
+            lookup("code", "runner_error"), param};
+}
+
 void runner_error(RunnerConnection& runner, httplib::Response& response) {
     std::string body;
     read_runner_body(runner, [&](const char* data, size_t n, uint64_t, uint64_t) {
@@ -2792,26 +2885,33 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
     });
     auto parsed = json::parse(body, nullptr, false);
     if (runner.response.status >= 500) explain_error(parsed);
-    const auto lookup = [&](const char* field, std::string fallback) {
-        if (!parsed.is_object()) return fallback;
-        const auto error = parsed.find("error");
-        if (error == parsed.end() || !error->is_object()) return fallback;
-        const auto value = error->find(field);
-        return value != error->end() && value->is_string() ? value->get<std::string>() : fallback;
-    };
     response.headers = end_to_end_headers(runner.response.headers);
     response.headers.erase("Content-Encoding");
     const int status = runner.response.status;
-    const auto param = lookup("param", "");
-    const auto message = lookup("message", "The model runner returned HTTP " + std::to_string(status) + ".");
-    const auto attributes = instructions_hint(message);
-    error_response(response, status, message,
-                   !attributes.empty() ? attributes
-                       : lookup("hint", status >= 500 ? "Check the runner log and retry."
-                                        : param == "voice" ? "GET /v1/audio/voices lists the voices."
-                                        : param.empty() ? "Check the request and model parameters."
-                                                        : "Check the value of '" + param + "'."),
-                   lookup("code", "runner_error"), param);
+    const auto text = error_text(parsed, status);
+    error_response(response, status, text.message, text.hint, text.code, text.param);
+}
+
+// Ends an answer whose runner has sent all of it. When the engine failed after the audio had started, the runner says so
+// in a trailer: it goes on to a client that asked for it, and any other sees the transfer cut off.
+bool end_answer(const httplib::Response& upstream, httplib::DataSink& sink, bool tells) {
+    auto failed = json::parse(upstream.get_header_value(vc::kStreamErrorTrailer), nullptr, false);
+    if (!failed.is_object() || !failed.contains("error") || !failed["error"].is_object()) {
+        sink.done();
+        return true;
+    }
+    const int status = failed.value("status", 500);
+    if (status >= 500) explain_error(failed);
+    const auto text = error_text(failed, status);
+    // The answer has begun, so the page asks /v1/requests for the reason.
+    request_log.cut = text.message;
+    request_log.hint = text.hint;
+    request_log.code = text.code;
+    if (!tells) return false;
+    // As without a stream, a refused request gets no hint of the router's: `multimodal run` has its own.
+    if (status >= 500) failed["error"]["hint"] = text.hint;
+    sink.done_with_trailer({{vc::kStreamErrorTrailer, vc::stream_error_value(std::move(failed))}});
+    return true;
 }
 
 // Sends the request once more, to a new runner, if the last one ended because the GPU got stuck. Otherwise returns null.
@@ -2835,13 +2935,14 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
 
     response.status = upstream.status;
     response.headers = end_to_end_headers(upstream.headers);
+    const bool tells = request.get_header_value("TE").find(vc::kStreamError) != std::string::npos;
     if (!forward.encode.empty() && request.method != "HEAD") {
         // PCM from the phone goes through this computer's ffmpeg as it arrives; encoded bytes stream back.
         response.headers.erase("Content-Type");
         response.headers.erase("Content-Length");
         auto args = pcm_encoder_args(forward.encode, forward.sample_rate, "pipe:1");
         response.set_chunked_content_provider(audio_content_type(forward.encode),
-            [runner, args = std::move(args), log = forward.encoder_log](size_t, httplib::DataSink& sink) {
+            [runner, tells, args = std::move(args), log = forward.encoder_log](size_t, httplib::DataSink& sink) {
                 ToolInput encoder(args, log, true);
                 std::atomic<bool> stop{false};
                 bool fed = false;
@@ -2868,8 +2969,7 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
                     return false;
                 }
                 runner->lease.reset();
-                sink.done();
-                return true;
+                return end_answer(runner->response, sink, tells);
             });
         return;
     }
@@ -2944,10 +3044,8 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         response.set_content_provider(static_cast<size_t>(length), type,
             [deliver](size_t, size_t, httplib::DataSink& sink) { return deliver(sink); });
     } else {
-        response.set_chunked_content_provider(type, [deliver](size_t, httplib::DataSink& sink) {
-            if (!deliver(sink)) return false;
-            sink.done();
-            return true;
+        response.set_chunked_content_provider(type, [deliver, runner, tells](size_t, httplib::DataSink& sink) {
+            return deliver(sink) && end_answer(runner->response, sink, tells);
         });
     }
 }
@@ -3039,8 +3137,9 @@ struct SelectedRequest {
 };
 
 struct WebsocketSelector {
-    // The model named by the first message, on the device that it names.
-    std::function<std::optional<SelectedRequest>(const std::string&, const std::string&, httplib::Response&)> model;
+    // The model named by the first message, on the device that it names. The function is called if it is busy.
+    std::function<std::optional<SelectedRequest>(const std::string&, const std::string&, const std::function<void()>&,
+                                                 httplib::Response&)> model;
     // The diarization model that names the speakers of a session with that model. A status of 500 or more says why
     // there is none for now.
     std::function<std::optional<SelectedRequest>(const std::string&, const SelectedRequest&, const std::string&,
@@ -3381,7 +3480,13 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
         diarizer = *named;
         options->erase(named);
     }
-    auto selection = select.model(model, device, error);
+    // Without this a client could not tell a model that is busy from one that hears nothing.
+    const auto waiting = [&] {
+        json event{{"type", "session.waiting"}, {"message", "The model is busy. The session goes on when it is free."}};
+        if (realtime) event["event_id"] = "event_" + id + "_waiting";
+        write_websocket_frame(client, 1, event.dump());
+    };
+    auto selection = select.model(model, device, waiting, error);
     if (!selection) return websocket_error(client, error);
     request.headers.erase("Sec-WebSocket-Extensions");
     request.headers.erase("Sec-WebSocket-Protocol");
@@ -3709,7 +3814,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                     "invalid_request");
     }
     // A server that anyone on the network can use keeps the smaller limit, because an upload is held in memory.
-    const bool recording = local_only && (req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations");
+    const bool recording = local_only && (req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations" ||
+                                          req.path == "/v1/videos/upscale");
     const auto limit = (recording ? max_recording_mb : max_request_mb) << 20;
     if (lengths && req.get_header_value_u64("Content-Length", limit + 1) > limit) {
       return reject(413, "request body exceeds " + std::to_string(limit >> 20) + " MiB",
@@ -3816,6 +3922,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     server.Get("/ui/pictures.js", page(embedded(mm_ui_pictures), "text/javascript; charset=utf-8"));
     server.Get("/ui/library.js", page(embedded(mm_ui_library), "text/javascript; charset=utf-8"));
     server.Get("/ui/cast.js", page(embedded(mm_ui_cast), "text/javascript; charset=utf-8"));
+    server.Get("/ui/upscale.js", page(embedded(mm_ui_upscale), "text/javascript; charset=utf-8"));
     server.Get("/ui/stream.js", page(embedded(mm_ui_stream), "text/javascript; charset=utf-8"));
     server.Get("/ui/cloud.js", page(embedded(mm_ui_cloud), "text/javascript; charset=utf-8"));
     server.Get("/ui/examples/lake.webp", page(embedded(mm_ui_lake_webp), "image/webp"));
@@ -4115,11 +4222,14 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     request_log.model = model->id + ":" + precision.tag;
     check_offload(*model, precision, device, offload);
     check_offload(*model, precision, device, offload_value(asked_offload));
-    auto forward = map_request(req, *model, precision, device.backend, !device.phone.empty());
+    // A video to upscale is as large as a recording, and the runner takes it (see --max-body-mb).
+    const size_t max_body = local_only && req.path == "/v1/videos/upscale" ? (max_recording_mb + 1) << 20 : max_request_body;
+    auto forward = map_request(req, *model, precision, device.backend, !device.phone.empty(), max_body);
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
     auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights,
-                               lowered(offloads ? asked_offload : "", *model, precision, device));
+                                lowered(offloads ? asked_offload : "", *model, precision, device),
+                                forward.target.starts_with("/v1/videos/upscale"));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
   const auto log_from_here = [](const fs::path& log) {
@@ -4285,10 +4395,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
               return asked.empty() ? device_value(request.get_param_value("device")) : asked;
             };
             const auto model = [&, request, session, on](const std::string& id, const std::string& asked,
-                                                         httplib::Response& error) {
+                                                         const std::function<void()>& waiting, httplib::Response& error) {
               std::optional<SelectedRequest> upstream;
               respond(error, [&] {
                 auto pending = select(request, id, on(request, asked), session);
+                pending.lease->waiting = waiting;
                 upstream = acquire(pending);
               });
               return upstream;
@@ -4430,6 +4541,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         else if (page || page.error() == httplib::Error::Connection)
           other_server = 0;  // another program can take the port of one that has ended
       }
+      info["version"] = MM_VERSION;
+      info["repository"] = "https://github.com/KittenML/multimodal.cpp";  // for the links under Settings, About
+      // What loaded models may take together (--max-memory); one that needs more runs alone.
+      if (info.contains("ram_gb")) info["max_memory_gb"] = std::round(max_memory * gib_in_gb * 100) / 100;
       if (!waitlist.empty()) info["waitlist"] = waitlist;
       if (!cloud.empty()) info["cloud"] = cloud;
       json_response(res, 200, info);
@@ -4581,7 +4696,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     });
   });
   server.Get(R"(/v1/(realtime|audio/(speech|transcriptions)/stream))", route);
-  server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations)|images/(generations|edits)|clips|videos))", route);
+  server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations)|images/(generations|edits|upscale)|clips|videos|videos/upscale))", route);
 
   interrupted.clear(std::memory_order_relaxed);
   std::signal(SIGINT, on_signal);

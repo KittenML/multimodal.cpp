@@ -55,10 +55,12 @@ int main() {
     };
     return ggml_concat(ctx, run(0, kFirst), run(1, kTokens - kFirst), 1);
   };
-  vc::media::FluxImage3Positions axes, table;
+  vc::media::FluxImage3Positions axes, table, adjacent;
   for (auto*& axis : axes.axes) axis = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, kTokens);
   table.axes[0] = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 4 * kTokens);
   table.factors = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, kHead / 2);
+  constexpr int64_t kPositions = 4 * (kHidden / kHead);
+  adjacent.interleaved = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, kTokens * kPositions);
 
   std::array<vc::media::FluxImage3Segment, 2> segments;
   for (int64_t i = 0; i < 2; ++i) {
@@ -69,11 +71,15 @@ int main() {
   auto* want = vc::media::flux_image_3_block(ctx, hidden, per_token(modulation[0]), per_token(modulation[1]), gate, axes, nullptr,
                                              plain, false, kSpatialScale);
   auto* got = vc::media::flux_image_3_fused_block(ctx, hidden, segments, gate, table, fused);
+  auto* direct = vc::media::flux_image_3_block(ctx, hidden, per_token(modulation[0]), per_token(modulation[1]), gate,
+                                               adjacent, nullptr, plain, false, kSpatialScale);
   ggml_set_output(want);
   ggml_set_output(got);
+  ggml_set_output(direct);
   auto* graph = ggml_new_graph(ctx);
   ggml_build_forward_expand(graph, want);
   ggml_build_forward_expand(graph, got);
+  ggml_build_forward_expand(graph, direct);
   auto* buffer = ggml_backend_alloc_ctx_tensors(ctx, cpu);
 
   std::vector<float> values;
@@ -111,12 +117,15 @@ int main() {
     random(ggml_nelements(rows), 0.3f, 0.f);
     ggml_backend_tensor_set(rows, values.data(), 0, ggml_nbytes(rows));
   }
-  std::vector<int32_t> positions(kTokens);
+  std::vector<int32_t> positions(kTokens), interleaved(kTokens * kPositions);
   for (int axis = 0; axis < 4; ++axis) {
     for (auto& position : positions) position = int32_t(rng() % 60) - (axis == 3 ? 4 : 0);
     ggml_backend_tensor_set(axes.axes[axis], positions.data(), 0, kTokens * sizeof(int32_t));
     ggml_backend_tensor_set(table.axes[0], positions.data(), axis * kTokens * sizeof(int32_t), kTokens * sizeof(int32_t));
+    for (int64_t i = axis; i < kTokens * kPositions; i += 4)
+      interleaved[i] = positions[i / kPositions] * (axis == 0 || axis == 3 ? 2 : 1);
   }
+  ggml_backend_tensor_set(adjacent.interleaved, interleaved.data(), 0, ggml_nbytes(adjacent.interleaved));
   const auto factors = vc::media::flux_image_3_rope_factors(kSpatialScale);
   ggml_backend_tensor_set(table.factors, factors.data(), 0, sizeof(factors));
 
@@ -134,6 +143,12 @@ int main() {
     }
     ok = change > 0 && error <= 2e-3 * change;  // keys and values are F16 in flash attention
     std::printf("%s fused block: max difference %.2e of the block's update\n", ok ? "PASS" : "FAIL", error / change);
+    ggml_backend_tensor_get(direct, b.data(), 0, ggml_nbytes(direct));
+    // The adjacent-pair graph uses FP32 attention. Allow for different CPU dot products on strided inputs.
+    const bool same = std::equal(a.begin(), a.end(), b.begin(),
+                                 [&](float x, float y) { return std::fabs(x - y) <= 2e-5 * change; });
+    std::printf("%s interleaved RoPE, strided attention and packed SwiGLU\n", same ? "PASS" : "FAIL");
+    ok = ok && same;
   }
   ggml_gallocr_free(allocator);
   ggml_backend_buffer_free(buffer);

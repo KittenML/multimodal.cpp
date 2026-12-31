@@ -1,7 +1,7 @@
 // models/vieneu/cuda/vn_engine.h: the VieNeu-TTS v3 Turbo CUDA engine.
 // Owns the weight pack on the device, the per-slot LM state (backbone KV, sampler state, codes ring), the codec
 // rings, one CUDA graph per row bucket for the whole frame (VIENEU-31) and one per (row bucket, frames) for the
-// codec (VIENEU-34). The conductor (vn_conductor.h) drives it from one thread; nothing here is thread-safe.
+// codec (VIENEU-34), each captured when first used. The conductor (vn_conductor.h) drives it from one thread; nothing here is thread-safe.
 #pragma once
 
 #include <cuda_bf16.h>
@@ -10,11 +10,13 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "../../../core/src/registry/json_lite.h"
 #include "../../../kernels/gpu/vieneu/vn_kernels.h"
+#include "../../kitten_tts/kt2n/include/kt2n/lazy_range.h"
 
 namespace vn {
 
@@ -44,7 +46,7 @@ struct CodecStage {
   const float* w_out;
   struct Layer {
     const float *n1w, *n1b, *n2w, *n2b, *qkv, *o, *ls1, *ls2, *ff1, *ff2;
-    float *kring, *vring;  // [bmax+1][4][cap][64]
+    float *kring, *vring;  // slot 0 of [4][cap][64]; slot s is slot_stride_ bytes further on (slot bmax pads)
   };
   std::vector<Layer> L;
 };
@@ -72,6 +74,8 @@ class Engine {
   cudaStream_t lm_stream() const { return s_lm_; }
   cudaStream_t codec_stream() const { return s_codec_; }
 
+  // Back the KV, codec rings and codec scratch of slots [0, n). false: the GPU has no room; slots already backed stay.
+  bool ensure_slots(int n);
   // Admission: prefill `ids` (text tokens: style, tps, phonemes, tpe) + the voice's reference rows into `slot`,
   // and arm the slot for decoding. Eager launches on the LM stream (no host sync).
   std::string admit(int slot, const std::vector<int>& ids, int voice, const RowParams& p);
@@ -102,6 +106,14 @@ class Engine {
   void enqueue_frame(int rows, cudaStream_t s);
   void enqueue_local_layers(bf16* x, int rows, int ntok, int p0, cudaStream_t s);
   void enqueue_codec(int nrows, int k, cudaStream_t s);
+  template <class F>
+  cudaGraphExec_t capture(cudaStream_t s, F&& enqueue);
+  int codec_bucket(int rows) const;
+  size_t codec_scratch(int rows, char* base);  // bytes for a codec call of `rows`; with `base`, points cz_.. into it
+  size_t prefill_scratch(int T, char* base);   // the same for a prompt of T positions (px_.. pg_)
+  // A device buffer of `bytes` that is backed (and zeroed) as it is used; allocated whole where the GPU cannot.
+  char* reserve(std::unique_ptr<kt2n::LazyRange>* range, size_t bytes);
+  static bool back(const std::unique_ptr<kt2n::LazyRange>& range, size_t off, size_t len);
   void sgemm(const float* X, const float* W, float* Y, int M, int N, int K, cudaStream_t s);
   const bf16* tb(const std::string& name) const;
   const float* tf(const std::string& name) const;
@@ -125,7 +137,14 @@ class Engine {
   void pgemm(const bf16* X, const bf16* W, bf16* Y, int M, int N, int K, cudaStream_t s);
 
   // LM device state
-  bf16 *kc_ = nullptr, *vc_ = nullptr;
+  bf16 *kc_ = nullptr, *vc_ = nullptr;  // slot 0; [layers][4][maxlen][64]
+  // one block of slot_stride_ bytes per slot: backbone K, backbone V, then every codec ring
+  std::unique_ptr<kt2n::LazyRange> slots_, cscratch_;
+  char* slot_base_ = nullptr;
+  size_t slot_stride_ = 0, kv_bytes_ = 0;
+  int slots_ready_ = 0;
+  char *cscratch_base_ = nullptr, *pscratch_base_ = nullptr;
+  int device_ = 0;
   int *len_ = nullptr, *rowframe_ = nullptr, *cap_ = nullptr, *length_ = nullptr, *codes_ = nullptr;
   uint8_t *active_ = nullptr, *finished_ = nullptr, *counts_ = nullptr;
   int16_t *ring_ = nullptr, *codes_ring_ = nullptr;

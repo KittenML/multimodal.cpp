@@ -415,6 +415,8 @@ for key, profile in platforms.items():
 
 # Of the CUDA libraries, a Kitten package takes only the runtime and cuBLAS. So the shared ggml must not link NCCL.
 assert "-DGGML_CUDA_NCCL=OFF" in manifest["ggml_sdk"]["linux-x64-cuda"]
+# The video engine builds its own ggml: without this it brings NCCL into the CUDA download.
+assert '"-DCMAKE_CUDA_ARCHITECTURES=$arch" -DGGML_CUDA_NCCL=OFF)' in (ROOT / "tools/build_edge_wan_sdk.sh").read_text(encoding="utf-8")
 if os.name != "nt":
     with TemporaryDirectory() as directory:
         toolkit = Path(directory) / "cuda/lib64"
