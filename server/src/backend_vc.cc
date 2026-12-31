@@ -389,8 +389,9 @@ class VcBackend final : public Backend {
     // A tag anywhere counts for the whole text, and the model sees one part at a time. A client's own choice stands.
     if (expression_tags_ && has_expression(p.input) && !req->speech.control.contains("emotion"))
       req->speech.control["emotion"] = true;
-    // Without a seed Qwen3-TTS draws one for each call; the parts of one text are spoken with the same one.
-    if (!p.seed && plugin_.starts_with("qwen3-tts-") && plugin_.ends_with("-native")) req->speech.seed = std::random_device{}();
+    // Without a seed Qwen3-TTS and VoxCPM2 draw one for each call; the parts of one text are spoken with the same one.
+    if (!p.seed && (plugin_ == "voxcpm2" || (plugin_.starts_with("qwen3-tts-") && plugin_.ends_with("-native"))))
+      req->speech.seed = std::random_device{}();
     return submit_piece(req, handle);
   }
 

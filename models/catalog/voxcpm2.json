@@ -29,7 +29,8 @@
         "clone"
       ],
       "server": "reference_audio_b64",
-      "required": true
+      "required": true,
+      "needs_words": false
     },
     "ref_text": {
       "types": [
@@ -42,6 +43,10 @@
     }
   },
   "params": {
+    "reference_text": {
+      "type": "string",
+      "server": "reference_text"
+    },
     "instructions": {
       "type": "string",
       "flag": "--instructions",

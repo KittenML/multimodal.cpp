@@ -1038,6 +1038,17 @@ const translations = {
   "Speech stopped.": ["Se detuvo la generación de voz.", "已停止生成语音。", "توقف إنشاء الصوت."],
   "{0} of audio generated": ["{0} de audio generado", "已生成 {0} 音频", "مدة الصوت المُنشأ {0}"],
   "{0} queued": ["En cola ({0})", "排队中（{0}）", "في قائمة الانتظار ({0})"],
+  "Inference timesteps": ["Pasos de inferencia", "推理步数", "خطوات الاستدلال"],
+  "Chunk chars": ["Caracteres por parte", "每段字符数", "عدد الأحرف في كل جزء"],
+  "Min len": ["Longitud mínima", "最小长度", "الطول الأدنى"],
+  "Clone mode": ["Modo de clonación", "克隆方式", "طريقة الاستنساخ"],
+  "reference": ["solo la voz", "仅复制声音", "الصوت فقط"],
+  "ultimate": ["voz y continuación", "声音与续写", "الصوت والمتابعة"],
+  "continuation": ["continuación", "续写", "المتابعة"],
+  "Retry badcase": ["Reintentar respuestas fallidas", "重试异常结果", "إعادة محاولة النتائج الفاشلة"],
+  "Retry badcase max times": ["Máximo de reintentos", "最大重试次数", "الحد الأقصى لإعادة المحاولة"],
+  "Retry badcase ratio threshold": ["Umbral de duración para reintentar", "重试时长阈值", "حد المدة لإعادة المحاولة"],
+  "A young woman, gentle and sweet voice.": ["Una mujer joven, con voz suave y dulce.", "一位年轻女性，声音温柔甜美。", "امرأة شابة بصوت لطيف وعذب."],
 };
 
 function getLanguage() {

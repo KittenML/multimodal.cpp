@@ -75,20 +75,15 @@ With `multimodal run`, `--seed` and `--instructions` are options; give the other
 | `seed` (top level) | random | Same seed, same audio on the same computer |
 | `cfg_scale` (top level) | 2.0 | How closely the voice follows the text and voice prompt, 0 to 20 |
 | `max_new_tokens` (top level) | by text length, at most 4096 for each part | Most audio patches of 0.16 s for the whole text; speech that reaches it is an error |
-| `chunk_chars` | 800 | Longer text is read in parts of whole sentences, in one voice; 0 reads it in one piece |
+| `chunk_chars` | 800 | Longer text is read in parts, in one voice: whole sentences where they fit, else up to a clause or word; 0 reads it in one piece |
 | `inference_timesteps` | 10 | Flow-matching steps, 1 to 100 |
 | `min_len` | 2 | Shortest answer, in patches |
 | `retry_badcase` | true | Redo an answer that runs far too long; not used while streaming |
 | `retry_badcase_max_times` | 3 | |
-| `retry_badcase_ratio_threshold` | 6.0 | Patches per text token that count as too long |
+| `retry_badcase_ratio_threshold` | 6.0 | Patches per text token that count as too long; speech that still reaches it is an error |
 | `clone_mode` | see above | |
+| `reference_text` (top level) | none | The exact words of the recording |
 
 Server settings, given with `--set`: `batch` (requests generated together; 32 on a GPU, 4 on a CPU), `context` (8192), `kv` (`f16` or `f32` cache).
 
 Set `"stream":true` to get audio while it is made.
-
-## Not supported
-
-- LoRA adapters.
-- A transcript-guided prompt clip that differs from the voice reference clip.
-- The publisher's optional denoiser for the reference and its text normaliser.

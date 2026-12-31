@@ -71,7 +71,7 @@ class Graph {
   Graph(const Graph&) = delete;
   Graph& operator=(const Graph&) = delete;
 
-  ggml_context* begin();  // a fresh context for the next graph
+  ggml_context* begin(size_t nodes = 0);  // a fresh context for the next graph; room for at least `nodes`
   // An input tensor filled from data, which must stay valid and in place until the last compute.
   ggml_tensor* input(ggml_type type, std::initializer_list<int64_t> shape, const void* data);
   void output(ggml_tensor* tensor, std::vector<float>* into);
@@ -89,6 +89,7 @@ class Graph {
   ggml_context* ctx_ = nullptr;
   ggml_cgraph* graph_ = nullptr;
   std::unique_ptr<uint8_t[]> memory_;  // kept, so a rebuilt graph has its tensors at the same addresses
+  size_t nodes_ = 0, bytes_ = 0;       // of this graph, and of memory_
   std::vector<std::pair<ggml_tensor*, const void*>> inputs_;
   std::vector<std::pair<ggml_tensor*, std::vector<float>*>> outputs_;
   std::vector<ggml_tensor*> kept_;

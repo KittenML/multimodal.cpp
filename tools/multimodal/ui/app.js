@@ -530,8 +530,8 @@ const refRequired = m => !m.tasks.includes("tts");
 // Qwen3-TTS needs the words spoken in the recording, or this setting, which copies the sound of the voice alone.
 const SOUND_ONLY = "x_vector_only";
 const soundOnly = m => SOUND_ONLY in m.params && S.ref && !S.refText;
-// The other models that take the words cannot copy a voice without them.
-const needsWords = m => !!refRole(m) && !(SOUND_ONLY in m.params) && [...Object.values(m.params), ...Object.values(m.inputs)].some(isRefText);
+// The other models that take the words cannot copy a voice without them, unless the recording's entry says so.
+const needsWords = m => !!refRole(m) && m.inputs[refRole(m)].needs_words !== false && !(SOUND_ONLY in m.params) && [...Object.values(m.params), ...Object.values(m.inputs)].some(isRefText);
 // What is missing to copy a voice, or null.
 function copyProblem(m, lines) {
   if (!refRole(m) || lines.length && lines.every(line => line.voice)) return null;

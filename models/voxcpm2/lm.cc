@@ -132,20 +132,21 @@ void Model::reserve(int streams, int rows) {
     }
   }
   state->allocate();
-  // carry the streams over: [128, old rows] slices, contiguous on both sides
-  ggml_context* c = graph_->begin();
-  const auto copy = [&](ggml_tensor* from, ggml_tensor* to) {
-    for (int s = 0; s < capacity_; ++s) {
+  // carry the streams over: [128, old rows] slices, contiguous on both sides. A slot is a few hundred views, so each
+  // one gets a fresh graph context: 256 slots do not fit in one.
+  for (int s = 0; s < capacity_; ++s) {
+    ggml_context* c = graph_->begin();
+    const auto copy = [&](ggml_tensor* from, ggml_tensor* to) {
       for (int h = 0; h < kKvHeads; ++h) {
         ggml_tensor* a = ggml_view_2d(c, from, kHeadDim, rows_, from->nb[1], h * from->nb[2] + s * from->nb[3]);
         ggml_tensor* b = ggml_view_2d(c, to, kHeadDim, rows_, to->nb[1], h * to->nb[2] + s * to->nb[3]);
         copy_view(a, b);
       }
-    }
-  };
-  for (size_t i = 0; i < base_cache_.size(); ++i) copy(base_cache_[i].k, base[i].k), copy(base_cache_[i].v, base[i].v);
-  for (size_t i = 0; i < residual_cache_.size(); ++i)
-    copy(residual_cache_[i].k, residual[i].k), copy(residual_cache_[i].v, residual[i].v);
+    };
+    for (size_t i = 0; i < base_cache_.size(); ++i) copy(base_cache_[i].k, base[i].k), copy(base_cache_[i].v, base[i].v);
+    for (size_t i = 0; i < residual_cache_.size(); ++i)
+      copy(residual_cache_[i].k, residual[i].k), copy(residual_cache_[i].v, residual[i].v);
+  }
   ggml_backend_synchronize(backend_);
   state_ = std::move(state);
   base_cache_ = std::move(base);
@@ -400,7 +401,8 @@ void Model::step(std::span<StepStream*> streams) {
   causal_mask(in.mask, cached, 1, start);
 
   if (build) {
-    ggml_context* c = step_graph_->begin();
+    // one graph holds every flow step: under 400 tensors each, on top of the LMs' few thousand
+    ggml_context* c = step_graph_->begin(8192 + 512 * static_cast<size_t>(evals));
     Graph& g = *step_graph_;
     ggml_tensor* lm = g.input(GGML_TYPE_F32, {kHidden, n}, in.lm.data());
     ggml_tensor* res = g.input(GGML_TYPE_F32, {kHidden, n}, in.residual.data());

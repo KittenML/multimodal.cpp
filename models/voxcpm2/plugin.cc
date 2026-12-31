@@ -464,7 +464,7 @@ class Instance final : public vc::ModelInstance {
 
   // Why a finished stream is not all of its speech. Empty when it may be returned.
   static std::string cut(const Stream& s) {
-    return cut_error(s.ended, s.patches, s.budget, s.room, s.job->max_len);
+    return cut_error(s.ended, s.patches, s.budget, s.room, s.job->max_len, s.job->ratio);
   }
   static bool more(const Stream& s) { return s.part + 1 < s.parts.size() && cut(s).empty(); }
 

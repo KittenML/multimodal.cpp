@@ -390,6 +390,15 @@ def check_runner_configs(root, binary, manifests, checksums):
     print(f"Matched {total} runner configs with the existing pack writers.")
 
 
+def check_reference_words(manifests):
+    # `--voice NAME` and the page send a saved voice's words through this parameter; with the input alone they are lost.
+    for path, manifest in manifests.items():
+        takes = any(entry.get("server") == "reference_text" for entry in manifest.get("inputs", {}).values())
+        sends = any(entry.get("server") == "reference_text" for entry in manifest.get("params", {}).values())
+        if manifest.get("kind") == "speech" and takes and not sends:
+            raise ValueError(f"{path.name}: the reference_text input needs a reference_text parameter for saved voices")
+
+
 def check_iphone_bf16(manifests):
     """BF16 Parakeet and Qwen3-ASR use Metal on the iPhone only; every other platform keeps them on the CPU."""
     for model in ("parakeet", "qwen3-asr"):
@@ -466,6 +475,7 @@ def main():
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
             check_memory_order(manifests)
+            check_reference_words(manifests)
             check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
             check_mac_memory({manifest["id"]: manifest for manifest in manifests.values()}, sizes)
             check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)

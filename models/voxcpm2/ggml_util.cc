@@ -84,13 +84,17 @@ Graph::~Graph() {
   if (allocator_) ggml_gallocr_free(allocator_);
 }
 
-ggml_context* Graph::begin() {
+ggml_context* Graph::begin(size_t nodes) {
   if (ctx_) ggml_free(ctx_);
   inputs_.clear();
   outputs_.clear();
   kept_.clear();
-  const size_t bytes = kNodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(kNodes, false);
-  if (!memory_) memory_ = std::make_unique<uint8_t[]>(bytes);
+  nodes_ = std::max(kNodes, nodes);
+  const size_t bytes = nodes_ * ggml_tensor_overhead() + ggml_graph_overhead_custom(nodes_, false);
+  if (bytes > bytes_) {
+    memory_ = std::make_unique<uint8_t[]>(bytes);
+    bytes_ = bytes;
+  }
   ctx_ = ggml_init({bytes, memory_.get(), true});
   return ctx_;
 }
@@ -113,7 +117,7 @@ void Graph::output(ggml_tensor* tensor, std::vector<float>* into) {
 void Graph::keep(ggml_tensor* tensor) { kept_.push_back(tensor); }
 
 void Graph::build() {
-  graph_ = ggml_new_graph_custom(ctx_, kNodes, false);
+  graph_ = ggml_new_graph_custom(ctx_, nodes_, false);
   for (ggml_tensor* t : kept_) ggml_build_forward_expand(graph_, t);
   for (auto& [t, unused] : outputs_) ggml_build_forward_expand(graph_, t);
   if (!ggml_gallocr_alloc_graph(allocator_, graph_)) {
