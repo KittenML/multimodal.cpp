@@ -59,6 +59,7 @@ set_source_files_properties(${_kitten_frontend}/tts08_text.cpp ${_kitten_fronten
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_stream_limits_test SOURCES ggml_tts_stream_limits_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_refusals_test SOURCES ggml_tts_refusals_test.cc LABELS cpu)
+mm_add_test(mm_speech_refused_field_test SOURCES speech_refused_field_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
 mm_add_test(mm_ggml_tts_sampling_test SOURCES ggml_tts_sampling_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_qwen_reference_cache_test SOURCES qwen_reference_cache_test.cc LIBS Threads::Threads LABELS cpu)
 mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)

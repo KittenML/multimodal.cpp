@@ -1214,14 +1214,20 @@ std::string video_size_error(const Model& model, const json& params, std::string
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,
-                             std::string_view task, const Precision* precision, std::string_view backend) {
+                             std::string_view task, const Precision* precision, std::string_view backend,
+                             std::string* field) {
+  const auto about = [field](std::string name) {
+    if (field) *field = std::move(name);
+  };
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
+  about("task");
   if (!task.empty() && !contains(model.tasks, task))
     return "task '" + std::string(task) + "' is unsupported for " + model.id +
         ". Valid tasks: " + join(model.tasks);
   if (!params.is_object() && !params.is_null()) return "parameters must be an object";
   if (!inputs.is_object() && !inputs.is_null()) return "inputs must be an object";
   for (const auto& [key, value] : params.items()) {
+    about(key);
     const auto found = model.params.find(key);
     if (found == model.params.end()) {
       std::vector<std::string> names;
@@ -1233,6 +1239,7 @@ std::string validate_request(const Model& model, const json& params, const json&
   }
   if (auto error = params.is_object() ? video_size_error(model, params, backend) : std::string(); !error.empty()) return error;
   for (const auto& [role, value] : inputs.items()) {
+    about(role);
     const auto accepted = model.inputs.find(role);
     if (accepted == model.inputs.end())
       return "input '" + role + "' is unsupported for " + model.id + ". Valid inputs: " + keys(model.inputs);
@@ -1262,6 +1269,7 @@ std::string validate_request(const Model& model, const json& params, const json&
   if (inputs.is_null()) return {};  // a microphone: no files to ask for
   for (const auto& [role, definition] : model.inputs.items()) {
     if (inputs.contains(role)) continue;
+    about(role);
     const auto required_on = definition.value("required_on", std::vector<std::string>{});
     if (contains(required_on, task)) return "missing input '" + role + "' for " + model.id;
     if (definition.value("required", false)) {

@@ -29,6 +29,7 @@
 #include <utility>
 
 #include "host.h"
+#include "speech_input.h"
 #include "util.h"
 #include "vc/split_audio.h"
 #include "vc/voice_alias.h"
@@ -329,12 +330,19 @@ class VcBackend final : public Backend {
   }
 
   Error start_tts(const TtsParams& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    Error e = start_speech(p, std::move(sink), handle);
+    if (e.http == 400) e.param = speech_refused_field(e.param, e.message, p.sampler, p.control);
+    return e;
+  }
+
+  Error start_speech(const TtsParams& p, std::shared_ptr<Sink> sink, uint64_t* handle) {
     if (stopping_) return unavailable_error("model is shutting down");
     const bool ggml_custom = plugin_ == "qwen3-tts-custom";
     if (!p.instructions.empty() && !ggml_custom && plugin_ != "qwen3-tts-custom-native" &&
         plugin_ != "qwen3-tts-design-native")
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
-                         "instructions are unavailable for this model. Omit the field or use Qwen3-TTS CustomVoice",
+                         "this model takes no instructions: leave the field out, or use a model that does, such as "
+                         "OmniVoice or Qwen3-TTS CustomVoice",
                          "instructions");
     if (p.control.contains("x_vector_only_mode") && plugin_ != "qwen3-tts-base" && plugin_ != "qwen3-tts-base-native")
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
