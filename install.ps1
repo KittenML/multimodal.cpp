@@ -593,6 +593,13 @@ if ($backend -eq 'cuda' -and -not $only) {
 $package = "$platform-$backend"
 if ($Kitten) { $package += '-kitten' }
 
+# The engines of an install. `name-cpu` is the CPU fallback of a GPU package's `name`.
+function Get-Engines($Root) {
+    @(Get-ChildItem -LiteralPath (Join-Path $Root 'libexec\multimodal') -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'multimodal-server.exe') } |
+        ForEach-Object { $_.Name -replace '-cpu$' } | Sort-Object -Unique)
+}
+
 if (-not $Version) { $Version = $env:MULTIMODAL_VERSION }
 $tagPattern = '^[a-zA-Z0-9][a-zA-Z0-9._+-]*\z'
 if ($Version -and $Version -cnotmatch $tagPattern) {
@@ -647,7 +654,8 @@ if ($only) {
     }
     if (-not $selected) {
         $pin = if ($Version) { " for $Version" }
-        [Console]::Error.WriteLine("No release with a $package package was found${pin}; build from source: docs/build.md")
+        $instead = if ($Kitten) { 'leave out -Kitten for the full package, or ' }
+        [Console]::Error.WriteLine("No release with a $package package was found${pin}; ${instead}build from source: docs/build.md")
         Stop-Script 3
     }
     $Version = $selected.tag_name
@@ -714,13 +722,13 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $bin 'multimodal.exe') -PathType Leaf)) {
             Stop-Install "install directory already exists at $prefix" 'move the existing directory and rerun the installer'
         }
-        if ($only) {
-            # `name-cpu` is the CPU fallback of a GPU package's `name`.
-            $names = { param($Root) @(Get-ChildItem -LiteralPath (Join-Path $Root 'libexec\multimodal') -Directory |
-                Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'multimodal-server.exe') } |
-                ForEach-Object { $_.Name -replace '-cpu$' } | Sort-Object -Unique) }
-            $kept = & $names $staged
-            $removed = @(& $names $prefix | Where-Object { $kept -notcontains $_ })
+        $installed = @(Get-Engines $prefix)
+        if ($only -or $Kitten) {
+            $kept = Get-Engines $staged
+            $removed = @($installed | Where-Object { $kept -notcontains $_ })
+        } elseif ($installed.Count -and -not @($installed | Where-Object { $_ -cnotlike 'kitten*' }).Count) {
+            [Console]::Error.WriteLine(
+                'note: this replaces the small Kitten package with the full one. To keep the small one, add -Kitten.')
         }
         [IO.Directory]::Move($prefix, $previous)
         $preserveWork = $true
@@ -765,10 +773,11 @@ if ($only) {
         Measure-Object Length -Sum).Sum
     Write-Output ('source       {0} ({1:N1} GB; a rebuild reuses it, delete it to free the space)' -f
         $built.Source, ($size / 1GB))
-    if ($removed) {
-        Write-Output "replaced     an install that also had $($removed -join ', ')"
-        Write-Output "             for every engine: Remove-Item Env:MULTIMODAL_ONLY, then run the install line"
-    }
+}
+if ($removed) {
+    $again = if ($only) { 'Remove-Item Env:MULTIMODAL_ONLY, then run the install line' } else { 'install without -Kitten' }
+    Write-Output "replaced     an install that also had $($removed -join ', ')"
+    Write-Output "             for every engine: $again"
 }
 $runtime = Join-Path $prefix 'RUNTIME.txt'
 if (Test-Path -LiteralPath $runtime) {

@@ -66,9 +66,9 @@ jobs:
           gh release download "$DRAFT" --repo "$GITHUB_REPOSITORY" --dir dist-ios
           cd dist-ios
           mac=multimodal-$GITHUB_REF_NAME-macos-arm64-metal
-          diff <(printf '%s\n' MultimodalRunner.ipa MultimodalRunner.json SHA256SUMS espeak-ng-COPYING "$mac".tar.{gz,xz}) \
-            <(LC_ALL=C ls -A)
-          diff <(printf '%s\n' "$mac".tar.{gz,xz}) <(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)
+          diff <(printf '%s\n' MultimodalRunner.ipa MultimodalRunner.json SHA256SUMS espeak-ng-COPYING \
+            "$mac"-kitten.tar.{gz,xz} "$mac".tar.{gz,xz}) <(LC_ALL=C ls -A)
+          diff <(printf '%s\n' "$mac"-kitten.tar.{gz,xz} "$mac".tar.{gz,xz}) <(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)
           sha256sum --check --strict SHA256SUMS
           test "$(jq -r .source MultimodalRunner.json)" = "${GITHUB_SHA:0:12}"
           # The app must hold every runner this commit would put in it.
@@ -85,7 +85,7 @@ jobs:
             tar -xOf "$archive" ./share/licenses/sano/source.txt | grep -F "/archive/$GITHUB_SHA.tar.gz"
           done
           mkdir ../dist
-          mv "$mac".tar.* SHA256SUMS ../dist/
+          mv "$mac"-kitten.tar.* "$mac".tar.* SHA256SUMS ../dist/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: inputs.apple_draft != ''
         with:
@@ -224,7 +224,7 @@ jobs:
         if: inputs.apple_draft == '' || matrix.platform != 'macos-arm64'
         shell: bash
         run: |
-          options=()
+          options=(--with-kitten)
           version=$GITHUB_REF_NAME
           if [[ "$GITHUB_REF_TYPE" != tag ]]; then
             version=${GITHUB_SHA:0:12}
@@ -356,7 +356,7 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME
-          $options = @('--export-runners', 'runner-parts')
+          $options = @('--with-kitten', '--export-runners', 'runner-parts')
           if ($env:GITHUB_REF_TYPE -ne 'tag') {
             $version = $env:GITHUB_SHA.Substring(0, 12)
             $options += '--preview'
@@ -635,6 +635,8 @@ jobs:
             version=${GITHUB_SHA:0:12}
             options+=(--preview)
           fi
+          # No Kitten package for AMD: nearly all of the download would still be AMD's libraries.
+          [[ "$MULTIMODAL_BACKEND" == rocm ]] || options+=(--with-kitten)
           ls -l runner-parts/*/
           docker run --rm --init \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE" \
@@ -756,7 +758,7 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME
-          $options = @('--assemble', 'runner-parts')
+          $options = @('--with-kitten', '--assemble', 'runner-parts')
           if ($env:GITHUB_REF_TYPE -ne 'tag') {
             $version = $env:GITHUB_SHA.Substring(0, 12)
             $options += '--preview'
@@ -808,7 +810,8 @@ jobs:
             mv -- "$package"/multimodal-* release/
           done
           cd release
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 17
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 32
+          test "$(find . -maxdepth 1 -type f -name '*-kitten*' | wc -l)" -eq 15
           test -f "multimodal-$GITHUB_REF_NAME-linux-x64-cuda-runtime.tar.gz"
           test -f "multimodal-$GITHUB_REF_NAME-linux-x64-cuda-runtime.tar.xz"
           test -f "multimodal-$GITHUB_REF_NAME-windows-x64-cuda-runtime.zip"

@@ -5,6 +5,7 @@ The release tests stop at the mocked release list. The source-build tests run th
 installer's planning functions and stop before any build.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "install.ps1"
@@ -43,6 +45,20 @@ foreach ($line in { $text | Invoke-Expression }, { & ([scriptblock]::Create($tex
     "$ErrorActionPreference $(Test-Path Function:Stop-Install) '$repo'"
 }
 exit 7
+"""
+INSTALL_HARNESS = r"""
+$env:OS = 'Windows_NT'
+$env:PROCESSOR_ARCHITECTURE = 'AMD64'
+Remove-Item env:PROCESSOR_ARCHITEW6432, env:MULTIMODAL_ONLY, env:MULTIMODAL_VERSION, env:GH_TOKEN `
+    -ErrorAction SilentlyContinue
+function Get-Command { }
+function Invoke-RestMethod { Get-Content -LiteralPath (Join-Path $env:MM_RELEASE 'releases.json') -Raw | ConvertFrom-Json }
+function Invoke-WebRequest {
+    param([switch]$UseBasicParsing, $Uri, $OutFile)
+    Copy-Item -LiteralPath (Join-Path $env:MM_RELEASE ($Uri -split '/')[-1]) -Destination $OutFile
+}
+if ($env:MM_KITTEN) { & $env:MM_INSTALLER -Kitten } else { & $env:MM_INSTALLER }
+exit $LASTEXITCODE
 """
 SMI = r"""
 if ($args -contains '-L') { 'GPU 0: stand-in'; exit 0 }
@@ -176,6 +192,44 @@ class InstallPs1Test(unittest.TestCase):
                             env=dict(os.environ, MM_INSTALLER=str(INSTALLER), MM_PROXY=proxy, MM_CURL_EXIT=curl_exit),
                             capture_output=True, text=True, timeout=60)
                         self.assertEqual(result.stdout.strip(), used, result.stderr)
+
+    @unittest.skipUnless(SHELLS and os.name != "nt", "needs PowerShell, and on Windows it would change the user's PATH")
+    def test_a_kitten_package_and_a_full_one_replace_each_other_aloud(self):
+        small, full = ("kitten-asr", "kitten2-cpu"), ("kitten-asr", "kitten2-cpu", "kokoro", "video-cpu")
+        steps = ((full, False, None), (small, True, "an install that also had kokoro, video"), (small, True, None),
+                 (full, False, "note: this replaces the small Kitten package with the full one."))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            harness = root / "install.ps1"
+            harness.write_text(INSTALL_HARNESS, encoding="ascii")
+            for number, (engines, kitten, said) in enumerate(steps, 1):
+                release = root / f"v{number}"
+                release.mkdir()
+                name = f"multimodal-v{number}-windows-x64-cpu{'-kitten' if kitten else ''}.zip"
+                with zipfile.ZipFile(release / name, "w") as archive:
+                    archive.writestr("bin/multimodal.exe", f"v{number}")
+                    for engine in engines:
+                        archive.writestr(f"libexec/multimodal/{engine}/multimodal-server.exe", "")
+                digest = hashlib.sha256((release / name).read_bytes()).hexdigest()
+                (release / "SHA256SUMS").write_text(f"{digest}  {name}\n")
+                (release / "releases.json").write_text(json.dumps([{
+                    "tag_name": f"v{number}", "draft": False, "published_at": "2026-01-01T00:00:00Z",
+                    "assets": [{"id": 1, "name": file, "state": "uploaded"} for file in (name, "SHA256SUMS")]}]))
+                result = subprocess.run(
+                    [SHELLS[0], "-NoProfile", "-File", str(harness)], capture_output=True, text=True, timeout=120,
+                    env=dict(os.environ, MM_INSTALLER=str(INSTALLER), MM_RELEASE=str(release), LOCALAPPDATA=str(root),
+                             MM_KITTEN="1" if kitten else ""))
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, output)
+                self.assertIn(f"(v{number}, cpu)", result.stdout)
+                self.assertNotIn("delete", output)
+                installed = root / "Programs/Multimodal.cpp"
+                self.assertEqual((installed / "bin/multimodal.exe").read_text(), f"v{number}")
+                self.assertEqual({path.name for path in (installed / "libexec/multimodal").iterdir()}, set(engines))
+                if said:
+                    self.assertIn(said, output)
+                else:
+                    self.assertNotIn("replace", output)
 
     def check(self, caps, package, kitten=False):
         """Runs the installer on stand-in GPUs, checks the package it asks for and returns what it said."""

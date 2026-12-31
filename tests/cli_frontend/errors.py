@@ -6,10 +6,16 @@ import os
 if os.name != "nt":
     import pty
 from pathlib import Path
+import re
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+
+SOME_MODELS = "this package has only some of the models. For all of them: " + (
+    "irm https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1 | iex" if os.name == "nt" else
+    "curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh")
 
 
 def check_errors(executable, env, cases, piped=None):
@@ -78,7 +84,7 @@ def main(executable, published_catalog=None, backend="cpu"):
         *(
             (["run", typed, "hello", "--device", "cpu"], 2, f"no model named '{typed}'",
              "there are no chat models here; try kokoro (speech), whisper-turbo (transcripts) or flux (images). "
-             "See: multimodal list --all")
+             "See: multimodal list --all" if published_catalog else SOME_MODELS)
             for typed in ("llama3.2", "x" * 100)
         ),
         (
@@ -126,9 +132,27 @@ def main(executable, published_catalog=None, backend="cpu"):
             MULTIMODAL_SYSTEM_ROOT=temp,  # no GPU of this computer: its note would join the expected lines
         )
         check_errors(executable, env, cases)
-        # With no arguments there is something to copy and run, not only an error.
-        bare = subprocess.run([str(executable)], env=env, capture_output=True, text=True, timeout=15, check=False)
-        assert bare.returncode == 1 and 'multimodal run kokoro "Hello" -o hello.wav' in bare.stderr, bare
+        # With no arguments there is something to copy and run, not only an error. A --kitten or --only package suggests
+        # only models that it has, and says how to get the others.
+        kitten = path / "kitten"
+        kitten.mkdir()
+        for manifest in (Path(__file__).resolve().parents[2] / "models/catalog").glob("kitten-*.json"):
+            shutil.copy(manifest, kitten)
+        for folder, suggested in ((catalog, ["kokoro", "whisper-turbo", "flux"] if published_catalog
+                                   else ["qwen3-tts-custom", "whisper"]),
+                                  (kitten, ["kitten-tts", "kitten-asr-tiny"])):
+            bare = subprocess.run([str(executable)], env={**env, "MULTIMODAL_CATALOG_DIR": str(folder)},
+                                  capture_output=True, text=True, timeout=15, check=False)
+            assert bare.returncode == 1 and re.findall(r"multimodal run (\S+) \S", bare.stderr) == suggested, bare
+            assert f'multimodal run {suggested[0]} "Hello" -o hello.wav ' in bare.stderr, bare
+            assert (f"hint: {SOME_MODELS}\n" in bare.stderr) == (suggested[0] != "kokoro"), bare
+            assert ("images" in bare.stderr) == ("flux" in suggested), bare
+        check_errors(executable, {**env, "MULTIMODAL_CATALOG_DIR": str(kitten)}, [
+            *((["run", name, "hello", "--device", "cpu"], 2, f"no model named '{name}'", SOME_MODELS)
+              for name in ("kokoro", "whisper-turbo", "flux")),
+            (["listen", "kitten-tts-nano-0.8"], 1, "kitten-tts-nano-0.8 cannot write down a microphone",
+             "use a model such as kitten-asr-tiny"),
+        ])
         # A bad time limit stops a command before it loads anything.
         refused = (1, "MULTIMODAL_REQUEST_TIMEOUT must be a number of seconds from 1 to 604800",
                    "unset it for the default of four hours")

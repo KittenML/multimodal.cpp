@@ -128,16 +128,35 @@ constexpr std::string_view help =
     "Output options: --json  -v, --verbose  -q, --quiet\n"
     "Other: -h, --help  --version\n";
 
-constexpr std::string_view getting_started =
-    "multimodal makes speech, transcripts, images and video on this computer. Start with one of these:\n\n"
-    "  multimodal run                                   open the local Playground\n"
-    "  multimodal run kokoro \"Hello\" -o hello.wav       text to speech\n"
-    "  multimodal run whisper-turbo hello.wav           speech to text\n"
-    "  multimodal run flux \"A red kite\" -o kite.png     an image\n"
-    "  multimodal serve                                 an HTTP API and a web page\n"
-    "  multimodal list --all                            every model\n"
-    "  multimodal --help                                every command\n\n"
-    "A model downloads the first time you use it.\n";
+// What to type first, with models that this package has.
+std::string getting_started(const Catalog& catalog) {
+  std::ostringstream text;
+  const auto line = [&](const std::string& command, std::string_view what) {
+    text << "  multimodal " << std::left << std::setw(38) << command + "  " << what << '\n';
+  };
+  const auto example = [&](std::string_view kind, std::string_view input, std::string_view what) {
+    if (const auto model = first_model(catalog, kind); !model.empty()) line("run " + model + std::string(input), what);
+  };
+  std::vector<std::string> makes;
+  for (const auto& [kind, name] : {std::pair{"speech", "speech"}, {"transcription", "transcripts"}, {"image", "images"},
+                                   {"video", "video"}})
+    if (!first_model(catalog, kind).empty()) makes.push_back(name);
+  text << "multimodal makes ";
+  for (std::size_t i = 0; i < makes.size(); ++i)
+    text << (i == 0 ? "" : i + 1 == makes.size() ? " and " : ", ") << makes[i];
+  text << " on this computer. Start with one of these:\n\n";
+  line("run", "open the local Playground");
+  example("speech", " \"Hello\" -o hello.wav", "text to speech");
+  example("transcription", " hello.wav", "speech to text");
+  example("image", " \"A red kite\" -o kite.png", "an image");
+  line("serve", "an HTTP API and a web page");
+  const auto small = full_package_hint(catalog);
+  line("list --all", small.empty() ? "every model" : "every model in this package");
+  line("--help", "every command");
+  text << "\nA model downloads the first time you use it.\n";
+  if (!small.empty()) text << "hint: " << small << '\n';
+  return text.str();
+}
 
 // A download of this size or more waits for the yes of a person at a shell.
 constexpr std::uintmax_t ask_above = 20'000'000'000;
@@ -606,7 +625,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   const bool listening = options.command == "listen";
   if (const auto live = model->features.value("live_microphone", ""); listening && live != "now" && live != "partial")
-    throw CliError(1, model->id + " cannot write down a microphone", "use a model such as whisper-turbo");
+    throw CliError(1, model->id + " cannot write down a microphone",
+                   std::string("use a model such as ") + (catalog.find("whisper-turbo") || !catalog.find("kitten-asr-tiny")
+                                                              ? "whisper-turbo" : "kitten-asr-tiny"));
   if (options.command == "show") {
     if (options.json) std::cout << model->manifest.dump() << '\n';
     else std::cout << render_show(*model);
@@ -1613,7 +1634,7 @@ int main(int argc, char** argv) {
     }
 #endif
     if (argc < 2) {
-      std::cerr << getting_started;
+      std::cerr << getting_started(Catalog::load(catalog_dir()));
       return 1;
     }
     const auto options = parse_cli(argc, argv);

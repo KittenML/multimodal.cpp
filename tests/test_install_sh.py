@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -792,6 +793,104 @@ esac"""}
             result = self.install(root, "v2", "echo v2", "linux-arm64-cpu-kitten")
             self.assertEqual(result.returncode, 3, result.stderr)
             self.assertIn("No release with a linux-arm64-cpu package", result.stderr)
+            self.assertNotIn("--kitten", result.stderr)
+
+            result = self.install(root, "v3", "echo v3", "linux-arm64-cpu", "--kitten")
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn("No release with a linux-arm64-cpu-kitten package was found; leave out --kitten for the full "
+                          "package, or build from source: docs/build.md\n", result.stderr)
+
+    def test_a_kitten_package_and_a_full_one_replace_each_other_aloud(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            engine = "libexec/multimodal/%s/multimodal-server"
+            small = {engine % "kitten-asr": b"", engine % "kitten-tts": b""}
+            full = {**small, engine % "kokoro": b"", engine % "video-cpu": b""}
+            link = root / "prefix/bin/multimodal"
+
+            result = self.install(root, "v1", "echo v1", files=full)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("replaces", result.stderr)
+            before = Path(os.readlink(link)).parents[1]
+
+            result = self.install(root, "v2", "echo v2", "linux-arm64-cpu-kitten", "--kitten", files=small)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("this replaces an install that also had: kokoro video\n", result.stderr)
+            # The way back leads to the same place.
+            self.assertIn(f"main/install.sh | MULTIMODAL_PREFIX='{root}/prefix' sh\n", result.stderr)
+            self.assertIn(f"its files are still in {before}: delete them", result.stderr)
+            self.assertEqual(subprocess.check_output([link], text=True), "v2\n")
+
+            result = self.install(root, "v3", "echo v3", "linux-arm64-cpu-kitten", "--kitten", files=small)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("replaces", result.stderr)
+
+            result = self.install(root, "v4", "echo v4", files=full)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("this replaces the small Kitten package with the full one. To keep the small one, add --kitten.",
+                          result.stderr)
+            self.assertNotIn("also had", result.stderr)
+            self.assertEqual(subprocess.check_output([link], text=True), "v4\n")
+
+            # Nothing is replaced by a download that fails its check, so nothing says so.
+            for number, (options, files) in enumerate(((("--kitten",), small), ((), full)), 5):
+                result = self.install(root, f"v{number}", "echo no", "linux-arm64-cpu" + "-kitten" * bool(options), *options,
+                                      files=files, tamper=lambda data: data[:-1] + bytes([data[-1] ^ 1]))
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertNotIn("replaces", result.stderr)
+                if options:  # the full package is tried over a Kitten one
+                    result = self.install(root, "v7", "echo v7", "linux-arm64-cpu-kitten", *options, files=files)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.check_output([link], text=True), "v7\n")
+
+    def test_a_kitten_package_offers_no_folder_of_another_program_for_deletion(self):
+        with tempfile.TemporaryDirectory(prefix="it's a ") as temporary:
+            root = Path(temporary)
+            other = root / "usr/local"
+            for path in (other / "bin/multimodal", other / "libexec/multimodal/kokoro/multimodal-server"):
+                path.parent.mkdir(parents=True)
+                path.touch()
+            link = root / ".local/bin/multimodal"
+            link.parent.mkdir(parents=True)
+            link.symlink_to(other / "bin/multimodal")
+            for number, prefix in enumerate((root / ".local", root / "prefix"), 1):
+                if number == 2:
+                    (prefix / "bin").mkdir(parents=True)
+                    (prefix / "bin/multimodal").symlink_to(other / "bin/multimodal")
+                result = self.install(root, f"v{number}", "echo ok", "linux-arm64-cpu-kitten", "--kitten",
+                                      system={"MULTIMODAL_PREFIX": str(prefix)})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("this replaces an install that also had: kokoro\n", result.stderr)
+                self.assertNotIn("delete", result.stderr)
+                back = re.search(r"get everything back with: curl .* \| (.*)", result.stderr).group(1)
+                if number == 1:
+                    self.assertEqual(back, "sh")
+                else:
+                    said = subprocess.check_output(["sh", "-c", back[:-2] + "env"], text=True)
+                    self.assertIn(f"MULTIMODAL_PREFIX={prefix}\n", said)
+
+    @unittest.skipUnless("avx2" in (Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""),
+                         "the x86-64 branch reads the real CPU flags")
+    def test_kitten_for_an_amd_gpu_stops_before_a_download(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = self.install(root, "v1", "echo v1", "linux-x64-cpu-kitten", "--kitten", "--backend", "rocm",
+                                  system={"ARCH": "x86_64"})
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("error: there is no Kitten package for AMD GPUs\nhint: leave out --kitten or --backend rocm\n",
+                          result.stderr)
+            self.assertFalse((root / "prefix").exists())
+
+            # Nor is an AMD driver suggested to someone who asked for the Kitten package.
+            device = root / "system/sys/bus/pci/devices/0000:01:00.0"
+            device.mkdir(parents=True)
+            (device / "vendor").write_text("0x1002\n")
+            (device / "class").write_text("0x030000\n")
+            for tag, options, said in (("v2", ("--kitten",), False), ("v3", (), True)):
+                result = self.install(root, tag, "echo ok", "linux-x64-cpu" + "-kitten" * bool(options), *options,
+                                      system={"ARCH": "x86_64", "NO_DRIVER": "1"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("the AMD GPU here has no working driver" in result.stderr, said, result.stderr)
 
     def test_old_glibc_is_reported_before_anything_is_downloaded(self):
         with tempfile.TemporaryDirectory() as temporary:

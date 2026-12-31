@@ -186,6 +186,7 @@ case "$system:$arch" in
                 *) gpus=$backend ;;
             esac
             for gpu in $gpus; do
+                [ "$gpu$variant" != rocm-kitten ] || continue  # it would run on the CPU all the same
                 if [ "$gpu" = cuda ] && smi_fails; then
                     say note 'nvidia-smi fails or does not answer, so the NVIDIA GPU here may not work: run nvidia-smi to see why.'
                     continue
@@ -231,6 +232,12 @@ case "$system:$arch" in
         ;;
     *) die 'no prebuilt archive for this OS and architecture' 'see docs/build.md for source builds' 2 ;;
 esac
+
+if [ -n "$variant" ] && [ "$backend" = rocm ]; then
+    [ -z "$requested" ] || die 'there is no Kitten package for AMD GPUs' 'leave out --kitten or --backend rocm' 2
+    say note 'the Kitten package runs on the CPU here. For the AMD GPU, leave out --kitten.'
+    backend=cpu
+fi
 
 # Choose before downloading a package that cannot start: CPU archives need glibc 2.36, CUDA and ROCm ones 2.38.
 case "$platform" in
@@ -376,7 +383,8 @@ EOF
         page=$((page + 1))
     done
     if [ -z "$candidates" ]; then
-        printf 'No release with a %s package was found%s; build from source: docs/build.md\n' "$package" "${tag:+ for $tag}" >&2
+        printf 'No release with a %s package was found%s; %s\n' "$package" "${tag:+ for $tag}" \
+            "${variant:+leave out --kitten for the full package, or }build from source: docs/build.md" >&2
         exit 3
     fi
     read -r published tag sums_id format archives <<EOF
@@ -951,8 +959,13 @@ fi
 
 # A smaller package can take the place of an install with more engines: say which ones go.
 replaced=
-if [ -n "$only" ] && [ -L "$bin/multimodal" ]; then
-    previous=$(readlink "$bin/multimodal")
+previous=$(readlink "$bin/multimodal" 2>/dev/null) || previous=
+if [ -z "$only$variant" ]; then
+    case "$previous" in
+        */releases/*-kitten.*/bin/multimodal)
+            say note 'this replaces the small Kitten package with the full one. To keep the small one, add --kitten.' ;;
+    esac
+elif [ -n "$previous" ]; then
     for server in "${previous%/bin/multimodal}"/libexec/multimodal/*/multimodal-server; do
         [ -e "$server" ] || continue
         name=${server%/multimodal-server}
@@ -1012,10 +1025,18 @@ if [ -f "$release/RUNTIME.txt" ]; then cat "$release/RUNTIME.txt" >&2; fi
 if [ -n "$only" ]; then
     say built "in $((($(date +%s) - started + 59) / 60)) minutes; $(du -sh "$release" 2>/dev/null | cut -f1) installed"
     say '' "$build_dir holds $(du -sh "$build_dir" 2>/dev/null | cut -f1): a rerun reuses it, delete it to free the space"
-    if [ -n "$replaced" ]; then
-        say note "this replaces an install that also had:$replaced"
-        say '' "get everything back with: curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sh"
-    fi
+fi
+if [ -n "$replaced" ]; then
+    say note "this replaces an install that also had:$replaced"
+    place=
+    [ "$prefix" = "$HOME/.local" ] ||
+        place="MULTIMODAL_PREFIX='$(printf '%s' "$prefix" | sed "s/'/'\\\\''/g")' "
+    say '' "get everything back with: curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | ${place}sh"
+    # Only a folder that this installer made is offered for deletion: the link may have led to another program.
+    case "$previous" in
+        "$releases"/*/bin/multimodal)
+            say '' "its files are still in ${previous%/bin/multimodal}: delete them to free the space" ;;
+    esac
 fi
 }
 
