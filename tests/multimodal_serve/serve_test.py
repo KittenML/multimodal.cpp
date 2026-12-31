@@ -1253,6 +1253,9 @@ def video_alone(router):
         (router.state / "release").unlink()
 
     upscale("image", "load")
+    # A video may be larger than any other request, as a recording may. A picture may not.
+    expect_ok(router.request("/v1/videos/upscale", {"model": "upscaler", "video": "A" * 30_000_000, "prompt": "large"}, timeout=60))
+    assert "25 MiB" in refused_size(router, "/v1/images/upscale", 30_000_000)
     with ThreadPoolExecutor(max_workers=1) as executor:  # the runner has two places
         try:
             held = executor.submit(upscale, "image", "hold")

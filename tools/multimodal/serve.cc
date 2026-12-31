@@ -2079,7 +2079,7 @@ std::string runner_field(const httplib::Request& request, const std::string& nam
 }
 
 ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision,
-                           std::string_view backend, bool phone) {
+                           std::string_view backend, bool phone, size_t max_body) {
     if (request.path == "/v1/generate") return generic_request(request, model, precision, backend, phone);
     const std::string_view path = request.path;
     const auto query_at = request.target.find('?');
@@ -2223,7 +2223,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     } catch (const json::type_error&) {
         invalid_proxy_input("form fields must be UTF-8 text", "encode the prompt as UTF-8");
     }
-    if (content.size() > max_request_body)
+    if (content.size() > max_body)
         throw ServeError{413, "images are too large to forward", "send smaller images", "request_too_large"};
     ForwardRequest forward{std::move(target), std::move(content), "application/json"};
     forward.load = load_options(model, body);
@@ -3989,7 +3989,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (!asked.empty() || !cpu_can_run(precision.runner, device.backend) || !driver_fix(device.backend).empty())
       check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
-    auto forward = map_request(req, *model, precision, device.backend, !device.phone.empty());
+    // A video to upscale is as large as a recording, and the runner takes it (see --max-body-mb).
+    const size_t max_body = local_only && req.path == "/v1/videos/upscale" ? (max_recording_mb + 1) << 20 : max_request_body;
+    auto forward = map_request(req, *model, precision, device.backend, !device.phone.empty(), max_body);
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
     auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights,

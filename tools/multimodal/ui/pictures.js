@@ -1014,7 +1014,9 @@ async function edit(take) {
   if (take.before) S.before[take.model] = {now: `${take.set.width}x${take.set.height}`, was: take.before}; else delete S.before[take.model];
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
   await loadPictures(take); // the form must not hold a stored picture: writing the record again takes it away
-  for (const role in take.refs) at.refs[role] = role === "video" ? [await filmed({...take.refs[role][0]}, await manifest(take.model))]
+  // The files to upscale are added as before: that gives each its look, where a browser has one.
+  if (take.kind === "upscale") await addSources(take.refs.image.map(ref => new File([ref.blob], ref.name, {type: ref.blob.type})));
+  else for (const role in take.refs) at.refs[role] = role === "video" ? [await filmed({...take.refs[role][0]}, await manifest(take.model))]
     : take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
   where(take.model, !!take.cloud);
   if (await choose(take.model) === false) return;
