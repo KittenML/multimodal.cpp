@@ -37,7 +37,7 @@ if(MM_SANITIZE STREQUAL "thread")
 endif()
 
 if(NOT WIN32)  # the graphics cards are a stand-in nvidia-smi, a script
-  foreach(case limits_devices devices devices_seats devices_card devices_cpu devices_hidden devices_listed default_budget_cards default_budget_card devices_late bare_name run_short_card run_playground page_old_card page_no_gpu page_video_change virtual_mac)
+  foreach(case limits_devices devices devices_seats devices_card devices_cpu devices_hidden devices_listed default_budget_cards default_budget_card devices_late bare_name run_short_card run_playground page_old_card page_no_gpu page_video_change virtual_mac memory_larger memory_larger_streams memory_larger_measured low_memory_larger low_memory_larger_measured gone_folder)
     add_test(NAME mm_serve_${case}
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"

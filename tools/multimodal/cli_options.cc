@@ -1247,6 +1247,35 @@ std::string gpu_note() {
 // smaller of two can peak higher.
 static bool finer(const Precision& a, const Precision& b) { return download_size(a.files) > download_size(b.files); }
 
+// For a runner_config that is read only for its settings. An absolute folder needs no current directory, which a
+// server can lose while it runs.
+static const char* const no_files = "/";
+
+bool streams_by_default(const Precision& precision, const std::string& backend) {
+  // Only the options, layered as runner_config layers them: the server asks this of every precision for each listing.
+  // No "<backend>-<platform>" or "$cpu_platform" entry sets one of the four.
+  const auto& config = precision.server_config;
+  auto options = config.value("options", json::object());
+  if (const auto patches = config.find("$backend"); patches != config.end())
+    if (const auto patch = patches->find(backend); patch != patches->end() && patch->contains("options"))
+      options.merge_patch(patch->at("options"));
+  return options.value("offload", json("none")) != "none" || options.value("dit_offload", false) ||
+         options.value("mapped_weights", false) || options.value("stream_denoise_blocks", false);
+}
+
+bool measured_on(const Precision& precision, std::string_view backend) {
+  const auto peak = precision.memory_by_backend.find(backend);
+  if (peak != precision.memory_by_backend.end()) return peak->second.source == "measured";
+  return backend == "cuda" && precision.memory_gb_source == "measured";  // the figure without a backend is NVIDIA's
+}
+
+// Whether a message may name `other`, listed with less memory, where `precision` does not fit. More weights on disk
+// speak against that figure, unless the runner streams them or both figures were measured.
+static bool may_name(const Precision& precision, const Precision& other, const std::string& backend) {
+  return !finer(other, precision) || (measured_on(precision, backend) && measured_on(other, backend)) ||
+         streams_by_default(other, backend);
+}
+
 // The default precision is published for a larger card than some: the largest precision that the catalog allows in its
 // place ("fallback_on": its quality is checked on that backend) and that fits, or nullptr to keep the default.
 static const Precision* smaller_default(const Model& model, const Precision& usual, const Device& device,
@@ -1271,9 +1300,7 @@ static const Precision* smaller_default(const Model& model, const Precision& usu
   const auto fits = [&](const Precision& precision, double gib) {
     if (minimum_memory_gb(precision, backend) <= gib) return true;
     if (minimum_memory_gb(precision, backend) < memory_gb(precision, backend)) return false;
-    const auto options = runner_config(model, precision, backend, ".").at("models").at(0).value("options", json::object());
-    return options.value("offload", json("none")) != "none" || options.value("dit_offload", false) ||
-           options.value("mapped_weights", false);
+    return streams_by_default(precision, backend);
   };
   // The measured peak is of the heaviest request (for Qwen Image an edit); "generation_gb" is what a new picture takes.
   const auto needs = model.manifest.at("precisions").at(usual.tag).value("memory_by_backend", json::object())
@@ -1284,7 +1311,7 @@ static const Precision* smaller_default(const Model& model, const Precision& usu
     if (!fits(*other, memory->free) && !(fits(*other, memory->total) && here(*other))) continue;
     if (why) {
       // On a card this small the default only runs with its weights streamed, where the runner can.
-      const bool streamed = offload_auto_applies(runner_config(model, usual, backend, "."), device);
+      const bool streamed = offload_auto_applies(runner_config(model, usual, backend, no_files), device);
       *why = "picked " + model.id + ':' + other->tag + ": " + usual.tag + " needs about " + format_memory_gb(needs) +
              " and this GPU has " + format_memory_gb(memory->free) + " free (to use it anyway: " +
              std::string(display_id.empty() ? model.id : display_id) + ':' + usual.tag +
@@ -1550,7 +1577,7 @@ bool offload_auto_applies(json config, const Device& device) {
 
 bool streams_on_a_full_card(const Model& model, const Precision& precision, const Device& device) {
   if (device.backend != "cuda") return false;
-  const auto config = runner_config(model, precision, device.backend, ".");
+  const auto config = runner_config(model, precision, device.backend, no_files);
   const auto& entry = config.at("models").at(0);
   const auto& runner = entry.at("backend");
   const auto options = entry.value("options", json::object());
@@ -1655,6 +1682,7 @@ std::string smaller_precision_hint(const Model& model, const Precision& precisio
     const double size = memory_gb(candidate, device.backend);
     if (size <= need || size >= current || size > room || !runs_on(candidate, device) || needs_conversion(model, candidate))
       continue;
+    if (!may_name(precision, candidate, device.backend)) continue;
     named = tag;
     need = size;
   }
@@ -1670,7 +1698,7 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
   const bool card = device.backend == "cuda" || device.backend == "rocm";
   if (!device.phone.empty() ||
       (card && !offload.empty() && offload != "none" &&
-       reads_offload(runner_config(model, precision, device.backend, ".").at("models").at(0).at("backend")
+       reads_offload(runner_config(model, precision, device.backend, no_files).at("models").at(0).at("backend")
                          .get_ref<const std::string&>())))
     return;
   const auto gib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / (uint64_t{1} << 30); };
@@ -1686,7 +1714,7 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
                         (peak->second.minimum_gb > 0 || (peak->second.scope.find("RSS") == std::string::npos &&
                                                          peak->second.scope.find("resident") == std::string::npos));
   if (!free_memory && !measured) {
-    const auto options = runner_config(model, precision, device.backend, ".").at("models").at(0).value("options", json::object());
+    const auto options = runner_config(model, precision, device.backend, no_files).at("models").at(0).value("options", json::object());
     if (options.value("offload", json("none")) != "none" || options.value("dit_offload", false) ||
         options.value("mapped_weights", false))
       return;
@@ -1712,13 +1740,14 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
   std::vector<std::string> alternatives;
   for (const auto& [tag, candidate] : model.precisions) {
     const auto estimate = needs(candidate);
-    if (estimate > 0 && estimate <= limit && contains(candidate.backends, device.backend)) {
+    if (estimate > 0 && estimate <= limit && contains(candidate.backends, device.backend) &&
+        may_name(precision, candidate, device.backend)) {
       if (tag == preferred) alternatives.insert(alternatives.begin(), id + ":" + tag + " (default)");
       else alternatives.push_back(id + ":" + tag);
     }
   }
   if (card && (model.kind == "video" ||
-               (alternatives.empty() && offload_auto_applies(runner_config(model, precision, device.backend, "."), device)))) {
+               (alternatives.empty() && offload_auto_applies(runner_config(model, precision, device.backend, no_files), device)))) {
     alternatives.push_back("--offload auto");
   }
   std::cerr << "warning: " << id << ':' << precision.tag << " needs about " << format_memory_gb(required)

@@ -144,3 +144,19 @@ for (const action of ["save", "not now", "switch model", "choose local"]) {
   await pending;
   assert.equal(state.video.cloud, action === "save", action);
 }
+// "{model} should fit" never names a larger download than the one that does not fit, unless it streams its weights.
+const at = source.indexOf("function advice(m)"), after = source.indexOf("const load = p =>", at);
+const advise = runInNewContext(`${source.slice(start, end)}\n${source.slice(at, after)}\nadvice`, {S, store, WORDLESS: [], console, t});
+const weighing = (id, memory_gb, bytes, extra = {}) => ({id, available: true, memory_gb, download_bytes: bytes, missing_bytes: bytes, ...extra});
+const breeze = model("breeze", "speech", 1, {precisions: [weighing("q8", 20, 5e9), weighing("f16", 7, 9e9), weighing("q4", 4, 4e9)]});
+S.models.set("breeze", breeze); S.picked.breeze = "q8"; S.computer.disk_free_gb = 100;
+assert.match(advise(breeze), /q4 should fit/);
+breeze.precisions.pop();
+assert.doesNotMatch(advise(breeze), /should fit/);
+breeze.precisions[1].streams = true;
+assert.match(advise(breeze), /f16 should fit/);
+delete breeze.precisions[1].streams; breeze.precisions[1].memory_measured = true;
+assert.doesNotMatch(advise(breeze), /should fit/);  // one of the two figures is an estimate
+breeze.precisions[0].memory_measured = true;
+assert.match(advise(breeze), /f16 should fit/);
+console.log("PASS larger downloads in the fit advice");

@@ -59,6 +59,11 @@ struct Choice {
   double memory_gb = 0;  // GiB of a graphics card's own memory
 };
 
+// Whether the runner streams this precision's weights by the catalog's own settings, so that it can need less memory
+// than a precision with smaller files.
+bool streams_by_default(const Precision&, const std::string& backend);
+// Whether the catalog's memory figure of this precision for the backend is a measurement.
+bool measured_on(const Precision&, std::string_view backend);
 CliOptions parse_cli(int argc, char** argv);
 void check_cpu();
 std::filesystem::path utf8_path(std::string_view value);
