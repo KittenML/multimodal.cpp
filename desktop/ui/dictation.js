@@ -29,7 +29,7 @@ const language = new Intl.DisplayNames("en", {type: "language"});
 /// computer, else its default one.
 function drawModels() {
   const models = now.models.flatMap(({id, name, languages, precisions, pulled_precisions: there, default_precision}) => {
-    const all = precisions.filter(one => there.length ? there.includes(one.id) : one.available);
+    const all = precisions.filter(one => there.length ? there.includes(one.id) : one.available && !one.needs_conversion);
     const best = all.find(one => one.id === default_precision) ?? all[0];
     return best ? [{id, name, languages: languages ?? [], here: there.length > 0, key: `${id}:${best.id}`, bytes: best.download_bytes}] : [];
   });
