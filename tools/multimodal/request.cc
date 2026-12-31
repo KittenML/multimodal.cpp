@@ -389,6 +389,21 @@ json live_session(const Model& model, const json& params) {
     return session;
 }
 
+std::string no_live_speakers(const Model& model, const std::string& backend) {
+    if (model.features.value("live_speakers", "") != "now")
+        return model.id + " does not say who is speaking during a talk";
+    // A graphics card runs both models faster than people talk. The processor alone does not; Metal is not measured.
+    if (backend != "cuda" && backend != "rocm")
+        return "speaker labels during a talk need an NVIDIA or AMD graphics card";
+    return "";
+}
+
+json speakers_session(const std::string& server_model) {
+    // The step of 1.12 seconds that NVIDIA gives this model beside a live speech model.
+    return {{"model", server_model}, {"timestamp_granularities", json::array({"segment"})},
+            {"control", {{"latency", "asr_la13"}}}};
+}
+
 void probe_output(const std::string& output) {
     if (output.empty() || output == "-") return;
     const auto path = file_path(output);

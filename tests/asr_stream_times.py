@@ -100,6 +100,12 @@ def check_live(port):
 
     done = live(port, array("f", bytes(4 * 144000)), 1600)[-1]
     assert spans(done) == [(0, 9, *parts(144000))], done
+    # Whoever asks for times gets each segment when it is finished, with its words where those are asked for.
+    for asked, words in (("segment", None), ("word", ["a<b", "二", "c"])):
+        events = live(port, array("f", bytes(4 * 160000)), 1600, prompt="words", timestamp_granularities=[asked])
+        segment = next(e for e in events if e["type"] == "transcript.text.segment")
+        assert (segment["id"], segment["start"], segment["end"], segment["text"]) == ("0", 0, 10, *parts(160000)), segment
+        assert [w["word"] for w in segment.get("words", [])] == (words or []) or not words, segment
     # Silence ends a part after 10 of the 20 seconds, and the next one starts 0.2 seconds before that.
     silence = array("f", bytes(4 * 720000))
     texts = parts(160000, 160000, 160000, 160000, 92800)

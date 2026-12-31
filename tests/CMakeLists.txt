@@ -36,6 +36,7 @@ mm_add_test(mm_multimodal_timeout_test SOURCES multimodal_timeout_test.cc LABELS
 mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_zonos3_irfft_test SOURCES zonos3_irfft_test.cc LABELS cpu)
+mm_add_test(mm_zonos3_limit_test SOURCES zonos3_limit_test.cc LABELS cpu)
 # the HIP pool is Linux code: it starts its helpers with pipes and poll
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   mm_add_test(mm_mithi_fe_pool_timeout_test SOURCES mithi_fe_pool_timeout_test.cc ../models/mithi/hip/fe_pool.cc LIBS mm_core_iface LABELS cpu)
@@ -68,6 +69,8 @@ mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_mic_list_test SOURCES mic_list_test.cc LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+mm_add_test(mm_wan_prompt_clean_test SOURCES wan_prompt_clean_test.cc LABELS cpu)
+target_include_directories(mm_wan_prompt_clean_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_wan_tiles_test SOURCES wan_tiles_test.cc LABELS cpu)
 target_include_directories(mm_wan_tiles_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_sha256_test SOURCES sha256_test.cc LABELS cpu)
@@ -199,6 +202,11 @@ if(NOT APPLE AND TARGET mm_model_cohere_asr)
   # Needs ggml with tools/ggml_cuda_report_failure.patch and its companions, and a CUDA or ROCm card with nothing else on it.
   mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
   set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+  # Needs an Ampere or newer NVIDIA card with tools/ggml_cuda_f16_sums.patch in ggml, or an AMD card.
+  mm_add_test(mm_ggml_cuda_long_attention_test SOURCES ggml_cuda_long_attention_test.cc LIBS ggml::ggml ggml::ggml-base LABELS gpu)
+  target_include_directories(mm_ggml_cuda_long_attention_test PRIVATE ${PROJECT_SOURCE_DIR}/models/media)
+  # ggml's CUDA FP32 matmuls are TF32 unless this is off, and TF32 rounds as much as FP16 does.
+  set_tests_properties(mm_ggml_cuda_long_attention_test PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT NVIDIA_TF32_OVERRIDE=0)
   set_target_properties(mm_ggml_cuda_failure_test PROPERTIES ENABLE_EXPORTS ON)  # its cuMemSetAccess stands before the driver's
 endif()
 if(TARGET mm_turbo_engine)
@@ -256,6 +264,8 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(mm_ast_converter PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_whisper_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_whisper_gguf.py")
   set_tests_properties(mm_whisper_converter PROPERTIES LABELS cpu TIMEOUT 30 SKIP_RETURN_CODE 77)
+  add_test(NAME mm_wan_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_convert_wan_gguf.py")
+  set_tests_properties(mm_wan_converter PROPERTIES LABELS cpu TIMEOUT 30 SKIP_RETURN_CODE 77)
   add_test(NAME mm_cohere_text_tables COMMAND Python3::Interpreter -I
     "${PROJECT_SOURCE_DIR}/tools/gen_cohere_text_tables.py" --check)
   set_tests_properties(mm_cohere_text_tables PROPERTIES LABELS cpu SKIP_RETURN_CODE 77)
@@ -318,7 +328,8 @@ if(Python3_Interpreter_FOUND)
     if(TARGET mm_model_stub)
       add_test(NAME multimodal_listen COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/cli_frontend/listen.py"
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>")
-      set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 60)
+      # About 75 s under ThreadSanitizer on a CI runner: every case starts its runners again.
+      set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 120)
       if(MM_SANITIZE STREQUAL "thread")
         set_tests_properties(multimodal_listen PROPERTIES RUN_SERIAL TRUE COST 250)
       endif()

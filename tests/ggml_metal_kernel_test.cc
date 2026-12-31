@@ -134,5 +134,22 @@ int main() {
   expect(libraries <= 2, "without compiling every library again");
   no_libraries = false;
   expect(run(metal.get(), roll_one, in, rolled, &right) && right, "the next graph compiles it and runs");
+
+  // Needs tools/ggml_metal_norm_fusion.patch: the norm's output has two readers, so it must be written.
+  std::puts("-- a layer norm that is read twice");
+  const Op modulated = [](ggml_context* context, ggml_tensor* input) {
+    auto* normed = ggml_norm(context, input, 1e-6f);
+    return ggml_add(context, normed, ggml_mul(context, normed, normed));
+  };
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> norm_context{
+      ggml_init({ggml_tensor_overhead() * 2, nullptr, true}), &ggml_free};
+  if (!norm_context) return 1;
+  auto* norm_input = ggml_new_tensor_1d(norm_context.get(), GGML_TYPE_F32, 4);
+  if (!ggml_backend_dev_supports_op(device, ggml_norm(norm_context.get(), norm_input, 1e-6f))) {
+    std::puts("Metal backend does not support layer norm on this device");
+    return problems != 0;
+  }
+  // n + n * n for n = (x - 7.5) / sqrt(32.25)
+  expect(run(metal.get(), modulated, in, {0.1655f, -0.2365f, 0.3339f, 3.7371f}, &right) && right, "has both readers' value");
   return problems != 0;
 }

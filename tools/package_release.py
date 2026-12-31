@@ -129,6 +129,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         # The flash attention and matmul tail above on the iPhone 17 Pro's A19 Pro too, and the tail for any weight type
         # (AST AudioSet opts in).
         patches.append(ROOT / "tools" / "ggml_metal_encoder_a19.patch")
+        # A norm with a second reader is not fused away from it (a diffusion transformer's modulation).
+        patches.append(ROOT / "tools" / "ggml_metal_norm_fusion.patch")
         # A cancelled picture stops inside its denoising step, which takes up to minutes on a small Mac.
         patches.append(ROOT / "tools" / "ggml_metal_abort.patch")
     if sys.platform == "win32":
@@ -269,7 +271,7 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
     if os.name == "nt" and variables["backend"] == "cuda":
         # GPU-free build hosts must be able to run --help before any CUDA driver call.
         env["_LINK_"] = (env.get("_LINK_", "") + " /DELAYLOAD:nvcuda.dll /DEFAULTLIB:delayimp.lib /IGNORE:4199").strip()
-    if name.removesuffix("-cpu") == "video" and os.name != "nt":
+    if name.removesuffix("-cpu") in ("video", "wan") and os.name != "nt":
         prefix = str(ffmpeg)
         env["CMAKE_PREFIX_PATH"] = os.pathsep.join(filter(None, [prefix, env.get("CMAKE_PREFIX_PATH")]))
         env["PKG_CONFIG_PATH"] = os.pathsep.join(filter(None, [f"{prefix}/lib/pkgconfig", env.get("PKG_CONFIG_PATH")]))
@@ -461,6 +463,9 @@ def only_runners(runners, only, key):
     # A runner that can run no model here would make a package of no use.
     usable = {runner for held in models.values() for runner in held.values()}
     choices = [name for name in packaged if name in usable]
+    # Preserve the Wan2.2 alias when the native Wan2.1 runner has the same name.
+    if "wan" in choices and names.get("wan") == ("wan2.2-ti2v-5b", ""):
+        choices.remove("wan")
     chosen, unknown, held_there = set(), [], []
     for name in sorted(wanted):
         if name in choices:
@@ -1067,8 +1072,8 @@ def package(args):
             # Runner parts carry only what the runners install; FFmpeg is built here only to link the video runner.
             # On Windows that links vcpkg's FFmpeg.
             ffmpeg = None
-            if os.name != "nt" and any(name.removesuffix("-cpu") == "video" for name, _, _ in to_build):
-                print("  runtimes       preparing LGPL FFmpeg for the video runner", flush=True)
+            if os.name != "nt" and any(name.removesuffix("-cpu") in ("video", "wan") for name, _, _ in to_build):
+                print("  runtimes       preparing LGPL FFmpeg for the video runners", flush=True)
                 ffmpeg = prepare_runtimes(runtime_sources, stage / ".runtime", run, env, log)
                 shutil.rmtree(stage / ".runtime")
         else:

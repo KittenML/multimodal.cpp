@@ -1,4 +1,5 @@
-add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc mcp.cc request.cc runner.cc voices.cc)
+add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc mcp.cc request.cc runner.cc voices.cc
+  "${PROJECT_SOURCE_DIR}/server/src/speakers.cc")
 if(NOT ANDROID)
   target_sources(multimodal PRIVATE listen.cc)  # the packaged Android FFmpeg cannot read a microphone yet
 endif()

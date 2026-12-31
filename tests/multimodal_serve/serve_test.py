@@ -3483,6 +3483,100 @@ def websocket_deferred(router):
     print("WebSocket requests selected models from a speech request, a nested ASR session and a Realtime session")
 
 
+@contextmanager
+def talk(router, **session):
+    """A live transcription. say() has the runner of a model answer with events, and hear() is what reaches the client."""
+    with ws_connect(router, f"{ASR}/stream") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "nemotron-3.5-asr-streaming",
+                "diarizer": "nemotron-3-diarization", "device": "cuda:0", **session}}).encode())
+
+        def say(model, *events):
+            ws_send(conn, 1, json.dumps({"to": model, "say": events}).encode())
+
+        yield conn, say, lambda opcode=1: (frame := ws_frame(stream))[0] == opcode and (json.loads(frame[1]) if opcode == 1 else frame[1])
+
+
+def live_speakers(router):
+    """During a talk on a graphics card, a finished segment comes with the names of its speakers."""
+    words, turns = RUNNERS["whisper"], "fake-speakers-nemotron-3-diarization"
+    kind = "transcript.text."
+    turn = lambda start, end, who, more="": {"type": kind + "segment" + more, "start": start, "end": end, "text": who, "speaker": who}
+    known = lambda seconds: {"type": kind + "progress", "audio_end_ms": seconds * 1000}
+    segment = lambda id, start, *said: {"type": kind + "segment", "id": str(id), "start": start, "end": start + len(said),
+        "text": " " + " ".join(said), "words": [{"word": word, "start": start + i, "end": start + i + .9} for i, word in enumerate(said)]}
+    named = lambda events: [(event["id"], event["start"], event["text"].strip(), event.get("speaker")) for event in events]
+    with talk(router) as (conn, say, hear):
+        assert hear()["session"] == {"model": words, "timestamp_granularities": ["word"]}
+        for _ in range(4):  # a second each
+            ws_send(conn, 2, bytes(64000))
+        # The words come at once. A segment waits until every turn up to its end is known, and is cut where the speaker changes.
+        say(turns, turn(0, .95, "speaker_0"), turn(1, 3, "speaker_1", ".partial"), known(3))
+        say(words, segment(0, 0, "Ready?", "Yes.", "Sure."), segment(1, 3, "Fine."), {"type": kind + "delta", "delta": " So"})
+        first = [hear() for _ in range(3)]
+        assert {"type": kind + "delta", "delta": " So"} in first, first
+        first = [event for event in first if "id" in event]
+        assert named(first) == [("0", 0, "Ready?", "speaker_0"), ("1", 1, "Yes. Sure.", "speaker_1")], first
+        # What the diarization model heard is the sound that the client sent.
+        say(turns, turn(3.2, "heard", "speaker_2", ".partial"), known(4))
+        assert named([hear()]) == [("2", 3, "Fine.", "speaker_2")]
+        # A ping gets one pong, and nothing waits for it.
+        ws_send(conn, 9, b"still there?")
+        assert hear(10) == b"still there?"
+        conn.settimeout(2)
+        say(words, {"type": kind + "delta", "delta": " Bye"})
+        assert (more := hear()) == {"type": kind + "delta", "delta": " Bye"}, more
+        # At the end the last event waits for the last turns, and has every segment.
+        say(words, segment(2, 4, "Bye."), {"type": kind + "done", "text": "Ready? Yes. Sure. Fine. Bye.", "words": [], "segments": []}, "close")
+        say(turns, turn(3.2, 5, "speaker_2"), {"type": kind + "done", "text": ""}, "close")
+        assert named([hear()]) == [("3", 4, "Bye.", "speaker_2")]
+        done = hear()
+        assert (done["type"], [part["speaker"] for part in done["segments"]], "words" in done) == \
+            (kind + "done", ["speaker_0", "speaker_1", "speaker_2", "speaker_2"], False), done
+    # A diarization model that stops takes no words with it.
+    with talk(router, timestamp_granularities=["word"]) as (conn, say, hear):
+        hear()
+        say(turns, turn(0, 1, "speaker_0", ".partial"), known(1))
+        say(words, segment(0, 0, "Ready?"), segment(1, 1, "Yes."))
+        assert named([hear()]) == [("0", 0, "Ready?", "speaker_0")]
+        say(turns, "close")
+        assert (lost := hear())["type"] == "speakers.unavailable", lost
+        assert named([hear()]) == [("1", 1, "Yes.", None)]
+        # Nobody knows who speaks from here on.
+        say(words, segment(2, 1800, "Fine."), {"type": kind + "done", "text": "Ready? Yes. Fine.", "words": [1], "segments": []}, "close")
+        assert named([hear()]) == [("2", 1800, "Fine.", None)]
+        done = hear()
+        assert (done["words"], [part.get("speaker") for part in done["segments"]]) == ([1], ["speaker_0", None, None]), done
+    # A session that is cancelled does not say that a model stopped.
+    with talk(router) as (conn, say, hear):
+        hear()
+        say(turns, {"type": "transcript.cancelled"}, "close")
+        time.sleep(.3)
+        say(words, {"type": "transcript.cancelled"}, "close")
+        assert (last := hear()) == {"type": "transcript.cancelled"}, last
+    # Where there are no names during a talk, one event says why, and the words come as before.
+    for session, why in (({"device": "cpu"}, "need an NVIDIA or AMD graphics card"),
+                         ({"model": "parakeet"}, "parakeet does not say who is speaking during a talk")):
+        with talk(router, **session) as (conn, say, hear):
+            lost = hear()
+            assert lost["type"] == "speakers.unavailable" and why in lost["error"]["message"], lost
+            assert hear()["session"] == {"model": words}
+    for diarizer, code in (("whisper", "invalid_request"), ("nope", "model_not_found")):
+        with talk(router, diarizer=diarizer) as (conn, say, hear):
+            assert (refused := hear())["type"] == "error" and refused["error"]["code"] == code, refused
+    print("Speakers named during a talk")
+
+
+def live_speakers_memory(router):
+    """Without room for the diarization model beside the speech model, the talk begins at once, without names."""
+    started = time.monotonic()
+    with talk(router) as (conn, say, hear):
+        lost = hear()
+        assert lost["type"] == "speakers.unavailable" and lost["error"]["code"] == "memory_busy", lost
+        assert "nemotron-3-diarization" in lost["error"]["message"] and time.monotonic() - started < 3, lost
+        assert "session" in hear()
+
+
 def websocket(router):
     with ws_connect(router, f"{SPEECH}/stream?model=test-voice") as (conn, stream):
         opcode, payload = ws_frame(stream)
@@ -6588,6 +6682,8 @@ def main():
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
         "speech_fields": (speech_fields, [], {"real": ("omnivoice", "breeze", "drama", "mithi", "qwen3-tts-base",
                                                        "kitten-tts-nano-0.8", "sano")}),
+        "live_speakers": (live_speakers, [], {"gpus": True, "real": ("nemotron-3.5-asr-streaming", "nemotron-3-diarization", "parakeet")}),
+        "live_speakers_memory": (live_speakers_memory, ["--max-memory", "2GB"], {"gpus": True, "real": ("nemotron-3.5-asr-streaming", "nemotron-3-diarization", "parakeet")}),
         "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),
