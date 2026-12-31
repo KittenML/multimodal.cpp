@@ -205,6 +205,15 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf"
   },
   "sha256": {
+    "MOSS-Image-SFT-GGUF/moss-image-sft-bf16.gguf": "6f59db10770d8b114e112bea87ee31c178e4c85099a42fb930e36b7fc9c22b96",
+    "MOSS-Image-SFT-GGUF/moss-image-sft-f16.gguf": "52c05074526becc7ba9fe56a0f600752be4d723a64c98946eed9ca389898165b",
+    "MOSS-Image-SFT-GGUF/moss-image-sft-f32.gguf": "0a68feb801ba46adf41ad1591564b9e1e277968b87704174b4365c3fa3ead50b",
+    "MOSS-Image-SFT-GGUF/moss-image-sft-q4_k.gguf": "ca704fef04adf12a9ba0ae53bbff44254dc1a67ec31d6ebe2d9bcf1fe56f8bdb",
+    "MOSS-Image-SFT-GGUF/moss-image-sft-q8_0.gguf": "92d3fc9aebad8d323a257077b05056a0eca1552e2e8ab2dfe1e62228aead2cd7",
+    "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf": "49bfea67134f011feac6887a60caddcbed7884f4f639203e3134b46f19c80bcf",
+    "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q4_k.gguf": "8b114a63bfc52441a365e4dd3454605068a47f3f17b5cc440ff29275ff105806",
+    "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q8_0.gguf": "5c6861fe3924250e7c2cd8d1ab79ce69a1fa427a44d950daf5d899331c500bec",
+    "MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf": "9b900917be9e966eb7be4796dac65f0ab93bdf20a07d2a96efc39a4a62ca299e",
     "Ideogram-4.6-dev-GGUF/LICENSE.md": "e964eeed3f8830082eb447afb4353a17969d3463da6c6cb8fad8737551957597",
     "Ideogram-4.6-dev-GGUF/NOTICE-text-encoder.txt": "3921e69b5604451753c76524072c26f869fdd96f19b023df3cf947498928bdec",
     "Ideogram-4.6-dev-GGUF/Notice": "e60774727ccf92a4e075c28fbb60cc3f8ef661216d81596a4eea18b1d8580b2e",
@@ -573,6 +582,15 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b"
   },
   "sizes": {
+    "MOSS-Image-SFT-GGUF/moss-image-sft-bf16.gguf": 10165415968,
+    "MOSS-Image-SFT-GGUF/moss-image-sft-f16.gguf": 10165415968,
+    "MOSS-Image-SFT-GGUF/moss-image-sft-f32.gguf": 20329263136,
+    "MOSS-Image-SFT-GGUF/moss-image-sft-q4_k.gguf": 3002593472,
+    "MOSS-Image-SFT-GGUF/moss-image-sft-q8_0.gguf": 5494010048,
+    "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf": 15895511488,
+    "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q4_k.gguf": 5950161440,
+    "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q8_0.gguf": 9409413664,
+    "MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf": 249513376,
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
     "Ideogram-4.6-dev-GGUF/NOTICE-text-encoder.txt": 273,
     "Ideogram-4.6-dev-GGUF/Notice": 433,
