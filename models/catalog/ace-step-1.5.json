@@ -84,14 +84,16 @@
       "server": "timesteps"
     },
     "sampler_mode": {
-      "type": "string",
+      "type": "enum",
       "server": "sampler_mode",
-      "default": "euler"
+      "default": "euler",
+      "values": ["euler", "heun"]
     },
     "infer_method": {
-      "type": "string",
+      "type": "enum",
       "server": "infer_method",
-      "default": "ode"
+      "default": "ode",
+      "values": ["ode", "sde"]
     },
     "dcw_enabled": {
       "type": "bool",
@@ -99,13 +101,16 @@
       "default": true
     },
     "dcw_mode": {
-      "type": "string",
+      "type": "enum",
       "server": "dcw_mode",
-      "default": "double"
+      "default": "double",
+      "values": ["low", "high", "double", "pix"],
+      "needs": "dcw_enabled"
     },
     "dcw_scaler": {
       "type": "float",
       "server": "dcw_scaler",
+      "needs": "dcw_enabled",
       "default": 0.05,
       "min": 0,
       "max": 10
@@ -113,6 +118,7 @@
     "dcw_high_scaler": {
       "type": "float",
       "server": "dcw_high_scaler",
+      "needs": "dcw_enabled",
       "default": 0.02,
       "min": 0,
       "max": 10
