@@ -1,6 +1,7 @@
 // norm.cpp — Normalization layer classes: LayerNorm, AdaIN, AdaLayerNorm
 
 #include <cstdio>
+#include "engine/weight_upload.hpp"
 #include "norm.hpp"
 #include "activation.hpp"
 
@@ -106,9 +107,7 @@ void AdaIn1dFp32::upload_weights(Allocator& alloc)
 {
     if (alloc.mem_space() == MemSpace::Host) return;
     if (fc_packed.valid()) {
-        Buffer d = alloc.make_buffer(fc_packed.bytes());
-        alloc.copy_h2d(d.ptr(), fc_packed.ptr(), fc_packed.bytes());
-        fc_packed = std::move(d);
+        fc_packed = upload_weight(alloc, fc_packed.ptr(), fc_packed.bytes(), &fc_packed);
     }
     gamma_beta_d_ = alloc.make_buffer(2 * C * sizeof(float));
 }
@@ -214,9 +213,7 @@ void AdaLayerNormFp32::upload_weights(Allocator& alloc)
 {
     if (alloc.mem_space() == MemSpace::Host) return;
     if (fc_packed.valid()) {
-        Buffer d = alloc.make_buffer(fc_packed.bytes());
-        alloc.copy_h2d(d.ptr(), fc_packed.ptr(), fc_packed.bytes());
-        fc_packed = std::move(d);
+        fc_packed = upload_weight(alloc, fc_packed.ptr(), fc_packed.bytes(), &fc_packed);
     }
     gamma_beta_d_ = alloc.make_buffer(2 * C * sizeof(float));
 }

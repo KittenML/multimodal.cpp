@@ -43,7 +43,7 @@ constexpr int kCodecBuckets[] = {1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128}
 
 struct CodecLayer {
   float *n1w, *n1b, *inp, *outp, *ls1, *n2w, *n2b, *ff1, *ff2, *ls2;
-  float *kring, *vring;
+  size_t ring_offset;  // bytes from the start of a slot's history
 };
 struct CodecStage {
   int din = 0, dout = 0, layers = 0, context = 0, tpf = 0, C = 0, layer_stride = 0;
@@ -112,6 +112,7 @@ class HipEngine final : public Engine {
   float* up_f32(const std::string& name, std::initializer_list<int64_t> shape);
   void load_weights();
   void alloc_state();
+  hipError_t ensure_history(int slot);
   void record_frame(int R);
   void record_codec(int Rc);
   int row_bucket(int n) const;
@@ -150,7 +151,9 @@ class HipEngine final : public Engine {
   int pack_max_pos_ = 0;
 
   // LM state (slot-indexed; slot S_ = scratch)
-  bf16_t *kc_, *vc_, *lkc_, *lvc_, *h_slot_;
+  uint8_t **history_ = nullptr, **h_history_ = nullptr;
+  size_t history_bytes_ = 0;
+  bf16_t *lkc_, *lvc_, *h_slot_;
   int *nframe_, *cap_, *pos_slot_, *slot_anchor_, *top_k_, *counts_, *ring_;
   float *temp_, *top_p_, *pen_;
   uint64_t* seed_;
@@ -334,12 +337,27 @@ void HipEngine::load_weights() {
   }
 }
 
+// Captured graphs keep the table address. Publish each entry once on the LM stream
+// before prefill. sync_slot_params() completes before any codec work for that slot.
+hipError_t HipEngine::ensure_history(int slot) {
+  if (h_history_[slot]) return hipSuccess;
+  uint8_t* data = nullptr;
+  const hipError_t rc = hipMalloc(&data, history_bytes_);
+  if (rc != hipSuccess) return rc;
+  allocs_.push_back(data);
+  h_history_[slot] = data;
+  VN_CHECK(hipMemsetAsync(data, 0, history_bytes_, ls_));
+  VN_CHECK(hipMemcpyAsync(history_ + slot, h_history_ + slot, sizeof(data), hipMemcpyHostToDevice, ls_));
+  return hipSuccess;
+}
+
 void HipEngine::alloc_state() {
   using namespace vn;
   const int S1 = S_ + 1;
-  const size_t kv = static_cast<size_t>(S1) * kL * kNKV * P_ * kHD;
-  kc_ = dalloc<bf16_t>(kv);
-  vc_ = dalloc<bf16_t>(kv);
+  history_ = dalloc<uint8_t*>(S1);
+  h_history_ = hpin<uint8_t*>(S1);
+  // Each slot holds full-length BF16 backbone K and V, then the FP32 codec K/V pairs.
+  history_bytes_ = 2 * sizeof(bf16_t) * kL * kNKV * P_ * kHD;
   lkc_ = dalloc<bf16_t>(static_cast<size_t>(S1) * kAH * kLocalPos * kAHD);
   lvc_ = dalloc<bf16_t>(static_cast<size_t>(S1) * kAH * kLocalPos * kAHD);
   h_slot_ = dalloc<bf16_t>(static_cast<size_t>(S1) * kH);
@@ -402,8 +420,8 @@ void HipEngine::alloc_state() {
     st.C = st.context + T;
     st.layer_stride = vnc::kHeads * st.C * vnc::kHd;
     for (auto& L : st.l) {
-      L.kring = dalloc<float>(static_cast<size_t>(S1) * st.layer_stride);
-      L.vring = dalloc<float>(static_cast<size_t>(S1) * st.layer_stride);
+      L.ring_offset = history_bytes_;
+      history_bytes_ += 2 * sizeof(float) * st.layer_stride;
     }
   }
   const size_t M3 = static_cast<size_t>(Rc) * K * cst_[3].tpf;  // tokens at the last stage
@@ -429,6 +447,9 @@ void HipEngine::alloc_state() {
   hc_slot_ = hpin<int>(Rc);
   hc_reset_ = hpin<int>(Rc);
   hc_pcm_ = hpin<float>(static_cast<size_t>(Rc) * K * vnc::kSamplesPerFrame);
+  allocs_.reserve(allocs_.size() + S1);
+  VN_CHECK(ensure_history(scratch_));  // graph padding
+  VN_CHECK(ensure_history(0));         // first request and direct test hooks
 }
 
 int HipEngine::row_bucket(int n) const {
@@ -497,7 +518,7 @@ void HipEngine::record_frame(int R) {
       VK(rmsnorm(s, xb_, kH, L.in_norm, nb_, kH, R, kH, eps_, mb, nullptr, nullptr));
       G(nb_, kH, R, L.qkv, kQKV, kH, qkvb_, kQKV, EPI_BF16, 4);
     }
-    VK(attn_backbone(s, qkvb_, R, slot_of_, pos_of_, l, L.q_norm, L.k_norm, kc_, vc_, P_, ob_, rope_cs_, 0, eps_));
+    VK(attn_backbone(s, qkvb_, R, slot_of_, pos_of_, l, L.q_norm, L.k_norm, history_, P_, ob_, rope_cs_, 0, eps_));
     G(ob_, kH, R, L.o, kH, kH, xb_, kH, EPI_RESID, 4, xb_, kH);
     if (F) {
       G(xb_, kH, R, L.gate_up, kFF, kH, fb_, kFF, EPI_SWIGLU, 4, nullptr, 0, L.post_norm, mb);
@@ -524,12 +545,14 @@ void HipEngine::record_codec(int Rc) {
     CodecStage& st = cst_[si];
     const int T = K * st.tpf, M = Rc * T;
     VK(sgemm(s, cur, st.din, M, st.in_w, kD, st.din, c_hs_, kD, E_NONE, nullptr, nullptr, 0));
-    StageCall sc{Rc, T, st.tpf, st.C, st.context, st.layer_stride, c_slot_, c_nvalid_, c_off_ + si * S1, fc_};
+    StageCall sc{Rc, T, st.tpf, st.C, st.context, st.layer_stride, c_slot_, c_nvalid_, c_off_ + si * S1, fc_,
+                 history_, 0};
     for (auto& L : st.l) {
+      sc.ring_offset = L.ring_offset;
       VK(layernorm(s, c_hs_, M, L.n1w, L.n1b, c_y_, ln_eps_));
       VK(sgemm(s, c_y_, kD, M, L.inp, 3 * kD, kD, c_qkv_, 3 * kD, E_NONE, nullptr, nullptr, 0));
-      VK(qkv_rope_ring(s, c_qkv_, sc, L.kring, L.vring, c_Q_));
-      VK(ring_attn(s, c_Q_, sc, L.kring, L.vring, c_O_));
+      VK(qkv_rope_ring(s, c_qkv_, sc, c_Q_));
+      VK(ring_attn(s, c_Q_, sc, c_O_));
       VK(sgemm(s, c_O_, kD, M, L.outp, kD, kD, c_hs_, kD, E_RESID_SCALE, L.ls1, c_hs_, kD));
       VK(layernorm(s, c_hs_, M, L.n2w, L.n2b, c_y_, ln_eps_));
       VK(sgemm(s, c_y_, kD, M, L.ff1, kFF, kD, c_f_, kFF, E_GELU, nullptr, nullptr, 0));
@@ -709,8 +732,8 @@ void HipEngine::prefill(const std::vector<Req*>& batch) {
     const BbLayer& L = bb_[l];
     VN_CHECK(rmsnorm(s, p_x_, kH, L.in_norm, p_n_, kH, M, kH, eps_, cfg_.rms_mode_bb, nullptr, nullptr));
     G(p_n_, kH, M, L.qkv, kQKV, kH, p_qkv_, kQKV, EPI_BF16, 4);
-    VN_CHECK(attn_backbone(s, p_qkv_, M, p_slot_, p_pos_, l, L.q_norm, L.k_norm, kc_, vc_, P_, p_o_, rope_cs_, 1, eps_));
-    VN_CHECK(attn_backbone(s, p_qkv_, M, p_slot_, p_pos_, l, L.q_norm, L.k_norm, kc_, vc_, P_, p_o_, rope_cs_, 2, eps_));
+    VN_CHECK(attn_backbone(s, p_qkv_, M, p_slot_, p_pos_, l, L.q_norm, L.k_norm, history_, P_, p_o_, rope_cs_, 1, eps_));
+    VN_CHECK(attn_backbone(s, p_qkv_, M, p_slot_, p_pos_, l, L.q_norm, L.k_norm, history_, P_, p_o_, rope_cs_, 2, eps_));
     G(p_o_, kH, M, L.o, kH, kH, p_x_, kH, EPI_RESID, 4, p_x_, kH);
     VN_CHECK(rmsnorm(s, p_x_, kH, L.post_norm, p_n_, kH, M, kH, eps_, cfg_.rms_mode_bb, nullptr, nullptr));
     G(p_n_, kH, M, L.gate_up, kFF, kH, p_f_, kFF, EPI_SWIGLU, 4);
@@ -822,12 +845,32 @@ void HipEngine::admit() {
     }
   }
   std::vector<Req*> go;
-  for (Req* q : batch) {
+  for (size_t bi = 0; bi < batch.size(); ++bi) {
+    Req* q = batch[bi];
     if (q->cancelled) {
       q->slot = -1;
       finalize(q, 1, "cancelled");
       continue;
     }
+    const hipError_t rc = ensure_history(q->slot);
+    if (rc == hipErrorOutOfMemory) {
+      // Leave the slot unassigned and the worker available to existing requests.
+      (void)hipGetLastError();
+      bool busy = !go.empty();
+      for (Req* held : slot_req_) busy = busy || held;
+      if (busy) {  // no memory for one more slot: the rest wait for a slot in use to free
+        std::lock_guard<std::mutex> lk(mu_);
+        for (size_t j = batch.size(); j-- > bi;) {
+          batch[j]->slot = -1;
+          pending_.push_front(batch[j]);
+        }
+        break;
+      }
+      q->slot = -1;
+      finalize(q, 2, std::string("hipMalloc for slot history: ") + hipGetErrorString(rc));
+      continue;
+    }
+    VN_CHECK(rc);
     slot_req_[q->slot] = q;
     go.push_back(q);
   }
@@ -1198,6 +1241,8 @@ int HipEngine::test_frames_tf(int n, const int32_t* forced, float* logits, int32
 // and per codec-graph replay for R rows x K valid frames. out[0] = LM ms, out[1] = codec ms.
 int HipEngine::bench(int R, int pos0, int iters, double* out) {
   try {
+    if (R < 1 || R > S_) throw std::runtime_error("invalid benchmark rows");
+    for (int i = 0; i < R; ++i) VN_CHECK(ensure_history(i));
     const int Rb = row_bucket(R), Rc = codec_bucket(R);
     for (int i = 0; i < Rb; ++i) {
       sp_[i < R ? i : scratch_] = SlotParams{0, 1 << 30, pos0, -1, 25, 0.8f, 0.95f, 1.2f, 1234ull + i};

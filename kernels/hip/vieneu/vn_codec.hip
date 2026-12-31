@@ -198,8 +198,7 @@ __global__ void __launch_bounds__(256) k_patch(const float* X, int D, int h, flo
 
 // ---------------------------------------------------------------------------------------------------------------
 // q/k RoPE + ring write. One block of 128 threads per token: 4 heads x 32 pairs.
-__global__ void __launch_bounds__(128) k_qkv_rope_ring(const float* qkv, StageCall sc, float* kring, float* vring,
-                                                       float* Q) {
+__global__ void __launch_bounds__(128) k_qkv_rope_ring(const float* qkv, StageCall sc, float* Q) {
   const int tok = blockIdx.x, r = tok / sc.T, t = tok % sc.T;
   const int ntok = sc.nvalid[r] * sc.tpf;
   if (t >= ntok) return;
@@ -216,7 +215,9 @@ __global__ void __launch_bounds__(128) k_qkv_rope_ring(const float* qkv, StageCa
   q[d0] = qr * rc - qi * rs;
   q[d0 + 1] = qr * rs + qi * rc;
   const int ps = p % sc.C;
-  const size_t base = static_cast<size_t>(slot) * sc.layer_stride + (static_cast<size_t>(h) * sc.C + ps) * kHd + 2 * i;
+  float* kring = reinterpret_cast<float*>(sc.history[slot] + sc.ring_offset);
+  float* vring = kring + sc.layer_stride;
+  const size_t base = (static_cast<size_t>(h) * sc.C + ps) * kHd + 2 * i;
   kring[base] = kr * rc - ki * rs;
   kring[base + 1] = kr * rs + ki * rc;
   vring[base] = row[2 * kD + d0];
@@ -225,8 +226,7 @@ __global__ void __launch_bounds__(128) k_qkv_rope_ring(const float* qkv, StageCa
 
 // Sliding-window attention. Block = (row r, head h, 16-query tile), 256 threads.
 constexpr int QT = 16, KT = 64;
-__global__ void __launch_bounds__(256) k_ring_attn(const float* Q, StageCall sc, const float* kring,
-                                                   const float* vring, float* O) {
+__global__ void __launch_bounds__(256) k_ring_attn(const float* Q, StageCall sc, float* O) {
   const int r = blockIdx.x, h = blockIdx.y, q0 = blockIdx.z * QT;
   const int ntok = sc.nvalid[r] * sc.tpf;
   if (q0 >= ntok) return;
@@ -245,8 +245,8 @@ __global__ void __launch_bounds__(256) k_ring_attn(const float* Q, StageCall sc,
     const int i = e / kHd, d = e % kHd;
     Qs[i][d] = (i < nq) ? Q[static_cast<size_t>(r * sc.T + q0 + i) * kD + h * kHd + d] * 0.125f : 0.f;
   }
-  const float* kb = kring + static_cast<size_t>(slot) * sc.layer_stride + static_cast<size_t>(h) * sc.C * kHd;
-  const float* vb = vring + static_cast<size_t>(slot) * sc.layer_stride + static_cast<size_t>(h) * sc.C * kHd;
+  const float* kb = reinterpret_cast<const float*>(sc.history[slot] + sc.ring_offset) + static_cast<size_t>(h) * sc.C * kHd;
+  const float* vb = kb + sc.layer_stride;
   const int qi = tid >> 4, kj = tid & 15;  // scores: query qi, keys kj + 16 u; outputs: query qi, dims 4 kj .. +3
   const int pq = off + q0 + qi;           // this thread's query position
   const int p_first = off + q0, p_last = off + q0 + nq - 1;
@@ -333,8 +333,7 @@ __global__ void __launch_bounds__(256) k_ring_attn(const float* Q, StageCall sc,
 // kj + 16 u), the 16-lane max / sum trees and the per-output fmaf order are those of k_ring_attn, so every query's
 // result is bit-identical to it.
 constexpr int QT2 = 32;
-__global__ void __launch_bounds__(256) k_ring_attn2(const float* Q, StageCall sc, const float* kring,
-                                                    const float* vring, float* O) {
+__global__ void __launch_bounds__(256) k_ring_attn2(const float* Q, StageCall sc, float* O) {
   const int r = blockIdx.x, h = blockIdx.y, q0 = blockIdx.z * QT2;
   const int ntok = sc.nvalid[r] * sc.tpf;
   if (q0 >= ntok) return;
@@ -351,8 +350,8 @@ __global__ void __launch_bounds__(256) k_ring_attn2(const float* Q, StageCall sc
     const int i = e / kHd, d = e % kHd;
     Qs[i][d] = (i < nq) ? Q[static_cast<size_t>(r * sc.T + q0 + i) * kD + h * kHd + d] * 0.125f : 0.f;
   }
-  const float* kb = kring + static_cast<size_t>(slot) * sc.layer_stride + static_cast<size_t>(h) * sc.C * kHd;
-  const float* vb = vring + static_cast<size_t>(slot) * sc.layer_stride + static_cast<size_t>(h) * sc.C * kHd;
+  const float* kb = reinterpret_cast<const float*>(sc.history[slot] + sc.ring_offset) + static_cast<size_t>(h) * sc.C * kHd;
+  const float* vb = kb + sc.layer_stride;
   const int qi = tid >> 4, kj = tid & 15;
   const int p_first = off + q0, p_last = off + q0 + nq - 1;
   const int lo = (max(0, p_first - sc.context + 1) / KT) * KT;
@@ -503,20 +502,18 @@ hipError_t patch_decode(hipStream_t s, const float* X, int m, int D, int h, floa
   hipLaunchKernelGGL(k_patch, dim3(m), dim3(256), 0, s, X, D, h, Y);
   return hipGetLastError();
 }
-hipError_t qkv_rope_ring(hipStream_t s, const float* qkv, const StageCall& sc, float* kring, float* vring, float* Q) {
-  hipLaunchKernelGGL(k_qkv_rope_ring, dim3(sc.nr * sc.T), dim3(128), 0, s, qkv, sc, kring, vring, Q);
+hipError_t qkv_rope_ring(hipStream_t s, const float* qkv, const StageCall& sc, float* Q) {
+  hipLaunchKernelGGL(k_qkv_rope_ring, dim3(sc.nr * sc.T), dim3(128), 0, s, qkv, sc, Q);
   return hipGetLastError();
 }
-hipError_t ring_attn(hipStream_t s, const float* Q, const StageCall& sc, const float* kring, const float* vring,
-                     float* O) {
+hipError_t ring_attn(hipStream_t s, const float* Q, const StageCall& sc, float* O) {
   static const int skip = std::getenv("VNC_PROFILE_SKIP_ATTN") ? 1 : 0;  // S0 attribution only (output invalid)
   if (skip) return hipSuccess;
   static const int v1 = std::getenv("VNC_ATTN_V1") ? 1 : 0;  // the 16-query kernel (bit-identical reference)
   if (v1)
-    hipLaunchKernelGGL(k_ring_attn, dim3(sc.nr, kHeads, (sc.T + QT - 1) / QT), dim3(256), 0, s, Q, sc, kring, vring, O);
+    hipLaunchKernelGGL(k_ring_attn, dim3(sc.nr, kHeads, (sc.T + QT - 1) / QT), dim3(256), 0, s, Q, sc, O);
   else
-    hipLaunchKernelGGL(k_ring_attn2, dim3(sc.nr, kHeads, (sc.T + QT2 - 1) / QT2), dim3(256), 0, s, Q, sc, kring, vring,
-                       O);
+    hipLaunchKernelGGL(k_ring_attn2, dim3(sc.nr, kHeads, (sc.T + QT2 - 1) / QT2), dim3(256), 0, s, Q, sc, O);
   return hipGetLastError();
 }
 hipError_t advance(hipStream_t s, const StageCall& sc, int* off) {

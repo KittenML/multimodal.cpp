@@ -1,3 +1,4 @@
+#include "engine/weight_upload.hpp"
 #include "conv_int8.hpp"
 #include "backend/cpu/ops_neon.hpp"
 #include "backend/backend.hpp"
@@ -169,15 +170,14 @@ void ConvInt8::upload_weights(Allocator& alloc)
     if (alloc.mem_space() == MemSpace::Host) return;
     auto upload = [&](Buffer& tb) {
         if (!tb.valid()) return;
-        Buffer d = alloc.make_buffer(tb.bytes());
-        alloc.copy_h2d(d.ptr(), tb.ptr(), tb.bytes());
-        tb = std::move(d);
+        tb = upload_weight(alloc, tb.ptr(), tb.bytes(), &tb);
     };
-    // Upload w_packed_nhwc BEFORE w_packed: for 1×1 conv, w_packed_nhwc is a
-    // non-owning view into w_packed's host buffer, so w_packed must not be
-    // freed (uploaded) until after w_packed_nhwc has been copied to the device.
-    upload(w_packed_nhwc);
+    // For a 1×1 conv w_packed_nhwc is a non-owning view of w_packed: upload w_packed once, then view the device copy.
+    // Never hand the view to upload_weight, which may keep its source pointer until every layer is uploaded.
+    const bool view = w_packed_nhwc.valid() && w_packed_nhwc.ptr() == w_packed.ptr();
+    if (!view) upload(w_packed_nhwc);
     upload(w_packed);
+    if (view) w_packed_nhwc = Buffer(w_packed.ptr(), w_packed.bytes(), w_packed.where(), [](void*){});
     for (int p = 0; p < 16; ++p) upload(w_wino_packed[p]);
 }
 
