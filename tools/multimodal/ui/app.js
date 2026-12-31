@@ -214,8 +214,8 @@ const load = p => p.download_bytes ? t("Download {0}", size(p.missing_bytes || p
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
 // Sounds and voices, not words, and a picture model that takes no words: never a screen's default or suggestion.
 const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm", "birefnet-lite"];
-const NO_SCREEN = ["birefnet-lite"];  // the page cannot run these yet, so it leaves them out
 let refreshing = null;
+const NO_SCREEN = ["birefnet-lite"];  // the page cannot run these yet, so it leaves them out
 const refresh = () => refreshing ??= (async () => {
   try {
     const computer = S.computer ? null : api("/v1/system").then(reply => reply.json()).catch(() => null);
