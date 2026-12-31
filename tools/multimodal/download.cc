@@ -1542,7 +1542,9 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
 
 DownloadOptions extra_options(const Model& model, const std::string& file, DownloadOptions options) {
   options.label += " --extras";
-  options.cache_key = model.id + "--extra-" + fs::path(file).stem().string();
+  auto name = file;  // the whole path: two files can have one name
+  std::ranges::replace(name, '/', '-');
+  options.cache_key = model.id + "--extra-" + name;
   options.sha256_sidecars.clear();
   return options;
 }
