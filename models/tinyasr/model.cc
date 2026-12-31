@@ -1261,7 +1261,9 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
         }
       }
 #ifdef TA_NEON
-      if (out == 8 || out == 32) {  // narrow: convolve directly
+      // int4 models only: these kernels sum in another order, and the last-bit differences are enough to change words
+      // of the q4_k and q8_0 models, whose matrix products round their input to int8.
+      if (int4_model_ && (out == 8 || out == 32)) {  // narrow: convolve directly
         k.direct = true;
         k.w.resize(9 * in * out);
         for (size_t o = 0; o < out; ++o) {
@@ -1274,7 +1276,7 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
       // The converter wrote the publisher's int8 rows of this layer as float; the codes and scales come back exactly.
       std::vector<int8_t> q;
       std::vector<float> scale;
-      if (Wide8::usable(in * 9) && int8_rows(rows, out, in * 9, q, scale)) {
+      if (int4_model_ && Wide8::usable(in * 9) && int8_rows(rows, out, in * 9, q, scale)) {
         k.wide = Wide8::pack(q.data(), scale.data(), out, in * 9);
         continue;
       }
