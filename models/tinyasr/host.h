@@ -525,6 +525,37 @@ inline void taps_sum(const float* const* w, const float* const* x, int taps, siz
   }
 }
 
+#ifdef TA_NEON
+// A 3x3 float convolution with few input channels, P output points at once, each point's 4Q output channels side by
+// side: out[p][o] = sum over the 9 taps t and the `in` channels c of w[(t * in + c) * 4Q + o] x[p][t][c]. x[p][t] is the
+// input point of tap t (a row of zeros outside the signal), so nothing is copied into an im2col matrix first.
+template <int P, int Q>
+inline void conv_points(const float* w, int in, const float* const (*x)[9], float* out) {
+  float32x4_t acc[P][Q];
+#pragma GCC unroll 8
+  for (auto& a : acc)
+#pragma GCC unroll 8
+    for (float32x4_t& v : a) v = vdupq_n_f32(0);
+  for (int t = 0; t < 9; ++t) {
+    for (int c = 0; c < in; ++c, w += 4 * Q) {
+      float32x4_t k[Q];
+#pragma GCC unroll 8
+      for (int q = 0; q < Q; ++q) k[q] = vld1q_f32(w + 4 * q);
+#pragma GCC unroll 8
+      for (int p = 0; p < P; ++p) {
+        const float v = x[p][t][c];
+#pragma GCC unroll 8
+        for (int q = 0; q < Q; ++q) acc[p][q] = vfmaq_n_f32(acc[p][q], k[q], v);
+      }
+    }
+  }
+#pragma GCC unroll 8
+  for (int p = 0; p < P; ++p)
+#pragma GCC unroll 8
+    for (int q = 0; q < Q; ++q) vst1q_f32(out + 4 * (p * Q + q), acc[p][q]);
+}
+#endif
+
 // ------------------------------------------------------------------------------------------ the decoder's matrices
 // A host matrix packed 16 rows to a panel, column by column (w[panel][column][16]): one load holds one input's weight
 // for 16 outputs, so every output sums in its own register lane. x stays f32 and int8 codes are widened on the fly, so
@@ -788,11 +819,27 @@ struct Wide8 {
 #define TA_I8MM
 #endif
 
+// The largest |v[c]| of n values (a multiple of 8). Two running maxima of two vectors each: with one, every step waits
+// for the one before it.
+inline float absmax_of(const float* v, size_t n) {
+  float32x4_t a = vdupq_n_f32(0), b = a, c = a, d = a;
+  size_t i = 0;
+  for (; i + 16 <= n; i += 16) {
+    a = vmaxq_f32(a, vabsq_f32(vld1q_f32(v + i)));
+    b = vmaxq_f32(b, vabsq_f32(vld1q_f32(v + i + 4)));
+    c = vmaxq_f32(c, vabsq_f32(vld1q_f32(v + i + 8)));
+    d = vmaxq_f32(d, vabsq_f32(vld1q_f32(v + i + 12)));
+  }
+  if (i < n) {
+    a = vmaxq_f32(a, vabsq_f32(vld1q_f32(v + i)));
+    b = vmaxq_f32(b, vabsq_f32(vld1q_f32(v + i + 4)));
+  }
+  return vmaxvq_f32(vmaxq_f32(vmaxq_f32(a, b), vmaxq_f32(c, d)));
+}
+
 // One row of x as per-8-column pairs of int8 rows (hi, lo); returns the step of its 16-bit codes.
 inline float split16(const float* x, size_t n, int8_t* out) {
-  float32x4_t mx = vdupq_n_f32(0);
-  for (size_t c = 0; c < n; c += 4) mx = vmaxq_f32(mx, vabsq_f32(vld1q_f32(x + c)));
-  const float max = vmaxvq_f32(mx), inv = max > 0 ? 32385.f / max : 0.f;
+  const float max = absmax_of(x, n), inv = max > 0 ? 32385.f / max : 0.f;
   const float32x4_t i255 = vdupq_n_f32(1.f / 255.f), lim = vdupq_n_f32(127.f), neg = vdupq_n_f32(-127.f);
   for (size_t c = 0; c < n; c += 8) {
     int32x4_t h[2], l[2];
@@ -853,6 +900,373 @@ inline void Wide8::mm(const float* const* x, int m, float* const* y) const {
     case 2: return wide_groups<2>(*this, a, step, y);
     case 3: return wide_groups<3>(*this, a, step, y);
     default: return wide_groups<4>(*this, a, step, y);
+  }
+}
+
+// ------------------------------------------------------------------- integer weights, int8 activations (SMMLA)
+// int4 or int8 weights with one scale per `group` values of a row, times activations quantized per row and group to
+// int8 (the publisher's integer arithmetic and weight layout, src/kernels.rs). A panel is 8 output rows: for every 8
+// inputs, four vectors of 16 bytes, one per pair of outputs ([output 2p: 8 weights | output 2p + 1: 8 weights]).
+// int4: one vector for every 16 inputs, low nibbles the first 8, high nibbles the next 8; (v << 4) and (v & 0xf0) are
+// the weights times 16, so the scales are kept / 16.
+struct QMat {
+  std::vector<uint8_t> w;
+  std::vector<float> s;  // per panel and group: the 8 rows' scales
+  size_t rows = 0, cols = 0, group = 0;
+  size_t width = 0;  // values in a row of x, when the matrix is padded with zero columns (else 0: cols)
+  bool int4 = false;
+
+  static bool usable(size_t cols, size_t group, bool int4) {
+    static const bool i8mm = vc::platform::cpu_features().i8mm;
+    return i8mm && group != 0 && group % (int4 ? 16 : 8) == 0 && cols % group == 0;
+  }
+  size_t panels() const { return (rows + 7) / 8; }
+  size_t panel_bytes() const { return cols * (int4 ? 4 : 8); }
+  // an empty (all zero) matrix of that shape, to fill row by row
+  static QMat shape(size_t n, size_t cols, size_t group, bool int4) {
+    QMat m;
+    m.rows = n;
+    m.cols = cols;
+    m.group = group;
+    m.int4 = int4;
+    m.w.assign(m.panels() * m.panel_bytes(), 0);
+    m.s.assign(m.panels() * (cols / group) * 8, 0.f);
+    return m;
+  }
+  // where row i's 8 bytes of each 64 start
+  size_t row_offset(size_t i) const { return i / 8 * panel_bytes() + i % 8 / 2 * 16 + i % 2 * 8; }
+  float& scale_of(size_t i, size_t g) { return s[(i / 8 * (cols / group) + g) * 8 + i % 8]; }
+  // code(i, c): the integer weight of row i, column c; scale(i, g): row i's scale of group g.
+  template <typename Code, typename Scale>
+  static QMat pack(size_t n, size_t cols, size_t group, bool int4, Code code, Scale scale) {
+    QMat m = shape(n, cols, group, int4);
+    const size_t ng = cols / group;
+    for (size_t i = 0; i < n; ++i) {
+      uint8_t* p = m.w.data() + m.row_offset(i);
+      for (size_t c = 0; c < cols; ++c) {
+        const int v = code(i, c);
+        if (!int4) p[c / 8 * 64 + c % 8] = static_cast<uint8_t>(v);
+        else p[c / 16 * 64 + c % 8] |= static_cast<uint8_t>(c % 16 < 8 ? v & 15 : (v & 15) << 4);
+      }
+      for (size_t g = 0; g < ng; ++g) m.scale_of(i, g) = scale(i, g) / (int4 ? 16.f : 1.f);
+    }
+    return m;
+  }
+  // y[j][0 .. rows) = W x[j] for j < n <= 8 rows of x (cols values each).
+  void mm(const float* const* x, int n, float* const* y) const;
+};
+
+// For matrices made at run time: m = the int8 matrix of the n float rows x (cols values, `stride` floats apart), each
+// quantized per group to max / 127. m's storage is reused.
+inline void qmat_from_floats(const float* x, size_t stride, size_t n, size_t cols, size_t group, QMat& m) {
+  m.rows = n;
+  m.cols = cols;
+  m.group = group;
+  m.int4 = false;
+  const size_t pb = m.panel_bytes(), ng = cols / group;
+  m.w.resize(m.panels() * pb);
+  m.s.resize(m.panels() * ng * 8);
+  for (size_t i = 0; i < n; ++i) {
+    int8_t* p = reinterpret_cast<int8_t*>(m.w.data() + i / 8 * pb + i % 8 / 2 * 16 + i % 2 * 8);
+    for (size_t g = 0; g < ng; ++g) {
+      const float* v = x + i * stride + g * group;
+      const float max = absmax_of(v, group), inv = max > 0 ? 127.f / max : 0.f;
+      m.s[(i / 8 * ng + g) * 8 + i % 8] = max / 127.f;
+      for (size_t c = 0; c < group; c += 8) {
+        const int32x4_t l = vcvtaq_s32_f32(vmulq_n_f32(vld1q_f32(v + c), inv));
+        const int32x4_t h = vcvtaq_s32_f32(vmulq_n_f32(vld1q_f32(v + c + 4), inv));
+        vst1_s8(p + (g * group + c) / 8 * 64, vqmovn_s16(vcombine_s16(vqmovn_s32(l), vqmovn_s32(h))));
+      }
+    }
+  }
+}
+
+// Rows a and b of x as int8, max / 127 per group, interleaved 8 and 8; scale[4g .. 4g + 3]: a's step, a's, b's, b's (the
+// order of the lanes SMMLA sums into).
+inline void pack_act_pair(const float* a, const float* b, size_t cols, size_t group, int8_t* out, float* scale) {
+  for (size_t g = 0; g * group < cols; ++g) {
+    for (size_t side = 0; side < 2; ++side) {
+      const float* x = (side ? b : a) + g * group;
+      const float max = absmax_of(x, group), inv = max > 0 ? 127.f / max : 0.f;
+      scale[4 * g + 2 * side] = scale[4 * g + 2 * side + 1] = max / 127.f;
+      int8_t* at = out + 2 * g * group + 8 * side;
+      for (size_t c = 0; c < group; c += 8, at += 16) {
+        const int32x4_t l = vcvtaq_s32_f32(vmulq_n_f32(vld1q_f32(x + c), inv));
+        const int32x4_t h = vcvtaq_s32_f32(vmulq_n_f32(vld1q_f32(x + c + 4), inv));
+        vst1_s8(at, vqmovn_s16(vcombine_s16(vqmovn_s32(l), vqmovn_s32(h))));
+      }
+    }
+  }
+}
+
+// The int4 panel for 4 row pairs, by hand: 16 SMMLA sums in v0-v15, the weights of 16 columns in v16-v23, activations in
+// v24-v27. The compiler's version of qmat_panel spends about a third more cycles on it (Cortex-X925). sum[r][p] gets the
+// scaled float sums, as in qmat_panel.
+#if defined(__GNUC__)
+TA_I8MM inline void qmat_int4_4(const uint8_t* w, const int8_t* const* act, const float* const* step, const float* ws,
+                                size_t groups, size_t iters, float* sum) {
+  const int8_t *a0 = act[0], *a1 = act[1], *a2 = act[2], *a3 = act[3];
+  const float *s0 = step[0], *s1 = step[1], *s2 = step[2], *s3 = step[3];
+  size_t i = 0;
+  float* out = nullptr;
+  asm volatile(
+      ".arch_extension i8mm\n"
+      "movi v31.16b, #0xf0\n"
+      "1:\n"
+      "movi v0.4s, #0\n"
+      "movi v1.4s, #0\n"
+      "movi v2.4s, #0\n"
+      "movi v3.4s, #0\n"
+      "movi v4.4s, #0\n"
+      "movi v5.4s, #0\n"
+      "movi v6.4s, #0\n"
+      "movi v7.4s, #0\n"
+      "movi v8.4s, #0\n"
+      "movi v9.4s, #0\n"
+      "movi v10.4s, #0\n"
+      "movi v11.4s, #0\n"
+      "movi v12.4s, #0\n"
+      "movi v13.4s, #0\n"
+      "movi v14.4s, #0\n"
+      "movi v15.4s, #0\n"
+      "mov %[i], %[iters]\n"
+      "2:\n"
+      "ld1 {v16.16b, v17.16b, v18.16b, v19.16b}, [%[w]], #64\n"
+      "shl v20.16b, v16.16b, #4\n"
+      "shl v21.16b, v17.16b, #4\n"
+      "shl v22.16b, v18.16b, #4\n"
+      "shl v23.16b, v19.16b, #4\n"
+      "and v16.16b, v16.16b, v31.16b\n"
+      "and v17.16b, v17.16b, v31.16b\n"
+      "and v18.16b, v18.16b, v31.16b\n"
+      "and v19.16b, v19.16b, v31.16b\n"
+      "ldp q24, q25, [%[a0]], #32\n"
+      "ldp q26, q27, [%[a1]], #32\n"
+      "smmla v0.4s, v24.16b, v20.16b\n"
+      "smmla v1.4s, v24.16b, v21.16b\n"
+      "smmla v2.4s, v24.16b, v22.16b\n"
+      "smmla v3.4s, v24.16b, v23.16b\n"
+      "smmla v0.4s, v25.16b, v16.16b\n"
+      "smmla v1.4s, v25.16b, v17.16b\n"
+      "smmla v2.4s, v25.16b, v18.16b\n"
+      "smmla v3.4s, v25.16b, v19.16b\n"
+      "smmla v4.4s, v26.16b, v20.16b\n"
+      "smmla v5.4s, v26.16b, v21.16b\n"
+      "smmla v6.4s, v26.16b, v22.16b\n"
+      "smmla v7.4s, v26.16b, v23.16b\n"
+      "smmla v4.4s, v27.16b, v16.16b\n"
+      "smmla v5.4s, v27.16b, v17.16b\n"
+      "smmla v6.4s, v27.16b, v18.16b\n"
+      "smmla v7.4s, v27.16b, v19.16b\n"
+      "ldp q24, q25, [%[a2]], #32\n"
+      "ldp q26, q27, [%[a3]], #32\n"
+      "smmla v8.4s, v24.16b, v20.16b\n"
+      "smmla v9.4s, v24.16b, v21.16b\n"
+      "smmla v10.4s, v24.16b, v22.16b\n"
+      "smmla v11.4s, v24.16b, v23.16b\n"
+      "smmla v8.4s, v25.16b, v16.16b\n"
+      "smmla v9.4s, v25.16b, v17.16b\n"
+      "smmla v10.4s, v25.16b, v18.16b\n"
+      "smmla v11.4s, v25.16b, v19.16b\n"
+      "smmla v12.4s, v26.16b, v20.16b\n"
+      "smmla v13.4s, v26.16b, v21.16b\n"
+      "smmla v14.4s, v26.16b, v22.16b\n"
+      "smmla v15.4s, v26.16b, v23.16b\n"
+      "smmla v12.4s, v27.16b, v16.16b\n"
+      "smmla v13.4s, v27.16b, v17.16b\n"
+      "smmla v14.4s, v27.16b, v18.16b\n"
+      "smmla v15.4s, v27.16b, v19.16b\n"
+      "subs %[i], %[i], #1\n"
+      "b.ne 2b\n"
+      "ld1r {v24.2d}, [%[ws]], #8\n"
+      "ld1r {v25.2d}, [%[ws]], #8\n"
+      "ld1r {v26.2d}, [%[ws]], #8\n"
+      "ld1r {v27.2d}, [%[ws]], #8\n"
+      "mov %[out], %[sum]\n"
+      "ldr q28, [%[s0]], #16\n"
+      "fmul v29.4s, v28.4s, v24.4s\n"
+      "fmul v30.4s, v28.4s, v25.4s\n"
+      "fmul v20.4s, v28.4s, v26.4s\n"
+      "fmul v21.4s, v28.4s, v27.4s\n"
+      "scvtf v0.4s, v0.4s\n"
+      "scvtf v1.4s, v1.4s\n"
+      "scvtf v2.4s, v2.4s\n"
+      "scvtf v3.4s, v3.4s\n"
+      "ldp q16, q17, [%[out]]\n"
+      "ldp q18, q19, [%[out], #32]\n"
+      "fmla v16.4s, v0.4s, v29.4s\n"
+      "fmla v17.4s, v1.4s, v30.4s\n"
+      "fmla v18.4s, v2.4s, v20.4s\n"
+      "fmla v19.4s, v3.4s, v21.4s\n"
+      "stp q16, q17, [%[out]], #32\n"
+      "stp q18, q19, [%[out]], #32\n"
+      "ldr q28, [%[s1]], #16\n"
+      "fmul v29.4s, v28.4s, v24.4s\n"
+      "fmul v30.4s, v28.4s, v25.4s\n"
+      "fmul v20.4s, v28.4s, v26.4s\n"
+      "fmul v21.4s, v28.4s, v27.4s\n"
+      "scvtf v4.4s, v4.4s\n"
+      "scvtf v5.4s, v5.4s\n"
+      "scvtf v6.4s, v6.4s\n"
+      "scvtf v7.4s, v7.4s\n"
+      "ldp q16, q17, [%[out]]\n"
+      "ldp q18, q19, [%[out], #32]\n"
+      "fmla v16.4s, v4.4s, v29.4s\n"
+      "fmla v17.4s, v5.4s, v30.4s\n"
+      "fmla v18.4s, v6.4s, v20.4s\n"
+      "fmla v19.4s, v7.4s, v21.4s\n"
+      "stp q16, q17, [%[out]], #32\n"
+      "stp q18, q19, [%[out]], #32\n"
+      "ldr q28, [%[s2]], #16\n"
+      "fmul v29.4s, v28.4s, v24.4s\n"
+      "fmul v30.4s, v28.4s, v25.4s\n"
+      "fmul v20.4s, v28.4s, v26.4s\n"
+      "fmul v21.4s, v28.4s, v27.4s\n"
+      "scvtf v8.4s, v8.4s\n"
+      "scvtf v9.4s, v9.4s\n"
+      "scvtf v10.4s, v10.4s\n"
+      "scvtf v11.4s, v11.4s\n"
+      "ldp q16, q17, [%[out]]\n"
+      "ldp q18, q19, [%[out], #32]\n"
+      "fmla v16.4s, v8.4s, v29.4s\n"
+      "fmla v17.4s, v9.4s, v30.4s\n"
+      "fmla v18.4s, v10.4s, v20.4s\n"
+      "fmla v19.4s, v11.4s, v21.4s\n"
+      "stp q16, q17, [%[out]], #32\n"
+      "stp q18, q19, [%[out]], #32\n"
+      "ldr q28, [%[s3]], #16\n"
+      "fmul v29.4s, v28.4s, v24.4s\n"
+      "fmul v30.4s, v28.4s, v25.4s\n"
+      "fmul v20.4s, v28.4s, v26.4s\n"
+      "fmul v21.4s, v28.4s, v27.4s\n"
+      "scvtf v12.4s, v12.4s\n"
+      "scvtf v13.4s, v13.4s\n"
+      "scvtf v14.4s, v14.4s\n"
+      "scvtf v15.4s, v15.4s\n"
+      "ldp q16, q17, [%[out]]\n"
+      "ldp q18, q19, [%[out], #32]\n"
+      "fmla v16.4s, v12.4s, v29.4s\n"
+      "fmla v17.4s, v13.4s, v30.4s\n"
+      "fmla v18.4s, v14.4s, v20.4s\n"
+      "fmla v19.4s, v15.4s, v21.4s\n"
+      "stp q16, q17, [%[out]], #32\n"
+      "stp q18, q19, [%[out]], #32\n"
+      "subs %[g], %[g], #1\n"
+      "b.ne 1b\n"
+      : [w] "+r"(w), [a0] "+r"(a0), [a1] "+r"(a1), [a2] "+r"(a2), [a3] "+r"(a3), [s0] "+r"(s0), [s1] "+r"(s1), [s2] "+r"(s2),
+        [s3] "+r"(s3), [ws] "+r"(ws), [g] "+r"(groups), [i] "+r"(i), [out] "+r"(out)
+      : [iters] "r"(iters), [sum] "r"(sum)
+      : "memory", "cc", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+}
+
+#endif
+
+// One panel against RP row pairs: y[2r][at + 0..8) and y[2r + 1][at + 0..8).
+template <int RP, bool Int4>
+TA_I8MM void qmat_panel(const QMat& m, size_t panel, const int8_t* const* act, const float* const* step, float* const* y,
+                        size_t at) {
+  const size_t ng = m.cols / m.group, per = Int4 ? 16 : 8;
+  const uint8_t* w = m.w.data() + panel * m.panel_bytes();
+  const float* ws = m.s.data() + panel * ng * 8;
+  float32x4_t sum[RP][4];
+#pragma GCC unroll 4
+  for (auto& r : sum)
+#pragma GCC unroll 4
+    for (float32x4_t& v : r) v = vdupq_n_f32(0);
+#if defined(__GNUC__)
+  if constexpr (Int4 && RP == 4) {
+    qmat_int4_4(w, act, step, ws, ng, m.group / 16, reinterpret_cast<float*>(sum));
+  } else
+#endif
+  for (size_t g = 0; g < ng; ++g, ws += 8) {
+    int32x4_t acc[RP][4];
+#pragma GCC unroll 4
+    for (auto& r : acc)
+#pragma GCC unroll 4
+      for (int32x4_t& v : r) v = vdupq_n_s32(0);
+    for (size_t c = g * m.group; c < (g + 1) * m.group; c += per, w += 64) {
+      int8x16_t lo[4], hi[4];
+#pragma GCC unroll 4
+      for (int p = 0; p < 4; ++p) {
+        const int8x16_t v = vreinterpretq_s8_u8(vld1q_u8(w + 16 * p));
+        if constexpr (Int4) {
+          lo[p] = vshlq_n_s8(v, 4);
+          hi[p] = vandq_s8(v, vdupq_n_s8(static_cast<int8_t>(0xF0)));
+        } else {
+          lo[p] = v;
+        }
+      }
+#pragma GCC unroll 4
+      for (int r = 0; r < RP; ++r) {
+        const int8x16_t a = vld1q_s8(act[r] + 2 * c);
+#pragma GCC unroll 4
+        for (int p = 0; p < 4; ++p) acc[r][p] = vmmlaq_s32(acc[r][p], a, lo[p]);
+        if constexpr (Int4) {
+          const int8x16_t b = vld1q_s8(act[r] + 2 * c + 16);
+#pragma GCC unroll 4
+          for (int p = 0; p < 4; ++p) acc[r][p] = vmmlaq_s32(acc[r][p], b, hi[p]);
+        }
+      }
+    }
+    float32x4_t wp[4];
+#pragma GCC unroll 4
+    for (int p = 0; p < 4; ++p) {
+      const float32x2_t o = vld1_f32(ws + 2 * p);
+      wp[p] = vcombine_f32(o, o);
+    }
+#pragma GCC unroll 4
+    for (int r = 0; r < RP; ++r) {
+      const float32x4_t ap = vld1q_f32(step[r] + 4 * g);
+#pragma GCC unroll 4
+      for (int p = 0; p < 4; ++p) sum[r][p] = vfmaq_f32(sum[r][p], vcvtq_f32_s32(acc[r][p]), vmulq_f32(ap, wp[p]));
+    }
+  }
+#pragma GCC unroll 4
+  for (int r = 0; r < RP; ++r) {
+#pragma GCC unroll 4
+    for (int p = 0; p < 4; ++p) {
+      vst1_f32(y[2 * r] + at + 2 * p, vget_low_f32(sum[r][p]));
+      vst1_f32(y[2 * r + 1] + at + 2 * p, vget_high_f32(sum[r][p]));
+    }
+  }
+}
+
+template <bool Int4>
+void qmat_rows(const QMat& m, int rp, const int8_t* const* act, const float* const* step, float* const* y) {
+  for (size_t p = 0; p < m.panels(); ++p) {
+    switch (rp) {
+      case 1: qmat_panel<1, Int4>(m, p, act, step, y, 8 * p); break;
+      case 2: qmat_panel<2, Int4>(m, p, act, step, y, 8 * p); break;
+      case 3: qmat_panel<3, Int4>(m, p, act, step, y, 8 * p); break;
+      default: qmat_panel<4, Int4>(m, p, act, step, y, 8 * p); break;
+    }
+  }
+}
+
+inline void QMat::mm(const float* const* x, int n, float* const* y) const {
+  thread_local std::vector<int8_t> codes;
+  thread_local std::vector<float> steps, zero, spill;
+  const int rp = (n + 1) / 2;
+  const size_t ng = cols / group, pad = panels() * 8;
+  codes.resize(static_cast<size_t>(rp) * cols * 2);
+  steps.resize(static_cast<size_t>(rp) * ng * 4);
+  zero.assign(cols, 0.f);
+  spill.resize(8 * pad);
+  const int8_t* a[4];
+  const float* st[4];
+  float* out[8];
+  for (int r = 0; r < rp; ++r) {
+    int8_t* c = codes.data() + static_cast<size_t>(r) * cols * 2;
+    float* s = steps.data() + static_cast<size_t>(r) * ng * 4;
+    pack_act_pair(x[2 * r], 2 * r + 1 < n ? x[2 * r + 1] : zero.data(), cols, group, c, s);
+    a[r] = c;
+    st[r] = s;
+  }
+  for (int j = 0; j < 2 * rp; ++j) out[j] = j < n && pad == rows ? y[j] : spill.data() + static_cast<size_t>(j) * pad;
+  if (int4) qmat_rows<true>(*this, rp, a, st, out);
+  else qmat_rows<false>(*this, rp, a, st, out);
+  for (int j = 0; j < n; ++j) {
+    if (out[j] != y[j]) std::memcpy(y[j], out[j], rows * sizeof(float));
   }
 }
 #elif defined(TA_X86)

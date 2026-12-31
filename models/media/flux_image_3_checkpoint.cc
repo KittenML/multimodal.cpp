@@ -6,6 +6,14 @@
 #include "registered_memory.h"
 #include "vc/file_range.h"
 
+#if defined(MM_FLUX_APPLE_SME)
+#include "flux_image_3_sme.h"
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include <ggml.h>
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -34,6 +42,30 @@ struct TensorSource {
   size_t offset;
   bool rotary;  // rows (query and key features, or their norm scale) go to half-split order
 };
+
+#if defined(MM_FLUX_APPLE_SME)
+// Unchanged matrices can use their file pages directly. The mapping outlives the GGML buffer and its tensors.
+struct WeightMapping {
+  void* base = MAP_FAILED;
+  size_t bytes = 0;
+
+  ~WeightMapping() {
+    if (base != MAP_FAILED) munmap(base, bytes);
+  }
+
+  bool map(const std::filesystem::path& path, size_t size) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat info{};
+    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size >= 0 && size_t(info.st_size) == size) {
+      base = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+      bytes = size;
+    }
+    ::close(fd);
+    return base != MAP_FAILED;
+  }
+};
+#endif
 
 // Moves each 128-wide head from adjacent rotary pairs (0 1)(2 3)... to half-split pairs (0 64)(1 65)..., the layout of
 // ggml's multi-axis RoPE. Query and key move alike, so their dot products stay the same.
@@ -129,6 +161,10 @@ struct BlockSource {
 }  // namespace
 
 struct FluxImage3Checkpoint::Storage {
+#if defined(MM_FLUX_APPLE_SME)
+  WeightMapping mapping;
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> mapped{nullptr, &ggml_backend_buffer_free};
+#endif
   std::unique_ptr<ggml_context, decltype(&ggml_free)> tensors{
       ggml_init({1024 * ggml_tensor_overhead(), nullptr, true}), &ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{nullptr, &ggml_backend_buffer_free};
@@ -341,7 +377,37 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
       ggml_backend_buffer_set_usage(storage_->repacked.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     }
   }
-  // Everything not repacked (all of it without cpu_repack) goes to the backend's default buffer.
+#if defined(MM_FLUX_APPLE_SME)
+  if (storage == FluxImage3WeightStorage::packed && !lendable && !host && !cpu_repack && !fused && !cpu_gemm &&
+      !float16_blocks && flux_sme::supported(backend) &&
+      std::any_of(locations.begin(), locations.end(), [](const TensorSource& source) {
+        return ggml_is_quantized(source.tensor->type);
+      })) {
+    // Some projections in a quantized checkpoint stay BF16. Keep the full-precision packs on their original path.
+    packed_cpu_matmuls_ = true;
+    ggml_backend_dev_props props{};
+    ggml_backend_dev_get_props(device, &props);
+    auto& file = storage_->mapping;
+    if (props.caps.buffer_from_host_ptr && file.map(path, file_size)) {
+      size_t largest = 0;
+      for (const auto& source : locations) largest = std::max(largest, ggml_nbytes(source.tensor));
+      storage_->mapped.reset(ggml_backend_dev_buffer_from_host_ptr(device, file.base, file.bytes, largest));
+    }
+    if (auto* mapped = storage_->mapped.get()) {
+      ggml_backend_buffer_set_usage(mapped, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+      std::erase_if(locations, [&](const TensorSource& source) {
+        auto* tensor = source.tensor;
+        if (source.rotary || tensor->view_src || tensor->data || tensor->type != source.stored->type || tensor->ne[1] <= 1 ||
+            ggml_nbytes(tensor) != ggml_nbytes(source.stored) || source.offset % 16 ||
+            ggml_backend_buffer_get_alloc_size(mapped, tensor) > file.bytes - source.offset) return false;
+        if (ggml_backend_tensor_alloc(mapped, tensor, static_cast<char*>(file.base) + source.offset) != GGML_STATUS_SUCCESS)
+          throw std::runtime_error("could not bind a FLUX.3 weight to its GGUF pages");
+        return true;
+      });
+    }
+  }
+#endif
+  // The backend allocates only tensors without existing storage.
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->tensors.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("FLUX.3 weights do not fit on the selected backend");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);

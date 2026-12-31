@@ -352,11 +352,12 @@ cohere-asr|kitten2|tinyasr)
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
   # The patches stack (the Metal encoder ones change lines that the earlier ones add), so a checkout takes the set once.
   # Its stamp names the set: a checkout with another set, or part of one, is refused rather than built.
-  set_id=$(cat "$repo/tools"/ggml_{arm_f16_f32,arm_bf16,cpu_repack,cpu_q4_0_vnni,cpu_attention_tiles,alloc_topology,metal_on_demand,metal_report_failure,metal_cpy,metal_fa_sg,metal_mul_mat_tail,metal_encoder_a19}.patch | git hash-object --stdin)
+  set_id=$(cat "$repo/tools"/ggml_{arm_f16_f32,arm_bf16,cpu_repack,cpu_q4_0_vnni,cpu_attention_tiles,alloc_topology,metal_q4_k_scale,metal_on_demand,metal_report_failure,metal_cpy,metal_fa_sg,metal_mul_mat_tail,metal_encoder_a19}.patch | git hash-object --stdin)
   if [[ "$(cat "$S/cohere-ggml/.mm-patches" 2>/dev/null)" != "$set_id" ]]; then
     ! grep -q GGML_TENSOR_FLAG_METAL_ENCODER "$S/cohere-ggml/include/ggml.h" ||
       { echo "$S/cohere-ggml has another set of patches: delete it and run again" >&2; exit 1; }
-    for patch in ggml_arm_f16_f32 ggml_arm_bf16 ggml_cpu_repack ggml_cpu_q4_0_vnni ggml_cpu_attention_tiles ggml_alloc_topology; do
+    for patch in ggml_arm_f16_f32 ggml_arm_bf16 ggml_cpu_repack ggml_cpu_q4_0_vnni ggml_cpu_attention_tiles ggml_alloc_topology \
+        ggml_metal_q4_k_scale; do
       git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
         git -C "$S/cohere-ggml" apply "$repo/tools/$patch.patch"
     done
