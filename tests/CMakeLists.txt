@@ -318,7 +318,8 @@ if(Python3_Interpreter_FOUND)
     if(TARGET mm_model_stub)
       add_test(NAME multimodal_listen COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/cli_frontend/listen.py"
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>")
-      set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 60)
+      # About 75 s under ThreadSanitizer on a CI runner: every case starts its runners again.
+      set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 120)
       if(MM_SANITIZE STREQUAL "thread")
         set_tests_properties(multimodal_listen PROPERTIES RUN_SERIAL TRUE COST 250)
       endif()

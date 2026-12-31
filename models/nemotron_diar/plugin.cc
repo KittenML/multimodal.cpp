@@ -522,6 +522,11 @@ class Instance final : public vc::ModelInstance {
     for (const auto& turn : closed) publish(job, turn, true);
     if (job.stream) {
       for (const auto& turn : job.turns.open()) publish(job, turn, false);
+      vc::EventRecord known;  // also while nobody talks: no turn that ends before this comes any more
+      known.kind = MM_EVENT_TRANSCRIPT;
+      known.fields_json = "{\"turns_known\":true}";
+      known.t1_ms = job.past * kStack * 10;
+      sink_->publish(job.id, std::move(known));
     }
   }
 

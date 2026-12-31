@@ -150,11 +150,27 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       ws.auto_fragment(false);  // the tests read one frame for each message
       const std::string created = json({{"type", "session.created"}, {"target", target}, {"runner", id}}).dump();
       ws.write(net::buffer(created));
+      std::string model;  // of a session that asked for times: a test then says who answers what
+      size_t sound = 0;
       for (;;) {
         ws.read(buffer);
-        if (beast::buffers_to_string(buffer.data()).find("fail on Metal") != std::string::npos) fail_on_metal();
-        ws.text(ws.got_text());
-        ws.write(buffer.data());
+        json message = ws.got_text() ? json::parse(beast::buffers_to_string(buffer.data()), nullptr, false) : json();
+        const json session = message.is_object() ? message.value("session", json()) : json();
+        if (session.is_object() && session.contains("timestamp_granularities")) model = session.value("model", "");
+        if (!model.empty() && !ws.got_text()) {
+          sound += buffer.size();
+        } else if (!model.empty() && message.is_object() && message.contains("to")) {
+          for (auto& event : message["to"] == model ? message["say"] : json::array()) {
+            if (event == "close") return ws.close(websocket::close_reason(websocket::close_code::normal, "done"));
+            if (event.value("end", json()) == "heard") event["end"] = double(sound) / (16000 * sizeof(float));
+            ws.text(true);
+            ws.write(net::buffer(event.dump()));
+          }
+        } else {
+          if (beast::buffers_to_string(buffer.data()).find("fail on Metal") != std::string::npos) fail_on_metal();
+          ws.text(ws.got_text());
+          ws.write(buffer.data());
+        }
         buffer.consume(buffer.size());
       }
     }

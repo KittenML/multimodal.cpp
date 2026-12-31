@@ -104,6 +104,7 @@
   },
   "features": {
     "live_microphone": "now",
+    "live_speakers": "now",
     "transcription": "now",
     "language": "now",
     "language_detection": "now",

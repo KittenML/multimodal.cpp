@@ -573,6 +573,9 @@ Use a WebSocket client and wait for `session.created` before sending input.
 | `transcript.text.done` | The final text |
 | `transcript.text.segment` | A speaker turn ended, from a model that reports who spoke |
 | `transcript.text.segment.partial` | The turn so far, while someone is still talking |
+| `transcript.text.progress` | Up to which moment, `audio_end_ms`, all turns are known |
+
+If a session with a speech model asks for times, it also gets each finished segment as `transcript.text.segment`.
 
 Send `{"type":"cancel"}` or close the socket to cancel.
 
@@ -581,6 +584,14 @@ A live transcription can go on for hours.
 - If the model takes a limited length of audio at once, such as 60 seconds, the server moves on to the next part at a quiet moment and returns one text.
 - A model that writes only at the end of a part gets parts of at most 20 seconds, so its words appear sooner, or 30 seconds while it is behind the speaker.
 - You can send audio faster than it was spoken, up to 10 minutes ahead of the model, or 30 minutes with [Moonshine](models/moonshine.md).
+
+#### Speaker names
+
+To see who says what, add `"diarizer":"nemotron-3-diarization"` to the session. This needs an NVIDIA or AMD graphics card and a model for which `multimodal show` lists `live_speakers`.
+
+- Each finished segment comes as `transcript.text.segment`, with `start`, `end`, `text` and `speaker`.
+- `transcript.text.done` has all of them in `segments`.
+- If the diarization model cannot run, for example because the card has too little free memory, the server sends `speakers.unavailable` with an `error`, and the words go on without speakers.
 
 #### Voice assistants
 

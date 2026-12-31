@@ -166,6 +166,7 @@
     "word_timestamps": "partial",
     "stream": "partial",
     "live_microphone": "partial",
+    "live_speakers": "now",
     "beam_size": "planned",
     "vad": "now",
     "diarization": "future",

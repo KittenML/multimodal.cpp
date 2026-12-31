@@ -146,4 +146,52 @@ std::string speaker_lines(const json& segments) {
   return lines;
 }
 
+void LiveSpeakers::turn(const json& event) {
+  const auto type = event.value("type", "");
+  if (type == "transcript.text.progress") heard_ = event.value("audio_end_ms", 0.0) / 1000;
+  if (type == "transcript.text.done") heard_ = std::numeric_limits<double>::infinity();
+  if (!event.contains("speaker")) return;
+  SpeakerTurn turn{event.value("start", 0.0), event.value("end", 0.0), event.value("speaker", "")};
+  if (type == "transcript.text.segment.partial") {
+    open_[turn.speaker] = turn;
+  } else if (type == "transcript.text.segment") {
+    open_.erase(turn.speaker);
+    ended_.push_back(std::move(turn));
+  }
+}
+
+void LiveSpeakers::add(json event) { waiting_.push_back(std::move(event)); }
+
+std::vector<json> LiveSpeakers::take() {
+  std::vector<json> ready;
+  if (waiting_.empty()) return ready;
+  auto turns = ended_;
+  for (const auto& [_, turn] : open_) turns.push_back(turn);
+  for (; !waiting_.empty(); waiting_.pop_front()) {
+    auto& event = waiting_.front();
+    const bool last = event.value("type", "") == "transcript.text.done";
+    const bool known = (last ? std::numeric_limits<double>::infinity() : event.value("end", 0.0)) <= heard_;
+    if (!known && !lost_) break;
+    if (last) {
+      event["segments"] = taken_;
+      ready.push_back(std::move(event));
+      continue;
+    }
+    json words = json::array();
+    if (const auto found = event.find("words"); found != event.end()) {
+      words = std::move(*found);
+      event.erase("words");
+    }
+    json segments = json::array({std::move(event)});
+    if (known) label_speakers(segments, words, turns, json::array({words.size()}));
+    for (auto& segment : segments) {
+      segment["id"] = std::to_string(next_++);
+      ready.push_back(segment);
+      segment.erase("type");
+      taken_.push_back(std::move(segment));
+    }
+  }
+  return ready;
+}
+
 }  // namespace vc
