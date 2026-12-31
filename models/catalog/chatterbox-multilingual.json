@@ -228,6 +228,36 @@
         }
       }
     },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "Chatterbox-Multilingual-GGUF/chatterbox-multilingual-bf16.gguf",
+        "Chatterbox-Multilingual-GGUF/LICENSE.perth"
+      ],
+      "memory_gb": 2.7,
+      "server_config": {
+        "name": "chatterbox-multilingual",
+        "plugin": "chatterbox-multilingual",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Multilingual-GGUF/chatterbox-multilingual-bf16.gguf",
+        "revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+        "dtype": "bf16",
+        "quant": "none",
+        "default_voice": "default",
+        "max_chunk_chars": 300
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 2.7,
+          "memory_gb_source": "measured"
+        }
+      }
+    },
     "q8_0": {
       "backends": [
         "cpu",

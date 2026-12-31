@@ -2,7 +2,7 @@
 """ResembleAI/chatterbox (MIT) -> the one GGUF models/chatterbox reads, per variant and precision.
 
     python convert_chatterbox_gguf.py --weights DIR --variant english|multilingual-v3|multilingual-v2 \
-        --precision f32|f16|q8_0 --out DIR
+        --precision f32|f16|bf16|q8_0 --out DIR
 
 DIR holds the publisher's files at a pinned revision (ve.safetensors, t3_cfg.safetensors or t3_mtl23ls_v*.safetensors,
 s3gen.safetensors, conds.pt, the tokenizer JSON and, for multilingual, Cangjie5_TC.json). Needs torch, gguf,
@@ -10,8 +10,8 @@ safetensors, numpy, librosa, regex and resemble-perth (all but gguf and regex co
 
 Layout: ggml's ne is the reverse of numpy's shape. Linear weights [out, in]; conv weights [k, out, in] so each tap is
 a matrix; transposed convs are rearranged to polyphase convs (see polyphase); batch norms become a scale and a shift.
-Precisions match audio.cpp's GGUF mix: f16 stores every matrix and conv in F16; q8_0 stores matrices in Q8_0 where the
-row is a multiple of 32 and convolutions in F16; 1-D tensors stay F32.
+Precisions match audio.cpp's GGUF mix: f16 and bf16 store every matrix and conv in F16 or BF16; q8_0 stores matrices
+in Q8_0 where the row is a multiple of 32 and convolutions in F16; 1-D tensors stay F32.
 """
 import argparse
 import json
@@ -218,6 +218,8 @@ def stored(name, array, precision):
         return array, gguf.GGMLQuantizationType.F32
     if precision == "q8_0" and array.ndim == 2 and array.shape[1] % 32 == 0 and name != "t3.cond_enc.perceiver.pre_attention_query":
         return gguf.quants.quantize(array, gguf.GGMLQuantizationType.Q8_0), gguf.GGMLQuantizationType.Q8_0
+    if precision == "bf16":
+        return gguf.quants.quantize(array, gguf.GGMLQuantizationType.BF16), gguf.GGMLQuantizationType.BF16
     return array.astype(np.float16), gguf.GGMLQuantizationType.F16
 
 
@@ -225,7 +227,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", type=Path, required=True)
     ap.add_argument("--variant", choices=sorted(T3_FILES), required=True)
-    ap.add_argument("--precision", choices=["f32", "f16", "q8_0"], default="f32")
+    ap.add_argument("--precision", choices=["f32", "f16", "bf16", "q8_0"], default="f32")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     weights, multilingual = args.weights, args.variant != "english"
@@ -273,7 +275,7 @@ def main():
             continue
         data, kind = stored(name, array, args.precision)
         assert len(name) < 64, name
-        if kind == gguf.GGMLQuantizationType.Q8_0:
+        if kind in (gguf.GGMLQuantizationType.Q8_0, gguf.GGMLQuantizationType.BF16):
             w.add_tensor(name, data, raw_dtype=kind)
         else:
             w.add_tensor(name, data)
