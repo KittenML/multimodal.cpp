@@ -445,6 +445,7 @@ class StubAsr final : public vc::ModelInstance {
     job->words = p.prompt && std::string_view(p.prompt) == "words";
     job->zeros = p.prompt && std::string_view(p.prompt) == "zeros";
     if (p.prompt && std::string_view(p.prompt).starts_with("read ")) job->read = p.prompt + 5;
+    if (p.prompt && std::string_view(p.prompt) == "language") job->read = p.language ? p.language : "none";
     std::lock_guard<std::mutex> lk(mu_);
     jobs_[h.id] = job;
     return job;

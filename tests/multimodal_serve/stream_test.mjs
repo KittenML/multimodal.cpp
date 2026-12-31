@@ -13,6 +13,7 @@ assert.ok(switchShown(...kokoro, "wav"));
 assert.ok(!switchShown(...kokoro, "mp3")); // only WAV is played while it is made
 assert.ok(switchShown(...tiny, "txt")); // its answer does not stream, but its words show while you speak
 assert.ok(switchShown(...model("cohere-transcribe-2.0"), "txt")); // and this one takes no live audio, but its answer streams
+for (const size of ["tiny", "small", "medium"]) assert.equal(model("moonshine-streaming-" + size)[0].features.live_microphone, "now");
 assert.ok(!switchShown(...buffered, "wav"));
 assert.ok(!switchShown(...sounds, "txt"));
 

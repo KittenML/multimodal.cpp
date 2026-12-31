@@ -119,7 +119,7 @@ Use 5 to 30 seconds of one person, and at most 60. `text` is optional, but most 
 
 ## POST /v1/generate
 
-This endpoint takes a `model` and accepts `task`, `prompt`, `inputs` by role, and `params` by name. Supply inputs such as images or audio as base64 strings or public URLs. Check `/v1/models/{id}` for accepted tasks, input roles, and parameters. A parameter also goes by the name of its field on the model-specific route, such as `num_frames` for `frames`. The response matches the model-specific route below.
+This endpoint takes a `model` and accepts `task`, `prompt`, `inputs` by role, and `params` by name. Supply inputs such as images or audio as base64 strings or public URLs. Check `/v1/models/{id}` for accepted tasks, input roles, and parameters. For speech and transcripts, a parameter left out gets the default listed there. A parameter also goes by the name of its field on the model-specific route, such as `num_frames` for `frames`. The response matches the model-specific route below.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/generate \

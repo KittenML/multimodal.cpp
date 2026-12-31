@@ -1214,11 +1214,11 @@ std::string request_model(const httplib::Request& request, std::string* device =
 }
 
 // `multimodal run` fills catalog defaults for the parameters a request leaves out (e.g. indic-conformer's language "hi");
-// requests on the OpenAI routes get the same, keyed by each parameter's server field. A size given in one form
+// requests for speech and transcripts get the same, keyed by each parameter's server field. A size given in one form
 // (size, or width/height) skips the defaults of the other, as in the CLI. control.* knobs keep the runner's own default
-// (the same value), since OpenAI clients may set them through top-level aliases such as x_vector_only. Only the audio
-// routes get defaults: image and video backends derive missing dimensions from the request (output_resolution, the
-// reference image), which a catalog default would override.
+// (the same value), since OpenAI clients may set them through top-level aliases such as x_vector_only. Pictures and video
+// get none: their backends derive missing dimensions from the request (output_resolution, the reference image), which a
+// catalog default would override.
 template <typename Has, typename Set>
 void apply_param_defaults(const Model& model, const Has& has, const Set& set) {
   const bool size = has("size"), axes = has("width") || has("height");
@@ -1762,6 +1762,9 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget, picture ? budget : max_reference_bytes));
         }
     }
+    if (speech || asr)
+        apply_param_defaults(model, [&](const std::string& field) { return fields.contains(field); },
+            [&](const std::string& field, const json& value) { fields[field] = value; });
     if (asr) {
         if (fields.contains("diarizer"))
             invalid_proxy_input("speaker labels need the transcription route", "send diarizer to POST /v1/audio/transcriptions");
@@ -2742,6 +2745,7 @@ struct SelectedRequest {
     int port;
     std::shared_ptr<void> lease;
     std::string server_model;
+    json language;  // that the catalog names for a request without one, or null
 };
 
 using WebsocketSelector =
@@ -2962,6 +2966,8 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     auto selection = select((*options)["model"].get_ref<const std::string&>(), device, error);
     if (!selection) return websocket_error(client, error);
     (*options)["model"] = selection->server_model;
+    // As for a recording: some models need to be told their language.
+    if (!realtime && !selection->language.is_null()) options->emplace("language", selection->language);
     request.headers.erase("Sec-WebSocket-Extensions");
     request.headers.erase("Sec-WebSocket-Protocol");
     auto runner = open_runner(request, selection->forward, selection->port, error, true);
@@ -3680,7 +3686,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       pending.forward.encoder_log = dir /
           ("iphone-ffmpeg-" + std::to_string(encoders.fetch_add(1) % 16) + ".log");
     }
-    return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model};
+    const auto language = pending.model->params.find("language");
+    return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model,
+            language == pending.model->params.end() ? json() : language->second.def};
   };
 
   // Runs the diarization model and returns its turns as the speech model's runner takes them, or "" after writing what

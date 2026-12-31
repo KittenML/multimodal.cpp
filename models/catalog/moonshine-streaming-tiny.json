@@ -252,6 +252,7 @@
     }
   },
   "features": {
+    "live_microphone": "now",
     "transcription": "now",
     "long_audio": "now",
     "timestamps": "now",

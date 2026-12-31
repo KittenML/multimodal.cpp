@@ -161,6 +161,8 @@ class Runner(BaseHTTPRequestHandler):
         if "speaker_turns" in parts:  # of a recording list's part: the turns are on the part's clock
             turn = json.loads(parts["speaker_turns"])["turns"][0]
             assert (turn["start"], turn["end"]) == (0.1, 0.5), turn
+            if parts["response_format"] == b"rttm":
+                return self.reply(b"SPEAKER ref 1 0.100 0.400 <NA> <NA> speaker_0 <NA> <NA>\n", "text/plain")
             return self.reply(b"1\n00:00:00,100 --> 00:00:00,500\nspeaker_0: hello\n\n", "text/plain")
         if self.path.endswith("translations"):
             assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
@@ -570,8 +572,11 @@ def test(executable, root):
     (root / "part.jsonl").write_text('{"audio_filepath": "ref.wav", "uniq_id": "nul", "offset": 2}\n')
     old, env["MULTIMODAL_FFMPEG"] = env["MULTIMODAL_FFMPEG"], str(ffmpeg)
     cli("whisper", "part.jsonl", "--set", "diarizer=diar", "-o", "parts/.srt")
+    cli("whisper", "part.jsonl", "--set", "diarizer=diar", "-o", "parts/.rttm")
     env["MULTIMODAL_FFMPEG"] = old
     assert (root / "parts" / "_nul.srt").read_text() == "1\n00:00:02,100 --> 00:00:02,500\nspeaker_0: hello\n\n"
+    assert (root / "parts" / "_nul.rttm").read_text() == "SPEAKER ref 1 2.100 0.400 <NA> <NA> speaker_0 <NA> <NA>\n"
+    assert b"rttm needs speaker labels; add --set diarizer=diar" in cli("whisper", "ref.wav", "-o", "ref.rttm", code=1).stderr
     print("PASS a listed part with speaker labels")
 
     for name, audio in short_wav_inputs().items():

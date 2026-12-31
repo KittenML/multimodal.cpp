@@ -113,3 +113,12 @@ if (process.platform === "win32") {
   S.values.asr.vad = true;
   assert.equal(usesSetting(asr, "vad_threshold"), true);
 }
+
+// Firefox names Ogg sound .ogx, whatever the page asks for, unless its type says that it is only bytes.
+{
+  const types = [], at = app.indexOf("function download(");
+  const download = new Function("document", "URL", "setTimeout", app.slice(app.indexOf("const fileName = "), app.indexOf("\n}\n", at) + 3) + "return download;")(
+    {createElement: () => ({click() { types.push(this.download, this.href); }})}, {createObjectURL: blob => blob.type}, () => {});
+  for (const [format, type] of [["opus", "audio/ogg"], ["wav", "audio/wav"]]) download(new Blob(["sound"], {type}), "Good morning.", format);
+  assert.deepEqual(types, ["good-morning.opus", "application/octet-stream", "good-morning.wav", "audio/wav"]);
+}

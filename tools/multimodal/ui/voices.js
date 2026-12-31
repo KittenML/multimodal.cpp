@@ -1,6 +1,6 @@
 import {t} from "./i18n.js";
 // Voices to copy: saved ones, and a new one from a file or the microphone.
-import {$, S, TONES, WORDLESS, amend, api, base64, clock, decode, download, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, note, path, problem, ready, refRequired, refRole, renameVoice, select, wavHeader} from "./app.js";
+import {$, S, TONES, WORDLESS, amend, api, base64, clock, decode, download, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, needsWords, note, path, problem, ready, refRequired, refRole, renameVoice, select, wavHeader} from "./app.js";
 import {micOpen, openMic} from "./transcribe.js";
 import {microphoneChoice} from "./microphone.js";
 
@@ -60,16 +60,18 @@ export function linkQueuedReference(take, ref) {
 
 // What was typed as a voice's new name survives a redraw: the old field is still on the page then.
 const typed = name => { const field = $("#voice-new-name"); return field?.dataset.of === name ? field.value : name; };
+const wordsHint = (m, ref) => ref.listening ? t("Listening for the words…") : needsWords(m) ? t("This model needs them")
+  : [...Object.values(m.params), ...Object.values(m.inputs)].some(isRefText) ? t("Makes the copy closer. Some models need them") : t("Optional. This model does not use them");
 export function drawCopy(m) {
   if (!refRole(m)) return "";
-  const {ref} = S, name = copied(m), words = [...Object.values(m.params), ...Object.values(m.inputs)].some(isRefText);
+  const {ref} = S, name = copied(m);
   const cards = S.saved.map(x => `<button type="button" id="v-${esc(x)}" data-copy="${esc(x)}" data-tone="${letters(x) % TONES}" aria-pressed="${x === name}"><span><b>${esc(x)}</b></span>${glyph(x)}</button>`).join("");
   const chosen = name && (asking === "delete" ? `<div class="ref"><span>${esc(t("Delete {0} and its recording?", name))}</span><button type="button" class="chip danger" id="voice-delete" data-voices="delete">${t("Delete")}</button><button type="button" class="chip" data-voices="keep">${t("Keep")}</button></div>`
     : asking === "rename" ? `<div class="name"><input type="text" id="voice-new-name" data-of="${esc(name)}" maxlength="60" autocomplete="off" aria-label="${esc(t("New name for {0}", name))}" value="${esc(typed(name))}"><button type="button" class="chip" id="voice-rename" data-voices="rename" ${renaming ? "disabled" : ""}>${renaming ? t("Renaming") : t("Rename")}</button><button type="button" class="chip" data-voices="keep">${t("Cancel")}</button></div>`
     : `<div class="ref saved-voice"><span>${esc(name)}</span>${hearButton()}<button type="button" class="chip" id="voice-ask-name" data-voices="ask-name">${t("Rename")}</button><button type="button" class="chip" data-voices="export">${t("Export voice")}</button><button type="button" class="chip" data-voices="download">${t("Download reference audio")}</button><button type="button" class="chip" id="voice-ask" data-voices="ask" aria-label="${esc(t("Delete {0}", name))}" title="${t("Delete")}">${icon("bin")}</button></div>`);
   const body = mic ? `<div class="ref"><svg id="level" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg><time id="mic-time">0:00</time><button type="button" class="chip" id="voice-stop" data-voices="stop">${icon("stop")}${t("Stop")}</button></div><p class="words">${t("Speak as you normally do. 5 to 30 seconds is enough.")}</p>`
     : ref ? `<div class="ref"><span>${esc(t("{0}, {1} s", ref.fromMic ? t("Audio recording") : ref.name, ref.seconds.toFixed(1)))}</span>${hearButton()}<button type="button" class="chip" data-voices="remove">${t("Remove")}</button></div>
-      <label class="words">${t("Words spoken in it")}<textarea id="ref-text" rows="2" placeholder="${ref.listening ? t("Listening for the words…") : words ? t("Makes the copy closer. Some models need them") : t("Optional. This model does not use them")}">${esc(S.refText)}</textarea></label>
+      <label class="words">${t("Words spoken in it")}<textarea id="ref-text" rows="2" placeholder="${wordsHint(m, ref)}">${esc(S.refText)}</textarea></label>
       <div class="name"><input type="text" id="voice-name" maxlength="60" autocomplete="off" aria-label="${t("Name of this voice")}" placeholder="${t("Name it to keep it")}" value="${esc(ref.title)}"><button type="button" class="chip" id="voice-save" data-voices="save" ${ref.saving ? "disabled" : ""}>${ref.saving ? t("Saving") : t("Save voice")}</button></div>`
     : `${cards ? `<div class="cards">${cards}</div>${chosen}` : ""}<div class="name"><label class="ref" id="drop">${icon("save")}<span>${cards ? t("Add a voice from a file") : t("Drop a recording or an exported voice here, or choose a file. 5 to 30 seconds of one person works best.")}</span><input type="file" id="ref" accept="audio/*,video/*,.json"></label><button type="button" class="chip" id="voice-record" data-voices="record">${icon("record")}${t("Record")}</button></div>`;
   // The form says what went wrong too, but this sheet lies over it.
@@ -113,7 +115,7 @@ function findWords(ref) {
   ref.listening = api("/v1/audio/transcriptions", {body}).then(response => response.json()).then(({text}) => { if (S.ref === ref) S.refText ||= text.trim(); }, () => {}).then(() => {
     ref.listening = null;
     const el = S.ref === ref && $("#ref-text");
-    if (el) { el.value = S.refText; el.placeholder = t("Optional"); }
+    if (el) { el.value = S.refText; el.placeholder = wordsHint(S.manifests[S.speech.model], ref); }
   });
 }
 async function record() {
