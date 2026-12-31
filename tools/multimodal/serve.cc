@@ -3955,6 +3955,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     server.Get("/ui/library.js", page(embedded(mm_ui_library), "text/javascript; charset=utf-8"));
     server.Get("/ui/cast.js", page(embedded(mm_ui_cast), "text/javascript; charset=utf-8"));
     server.Get("/ui/upscale.js", page(embedded(mm_ui_upscale), "text/javascript; charset=utf-8"));
+    server.Get("/ui/design.js", page(embedded(mm_ui_design), "text/javascript; charset=utf-8"));
     server.Get("/ui/stream.js", page(embedded(mm_ui_stream), "text/javascript; charset=utf-8"));
     server.Get("/ui/cloud.js", page(embedded(mm_ui_cloud), "text/javascript; charset=utf-8"));
     server.Get("/ui/examples/lake.webp", page(embedded(mm_ui_lake_webp), "image/webp"));

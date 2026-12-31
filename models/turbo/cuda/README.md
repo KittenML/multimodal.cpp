@@ -7,9 +7,9 @@ Chatterbox Turbo (Resemble AI) on NVIDIA GPUs as a Multimodal.cpp plugin: the pi
 |---|---|---|
 | Front end: `punc_norm` + GPT-2 byte-level BPE (HF tokenizer.json, added tags such as `[laugh]`) | `tokenizer.cc` | exact (ids identical to HF on 1,051 texts) |
 | T3: GPT-2 medium speech-token LM, continuous batching, paged KV, shared voice prefix, CUDA graph per row bucket, device sampler (temperature, top-k, top-p, repetition penalty: HF order) | `turbo_t3.cu`, `t3_kernels.cuh` (shared with the HIP backend, in CUDA syntax) | fp32 FFMA |
-| S3Gen flow: UpsampleConformerEncoder (rel-pos attention) + 2-step meanflow ConditionalDecoder, batched across requests, R-exact (prompt + generated tokens) | `s3gen.cu`, `ops.cu` | fp32 (cuBLAS pedantic, cuDNN FMA math, SIMT flash attention) |
+| S3Gen flow: UpsampleConformerEncoder (rel-pos attention) + 2-step meanflow ConditionalDecoder, batched across requests, R-exact (prompt + generated tokens) | `s3gen.cu`, `ops.cu` | fp32 (cuBLAS pedantic, `vck` convolutions, SIMT flash attention) |
 | HiFT vocoder: F0 predictor, SineGen (9 harmonics), Snake resblocks, iSTFT, trim fade | `s3gen.cu` (convs on the shared `vck` kernels) | fp32 |
-| Perth implicit watermark (resemble-perth) | `perth.cu` (cuFFT + cuDNN, libsoxr HQ resampling) | fp32 |
+| Perth implicit watermark (resemble-perth) | `perth.cu` (cuFFT + `vck` convolutions, libsoxr HQ resampling) | fp32 |
 | Plugin glue (multimodal.h) | `plugin_cuda.cc` -> `vc::turbo::load_cuda` | |
 
 Threads: decode (T3 steps), flow (encoder + estimator), vocoder (HiFT), post (Perth, PCM, completion). Each owns its
@@ -18,13 +18,13 @@ CUDA stream and library handles. Output: one AUDIO event with the whole utteranc
 ## Build (Ubuntu 24.04, CUDA 12.8 toolkit, sm_86)
 
 ```sh
-sudo apt-get install -y cmake ninja-build g++ libcudnn9-dev-cuda-12 libsoxr-dev nlohmann-json3-dev libboost-dev
+sudo apt-get install -y cmake ninja-build g++ libsoxr-dev nlohmann-json3-dev libboost-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMM_GPU=CUDA -DCMAKE_CUDA_ARCHITECTURES=86 \
   -DMM_MODELS="stub;turbo" -DMM_BUILD_SERVER=ON -DMM_BUILD_TESTS=OFF
 cmake --build build -j 16          # build/bin/multimodal-server, build/bin/turbo-cli, build/lib/libmultimodal.so
 ```
 
-Runtime host needs: NVIDIA driver >= 570, `libcudnn9-cuda-12`, `libsoxr0` (the build links cuBLAS/cuFFT from the
+Runtime host needs: NVIDIA driver >= 570, `libsoxr0` (the build links cuBLAS/cuFFT from the
 CUDA runtime).
 
 ## Model pack (asset preparation, offline; Python allowed here)
@@ -78,4 +78,4 @@ build/bin/turbo-cli synth --pack P --text "..." --seed 7 --out out.wav
 build/bin/turbo-cli bench --pack P --in texts.jsonl --conc 16 --n 96                    # in-process closed loop
 ```
 
-Environment switches (A/B only): `TURBO_VCK=0` (HiFT on cuDNN), `TURBO_T3_PRIO`, `TURBO_FLOW_PRIO`, `TURBO_VOC_PRIO`.
+Environment switches (A/B only): `TURBO_T3_PRIO`, `TURBO_FLOW_PRIO`, `TURBO_VOC_PRIO`.
