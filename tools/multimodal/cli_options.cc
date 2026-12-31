@@ -668,6 +668,14 @@ std::optional<GpuMemory> first_memory(const Device& device) {
   return memory;
 }
 
+#ifdef __linux__
+// The computer's /sys, /dev and /etc, as install.sh reads them: MULTIMODAL_SYSTEM_ROOT stands in for / in the tests.
+fs::path system_path(const char* path) {
+  const char* root = std::getenv("MULTIMODAL_SYSTEM_ROOT");
+  return fs::path(std::string(root ? root : "") + path);
+}
+#endif
+
 // Main memory in bytes, or 0. On Apple Silicon the GPU shares it.
 std::uint64_t total_ram() {
 #if defined(_WIN32)
@@ -685,7 +693,7 @@ std::uint64_t total_ram() {
       static_cast<std::uint64_t>(pages) <= std::numeric_limits<std::uint64_t>::max() / static_cast<std::uint64_t>(page_size))
     bytes = static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page_size);
 #if defined(__linux__)
-  return cgroup_ram(bytes, "/");
+  return cgroup_ram(bytes, system_path("/"));
 #else
   return bytes;
 #endif
@@ -693,12 +701,6 @@ std::uint64_t total_ram() {
 }
 
 #ifdef __linux__
-// The computer's /sys, /dev and /etc, as install.sh reads them: MULTIMODAL_SYSTEM_ROOT stands in for / in the tests.
-fs::path system_path(const char* path) {
-  const char* root = std::getenv("MULTIMODAL_SYSTEM_ROOT");
-  return fs::path(std::string(root ? root : "") + path);
-}
-
 // Whether a GPU of this PCI vendor is in the computer, with or without a driver (AMD's Instinct cards are class 0x12).
 bool pci_gpu(std::string_view vendor) {
   std::error_code error;
