@@ -2993,7 +2993,7 @@ document.addEventListener("input", ({target: el}) => {
     showNeeds(S.manifests[S.model]);
     const shown = $("output", el.parentNode);
     if (shown) shown.textContent = el.value;
-    if (Object.values(m?.params ?? {}).some(p => p.needs === name)) { drawBox(); $("#f-" + name)?.focus({preventScroll: true}); }
+    if (Object.values(m?.params ?? {}).some(p => p.needs === name) || S.models.get(S.model)?.extras?.some(x => x.param === name)) { drawBox(); $("#f-" + name)?.focus({preventScroll: true}); } // also the download that the value needs
     else if (m && quiet !== leavesOutSilence(m)) { // the tick of another setting follows; this one is still being typed in
       const fresh = document.createElement("template");
       fresh.innerHTML = settingsHTML(m);
