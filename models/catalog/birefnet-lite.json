@@ -57,8 +57,7 @@
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64",
-          "windows"
+          "linux-x86_64"
         ],
         "metal": [
           "darwin-arm64"
@@ -132,8 +131,7 @@
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64",
-          "windows"
+          "linux-x86_64"
         ],
         "metal": [
           "darwin-arm64"
