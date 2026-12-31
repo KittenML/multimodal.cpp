@@ -546,11 +546,13 @@ int main(int argc, char** argv) {
           std::ofstream(system_root / name) << text << '\n';
         }
       };
+      const std::string self = "proc/self/cgroup", v2 = "sys/fs/cgroup/";
+#if defined(__linux__)  // only Linux has control groups: elsewhere the count is left as it is
       const auto cpus_with = [&](const std::map<std::string, std::string>& files) {
         write_groups(files);
         return vc::platform::cpus_within_quota(64, system_root);
       };
-      const std::string self = "proc/self/cgroup", v2 = "sys/fs/cgroup/", v1 = "sys/fs/cgroup/cpu/";
+      const std::string v1 = "sys/fs/cgroup/cpu/";
       require(cpus_with({}) == 64, "no control groups means no CPU limit");
       require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "max 100000"}}) == 64, "max is not a CPU limit");
       require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "400000 100000"}}) == 4, "a container's CPU limit is ignored");
@@ -569,6 +571,7 @@ int main(int argc, char** argv) {
                          {v1 + "a/cpu.cfs_period_us", "100000"}}) == 64, "a cpuset group is not a CPU limit");
       require(cpus_with({{self, "4:cpuacct,cpu:/docker/x"}, {v1 + "cpu.cfs_quota_us", "-1"},
                          {v1 + "cpu.cfs_period_us", "100000"}}) == 64, "a cgroup v1 quota of -1 is not a limit");
+#endif
       const auto ram_with = [&](const std::map<std::string, std::string>& files, std::uint64_t ram = 16384) {
         write_groups(files);
         return mm::cgroup_ram(ram, system_root);
