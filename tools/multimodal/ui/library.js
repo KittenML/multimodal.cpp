@@ -1,17 +1,17 @@
 import {t} from "./i18n.js";
 // Earlier results: search, favourites, and saving or deleting several at once.
-import {$, $$, S, amend, current, discard, download, drawPlayer, drawTake, drawTakes, drawVoices, esc, fileName, icon, note, replyOf, soundOf, who} from "./app.js";
+import {$, $$, S, amend, current, discard, download, drawPlayer, drawTake, drawTakes, drawVoices, esc, fileName, icon, note, replyOf, screenOf, soundOf, who} from "./app.js";
 import {drawTiles, retile} from "./pictures.js";
 import {FILES} from "./transcribe.js";
 
 const FEW = 6; // up to here everything is in sight, and the tools would only be in the way
 const clean = () => ({text: "", star: false, chosen: null, asking: false});
 let look = clean();
-const all = () => S.takes.filter(t => t.kind === S.kind);
+const all = () => S.takes.filter(t => screenOf(t) === S.screen);
 const chosen = () => all().filter(t => look.chosen.has("t-" + t.id));
 const leaving = () => chosen().filter(t => !t.star); // favourites are deleted one by one, in the player
 const busy = () => look.text || look.star || look.chosen;
-export const listed = kind => S.takes.filter(t => t.kind === kind && (!look.star || t.star) && `${t.text} ${who(t)}`.toLowerCase().includes(look.text.toLowerCase())).reverse();
+export const listed = kind => S.takes.filter(t => screenOf(t) === kind && (!look.star || t.star) && `${t.text} ${who(t)}`.toLowerCase().includes(look.text.toLowerCase())).reverse();
 export const star = take => take.star ? icon("star", true) : "";
 
 function drawTools() {
@@ -24,7 +24,7 @@ function drawTools() {
 export function showTools() {
   if (look.chosen) mark(); // the list was drawn anew
   $("#library").hidden = !busy() && all().length < FEW;
-  if ($("#library p")) $("#library p").textContent = busy() && !listed(S.kind).length ? t("Nothing matches.") : look.saving ? t("Saving…") : "";
+  if ($("#library p")) $("#library p").textContent = busy() && !listed(S.screen).length ? t("Nothing matches.") : look.saving ? t("Saving…") : "";
 }
 export function openLibrary() { // on another screen, or back on this one
   if (busy()) { look = clean(); drawTakes(); } // the other lists are drawn anew anyway
@@ -78,7 +78,7 @@ async function zip(files) { // [name, blob, date] each
   return new Blob([...parts, ...index, pack([[4, 0x06054B50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, size], [4, at], [2, 0]])], {type: "application/zip"});
 }
 async function saveChosen() { // oldest first; transcripts as text, and as subtitles when their times are known
-  const takes = chosen(), kind = S.kind, files = [];
+  const takes = chosen(), kind = S.screen, files = [];
   let lost = 0, empty = 0;
   if (look.saving) return;
   const add = (take, name, blob, type) => files.push([`${String(takes.indexOf(take) + 1).padStart(String(takes.length).length, "0")}-${fileName(name, type)}`, blob, new Date(take.id)]);
@@ -95,7 +95,7 @@ async function saveChosen() { // oldest first; transcripts as text, and as subti
   }
   // shortcut: a plain ZIP file ends at 4 GB, ZIP64 when somebody keeps more than that.
   if (files.reduce((sum, [, blob]) => sum + blob.size, 0) > 4e9) note(t("These are more than 4 GB together. Save fewer at once."));
-  else if (files.length) download(await zip(files), `${{speech: "speech", transcription: "transcripts", image: "pictures", video: "videos", upscale: "upscaled"}[kind]} ${takes.length - lost - empty}`, "zip");
+  else if (files.length) download(await zip(files), `${{speech: "speech", transcription: "transcripts", image: "pictures", video: "videos"}[kind]} ${takes.length - lost - empty}`, "zip");
   if (lost) note(lost === 1 ? t("1 of them is no longer in the browser.") : t("{0} of them are no longer in the browser.", lost));
   else if (empty) note(empty === 1 ? t("1 recording has no speech lines to save.") : t("{0} recordings have no speech lines to save.", empty));
   look.saving = false;

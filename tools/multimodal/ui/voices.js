@@ -156,7 +156,7 @@ async function record() {
   $("#voice-name")?.focus();
 }
 // The words go as a file part: the browser would turn the line breaks of a text field into CRLF.
-function addVoice(name, words, sound) {
+export function addVoice(name, words, sound) {
   const body = new FormData();
   body.append("name", name);
   body.append("text", new Blob([words]));
