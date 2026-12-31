@@ -111,11 +111,40 @@ struct Job {
   int32_t segment = 0;
 };
 
+// A file that only some requests need. multimodal downloads it for the first of them, so it is read then, not with the
+// model. Any thread may ask.
+template <class T>
+class Extra {
+ public:
+  explicit Extra(std::string path) : path_(std::move(path)) {}
+  bool named() const { return !path_.empty(); }
+  const T* loaded() const { return value_.get(); }
+  template <class Load>
+  Status load(const Load& read, const char* what, const char* param) {
+    if (!named()) return invalid(std::string(what) + " needs a TinyASR file that this server was not given", param);
+    const std::lock_guard lock(mutex_);
+    if (value_) return Status::Ok();
+    std::error_code error;
+    if (!std::filesystem::exists(std::filesystem::path(std::u8string(path_.begin(), path_.end())), error))
+      return invalid(std::string(what) + " needs a file that is not downloaded: multimodal pull tinyasr --extras", param);
+    try {
+      value_ = read(path_);
+    } catch (const std::exception& failure) {
+      return Status::Error(MM_ERR_INTERNAL, failure.what(), param);
+    }
+    return Status::Ok();
+  }
+
+ private:
+  const std::string path_;
+  std::mutex mutex_;
+  std::unique_ptr<const T> value_;
+};
+
 class Instance final : public vc::ModelInstance {
  public:
   Instance(vc::EventSink* sink, const std::string& path, const std::string& lid, std::function<Backend()> make, int workers)
-      : sink_(sink), make_(std::move(make)), first_(make_()), model_(path, first_.get()),
-        lid_(lid.empty() ? nullptr : std::make_unique<const tinyasr::Lid>(lid, first_.get())) {
+      : sink_(sink), make_(std::move(make)), first_(make_()), model_(path, first_.get()), lid_(lid) {
     for (int i = 0; i < workers; ++i) workers_.emplace_back([this] { work(); });
   }
   ~Instance() override { shutdown(); }
@@ -123,7 +152,7 @@ class Instance final : public vc::ModelInstance {
   void info(mm_model_info* out) const override {
     out->task = MM_TASK_ASR;
     out->sample_rate = tinyasr::kRate;
-    out->caps = lid_ ? kCaps | MM_CAP_LANGUAGE_DETECT : kCaps;
+    out->caps = lid_.named() ? kCaps | MM_CAP_LANGUAGE_DETECT : kCaps;
   }
 
   Status asr_submit(const vc::RequestHandle& handle, const mm_asr_params& params) override {
@@ -247,8 +276,17 @@ class Instance final : public vc::ModelInstance {
     } else if (model_.weights.langs.size() != 1) {
       job->lang = -1;
     }
-    if (job->lang < 0 && (!lid_ || (!code.empty() && code != "auto"))) {
-      return Status::Error(MM_ERR_INVALID_LANGUAGE, "this TinyASR file needs one of the languages " + model_.languages(), "language");
+    // A request that names no language is identified only with the file here; without it, it is told to name one.
+    if (job->lang < 0) {
+      const auto unknown = [this] {
+        return Status::Error(MM_ERR_INVALID_LANGUAGE, "this TinyASR file needs one of the languages " + model_.languages(), "language");
+      };
+      if (!lid_.named() || (!code.empty() && code != "auto")) return unknown();
+      const Status read = lid_.load([this](const std::string& file) {
+        const Backend backend = make_();
+        return std::make_unique<const tinyasr::Lid>(file, backend.get());
+      }, "language identification", "language");
+      if (!read.ok()) return code.empty() ? unknown() : read;
     }
     // prompt is free text about the recording; the controls name the publisher's other kinds of context
     if (params.prompt) job->context_text.description = params.prompt;
@@ -366,7 +404,7 @@ class Instance final : public vc::ModelInstance {
   std::optional<std::pair<int, float>> identify(const float* audio, size_t n, ggml_backend_t backend) {
     std::vector<std::string> codes;
     for (const tinyasr::Lang& l : model_.weights.langs) codes.push_back(l.code);
-    const auto found = lid_->detect(audio, n, codes, model_.weights.vad, backend);
+    const auto found = lid_.loaded()->detect(audio, n, codes, model_.weights.vad, backend);
     if (!found) return std::nullopt;
     return std::pair{model_.language(found->first), found->second};
   }
@@ -543,7 +581,7 @@ class Instance final : public vc::ModelInstance {
   const std::function<Backend()> make_;
   const Backend first_;  // holds the weights
   const tinyasr::Model model_;
-  const std::unique_ptr<const tinyasr::Lid> lid_;  // null without the language identification file
+  Extra<tinyasr::Lid> lid_;  // the language identification file
   std::vector<std::unique_ptr<Runner>> idle_;  // under mutex_, the last used at the back
   std::mutex mutex_;
   std::condition_variable ready_;

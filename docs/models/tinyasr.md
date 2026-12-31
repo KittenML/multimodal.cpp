@@ -9,7 +9,7 @@ three is spoken.
 | --- | --- |
 | `tinyasr` | `int4` (default), `f32`, `f16`, `bf16`, `q8_0`, `q4_k` |
 
-The `int4` download is 51 MiB. The weights are [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239). [Licences](../licences.md)
+The `int4` download is 46 MiB. The weights are [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239). [Licences](../licences.md)
 
 ## Run it
 
@@ -61,6 +61,10 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 A `verbose_json` answer names the language found. In live audio with `auto`, text starts after about 1 s of speech, or
 later while the language is still uncertain.
+
+`auto` needs a language identification file of 4.6 MiB, which is not part of the model's download. `multimodal run`
+downloads it the first time. For `multimodal serve`, which downloads nothing by itself, or before going offline, get it
+with `multimodal pull tinyasr --extras`; the web page offers the download beside the Language setting.
 
 ### Batch transcription
 
