@@ -104,6 +104,7 @@ struct Job {
   std::unique_ptr<tinyasr::Session> session;
   std::vector<float> held;       // a live stream's audio while its language is not known
   size_t identify_at = 0, step = 0;  // the next try: when `held` has this many samples, at the publisher's step
+  size_t skipped = 0;  // silent samples dropped from the start while waiting for speech
   std::string text;  // the final words so far
   std::vector<tinyasr::Word> shown;  // the words not yet final, as last shown
   int32_t segment = 0;
@@ -339,7 +340,13 @@ class Instance final : public vc::ModelInstance {
     sink_->publish(job.id, std::move(event));
   }
 
-  void publish(Job& job, const std::vector<tinyasr::Event>& events) {
+  void publish(Job& job, std::vector<tinyasr::Event> events) {
+    const float late = static_cast<float>(job.skipped) / tinyasr::kRate;  // the session did not hear the dropped audio
+    for (tinyasr::Event& e : events) {
+      for (auto* words : {&e.words, &e.tail}) {
+        for (tinyasr::Word& w : *words) w.start += late, w.end += late;
+      }
+    }
     for (const tinyasr::Event& e : events) {
       if (e.kind == tinyasr::Event::kCommit) {
         segment(job, e.words);
@@ -364,7 +371,8 @@ class Instance final : public vc::ModelInstance {
   }
 
   // Identifies a live stream's language the way the publisher's page does: once 1, 2, 5, 10 and 20 s of speech are
-  // heard, until the answer is sure enough; the last step, or the end of the stream, takes the likeliest.
+  // heard, until the answer is sure enough; the last step, or the end of the stream, takes the likeliest. A minute
+  // without any speech is dropped, and the wait goes on.
   bool decide_language(Job& job, ggml_backend_t backend, bool closed) {
     static constexpr std::pair<size_t, float> kSteps[] = {{1, .85f}, {2, .75f}, {5, .6f}, {10, .6f}, {20, .6f}};
     constexpr size_t kLast = std::size(kSteps) - 1, kWait = 60 * tinyasr::kRate;
@@ -373,6 +381,13 @@ class Instance final : public vc::ModelInstance {
     const bool forced = closed || job.held.size() >= kWait;
     const size_t need = kSteps[job.step].first * tinyasr::kRate;
     if (!forced && speech.size() < need) {
+      job.identify_at = job.held.size() + tinyasr::kRate / 2;
+      return false;
+    }
+    if (!closed && speech.empty()) {  // only after that minute
+      const size_t drop = job.held.size() - tinyasr::kRate;  // speech may be starting in the last second
+      job.held.erase(job.held.begin(), job.held.begin() + static_cast<std::ptrdiff_t>(drop));
+      job.skipped += drop;
       job.identify_at = job.held.size() + tinyasr::kRate / 2;
       return false;
     }

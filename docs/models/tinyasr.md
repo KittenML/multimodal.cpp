@@ -43,8 +43,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Languages
 
-The language is `en` (default), `ru`, `uk` or `auto`. With `auto`, or in an HTTP request that names no language,
-TinyASR identifies it from the speech.
+The language is `en` (default), `ru`, `uk` or `auto`. With `auto`, TinyASR identifies it from the speech. With `vad`,
+each turn of live audio is identified on its own.
 
 CLI:
 
