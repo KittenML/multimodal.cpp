@@ -1164,8 +1164,8 @@ std::string memory_hint(std::string hint, bool loaded) {
   return hint + (hint.ends_with('.') ? " " + named + "." : "; " + named);
 }
 
-std::string log_field(std::string_view value) {
-  std::string out(value.substr(0, 160));
+std::string log_field(std::string_view value, size_t limit = 160) {
+  std::string out(value.substr(0, limit));
   for (char& ch : out) {
     if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = '?';
   }
@@ -1188,7 +1188,7 @@ void log_request(const httplib::Request& req, const httplib::Response& res, bool
     if (!request_log.model.empty()) entry["model"] = log_field(request_log.model);
     if (request_log.start != "-" && res.status < 400) entry["loaded"] = request_log.start == "cold";
     if (!request_log.cut.empty()) {
-      entry["error"] = log_field(request_log.cut);
+      entry["error"] = log_field(request_log.cut, 1000);  // an engine's message says what to change
       if (!request_log.hint.empty()) entry["hint"] = request_log.hint;
       if (!request_log.code.empty()) entry["code"] = request_log.code;
     } else if (res.status >= 400) {
@@ -2779,6 +2779,7 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         headers.emplace("Upgrade", "websocket");
     } else {
         headers.emplace("Content-Length", std::to_string(forward.body.size()));
+        headers.emplace("TE", vc::kStreamError);
         if (!forward.content_type.empty()) {
             headers.erase("Content-Type");
             headers.emplace("Content-Type", forward.content_type);
@@ -2850,6 +2851,31 @@ bool explain_error(json& answer) {
     return true;
 }
 
+struct ErrorText {
+    std::string message, hint, code, param;
+};
+
+// What the router says of a runner's error: its own words, with a code and a hint where it gave none.
+ErrorText error_text(const json& parsed, int status) {
+    const auto lookup = [&](const char* field, std::string fallback) {
+        if (!parsed.is_object()) return fallback;
+        const auto error = parsed.find("error");
+        if (error == parsed.end() || !error->is_object()) return fallback;
+        const auto value = error->find(field);
+        return value != error->end() && value->is_string() ? value->get<std::string>() : fallback;
+    };
+    const auto param = lookup("param", "");
+    const auto message = lookup("message", "The model runner returned HTTP " + std::to_string(status) + ".");
+    const auto attributes = instructions_hint(message);
+    return {message,
+            !attributes.empty() ? attributes
+                : lookup("hint", status >= 500 ? "Check the runner log and retry."
+                                 : param == "voice" ? "GET /v1/audio/voices lists the voices."
+                                 : param.empty() ? "Check the request and model parameters."
+                                                 : "Check the value of '" + param + "'."),
+            lookup("code", "runner_error"), param};
+}
+
 void runner_error(RunnerConnection& runner, httplib::Response& response) {
     std::string body;
     read_runner_body(runner, [&](const char* data, size_t n, uint64_t, uint64_t) {
@@ -2859,26 +2885,33 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
     });
     auto parsed = json::parse(body, nullptr, false);
     if (runner.response.status >= 500) explain_error(parsed);
-    const auto lookup = [&](const char* field, std::string fallback) {
-        if (!parsed.is_object()) return fallback;
-        const auto error = parsed.find("error");
-        if (error == parsed.end() || !error->is_object()) return fallback;
-        const auto value = error->find(field);
-        return value != error->end() && value->is_string() ? value->get<std::string>() : fallback;
-    };
     response.headers = end_to_end_headers(runner.response.headers);
     response.headers.erase("Content-Encoding");
     const int status = runner.response.status;
-    const auto param = lookup("param", "");
-    const auto message = lookup("message", "The model runner returned HTTP " + std::to_string(status) + ".");
-    const auto attributes = instructions_hint(message);
-    error_response(response, status, message,
-                   !attributes.empty() ? attributes
-                       : lookup("hint", status >= 500 ? "Check the runner log and retry."
-                                        : param == "voice" ? "GET /v1/audio/voices lists the voices."
-                                        : param.empty() ? "Check the request and model parameters."
-                                                        : "Check the value of '" + param + "'."),
-                   lookup("code", "runner_error"), param);
+    const auto text = error_text(parsed, status);
+    error_response(response, status, text.message, text.hint, text.code, text.param);
+}
+
+// Ends an answer whose runner has sent all of it. When the engine failed after the audio had started, the runner says so
+// in a trailer: it goes on to a client that asked for it, and any other sees the transfer cut off.
+bool end_answer(const httplib::Response& upstream, httplib::DataSink& sink, bool tells) {
+    auto failed = json::parse(upstream.get_header_value(vc::kStreamErrorTrailer), nullptr, false);
+    if (!failed.is_object() || !failed.contains("error") || !failed["error"].is_object()) {
+        sink.done();
+        return true;
+    }
+    const int status = failed.value("status", 500);
+    if (status >= 500) explain_error(failed);
+    const auto text = error_text(failed, status);
+    // The answer has begun, so the page asks /v1/requests for the reason.
+    request_log.cut = text.message;
+    request_log.hint = text.hint;
+    request_log.code = text.code;
+    if (!tells) return false;
+    // As without a stream, a refused request gets no hint of the router's: `multimodal run` has its own.
+    if (status >= 500) failed["error"]["hint"] = text.hint;
+    sink.done_with_trailer({{vc::kStreamErrorTrailer, vc::stream_error_value(std::move(failed))}});
+    return true;
 }
 
 // Sends the request once more, to a new runner, if the last one ended because the GPU got stuck. Otherwise returns null.
@@ -2902,13 +2935,14 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
 
     response.status = upstream.status;
     response.headers = end_to_end_headers(upstream.headers);
+    const bool tells = request.get_header_value("TE").find(vc::kStreamError) != std::string::npos;
     if (!forward.encode.empty() && request.method != "HEAD") {
         // PCM from the phone goes through this computer's ffmpeg as it arrives; encoded bytes stream back.
         response.headers.erase("Content-Type");
         response.headers.erase("Content-Length");
         auto args = pcm_encoder_args(forward.encode, forward.sample_rate, "pipe:1");
         response.set_chunked_content_provider(audio_content_type(forward.encode),
-            [runner, args = std::move(args), log = forward.encoder_log](size_t, httplib::DataSink& sink) {
+            [runner, tells, args = std::move(args), log = forward.encoder_log](size_t, httplib::DataSink& sink) {
                 ToolInput encoder(args, log, true);
                 std::atomic<bool> stop{false};
                 bool fed = false;
@@ -2935,8 +2969,7 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
                     return false;
                 }
                 runner->lease.reset();
-                sink.done();
-                return true;
+                return end_answer(runner->response, sink, tells);
             });
         return;
     }
@@ -3011,10 +3044,8 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         response.set_content_provider(static_cast<size_t>(length), type,
             [deliver](size_t, size_t, httplib::DataSink& sink) { return deliver(sink); });
     } else {
-        response.set_chunked_content_provider(type, [deliver](size_t, httplib::DataSink& sink) {
-            if (!deliver(sink)) return false;
-            sink.done();
-            return true;
+        response.set_chunked_content_provider(type, [deliver, runner, tells](size_t, httplib::DataSink& sink) {
+            return deliver(sink) && end_answer(runner->response, sink, tells);
         });
     }
 }

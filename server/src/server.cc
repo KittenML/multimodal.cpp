@@ -1974,11 +1974,20 @@ void HttpSession::fail_after_done(int status, const json& info) {
     log_done(e.http, status == MM_ERR_OVERLOADED ? "rejected" : "error", json{{"code", e.code}});
     return send_error(e, false);
   }
-  // Mid-stream failure: SSE gets an error event and a clean end; raw audio is aborted (truncated transfer).
+  // Mid-stream failure: SSE gets an error event and a clean end; raw audio is aborted (truncated transfer), unless the
+  // client asked for the error as a trailer.
   log_done(e.http, "error_mid_stream", json{{"code", e.code}});
   if (sse_) {
-    enqueue(chunk("data: " + vc::dump_text(json{{"type", "error"}, {"error", e.to_json()["error"]}}) + "\n\n"));
+    enqueue(chunk("data: " + vc::dump_text(json{{"type", "error"}, {"error", e.to_json()["error"]}, {"status", e.http}}) +
+                  "\n\n"));
     enqueue("0\r\n\r\n");
+    finish_after_write_ = true;
+    keep_alive_ = false;
+    write_next();
+  } else if (http::token_list(req_[http::field::te]).exists(vc::kStreamError)) {
+    auto failed = e.to_json();
+    failed["status"] = e.http;
+    enqueue(std::string("0\r\n") + vc::kStreamErrorTrailer + ": " + vc::stream_error_value(std::move(failed)) + "\r\n\r\n");
     finish_after_write_ = true;
     keep_alive_ = false;
     write_next();
