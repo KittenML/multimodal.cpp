@@ -367,6 +367,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 - The speech body limit is 9 MiB.
 - The overall request body limit is 25 MiB, except for [recordings](#post-v1audiotranscriptions).
 
+### Sample rate of `pcm`
+
+`pcm` is mono 16-bit audio at the model's own rate, and the response does not name the rate. OpenAI's clients assume 24,000 Hz.
+
+| Model | Rate |
+| --- | --- |
+| `sano` | 22,050 Hz |
+| `drama`, `zonos3-mini` | 44,100 Hz |
+| `vieneu-v3-turbo` | 48,000 Hz |
+| Other speech models | 24,000 Hz |
+
+- `GET /v1/models/{id}` gives it as `outputs.sample_rate`, and `multimodal show <model>` prints it.
+- A `wav` response carries its rate. Ask for `wav` when your client cannot be told the rate of `pcm`.
+
 ### Pauses and voices in the text
 
 `[pause:1.5s]` or `[pause:500ms]` in `input` leaves that much silence.

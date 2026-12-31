@@ -7,7 +7,17 @@ Apps that speak the OpenAI API can use `multimodal serve`.
 | Address | `http://127.0.0.1:8000/v1` |
 | API key | Any text |
 
-Multimodal.cpp does not run chat models, so keep Ollama or llama.cpp for chat.
+Multimodal.cpp does not run chat models, so keep Ollama or llama.cpp for chat. For coding agents, see [Use it from coding agents](agents.md).
+
+The recipes for SillyTavern, LibreChat, AnythingLLM, n8n and Obsidian use these models. Pull the ones you need, then run `multimodal serve`:
+
+```sh
+multimodal pull kokoro
+multimodal pull whisper-turbo
+multimodal pull flux-3-image-klein:q4_k
+```
+
+For an app in Docker, change the address as for [Open WebUI in Docker](#open-webui-in-docker).
 
 ## Open WebUI
 
@@ -79,6 +89,101 @@ On Linux, change that command like this:
 - Open WebUI saves the settings on its first start and ignores them later, even in a new container that keeps the `open-webui` volume.
 - After the first start, or if you already run Open WebUI in Docker, enter the addresses and model names in its admin panel instead, under Audio and Images.
 - An app that connects this way can use models, but cannot download or delete them or use your saved voices.
+
+## SillyTavern
+
+SillyTavern uses port 8000 itself, so start the server on another port. It names a model without a precision, so for pictures pull the default one:
+
+```sh
+multimodal pull flux-3-image-klein
+multimodal serve --port 8001
+```
+
+In SillyTavern, open Extensions, and turn TTS on.
+
+| Where | Setting | Value |
+| --- | --- | --- |
+| TTS | Provider | OpenAI Compatible |
+| | Provider Endpoint | `http://127.0.0.1:8001/v1/audio/speech` |
+| | Model | `kokoro` |
+| | Available Voices | `af_heart,am_michael` |
+| Image Generation | Source | Custom (OpenAI-compatible) |
+| | Endpoint Base URL | `http://127.0.0.1:8001/v1` |
+| | Model | `flux-3-image-klein` |
+
+Then give each character a voice in the TTS settings.
+
+## LibreChat
+
+For speech, add this to `librechat.yaml` and restart LibreChat:
+
+```yaml
+speech:
+  tts:
+    openai:
+      url: "http://127.0.0.1:8000/v1/audio/speech"
+      apiKey: "local"
+      model: "kokoro"
+      voices: ["af_heart", "am_michael"]
+  stt:
+    openai:
+      url: "http://127.0.0.1:8000/v1/audio/transcriptions"
+      apiKey: "local"
+      model: "whisper-turbo"
+```
+
+Then, in Settings, under Speech, set both engines to External.
+
+For pictures, add this to `.env` and give an agent the OpenAI Image Tools:
+
+```sh
+IMAGE_GEN_OAI_API_KEY=local
+IMAGE_GEN_OAI_BASEURL=http://127.0.0.1:8000/v1
+IMAGE_GEN_OAI_MODEL=flux-3-image-klein:q4_k
+```
+
+## AnythingLLM
+
+| Settings page | Setting | Value |
+| --- | --- | --- |
+| Voice & Speech, speech-to-text | Provider | Generic OpenAI |
+| | Base URL | `http://127.0.0.1:8000/v1` |
+| | Transcription Model | `whisper-turbo` |
+| Voice & Speech, text-to-speech | Provider | OpenAI Compatible |
+| | Base URL | `http://127.0.0.1:8000/v1` |
+| | TTS Model | `kokoro` |
+| | Voice Model | `af_heart` |
+| Image Generation | Provider | LocalAI |
+| | LocalAI Base URL | `http://127.0.0.1:8000/v1` |
+| | Model | `flux-3-image-klein:q4_k` |
+
+In a chat, `/img A red kite` makes a picture.
+
+## n8n
+
+In the OpenAI credential, set the API Key to any text and the Base URL to `http://127.0.0.1:8000/v1`. Then use the OpenAI node:
+
+| Action | Model |
+| --- | --- |
+| Generate audio | TTS-1, which is `kokoro` |
+| Transcribe a recording | Nothing to choose: it uses `whisper-turbo` |
+| Generate an image | By ID: `flux-3-image-klein:q4_k` |
+
+## Obsidian
+
+The [Whisper plugin](https://github.com/nikdanilov/whisper-obsidian-plugin) turns speech into notes. Start the server so that Obsidian may call it:
+
+```sh
+multimodal serve --allow-origin app://obsidian.md
+```
+
+Install Whisper from the community plugins, and set:
+
+| Setting | Value |
+| --- | --- |
+| Whisper API Key | Any text |
+| API URL | `http://127.0.0.1:8000/v1/audio/transcriptions` |
+| Model | `whisper-1` |
 
 ## llama-swap
 
