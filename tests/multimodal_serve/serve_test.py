@@ -4834,6 +4834,24 @@ def page_two_downloads(router):
         until("!document.querySelector('#model-row-whisper .load')")
 
 
+def page_time(router):
+    """The time of a recording stays inside its box on a narrow phone, also beside a long explanation and from right to left."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/?lang=ar#transcribe") as until:
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 360, "height": 740, "deviceScaleFactor": 1, "mobile": True})
+        until("!document.querySelector('#recorder').hidden")
+        until("""import('/ui/i18n.js').then(({t}) => {
+            document.querySelector('#mic-help').textContent = t('Allow access if asked. Wait for Listening before you speak.');
+            document.querySelector('#transcribe-time').textContent = '12:34';
+            window.asked = true;
+          }), true""")
+        until("window.asked")
+        short = until("(time => 1 + time.scrollWidth - time.clientWidth)(Object.assign(document.querySelector('#transcribe-time'), {style: 'display:block'}))")
+        assert short == 1, f"{short - 1} px of the time are outside its place"
+
+
 def page_player(router):
     """On the Models page the player is there while a sound plays or waits in the middle, and it can be closed."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -6137,6 +6155,7 @@ def main():
         "page_two_downloads": (page_two_downloads, [], {"missing": {"whisper"}, "mirror": True}),
         "page_deleted": (page_deleted, [], {"real": ("kokoro",)}),
         "page_player": (page_player, [], {"real": ("kokoro",)}),
+        "page_time": (page_time, [], {}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),

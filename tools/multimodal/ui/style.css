@@ -210,7 +210,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #mic-action svg{width:21px;height:21px}
 #mic-title{font-size:15px;font-weight:600}
 #mic-help{font-size:13px;color:var(--dim);margin-top:3px}
-#transcribe-time{margin-inline-start:auto;white-space:nowrap;font-size:17px;font-variant-numeric:tabular-nums}
+.mic-info{min-width:0}
+#transcribe-time{flex-shrink:0;margin-inline-start:auto;white-space:nowrap;font-size:17px;font-variant-numeric:tabular-nums}
 #recorder #meter{order:1;display:block;flex:1 1 116px;width:0;height:28px}
 #recorder #meter:not(:has(path[d])){background:repeating-linear-gradient(90deg,var(--wave) 0 3px,transparent 3px 7px) center/100% 9px no-repeat}
 #transcribe-microphone{max-width:100%}
