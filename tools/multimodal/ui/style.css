@@ -146,6 +146,7 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .studio:not([data-kind=transcription]) #cloud-invite+.end{margin-inline-start:0}
 #bar>.chip{min-height:40px;border:1px solid var(--edge);background:var(--card);box-shadow:var(--lift)}
 #bar>.chip:hover,#bar>.chip[aria-expanded=true]{background:var(--soft)}
+#bar>select{width:auto;max-width:100%;height:40px;font-weight:600}
 .chip{display:inline-flex;align-items:center;justify-content:center;gap:7px;max-width:100%;padding:0 12px;border-radius:9px;background:var(--soft);font-weight:600;white-space:nowrap}
 .chip:hover,.chip[aria-expanded=true]{background:var(--press)}
 .chip .i{width:15px;height:15px}
@@ -604,7 +605,7 @@ header{padding:0 10px;gap:8px}
 .ph,#output>.ph{margin:0 -14px;padding-inline:14px}
 #results>.ph{margin:0}
 #bar{margin:0 -14px -14px;padding:10px 14px}
-#bar>.chip,#bar .get,.chip,#library .chip,#library input,.fields .chip{min-height:44px}
+#bar>.chip,#bar>select,#bar .get,.chip,#library .chip,#library input,.fields .chip{min-height:44px}
 #paper{margin:0 -14px;padding:0 14px 14px;max-height:60dvh}
 #stage{min-height:200px;padding:8px}
 #stage :is(img,video,canvas){max-height:60dvh}
@@ -728,6 +729,7 @@ header{padding:0 10px;gap:8px}
 .io #bar #c-model .i{flex:none}
 @container (max-width:500px){
   .io #bar #c-model{flex:1 1 calc(100% - 130px);max-width:none}
+  .io #bar>#c-precision{flex:1 0 100%} /* under the model and its Settings button */
   .io #bar #cloud-invite{margin-inline-start:0}
   .io #bar #go.get{flex:1 1 105px}
 }

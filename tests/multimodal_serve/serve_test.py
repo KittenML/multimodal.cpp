@@ -175,7 +175,7 @@ class Router:
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
-                 real=(), larger=None):
+                 real=(), larger=None, two_precisions=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -240,6 +240,15 @@ class Router:
             pack = self.home / "converted" / VOICE / "q8_0"
             pack.mkdir(parents=True)
             (pack / "earlier.bin").write_bytes(b"weights")
+        if two_precisions:  # each model's usual precision is too large for any computer, and a small second one is not
+            for name in (VOICE, "whisper", "flux", "ltx"):
+                path = self.catalog / f"{name}.json"
+                manifest = json.loads(path.read_text())
+                usual = manifest["precisions"]["q8_0"]
+                usual.update(memory_gb=1e6, memory_by_backend={})
+                manifest["precisions"] = {"q8_0": usual, "q4_k": {**usual, "aliases": [], "default_on": [],
+                                                                  "files": [Mirror.asset], "memory_gb": 0.1}}
+                path.write_text(json.dumps(manifest))
         if sized:  # the page reads dimensions for both pictures and clips
             for name in ("flux", "ltx"):
                 path = self.catalog / f"{name}.json"
@@ -4280,6 +4289,29 @@ def page_video_change(router):
         assert (sent["model"], sent["params"]["retake_start_time"], sent["params"]["retake_end_time"]) == ("ltx:card", .7, 1.6), sent
 
 
+def page_precision(router):
+    """Every screen offers the precisions beside the model, with what each downloads and whether it fits. The warning
+    switches to the one that it names, and the Download button follows. It all stays on a narrow phone."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#speech") as until:
+        until.send("Emulation.setDeviceMetricsOverride", {"width": 360, "height": 800, "deviceScaleFactor": 1, "mobile": True})
+        for screen, model in (("speech", VOICE), ("transcribe", "whisper"), ("images", "flux"), ("video", "ltx")):
+            list_, download = "document.querySelector('#bar > #c-precision')", "document.querySelector('#go[data-act=pull-go]')?.textContent"
+            until(f"(location.hash = '{screen}', {list_}?.dataset.precision === '{model}')")
+            small, usual = sorted(until(f"[...{list_}.options].map(x => x.textContent)"))
+            assert re.fullmatch(r"q8_0, [\d.]+ [GM]B, too large", usual) and re.fullmatch(r"q4_k, 1 MB, fits", small), (usual, small)
+            assert "1 MB" not in until(download)
+            assert until("document.querySelector('#use-precision')?.textContent") == "Use q4_k"
+            until("(document.querySelector('#use-precision').click(), true)")
+            until(f"{list_}.value === 'q4_k' && document.activeElement === {list_} && !document.querySelector('#use-precision')")
+            assert "1 MB" in until(download)
+            assert until(f"(box => box.left >= 0 && box.right <= 360)({list_}.getBoundingClientRect()) && document.documentElement.scrollWidth <= 360"), screen
+            until(f"(list => (list.value = 'q8_0', list.dispatchEvent(new Event('change', {{bubbles: true}})), true))({list_})")
+            until(f"!!document.querySelector('#use-precision') && !{download}.includes('1 MB')")
+
+
 def saved_picture(**made):
     """A PNG of one point as the page saves it, with the model, the prompt and the settings that made it."""
     chunk = lambda name, data: struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
@@ -5160,7 +5192,7 @@ def page_phone(router):
             until(f"""innerWidth === 1440 && !!document.querySelector('.studio[data-kind={kind}] #go[data-act=create]')""")
             media_actions_below_prompt(until)
             until("(document.querySelector('#text').focus(), true)")
-            for target in ("c-model", "cloud-invite", "go"):
+            for target in ("c-model", "c-precision", "cloud-invite", "go"):
                 for event in ("keyDown", "keyUp"):
                     until.send("Input.dispatchKeyEvent", {"type": event, "key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9})
                 until(f"document.activeElement.id === '{target}'")
@@ -6161,6 +6193,7 @@ def main():
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),
         "page_missing_runner": (page_missing_runner, ["--device", "cpu"],
                                 {"without_runners": {RUNNERS[VOICE], RUNNERS["flux"], RUNNERS["ltx"]}, "missing": {"flux"}, "sized": True}),
+        "page_precision": (page_precision, [], {"two_precisions": True, "missing": {VOICE, "whisper", "flux", "ltx"}}),
         "page_text_encoder": (page_text_encoder, [], {"text_encoder": True, "sized": True}),
         "page_video_change": (page_video_change, [], {"gpus": True, "sized": True}),
         "page_media_settings": (page_media_settings, [], {"shipped_media": True}),
