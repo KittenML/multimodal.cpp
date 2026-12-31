@@ -543,7 +543,7 @@ struct MossImage::Impl {
       }
       set(cosine, cos.data());
       set(sine, sin.data());
-      if (table) {
+      if (table && table->buffer) {  // with every block left out nothing reads it, and it has no memory
         std::vector<float> both(cos.size());
         for (int64_t t = 0; t < tokens; ++t)
           for (int64_t i = 0; i < kHead / 2; ++i) {
@@ -605,11 +605,12 @@ MossImage::MossImage(const std::filesystem::path& transformer, const std::filesy
   m.weights->load();
   {
     // The fused kernels are the CUDA ops of tools/ggml_cuda_dit_ops.patch. The CPU backend reports any custom op as
-    // supported, so CUDA is asked for by name.
+    // supported, so CUDA is asked for by name. They keep activations in BF16, which F32 weights are not run for.
     auto probe = dit::context(8);
     auto* row = ggml_new_tensor_1d(probe.get(), GGML_TYPE_BF16, kHead);
     auto* vector = ggml_new_tensor_1d(probe.get(), GGML_TYPE_F32, kHead);
     m.fused = std::getenv("MM_MOSS_PLAIN") == nullptr && std::string_view(ggml_backend_name(backend)).starts_with("CUDA") &&
+              m.transformer.blocks[0].q->type != GGML_TYPE_F32 &&
               ggml_backend_supports_op(backend, dit_op(probe.get(), "ggml_internal_dit_modnorm", GGML_TYPE_BF16,
                                                           {kHead, 1, 1}, {row, vector, vector}));
   }

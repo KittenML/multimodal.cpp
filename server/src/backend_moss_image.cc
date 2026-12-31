@@ -92,7 +92,7 @@ class MossImageBackend final : public Backend {
     const auto integer = [&](const char* field, double low, double high) {
       return settings.at(field).is_number_integer() && in_range(field, low, high);
     };
-    if (!integer("steps", 1, 1000)) return invalid("steps", "expected an integer between 1 and 1000");
+    if (!integer("steps", 1, 250)) return invalid("steps", "expected an integer between 1 and 250");
     if (!integer("max_sequence_length", 1, 4096))
       return invalid("max_sequence_length", "expected an integer between 1 and 4096");
     if (!settings.at("seed").is_number_integer()) return invalid("seed", "expected an integer");

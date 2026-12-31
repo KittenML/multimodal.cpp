@@ -41,9 +41,9 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 | Setting | Default | Meaning |
 |---|---|---|
 | `size`, `width`, `height` | 1024 | 64 to 2048, multiples of 16 |
-| `steps` | 50 | denoising steps; the schedule drops repeated noise levels |
+| `steps` | 50 | 1 to 250 denoising steps; the schedule drops repeated noise levels |
 | `seed` | 42 | same seed, same picture (not the same noise as PyTorch); -1 draws one |
-| `guidance_scale` | 3 | classifier-free guidance; 1 turns it off and takes about half the time |
+| `guidance_scale` | 3 | classifier-free guidance; 1 turns it off |
 | `negative_prompt` | empty | used with guidance |
 | `max_sequence_length` | 4096 | prompt tokens kept |
 | `uncond_skip_layers` | `[22]` | transformer blocks the negative branch leaves out, as the publisher does |
@@ -58,13 +58,8 @@ Peak GPU memory at 1024x1024:
 | --- | --- | --- | --- | --- |
 | 25.7 GiB | 25.2 GiB | 35.1 GiB | 15.3 GiB | 9.3 GiB |
 
-The text encoder stays beside the transformer when the card has room. With less free memory, or with `--offload auto`, its layers are read from the file one at a time for each prompt, and the transformer stays on the card. With `bf16` that takes 12.7 GiB at 1024x1024 and about 5 s more per picture.
+The text encoder stays beside the transformer when the card has room. With less free memory, or with `--offload auto`, its layers are read from the file one at a time for each prompt, and the transformer stays on the card. With `bf16` that takes 12.7 GiB at 1024x1024.
 
 ## CPU
 
-`--device cpu` runs `bf16` in about 23 GiB of memory. It is slow: a 256x256 picture in 20 steps took about 3 minutes on 16 threads.
-
-## Limits
-
-- Text to image only. Image editing with LoRAs, prompt enhancement and layout prompts are not supported.
-- No step previews.
+`--device cpu` runs `bf16` in about 25 GiB of memory.

@@ -220,6 +220,8 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf"
   },
   "sha256": {
+    "MOSS-Image-SFT-GGUF/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "MOSS-Image-SFT-GGUF/NOTICE": "c9164687531292d03f3fbe6e9d37ed8fbdb060da7d63827dc0a854f5f0e92dd5",
     "MOSS-Image-SFT-GGUF/moss-image-sft-bf16.gguf": "6f59db10770d8b114e112bea87ee31c178e4c85099a42fb930e36b7fc9c22b96",
     "MOSS-Image-SFT-GGUF/moss-image-sft-f16.gguf": "52c05074526becc7ba9fe56a0f600752be4d723a64c98946eed9ca389898165b",
     "MOSS-Image-SFT-GGUF/moss-image-sft-f32.gguf": "0a68feb801ba46adf41ad1591564b9e1e277968b87704174b4365c3fa3ead50b",
@@ -612,6 +614,8 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b"
   },
   "sizes": {
+    "MOSS-Image-SFT-GGUF/LICENSE": 11358,
+    "MOSS-Image-SFT-GGUF/NOTICE": 669,
     "MOSS-Image-SFT-GGUF/moss-image-sft-bf16.gguf": 10165415968,
     "MOSS-Image-SFT-GGUF/moss-image-sft-f16.gguf": 10165415968,
     "MOSS-Image-SFT-GGUF/moss-image-sft-f32.gguf": 20329263136,
