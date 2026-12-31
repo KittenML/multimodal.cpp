@@ -383,7 +383,7 @@ class Plugin final : public vc::ModelPlugin {
           const auto registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend.get()));
           const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
               ggml_backend_reg_get_proc_address(registry, "ggml_backend_set_n_threads"));
-          if (set_threads) set_threads(backend.get(), threads ? threads : std::min(8, mm_nemotron::default_threads()));
+          if (set_threads) set_threads(backend.get(), threads ? threads : mm_nemotron::default_threads());
         }
       } else if (const auto registry = ggml_backend_reg_by_name(wanted);
                  registry && ctx.device >= 0 && static_cast<size_t>(ctx.device) < ggml_backend_reg_dev_count(registry)) {

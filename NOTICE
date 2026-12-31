@@ -23,6 +23,10 @@ See LICENSE. Third-party code carries its own copyright and license notices.
 - TinyASR (models/tinyasr) is a C++ port of the TinyASR runtime
   (https://github.com/dkaraush/tinyasr), Copyright the tinyasr authors,
   Apache-2.0; see models/tinyasr/NOTICE.
+- Pokka Mini (models/pokka_mini) is a C++ port of the inference code and
+  English text front end of Pokka (https://github.com/bgub/pokka), Copyright
+  Ben Gubler, Apache-2.0. Its number and abbreviation reading follows intone
+  (Apache-2.0).
 - The page of multimodal serve uses the Figtree typeface
   (https://github.com/erikdkennedy/figtree), Copyright 2022 The Figtree Project
   Authors, SIL Open Font License 1.1. See tools/multimodal/ui/OFL.txt, or
