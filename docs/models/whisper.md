@@ -103,7 +103,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Translation
 
-Save a Spanish recording as `spanish.wav` to request English. Turbo can return the original language.
+This asks for English text from a Spanish recording, `spanish.wav`. OpenAI did not train the turbo model to translate, so expect Spanish text back.
 
 ```sh
 multimodal run whisper-large-v3-turbo spanish.wav --language es --task translate

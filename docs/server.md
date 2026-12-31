@@ -286,7 +286,7 @@ With speakers, each segment in `json` and `verbose_json` has a `speaker`. Lines 
 
 ## POST /v1/audio/translations
 
-Send the same multipart fields to translate speech into English with a model that supports translation.
+Send the same multipart fields to ask for English text. Only [Whisper large-v3-turbo](models/whisper.md#translation) takes this, and it usually answers in the language of the recording.
 
 ## Image and video
 
