@@ -3272,7 +3272,8 @@ side(false);
 matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme());
 // A reload keeps what was typed on each screen, in this tab, below the texts whose results it ends. A box left empty stays empty.
 addEventListener("pagehide", () => {
-  const asked = [S.speech.job, ...speechQueue].flatMap(item => item?.take ?? []).concat(picturesAsked());
+  // A cut-out has no words: its text is the name of its file.
+  const asked = [S.speech.job, ...speechQueue].flatMap(item => item?.take ?? []).concat(picturesAsked().filter(take => !take.cutout));
   const texts = Object.fromEntries(Object.keys(ASK).map(kind => {
     const draft = S.typing === kind ? box.value : S[kind].text, ended = new Set(asked.filter(take => take.kind === kind).map(take => take.text));
     return [kind, ended.size ? [...ended, draft].filter(Boolean).join("\n\n") : draft];
