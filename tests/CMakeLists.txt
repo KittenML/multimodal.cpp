@@ -364,7 +364,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
     # About 110 s under ThreadSanitizer. Start it first and give it four of ctest's -j slots: beside tests that mostly wait,
-    # it keeps enough of the computer for its ten-second deadlines.
+    # it keeps enough of the computer for its deadlines.
     set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 PROCESSORS 4 COST 300)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")

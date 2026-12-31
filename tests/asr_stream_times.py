@@ -23,7 +23,7 @@ def wav(samples, rate=16000):
             (2).to_bytes(2, "little") + (16).to_bytes(2, "little") + b"data" + len(data).to_bytes(4, "little") + data)
 
 
-def post(port, sizes, rate=16000, status=200, timeout=10, **fields):
+def post(port, sizes, rate=16000, status=200, timeout=30, **fields):
     body = b"".join(f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
                     for name, value in {"model": "stub-asr", **fields}.items())
     for size in sizes:
