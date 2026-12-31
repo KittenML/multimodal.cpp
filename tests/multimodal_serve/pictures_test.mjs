@@ -9,7 +9,8 @@ const distilled = manifest("ltx-2.5-distilled");
 const wan = manifest("wan2.2-ti2v-5b");
 const S = {values: {}, before: {}, manifests: {[distilled.id]: distilled, [wan.id]: wan}, models: new Map([[distilled.id, distilled], [wan.id, wan]])};
 const choose = async id => { S.video.model = id; };
-Object.assign(globalThis, {S, choose, drawBox() {}, drawDock() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? ""});
+Object.defineProperty(S, "screen", {get: () => S.kind});
+Object.assign(globalThis, {screenOf: take => take.kind, openHash() {}, hashOf: () => "", S, choose, drawBox() {}, drawDock() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? ""});
 // Enough of a page to queue a result: the elements take anything, and a model that is asked for never arrives.
 const notes = [], listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false, closest: () => null, parentNode: {insertAdjacentHTML() {}}, style: {}, firstChild: {}};
 Object.assign(globalThis, {
