@@ -135,12 +135,11 @@ void add_text_encoders(Model& model, const json& encoders) {
           copy->memory_gb_source = "estimate";
         }
         for (auto& [backend, peak] : copy->memory_by_backend) {
-          // Metal's measured process footprint uses mapped text weights; subtracting their file size can make it negative.
+          // On a Mac the minimum is of a model that reads its text encoder from the file: another size does not move it.
+          const double gb = peak.gb + more;
+          const double least = peak.minimum_gb <= 0 ? 0 : backend == "metal" ? std::min(peak.minimum_gb, gb) : peak.minimum_gb + more;
           // Retain the baseline when a file-size delta cannot estimate both the peak and any minimum.
-          if (backend != "metal" && peak.gb + more > 0 && (peak.minimum_gb <= 0 || peak.minimum_gb + more > 0)) {
-            peak.gb += more;
-            if (peak.minimum_gb > 0) peak.minimum_gb += more;
-          }
+          if (gb > 0 && (peak.minimum_gb <= 0 || least > 0)) peak.gb = gb, peak.minimum_gb = least;
           peak.source = "estimate";
         }
         others.emplace(name, std::move(copy));

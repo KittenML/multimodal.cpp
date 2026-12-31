@@ -842,8 +842,9 @@ int main(int argc, char** argv) {
                       mm::minimum_memory_gb(precision, "cpu") == linux_peak,
                   "Z-Image Linux x86-64 memory peak and minimum for " + tag);
         } else if (platform == "darwin-arm64") {
-          require(mm::memory_gb(precision, "metal") == (tag == "f32" ? 3.9 : 2.2),
-                  "Z-Image Mac Metal memory peak for " + tag);
+          require(mm::memory_gb(precision, "metal") == generic_peak &&
+                      mm::minimum_memory_gb(precision, "metal") == (tag == "f32" ? 3.9 : 2.2),
+                  "Z-Image Mac Metal memory for " + tag + ", whole and with its layers in the file");
           if (tag != "f32")
             require(mm::memory_gb(precision, "cpu") == 18.9, "Z-Image Mac CPU memory peak for " + tag);
         } else if (platform == "linux-arm64" || platform == "windows") {
@@ -864,9 +865,10 @@ int main(int argc, char** argv) {
                   "alternate text must adjust the selected CPU minimum");
           require(selected->memory_by_backend.at("cpu").source == "estimate",
                   "substituted CPU memory must be an estimate");
-          require(mm::memory_gb(*selected, "metal") == mm::memory_gb(base, "metal") &&
+          require(std::abs(mm::memory_gb(*selected, "metal") - (mm::memory_gb(base, "metal") + delta)) < 1e-9 &&
+                      mm::minimum_memory_gb(*selected, "metal") == mm::minimum_memory_gb(base, "metal") &&
                       selected->memory_by_backend.at("metal").source == "estimate",
-                  "mapped Metal footprint must remain nonnegative and be estimated");
+                  "a Mac's whole model changes with its text encoder, not the least with the encoder in the file");
           const auto& assets = selected->server_config.at("assets");
           require(assets.at("text") == assets.at("tokenizer") &&
                   assets.at("text").get<std::string>().find(std::string("text-encoder-") + name + ".gguf") != std::string::npos,

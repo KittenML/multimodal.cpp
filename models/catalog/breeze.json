@@ -40,7 +40,8 @@
       "memory_gb": 12.1,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {"memory_gb": 13.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 13.6}
+        "cpu": {"memory_gb": 13.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 13.6},
+        "metal": {"memory_gb": 16.8, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "name": "breeze",
@@ -75,7 +76,8 @@
         "rocm": {
           "memory_gb": 6.75,
           "memory_gb_source": "estimate"
-        }
+        },
+        "metal": {"memory_gb": 10.0, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "breeze",
@@ -102,7 +104,8 @@
       "memory_gb": 6.8,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {"memory_gb": 8.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 8.8}
+        "cpu": {"memory_gb": 8.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 8.8},
+        "metal": {"memory_gb": 12.0, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "name": "breeze",
@@ -130,10 +133,7 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cpu": {"memory_gb": 5.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.7},
-        "metal": {
-          "memory_gb": 4.1298828125,
-          "memory_gb_source": "measured"
-        }
+        "metal": {"memory_gb": 8.9, "memory_gb_source": "estimate", "memory_gb_scope": "process footprint and the mapped weights, which it does not count"}
       },
       "server_config": {
         "name": "breeze",
@@ -160,7 +160,8 @@
       "memory_gb": 3.9,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {"memory_gb": 5.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.3}
+        "cpu": {"memory_gb": 5.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.3},
+        "metal": {"memory_gb": 8.3, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "name": "breeze",
