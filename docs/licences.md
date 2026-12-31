@@ -24,6 +24,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download. KittenTTS 2: [Stellon Labs Community License](https://huggingface.co/KittenML/kitten-tts-2/blob/main/LICENSE.md), which limits commercial use. |
 | KittenASR | [Publisher checkpoints](https://huggingface.co/KittenML/models) | Small Enhanced: Apache-2.0. The others list no weight licence. |
 | Qwen3-TTS and Qwen3-ASR | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) and [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) | Open downloads |
+| ZONOS3-Mini | [Apache-2.0](https://huggingface.co/Zyphra/ZONOS3-Mini/tree/8843977b1f3340c2bd8d7082692809ad5189e33c) | Open download |
 | TinyASR | [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239) | Open download |
 | Parakeet TDT 0.6B v3 | [NVIDIA model terms](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Open download |
 | OmniVoice | [CC BY-NC](https://huggingface.co/k2-fsa/OmniVoice) | Non-commercial. Review the tokenizer's separate terms. |
