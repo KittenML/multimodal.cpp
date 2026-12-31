@@ -21,7 +21,8 @@ case "$gpu" in
     cuda)
         # 90 -> 90a: the LTX denoiser's WGMMA attention needs sm_90a. Unlike 90, it does not run on newer cards: list those too.
         arch=$(sed -E 's/\b90\b/90a/g' <<<"${2:-89}")
-        gpu_flags=(-DED_GGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=$arch")
+        # No NCCL, as in the shared ggml: nothing here spans GPUs, and the library is 130 MiB of the download.
+        gpu_flags=(-DED_GGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=$arch" -DGGML_CUDA_NCCL=OFF)
         ;;
     rocm)
         arch=${2:-gfx1100}
