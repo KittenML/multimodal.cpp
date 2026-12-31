@@ -3,16 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
-#include <nlohmann/json.hpp>
-
-#include "util.h"
+#include "vc/file_range.h"
 
 namespace vc {
 namespace {
@@ -44,19 +41,25 @@ double tenths(size_t samples) {
 
 std::shared_ptr<const VoiceDetector> VoiceDetector::load(const std::string& path) {
   try {
-    std::ifstream file(path, std::ios::binary);
-    const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::string bytes;
+    if (!vc::FileRange(path).read_all(bytes)) throw std::runtime_error("cannot read " + path);
     uint64_t length = 0;  // safetensors: the length of a JSON header, the header, the numbers (little-endian)
     if (bytes.size() < sizeof length) throw std::runtime_error("cannot read " + path);
     std::memcpy(&length, bytes.data(), sizeof length);
     if (length > bytes.size() - sizeof length) throw std::runtime_error("damaged file " + path);
-    const auto header = nlohmann::json::parse(bytes.data() + sizeof length, bytes.data() + sizeof length + length);
+    const std::string header = bytes.substr(sizeof length, length);
     const char* data = bytes.data() + sizeof length + length;
     const size_t size = bytes.size() - sizeof length - length;
     const auto tensor = [&](const char* name, size_t count) {
-      const auto& entry = header.at(name);
-      const size_t begin = entry.at("data_offsets").at(0), end = entry.at("data_offsets").at(1);
-      if (entry.at("dtype") != "F32" || begin > end || end > size || end - begin != count * sizeof(float))
+      // One tensor's part of the header: "name":{"dtype":"F32","shape":[...],"data_offsets":[begin,end]}. No JSON
+      // library is needed for this one file, so that every build of the models has the detector.
+      const size_t at = header.find('"' + std::string(name) + "\":{");
+      const std::string entry = at == std::string::npos ? "" : header.substr(at, header.find('}', at) - at);
+      const size_t offsets = entry.find("\"data_offsets\":[");
+      unsigned long long begin = 0, end = 0;
+      if (offsets == std::string::npos || entry.find("\"dtype\":\"F32\"") == std::string::npos ||
+          std::sscanf(entry.c_str() + offsets, "\"data_offsets\":[%llu,%llu]", &begin, &end) != 2 || begin > end ||
+          end > size || end - begin != count * sizeof(float))
         throw std::runtime_error(std::string("unexpected tensor ") + name + " in " + path);
       std::vector<float> values(count);
       std::memcpy(values.data(), data + begin, end - begin);
@@ -83,7 +86,7 @@ std::shared_ptr<const VoiceDetector> VoiceDetector::load(const std::string& path
     detector->output_ = {turned("final_conv.weight", 1, kCells, 1), tensor("final_conv.bias", 1)};
     return detector;
   } catch (const std::exception& ex) {
-    log_json({{"event", "voice_detector_unusable"}, {"error", ex.what()}});
+    std::fprintf(stderr, "voice detector unusable: %s\n", ex.what());
     return nullptr;
   }
 }
@@ -140,6 +143,23 @@ float VoiceDetector::probability(State& state, std::span<const float, kWindow> w
     result += std::max(state.hidden[i], 0.f) * output_.weight[i];
   }
   return sigmoid(result);
+}
+
+bool VoiceDetector::hears(std::span<const float> pcm) const {
+  float peak = 0;
+  for (const float sample : pcm)
+    if (std::isfinite(sample)) peak = std::max(peak, std::fabs(sample));
+  // The network misses a very quiet voice, so it also gets the recording at full level.
+  for (const float gain : {peak > 0 ? 0.9f / peak : 1.f, 1.f}) {
+    State state;
+    std::array<float, kWindow> window;
+    for (size_t at = 0; at < pcm.size(); at += kWindow) {
+      window.fill(0);
+      for (size_t i = at; i < std::min(at + kWindow, pcm.size()); ++i) window[i - at] = gain * pcm[i];
+      if (probability(state, window) >= 0.2f) return true;
+    }
+  }
+  return false;
 }
 
 SpeechFinder::Change SpeechFinder::next(std::span<const float, VoiceDetector::kWindow> window) {

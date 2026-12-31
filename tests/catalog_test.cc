@@ -46,13 +46,42 @@ int main(int argc, char** argv) {
         require(types.find("png") == std::string::npos || types.find("jpeg") != std::string::npos,
                 model->id + " refuses a photo as '" + role + "'");
       }
+      // No engine takes 0 for these two, but Mithi's on the processor does: it is "always the likeliest word" there.
+      for (const std::string above_zero : {"top_p", "repetition_penalty"})
+        if (model->params.contains(above_zero))
+          require(mm::validate_request(*model, {{above_zero, 0}}, nullptr, {}, nullptr, "cpu").empty() == (model->id == "mithi"),
+                  model->id + " and a " + above_zero + " of 0");
     }
     require(!catalog.find("no-such-model"), "unknown model lookup succeeded");
     require(!find(catalog, "kokoro").precisions.contains("q8_0"),
             "Kokoro should omit Q8_0 until a revision-stamped pack is ready");
-    require(!find(catalog, "omnivoice").params.contains("duration_sec"),
+    const auto& omni = find(catalog, "omnivoice");
+    require(!omni.params.contains("duration_sec"),
             "OmniVoice does not keep to a length, so it should not offer one");
-    for (const char* id : {"chatterbox-turbo", "chatterbox-turbo-clone"})
+    for (const char* id : {"omnivoice", "breeze"}) {
+      const auto& model = find(catalog, id);
+      const auto& seed = model.params.at("seed");
+      const auto seed_error = [&](int64_t value) {
+        return mm::validate_request(model, {{"seed", value}}, {{"text", "Hello."}}, "tts");
+      };
+      require(seed.flag == "--seed" && seed.server == "seed" && seed.def.is_null() &&
+                  seed_error(0).empty() && seed_error(4294967295LL).empty() && !seed_error(-1).empty() &&
+                  seed_error(4294967296LL).find("0-4294967295") != std::string::npos,
+              model.id + " should accept an optional unsigned 32-bit seed");
+      require(mm::render_show(model).find("0 to 4294967295") != std::string::npos,
+              model.id + " should display the exact seed range");
+    }
+    const auto& turbo_clone = find(catalog, "chatterbox-turbo-clone");
+    const auto& clone_seed = turbo_clone.params.at("seed");
+    const auto clone_error = [&](int64_t value) {
+      return mm::validate_request(turbo_clone, {{"seed", value}}, {{"text", "Hello."}, {"ref_audio", "me.wav"}}, "clone");
+    };
+    require(clone_seed.flag == "--seed" && clone_seed.server == "seed" && clone_seed.def.is_null() &&
+                clone_error(0).empty() && clone_error(4294967295LL).empty() && !clone_error(-1).empty() &&
+                !clone_error(4294967296LL).empty(),
+            "Chatterbox Turbo Clone accepts an optional unsigned 32-bit seed");
+    for (const char* id : {"chatterbox-turbo", "chatterbox-turbo-clone", "qwen3-tts-base", "qwen3-tts-base-1.7b",
+                           "qwen3-tts-custom"})
       for (const auto& [name, precision] : find(catalog, id).precisions)
         require(precision.server_config.contains("max_chunk_chars"),
                 std::string(id) + " " + name + " reads a long text in one pass, which loses its end");
@@ -83,6 +112,18 @@ int main(int argc, char** argv) {
             "LTX accepted a width outside its step");
     require(mm::validate_request(ltx, {{"size", "512x320"}, {"frames", 25}}, no_inputs, task).empty(),
             "LTX rejected valid dimensions and frame count");
+    for (const auto* model : catalog.all()) {  // H.264 holds 36,864 blocks of 16x16 pixels, in any shape
+      if (model->kind != "video") continue;
+      const auto of_size = [&](const json& size) { return mm::validate_request(*model, size, no_inputs, "t2v"); };
+      for (const char* size : {"4096x2304", "2304x4096", "3072x3072"})
+        require(of_size({{"size", size}}).empty(), model->id + " refused " + size + ": " + of_size({{"size", size}}));
+      for (const json& size : {json{{"size", "4096x4096"}}, json{{"width", 4096}, {"height", 4096}}})
+        require(of_size(size) == "4096x4096 is too large for an H.264 video: at this width the largest size is 4096x2304",
+                model->id + " took a picture that H.264 cannot hold: " + of_size(size));
+      require(mm::video_size_error(*model, {{"size", "8192x8192"}}).empty(), model->id + " named a size that it does not take");
+      require(of_size({{"size", "2560x4096"}}).ends_with(" 2560x3648") || of_size({{"size", "2560x4096"}}).ends_with(" 2560x3680"),
+              model->id + ": " + of_size({{"size", "2560x4096"}}));
+    }
     require(!mm::validate_request(ltx, {}, no_inputs, "flf2v").empty(),
             "LTX accepted first/last frame generation without references");
     require(mm::validate_request(ltx, {}, {{"image", "frame.png"}, {"end_image", "last.png"}}, "flf2v").empty(),
@@ -117,10 +158,22 @@ int main(int argc, char** argv) {
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
+    require(mm::validate_request(whisper, {{"diarizer", "nemotron-3-diarization:q8_0"}}, {{"audio", "me.wav"}}, "").empty() &&
+                !mm::validate_request(whisper, {{"diarizer", "wespeaker:q8_0"}}, {{"audio", "me.wav"}}, "").empty(),
+            "the speaker model's precision can follow its name");
+    require(mm::render_show(find(catalog, "whisper")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(find(catalog, "tts-1")).find("--set weights=FILE") != std::string::npos &&
+                mm::render_show(find(catalog, "kokoro")).find("FILE.sha256") != std::string::npos &&
+                mm::render_show(omni).find("--set weights=FILE") == std::string::npos,
+            "show should list the local weights option for Whisper Turbo and Kokoro");
     for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
                   model->params.contains("vad"),
               model->id + " has the wrong answer to vad");
+    // No default: only an unset flash_attention may pick flash attention per request, so false must reach the runner.
+    require(mm::load_options(whisper, {{"flash_attention", false}}).dump() == R"({"flash_attention":false})" &&
+                whisper.params.at("flash_attention").def.is_null(),
+            "Whisper lost an explicit flash_attention=false, or gave it a default");
     require(mm::validate_request(whisper, {{"timestamps", "word"}},
                                  {{"audio", {{"filename", "audio.WAV"}}}}, "transcribe").empty(),
             "Whisper rejected the documented word timestamps request");
@@ -133,6 +186,7 @@ int main(int argc, char** argv) {
     require(mm::validate_request(whisper, {}, {{"mic", "default"}}, "transcribe").find("planned") !=
                 std::string::npos,
             "Whisper should report that live microphone input is planned");
+    require(mm::unknown_tags(whisper, "[happy]").empty(), "a model without a tag list named an unknown tag");
     const auto path = std::filesystem::absolute("release with spaces");
     const auto& ltx_fast = find(catalog, "ltx-2.5-distilled");
     for (const auto& [tag, precision] : ltx_fast.precisions) {
@@ -291,26 +345,160 @@ int main(int argc, char** argv) {
     require(mm::default_precision(qwen_image, "cuda") == "bf16" && mm::default_precision(qwen_image, "rocm") == "bf16",
             "Qwen Image should default to BF16 on CUDA and ROCm");
     require(mm::default_precision(qwen_image, "metal") == "q8_0", "Qwen Image should default to Q8_0 on Metal");
-    // Cohere on a Linux x86-64 CPU: one thread per physical core, at most 8. Elsewhere the runner chooses.
-    for (const auto* id : {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"}) {
-      const auto& cohere = find(catalog, id);
-      for (const char* tag : {"bf16", "q8_0", "q4_k"}) {
+    // Only Linux x86-64 CPUs use these thread limits. Elsewhere the runner chooses.
+    for (const auto* id : {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "omnivoice"}) {
+      const auto& model = find(catalog, id);
+      const int limit = model.id == "omnivoice" ? 20 : 8;
+      for (const auto& [tag, precision] : model.precisions) {
         const auto config = [&](const char* platform, unsigned cpus, const char* backend) {
           mm::set_target_platform(platform, cpus);
-          auto entry = mm::runner_config(cohere, cohere.precisions.at(tag), backend, path).at("models").at(0);
+          auto entry = mm::runner_config(model, precision, backend, path).at("models").at(0);
           mm::set_target_platform("", 0);
           return entry;
         };
         require(config("linux-x86_64", 4, "cpu").at("options").at("threads") == 4 &&
-                    config("linux-x86_64", 20, "cpu").at("options").at("threads") == 8,
-                "Cohere should use one thread per core, at most 8");
+                    config("linux-x86_64", 64, "cpu").at("options").at("threads") == limit,
+                model.id + " should use one thread per core up to its limit");
         require(!config("linux-x86_64", 20, "cuda").contains("options") &&
                     !config("linux-arm64", 20, "cpu").contains("options"),
-                "only the Linux x86-64 CPU should get a Cohere thread count");
+                "only the Linux x86-64 CPU should get a thread count");
         auto entry = config("linux-x86_64", 20, "cpu");
         mm::set_threads(entry, 3);
         require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
       }
+    }
+    // KittenTTS on a Linux x86-64 CPU: one thread per physical core, at most 4 (the runner alone takes 2).
+    for (const auto* id : {"kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico", "kitten-tts-mini-0.8",
+                           "kitten-tts-micro-0.8", "kitten-tts-nano-0.8"}) {
+      const auto& kitten = find(catalog, id);
+      for (const auto& [tag, precision] : kitten.precisions) {
+        const auto config = [&](const char* platform, unsigned cpus, const char* backend, unsigned cores = 0) {
+          mm::set_target_platform(platform, cpus, 0, cores);
+          auto entry = mm::runner_config(kitten, precision, backend, path).at("models").at(0);
+          mm::set_target_platform("", 0);
+          return entry;
+        };
+        require(config("linux-x86_64", 20, "cpu").at("options").at("threads") == 4 &&
+                    config("linux-x86_64", 2, "cpu").at("options").at("threads") == 2 &&
+                    config("linux-x86_64", 4, "cpu", 2).at("options").at("threads") == 2 &&
+                    config("linux-x86_64", 6, "cpu", 3).at("options").at("threads") == 3,
+                "KittenTTS should use one thread per physical core, from 2 to 4");
+        require(!config("linux-arm64", 20, "cpu").at("options").contains("threads") &&
+                    !config("linux-x86_64", 20, "cuda").at("options").contains("threads"),
+                "only the Linux x86-64 CPU should get a KittenTTS thread count");
+      }
+    }
+    {
+      const auto& model = find(catalog, "kitten-tts-2-gguf");
+      const auto& ternary = model.precisions.at("ternary");
+      const auto& q8 = model.precisions.at("q8_0");
+      const auto accepts = [&](const mm::Precision& pack, const std::string& name) {
+        return mm::validate_request(model, {{"voice", name}}, {{"text", "Hello."}}, "tts", &pack).empty();
+      };
+      const std::set<std::string> names(ternary.voices.begin(), ternary.voices.end());
+      require(names.size() == 115 && names.size() == ternary.voices.size() && names.contains("AirportAnnouncer") &&
+                  names.contains("Willow") && model.params.at("voice").def == "Bruno",
+              "KittenTTS 2 ternary should offer its 115 public presets and default to Bruno");
+      for (const auto& name : names)
+        require(accepts(ternary, name) && accepts(q8, name), "both KittenTTS 2 precisions should offer " + name);
+      for (const auto* name : {"LittleGirlExplaining", "SchoolboyPresentation", "SpanishChildCuento", "PreparedBruno"})
+        require(!accepts(ternary, name) && !accepts(q8, name), std::string("KittenTTS 2 should refuse ") + name);
+      require(!accepts(ternary, "unlisted") && !accepts(q8, "unlisted") &&
+                  mm::render_show(model).find("\nVOICES (q8_0, ternary): 115\nAirportAnnouncer, ") != std::string::npos,
+              "KittenTTS 2 should list its voices once, with their number, and refuse unknown ones");
+      require(mm::render_show(model).find("wav, 1 to 30 s, q8_0 only") != std::string::npos,
+              "KittenTTS 2 should say which recordings it copies, and with which precision");
+      const auto refusal = [&](const mm::Precision& pack, const std::string& name) {
+        return mm::validate_request(model, {{"voice", name}}, {{"text", "Hello."}}, "tts", &pack);
+      };
+      require(refusal(q8, "Wilow").find(". Closest of 115 voices: Willow, ") != std::string::npos &&
+                  refusal(ternary, "chinesenews").find("voices: ChineseNewsCctv, ") != std::string::npos &&
+                  refusal(q8, "Wilow").find("Alfred") == std::string::npos,
+              "a mistyped voice should get the closest names, not all 115");
+      json lowercase_voice = {{"voice", "willow"}};
+      mm::use_listed_voice(model, lowercase_voice, &q8);
+      require(lowercase_voice.at("voice") == "Willow" &&
+                  mm::validate_request(model, lowercase_voice, {{"text", "Hello."}}, "tts", &q8).empty(),
+              "KittenTTS 2 should accept a voice name in any case and keep its listed spelling");
+      auto only = q8;
+      only.voices = {"Bruno"};
+      require(refusal(only, "Willow").ends_with(". The q8_0 precision has it"),
+              "a voice of another precision should name that precision");
+    }
+    // KittenTTS 2 GGUF on a Linux x86-64 CPU: the same count as the compact KittenTTS models above.
+    {
+      const auto& gguf = find(catalog, "kitten-tts-2-gguf");
+      const auto config = [&](const char* platform, unsigned cpus, unsigned quota = 0, unsigned cores = 0,
+                              const char* backend = "cpu") {
+        mm::set_target_platform(platform, cpus, quota, cores);
+        auto entry = mm::runner_config(gguf, gguf.precisions.at("q8_0"), backend, path).at("models").at(0);
+        mm::set_target_platform("", 0);
+        return entry;
+      };
+      require(config("linux-x86_64", 20).at("options").at("threads") == 4 &&
+                  config("linux-x86_64", 6, 0, 3).at("options").at("threads") == 3 &&
+                  config("linux-x86_64", 4, 0, 2).at("options").at("threads") == 2,
+              "KittenTTS 2 GGUF should use one thread per physical core, from 2 to 4");
+      // A quota of 1.5 or 1.9 CPUs reads as one whole CPU.
+      require(config("linux-x86_64", 8, 1).at("options").at("threads") == 2 &&
+                  config("linux-x86_64", 1).at("options").at("threads") == 1,
+              "KittenTTS 2 GGUF should keep two threads under a small CPU quota");
+      require(!config("linux-arm64", 20).contains("options") &&
+                  !config("linux-x86_64", 20, 0, 0, "cuda").contains("options"),
+              "only the Linux x86-64 CPU should get a KittenTTS 2 GGUF thread count");
+      auto entry = config("linux-x86_64", 20);
+      mm::set_threads(entry, 3);
+      require(entry.at("options").at("threads") == 3, "--threads should win over the KittenTTS 2 GGUF default");
+    }
+    // Nemotron F16 and BF16 take 32 requests at once only on the cards where a batch gave each the words it gets alone.
+    const auto& nemotron = find(catalog, "nemotron-3.5-asr-streaming");
+    for (const char* tag : {"f16", "bf16"}) {
+      for (const auto& [backend, card, batched] : {std::tuple{"cuda", "8.9", true}, {"cuda", "8.6", false},
+                                                   {"cuda", "7.5", false}, {"cuda", "", false}, {"rocm", "gfx1100", true},
+                                                   {"rocm", "gfx1201", false}, {"rocm", "gfx1030", false}}) {
+        const auto entry =
+            mm::runner_config(nemotron, nemotron.precisions.at(tag), backend, path, card).at("models").at(0);
+        require(!entry.contains("$card") && entry.value("max_inflight", 1) == (batched ? 32 : 1) &&
+                    entry.value("options", json::object()).value("exact_batches", false) == batched,
+                "Nemotron 16-bit should batch on measured cards only");
+      }
+    }
+    // Drama on a Linux x86-64 CPU: one thread per physical core, at most 4, and two under a small CPU quota.
+    {
+      const auto& drama = find(catalog, "drama");
+      const auto& drama_seed = drama.params.at("seed");
+      require(drama_seed.flag == "--seed" && drama_seed.server == "seed" && drama_seed.def.is_null() &&
+                  mm::validate_request(drama, {{"seed", 0}}, {{"text", "Hello."}}, "tts").empty() &&
+                  mm::validate_request(drama, {{"seed", 4294967295LL}}, {{"text", "Hello."}, {"ref_audio", "me.wav"}}, "clone").empty() &&
+                  !mm::validate_request(drama, {{"seed", -1}}, {{"text", "Hello."}}, "tts").empty() &&
+                  !mm::validate_request(drama, {{"seed", 4294967296LL}}, {{"text", "Hello."}}, "tts").empty(),
+              "Drama3 accepts an optional unsigned 32-bit seed");
+      const auto config = [&](const char* platform, unsigned cpus, unsigned quota = 0, const char* backend = "cpu",
+                              unsigned cores = 0) {
+        mm::set_target_platform(platform, cpus, quota, cores);
+        auto entry = mm::runner_config(drama, drama.precisions.at("iq3_xxs"), backend, path).at("models").at(0);
+        mm::set_target_platform("", 0);
+        return entry;
+      };
+      require(config("linux-x86_64", 2).at("options").at("threads") == 2 &&
+                  config("linux-x86_64", 20).at("options").at("threads") == 4,
+              "Drama should use one thread per CPU, at most 4");
+      require(config("linux-x86_64", 4, 0, "cpu", 2).at("options").at("threads") == 2 &&
+                  config("linux-x86_64", 6, 0, "cpu", 3).at("options").at("threads") == 3,
+              "Drama should count physical cores, not hardware threads");
+      // A quota of 1.5 or 1.9 CPUs reads as one whole CPU.
+      require(config("linux-x86_64", 8, 1).at("options").at("threads") == 2 &&
+                  config("linux-x86_64", 8, 3).at("options").at("threads") == 3 &&
+                  config("linux-x86_64", 1).at("options").at("threads") == 1,
+              "Drama should keep two threads under a small CPU quota");
+      require(!config("linux-arm64", 20).contains("options"), "only Linux x86-64 should get a Drama CPU thread count");
+      // On CUDA the experts of at least four layers still run on the CPU.
+      require(config("linux-x86_64", 20, 0, "cuda").at("options").at("threads") == 8 &&
+                  config("linux-x86_64", 20, 0, "cuda", 2).at("options").at("threads") == 2 &&
+                  !config("linux-x86_64", 20, 0, "rocm").contains("options") &&
+                  !config("linux-x86_64", 20, 0, "metal").contains("options"),
+              "Drama on CUDA should use one thread per CPU core, at most 8");
+      require(drama.params.at("cpu_expert_layers").load, "a user cannot set where Drama's experts run");
     }
 #if defined(__linux__)
     // One thread per CPU core on Linux; accelerators keep four host threads.
@@ -330,6 +518,10 @@ int main(int argc, char** argv) {
       require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
       require(!mm::runner_config(h3, h3.precisions.at(tag), "cuda", path).at("models").at(0).at("options").contains("threads"),
               "MiniMax-H3 on CUDA should keep the runner's own thread count");
+      require(mm::runner_config(h3, h3.precisions.at(tag), "rocm", path).at("models").at(0).at("options").at("offload") == "auto",
+              "MiniMax-H3 on AMD GPUs should stream the layers that do not fit");
+      require(h3.precisions.at(tag).memory_by_backend.contains("rocm"),
+              "serve should not budget MiniMax-H3 on AMD GPUs as an unmeasured runner");
     }
     mm::set_target_platform("", 0);
 #endif
@@ -420,6 +612,27 @@ int main(int argc, char** argv) {
       require(mm::default_precision(base, backend) == "q8_0",
               "Qwen3-TTS Base should use the Q8_0 default on " + std::string(backend));
     }
+    // Batching has not been built or tested on Windows NVIDIA, so it keeps one request at a time there.
+    for (const auto* model : {&base, &custom}) {
+      for (const std::string tag : {"f32", "bf16", "q8_0"}) {
+        for (const auto& [platform, seats] : {std::pair{std::string("linux-x86_64"), 8}, std::pair{std::string("windows"), 1}}) {
+          mm::override_cpu_platform(platform);
+          const auto entry = mm::runner_config(*model, model->precisions.at(tag), "cuda", path).at("models").at(0);
+          mm::override_cpu_platform("");
+          require(entry.at("max_inflight") == seats && entry.at("options").at("max_batch") == seats,
+                  "Qwen3-TTS " + tag + " CUDA seats on " + platform);
+        }
+      }
+    }
+    // Both named, so the comparison also holds when the test itself runs on Windows.
+    const auto q8_0_gb = [&](const char* platform) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      return mm::memory_gb(find(there, "qwen3-tts-base").precisions.at("q8_0"), "cuda");
+    };
+    require(q8_0_gb("windows") < q8_0_gb("linux-x86_64"),
+            "Qwen3-TTS on Windows NVIDIA should reserve the memory of one request");
     require(custom.features.value("voice_design", "") == "planned" && !catalog.find("qwen3-tts-design"),
             "Qwen3-TTS VoiceDesign should be a planned feature until its pack exists");
     require(mm::validate_request(custom, {{"voice", "vivian"}, {"seed", 7}},
@@ -467,6 +680,22 @@ int main(int argc, char** argv) {
     require(mm::default_max_memory_gib(128 * gib, 0) == usual && mm::default_max_memory_gib(0, 0) == usual,
             "a large or unknown memory keeps 24 GB");
     require(mm::default_max_memory_gib(16 * gib, 24) == usual, "a card with more memory than the computer counts");
+    // Metal's own figures: Apple names 21 GB of 32 and 48 of 64. Logs of an M1 with 16 GB say 11453.25 MB.
+    for (const auto& [ram, gpu] : std::map<std::uint64_t, double>{{8, 5.33}, {16, 10.67}, {24, 16}, {32, 21.33}, {64, 48}})
+      require(std::abs(static_cast<double>(mm::metal_memory(ram * gib, 0)) / gib - gpu) < 0.01, "the GPU's part of a Mac's memory");
+    require(mm::metal_memory(16 * gib, 14336) == 14 * gib && mm::metal_memory(16 * gib, 99999) == 16 * gib,
+            "a limit that the user has set counts, up to the whole memory");
+    require(mm::default_max_memory_gib(mm::metal_memory(16 * gib, 0), 0) < 10.67 + 0.01, "a Mac's budget is the GPU's part");
+    const auto fits_mac = [&](const char* tag, std::uint64_t ram) {
+      return mm::minimum_memory_gb(find(catalog, "flux").precisions.at(tag), "metal") <= static_cast<double>(mm::metal_memory(ram * gib, 0)) / gib;
+    };
+    require(fits_mac("q8_0", 16) && !fits_mac("q8_0", 8) && fits_mac("q4_k", 8), "a 16 GB Mac keeps FLUX.3 in Q8_0, a smaller one takes Q4_K");
+
+    // A Mac's figure is the whole model. Only a model that never holds its weights shows its process footprint.
+    require(mm::render_show(find(catalog, "breeze")).find("whole model") != std::string::npos &&
+                mm::render_show(find(catalog, "breeze")).find("process footprint") == std::string::npos &&
+                mm::render_show(find(catalog, "ltx")).find("process footprint") != std::string::npos,
+            "show must say what a Mac's memory figure counts");
 
     // Kitten TTS runs on CUDA only from the Linux x86-64 CUDA package.
     const auto& kitten = find(catalog, "kitten-tts-2-mini");
@@ -486,6 +715,11 @@ int main(int argc, char** argv) {
     require(kitten2.precisions.at("ternary").runner == "kitten2" && kitten2.precisions.at("q8_0").runner == "ggml-tts",
             "KittenTTS 2 precisions should name their runners");
     require(mm::default_precision(kitten2, "cpu") == "q8_0", "KittenTTS 2 should default to q8_0 on CPU");
+    require(mm::unknown_tags(kitten2, "[Joyful] Well <laugh> [pause:1s] (((so))) x < 5 [3]").empty(),
+            "a tag that KittenTTS 2 knows, a mark or plain text was called unknown");
+    require(mm::unknown_tags(kitten2, "[happy] Hi [speaking softly] <cry> [happy]").starts_with(
+                "KittenTTS 2 GGUF has no tag [happy], [speaking softly], <cry> and may read it aloud. Its tags: [angry] "),
+            "an unknown KittenTTS 2 tag got no clear answer");
 #if defined(__linux__) && defined(__x86_64__)
     require(mm::default_precision(kitten2, "cuda") == "ternary" && mm::default_precision(kitten2, "rocm") == "ternary",
             "KittenTTS 2 should default to kt2n on Linux GPUs");
@@ -564,10 +798,53 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
               std::string("Wrong CPU default for Turbo cloning on ") + platform);
-      // NVIDIA cloning ships in the Linux x86-64 package only, at the same F32 default as its CPU.
+      // NVIDIA cloning ships for x86-64, at the same F32 default as its CPU; Arm64 has none.
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cuda") ==
                   (std::string(platform) == "linux-x86_64" ? "f32" : ""),
               std::string("Wrong NVIDIA default for Turbo cloning on ") + platform);
+    }
+    // Qwen Image makes large pictures only on an NVIDIA GPU under Linux x86-64 (qwen_image_21_limits).
+    for (const std::string platform : {"linux-x86_64", "linux-arm64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const auto* id : {"qwen-image-2.1", "qwen-image-2.1-turbo"})
+        for (const std::string backend : {"cpu", "cuda", "rocm", "metal"})
+          for (const std::string side : {"width", "height", "output_resolution", "size"}) {
+            const auto takes = [&](int size) {
+              const auto asked = side == "size" ? json(std::to_string(size) + "x512") : json(size);
+              return mm::validate_request(find(there, id), {{side, asked}}, nullptr, {}, nullptr, backend).empty();
+            };
+            require(takes(1024) && takes(2048) == (platform == "linux-x86_64" && backend == "cuda"),
+                    std::string("Wrong largest ") + side + " for " + id + " on " + backend + ", " + platform);
+          }
+    }
+    const auto& minimax = find(catalog, "minimax-h3-image");
+    for (const auto& [backend, takes] : {std::pair{"cuda", true}, std::pair{"cpu", false}, std::pair{"rocm", false}})
+      require(mm::validate_request(minimax, {{"pack_weights", "on"}}, nullptr, {}, nullptr, backend).empty() == takes &&
+                  mm::validate_request(minimax, {{"pack_weights", "off"}}, nullptr, {}, nullptr, backend).empty(),
+              std::string("pack_weights is for NVIDIA GPUs, not ") + backend);
+    // Turbo on an NVIDIA card under Windows: the ggml plugin where Linux has a runner of its own, and the CPU when the
+    // card has too little free memory.
+    for (const std::string platform : {"linux-x86_64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      for (const std::string id : {"chatterbox-turbo", "chatterbox-turbo-clone"}) {
+        const auto& turbo = find(there, id);
+        for (const auto& [tag, precision] : turbo.precisions) {
+          auto entry = mm::runner_config(turbo, precision, "cuda", ".").at("models").at(0);
+          const bool plugin = entry.contains("plugin");
+          require(precision.cpu_if_gpu_memory_short == (platform == "windows") &&
+                      plugin == (platform == "windows" || id == "chatterbox-turbo-clone") &&
+                      (platform != "windows" || precision.memory_by_backend.contains("cuda")),
+                  "Wrong NVIDIA settings for " + id + ":" + tag + " on " + platform);
+          mm::set_threads(entry, 3);
+          const auto& options = entry.at("options");
+          require(plugin ? options.at("threads") == 3 : !options.contains("threads"),
+                  "Only the ggml Turbo plugin accepts --threads on NVIDIA");
+        }
+      }
+      mm::override_cpu_platform("");
     }
     // The image models' BF16 needs more than a 16 GB Arm board has at 1024x1024, so Arm64 Linux defaults lower.
     for (const auto& [id, arm] : {std::pair{"z-image-turbo", "q4_k"}, std::pair{"flux-2-klein-4b", "q8_0"},
@@ -613,8 +890,9 @@ int main(int argc, char** argv) {
                       mm::minimum_memory_gb(precision, "cpu") == linux_peak,
                   "Z-Image Linux x86-64 memory peak and minimum for " + tag);
         } else if (platform == "darwin-arm64") {
-          require(mm::memory_gb(precision, "metal") == (tag == "f32" ? 3.9 : 2.2),
-                  "Z-Image Mac Metal memory peak for " + tag);
+          require(mm::memory_gb(precision, "metal") == generic_peak &&
+                      mm::minimum_memory_gb(precision, "metal") == (tag == "f32" ? 3.9 : 2.2),
+                  "Z-Image Mac Metal memory for " + tag + ", whole and with its layers in the file");
           if (tag != "f32")
             require(mm::memory_gb(precision, "cpu") == 18.9, "Z-Image Mac CPU memory peak for " + tag);
         } else if (platform == "linux-arm64" || platform == "windows") {
@@ -635,9 +913,10 @@ int main(int argc, char** argv) {
                   "alternate text must adjust the selected CPU minimum");
           require(selected->memory_by_backend.at("cpu").source == "estimate",
                   "substituted CPU memory must be an estimate");
-          require(mm::memory_gb(*selected, "metal") == mm::memory_gb(base, "metal") &&
+          require(std::abs(mm::memory_gb(*selected, "metal") - (mm::memory_gb(base, "metal") + delta)) < 1e-9 &&
+                      mm::minimum_memory_gb(*selected, "metal") == mm::minimum_memory_gb(base, "metal") &&
                       selected->memory_by_backend.at("metal").source == "estimate",
-                  "mapped Metal footprint must remain nonnegative and be estimated");
+                  "a Mac's whole model changes with its text encoder, not the least with the encoder in the file");
           const auto& assets = selected->server_config.at("assets");
           require(assets.at("text") == assets.at("tokenizer") &&
                   assets.at("text").get<std::string>().find(std::string("text-encoder-") + name + ".gguf") != std::string::npos,
@@ -647,6 +926,20 @@ int main(int argc, char** argv) {
       if (platform == "darwin-arm64")
         require(mm::default_precision(z_image, "cpu") == "q8_0",
                 "Z-Image should still default to q8_0 on a Mac's CPU");
+    }
+    // FLUX.3 streams its text encoder, so a smaller one does not move the GPU memory figure.
+    {
+      const auto& base = find(catalog, "flux").precisions.at("q4_k");
+      const auto* small = mm::with_text_encoder(base, "q4_k");
+      require(small && std::abs(mm::memory_gb(*small, "cuda") - mm::memory_gb(base, "cuda")) < 1e-9,
+              "Wrong memory figure with a 4-bit text encoder for flux");
+    }
+    // FLUX.2 holds its encoder, so a smaller one lowers the figure.
+    for (const auto& [id, delta] : {std::pair{"flux-2-klein-4b", -3.7}}) {
+      const auto& base = find(catalog, id).precisions.at("q4_k");
+      const auto* small = mm::with_text_encoder(base, "q4_k");
+      require(small && std::abs(mm::memory_gb(*small, "cuda") - (mm::memory_gb(base, "cuda") + delta)) < 1e-9,
+              std::string("Wrong memory figure with a 4-bit text encoder for ") + id);
     }
     // Simulate iPhone manifest entries without opening a device or reading any weights.
     {
@@ -788,6 +1081,13 @@ int main(int argc, char** argv) {
     const auto& kokoro = find(catalog, "kokoro");
     require(mm::validate_request(kokoro, json::object(), {{"text", "Hello."}}, "tts").empty(),
             "Kokoro rejected a text request");
+    const auto& kokoro_seed = kokoro.params.at("seed");
+    require(kokoro_seed.flag == "--seed" && kokoro_seed.server == "seed" && kokoro_seed.def.is_null() &&
+                mm::validate_request(kokoro, {{"seed", 0}}, {{"text", "Hello."}}, "tts").empty() &&
+                mm::validate_request(kokoro, {{"seed", 4294967295LL}}, {{"text", "Hello."}}, "tts").empty() &&
+                !mm::validate_request(kokoro, {{"seed", 4294967296LL}}, {{"text", "Hello."}}, "tts").empty() &&
+                !mm::validate_request(kokoro, {{"seed", -1}}, {{"text", "Hello."}}, "tts").empty(),
+            "Kokoro accepts an optional unsigned 32-bit seed");
     require(mm::validate_request(kokoro, {{"voice", "alloy"}}, {{"text", "Hello."}}, "tts").empty() &&
                 !mm::validate_request(kokoro, {{"voice", "coral"}}, {{"text", "Hello."}}, "tts").empty() &&
                 !mm::validate_request(kokoro, {{"voice", "alloy+af_bella"}}, {{"text", "Hello."}}, "tts").empty(),
@@ -802,6 +1102,11 @@ int main(int argc, char** argv) {
                     std::string::npos,
             "a pulled precision without a runner should say that it cannot run");
     const auto list = mm::render_list(catalog, {}, true);
+    require(mm::render_show(find(catalog, "kitten-asr-medium-enhanced"))
+                    .find("Details  emotion, pauses, emphasis and accent: multimodal run kitten-asr-medium-enhanced ") !=
+                std::string::npos &&
+                mm::render_show(find(catalog, "kitten-asr-tiny")).find("Details  ") == std::string::npos,
+            "show should say how to get the details from an Enhanced model only");
     const auto show = mm::render_show(ltx);
     require(list.find(ltx.id) != std::string::npos, "LTX missing from list --all");
     require(show.find(ltx.id) != std::string::npos && show.find("q8_0") != std::string::npos,
@@ -827,33 +1132,77 @@ int main(int argc, char** argv) {
     for (const auto* id : {"kitten-tts-nano-0.8", "kitten-tts-micro-0.8", "kitten-tts-mini-0.8"})
       require(find(catalog, id).precisions.contains("int8") && mm::default_precision(find(catalog, id), "cpu") == "f32",
               std::string(id) + " should offer int8 and default to f32");
-    // Each backend's Mithi runner reads its own pack and Python environment, so the printed command must build that one.
+    // Mithi runs from published files. The folder is written with the host's separator.
     {
-      const auto& mithi = find(catalog, "mithi").precisions.at("f32");
-#ifdef _WIN32
-      require(mithi.convert_command.starts_with("python tools/"), "Windows has python, not python3");
-#endif
+      const auto& mithi = find(catalog, "mithi");
+      const auto& precision = mithi.precisions.at("f32");
+      require(!mm::needs_conversion(mithi, precision) && precision.files.size() == 2, "Mithi should need no conversion");
       for (const std::string backend : {"cpu", "cuda", "rocm"}) {
-        const auto hint = mm::conversion_hint(mithi, backend, "converted");
-        require(hint.find("get_model.py mithi --backend " + backend + ";") != std::string::npos &&
-                    hint.find(backend == "cpu" ? "mithi-cpu-runtime" : "mithi-" + backend) != std::string::npos,
-                "Mithi's setup command does not match " + backend);
+        const auto entry = mm::runner_config(mithi, precision, backend, "files").at("models").at(0);
+        require(entry.at("pack").get<std::string>().ends_with("mithi-v1-flash-f32.gguf") && !entry.at("options").contains("assets") &&
+                    entry.at("options").at("text").get<std::string>().ends_with("mithi-v1-flash-text.tar"),
+                "Mithi's config on " + backend + " does not name its two files");
       }
-      require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
-              "Mithi show printed a placeholder");
     }
-    // Android's Mithi reads its own pack: the printed command builds that one, with no Python environment to copy.
+    // A Mithi pack converted for one device before the files were published still runs there, without a download.
     {
-      mm::override_cpu_platform("android-arm64");
-      const auto there = mm::Catalog::load(argv[1]);
-      const auto hint = mm::conversion_hint(find(there, "mithi").precisions.at("f32"), "cpu", "converted");
-      mm::override_cpu_platform("");
-      require(hint.find("get_model.py mithi --backend android;") != std::string::npos &&
-                  hint.find("mithi-cpu-runtime") == std::string::npos,
-              "Mithi's setup command does not match Android");
+      const auto home = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_home";
+      std::filesystem::remove_all(home);
+      const auto& mithi = find(catalog, "mithi");
+      const auto& precision = mithi.precisions.at("f32");
+      const auto form = [&](const char* backend) -> const mm::Precision& {
+        return mm::installed_form(home, mithi, precision, backend);
+      };
+      require(&form("cuda") == &precision, "no pack is here yet");
+      const auto dir = mm::converted_dir(home, mithi, precision);
+      std::filesystem::create_directories(dir / "fe_assets");
+      std::ofstream(dir / "mithi.vcmp").put('\n');
+      const auto& earlier = form("cuda");
+      require(&earlier != &precision && mm::needs_conversion(mithi, earlier) && earlier.files.empty(),
+              "the converted CUDA pack should be used");
+      const auto entry = mm::runner_config(mithi, earlier, "cuda", dir).at("models").at(0);
+      require(std::filesystem::path(entry.at("pack").get<std::string>()).lexically_normal() == dir.lexically_normal() / "" ||
+                  std::filesystem::path(entry.at("pack").get<std::string>()).lexically_normal() == dir.lexically_normal(),
+              "the converted pack runs from its folder, not " + entry.at("pack").dump());
+      require(entry.at("options").contains("assets") && !entry.at("options").contains("text"), "and with its own text data");
+      require(&form("cpu") == &precision && &form("rocm") == &precision, "a CUDA pack is for CUDA alone");
+      std::filesystem::remove_all(home);
     }
-    // Mithi starts its Python front end from "$file:../../.setup/mithi-cpu-runtime/bin/python". A Windows environment
-    // keeps the interpreter at Scripts/python.exe, so the config must point there when bin/python is missing.
+    // A pack from before the native text front end (a Python helper under frontend/) does not count as converted: pull
+    // gets the published files.
+    {
+      const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_pack";
+      std::filesystem::remove_all(root);
+      std::filesystem::create_directories(root / "frontend" / "assets");
+      const auto& mithi = *find(catalog, "mithi").precisions.at("f32").earlier;
+      require(!mm::converted(mithi, "cpu", root), "an old Mithi pack should not count as converted");
+      std::filesystem::create_directories(root / "fe_assets");
+      const auto ready = [&](const char* backend) { return mm::converted(mithi, backend, root); };
+      require(!mm::converted_any(mithi, root), "Mithi text data alone has no weights");
+      std::ofstream(root / "mithi.vcmp").put('\n');
+      require(ready("cuda") && !ready("cpu") && !ready("rocm"), "CUDA Mithi weights are for CUDA alone");
+      std::ofstream(root / "mithi.json").put('\n');
+      require(!ready("rocm"), "ROCm Mithi still needs weights");
+      std::ofstream(root / "mithi.safetensors").put('\n');
+      require(ready("rocm") && !ready("cpu"), "ROCm Mithi weights cannot run on the CPU");
+      for (const auto* name : {"manifest.json", "mithi_decoder_fp32_arch.json", "mithi-v1-flash-cpu.gguf"})
+        std::ofstream(root / name).put('\n');
+      mm::override_cpu_platform("linux-x86_64");
+      require(ready("cpu"), "the published Mithi CPU pack uses GGUF");
+      mm::override_cpu_platform("android-arm64");
+      require(!ready("cpu"), "Android Mithi cannot read the desktop GGUF");
+      std::filesystem::remove(root / "mithi-v1-flash-cpu.gguf");
+      std::ofstream(root / "mithi_small.msw").put('\n');
+      require(!ready("cpu"), "Mithi still needs its decoder");
+      std::ofstream(root / "mithi_decoder_fp32.bin").put('\n');
+      require(ready("cpu"), "Android reads locally converted Mithi weights");
+      mm::override_cpu_platform("");
+      require(ready("cpu") && mm::converted_any(mithi, root), "locally converted Mithi CPU pack missing");
+      std::filesystem::remove_all(root);
+    }
+    // An entry may start a program from "$file:../../.setup/NAME/bin/python" (no shipped one does since Mithi's
+    // front end is native). A Windows environment keeps the interpreter at Scripts/python.exe, so the config must point
+    // there when bin/python is missing.
     {
       const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_python";
       const auto pack = root / "models" / "mithi";
@@ -861,8 +1210,11 @@ int main(int argc, char** argv) {
       std::filesystem::remove_all(root);
       std::filesystem::create_directories(pack);
       const auto& mithi = find(catalog, "mithi");
+      auto with_environment = mithi.precisions.at("f32");
+      with_environment.server_config["options"] = {
+          {"helper_python", "$file:../../.setup/mithi-cpu-runtime/bin/python"}};
       const auto helper = [&] {
-        return std::filesystem::path(mm::runner_config(mithi, mithi.precisions.at("f32"), "cpu", pack)
+        return std::filesystem::path(mm::runner_config(mithi, with_environment, "cpu", pack)
                                          .at("models").at(0).at("options").at("helper_python").get<std::string>());
       };
       require(helper() == (environment / "bin" / "python").lexically_normal(), "Mithi without an environment");

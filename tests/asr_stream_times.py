@@ -23,12 +23,12 @@ def wav(samples, rate=16000):
             (2).to_bytes(2, "little") + (16).to_bytes(2, "little") + b"data" + len(data).to_bytes(4, "little") + data)
 
 
-def post(port, sizes, rate=16000, status=200, **fields):
+def post(port, sizes, rate=16000, status=200, timeout=10, **fields):
     body = b"".join(f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
                     for name, value in {"model": "stub-asr", **fields}.items())
     for size in sizes:
         body += b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n' + wav(size, rate) + b"\r\n"
-    client = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     client.request("POST", "/v1/audio/transcriptions", body + b"--b--\r\n", {"Content-Type": "multipart/form-data; boundary=b"})
     response = client.getresponse()
     raw = response.read().decode()
@@ -131,6 +131,11 @@ def check_live(port):
     assert behind[-1]["text"] == " ".join(parts(160000, 240000, 240000, 89600)), behind
     shown = live(port, silence, 1600, model="stub-long", prompt="early")
     assert shown[-1]["text"] == " ".join(parts(400000, 323200)), shown
+    # Moonshine cuts a live stream itself: it gets all of it once, and what it has finished is committed text.
+    own = live(port, silence, 1600, model="moonshine-stub")
+    assert own[-1]["text"] == parts(720000)[0], own
+    assert [(e["text"], e["audio_end_ms"]) for e in own if e["type"] == "transcript.text.snapshot"] == [
+        (parts(720000)[0], 45000)], own
 
 
 def voice(seconds, wander=0):
@@ -182,7 +187,8 @@ def check_speech_only(port):
     assert json.loads(post(port, [recording], vad="false"))["text"] == "stub transcript: 208000 samples at 16000 Hz"
     # A pause of less than two seconds stays in, and more speech than the model takes at once is still cut.
     assert len(ask(speech + [0] * 24000 + speech)["segments"]) == 1
-    assert len(ask([0] * 160000 + speech * 12)["segments"]) == 2
+    # Checking all 34 seconds for speech can take over 10 seconds under ThreadSanitizer.
+    assert len(ask([0] * 160000 + speech * 12, timeout=30)["segments"]) == 2
     nothing = ask(160000)
     assert (nothing["text"], nothing["segments"], nothing["duration"]) == ("", [], 10), nothing
     assert (ask(160000, "text").strip(), ask(160000, "srt").strip()) == ("", "")
@@ -196,6 +202,9 @@ def check_speech_only(port):
     # A text to align belongs to the whole recording.
     refused = json.loads(post(port, [recording], vad="true", control='{"align_text": "Hello."}', status=400))
     assert refused["error"]["param"] == "align_text", refused
+    # So does a reference transcript: each stretch would be given all of it.
+    refused = json.loads(post(port, [recording], vad="true", control='{"reference_transcript": "Hello."}', status=400))
+    assert refused["error"]["param"] == "reference_transcript", refused
 
 
 def check_turns(port):
@@ -395,10 +404,16 @@ def main(server):
         port = probe.getsockname()[1]
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "server.json"
-        config.write_text(json.dumps({"engines": {"default": {"device_kind": "cpu"}, "second": {"device_kind": "cpu"}},
+        lanes = Path(folder) / "lanes.json"
+        lanes.write_text(json.dumps({"schema": "multimodal.lanes.v1", "entries": [
+            {"model": "moonshine-stub", "lane": "*", "backend": "cpu-stub", "tier": "X", "status": "active"}]}))
+        engines = {"default": {"device_kind": "cpu"}, "second": {"device_kind": "cpu"},
+                   "own": {"device_kind": "cpu", "lanes_json": str(lanes)}}
+        config.write_text(json.dumps({"engines": engines,
                                       "models": [{"name": "stub-asr", "backend": "multimodal", "max_inflight": 1},
                                                  {"name": "stub-long", "plugin": "stub-asr", "backend": "multimodal",
-                                                  "engine": "second", "options": {"max_audio_s": 40}}]}))
+                                                  "engine": "second", "options": {"max_audio_s": 40}},
+                                                 {"name": "moonshine-stub", "backend": "multimodal", "engine": "own"}]}))
         process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)])
         try:
             for _ in range(100):

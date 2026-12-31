@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <span>
 #include <unordered_map>
@@ -376,6 +377,8 @@ class VcBackend final : public Backend {
                         {"content_type", content_type_for(p.response_format, p.stream_format == "sse")}};
     if (req->pieces.empty()) return submit_text(req, p, p.input, handle);
     req->speech = p;
+    // Without a seed Qwen3-TTS draws one for each call; the parts of one text are spoken with the same one.
+    if (!p.seed && plugin_.starts_with("qwen3-tts-") && plugin_.ends_with("-native")) req->speech.seed = std::random_device{}();
     return submit_piece(req, handle);
   }
 
@@ -423,6 +426,10 @@ class VcBackend final : public Backend {
     return growing && plugin_.starts_with("kitten-asr-") ? std::min(info_.max_audio_s, 60) : info_.max_audio_s;
   }
 
+  // Moonshine cuts a live stream of any length itself, at a pause or its quietest point. A second cut here, over its
+  // own, can fall inside a word, which the parts on both sides then write.
+  bool cuts_live_itself() const { return plugin_.starts_with("moonshine-"); }
+
   Error submit_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle, bool stream) {
     if (stopping_) return unavailable_error("model is shutting down");
     // Whisper and Cohere Transcribe decode with a beam.
@@ -458,6 +465,9 @@ class VcBackend final : public Backend {
     if ((too_long || speech_only) && p.control.contains("align_text"))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "align_text needs the whole recording at once, without vad", "align_text");
+    if ((too_long || speech_only) && p.control.contains("reference_transcript"))
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "reference_transcript needs the whole recording at once, without vad", "reference_transcript");
     if (too_long || (speech_only && !stream)) {
       // In parts of 60 seconds Parakeet can leave out long stretches of speech, so a longer recording gets parts of 30.
       const size_t part = plugin_ == "parakeet" && too_long ? std::min<size_t>(limit, 30 * 16000) : limit;
@@ -553,6 +563,10 @@ class VcBackend final : public Backend {
     return st == MM_OK ? Error{} : from_vc(st, &e);
   }
 
+  void share_device(bool shared) override {
+    if (engine_ && model_) mm_model_share_device(engine_->e, model_, shared);
+  }
+
   void cancel(uint64_t h, int reason) override {
     if (!engine_ || !model_) return;
     const int32_t why = reason == 1 ? MM_CANCEL_DEADLINE : reason == 2 ? MM_CANCEL_SHUTDOWN : MM_CANCEL_REQUEST;
@@ -640,6 +654,7 @@ class VcBackend final : public Backend {
     size_t fed = 0;                    // how much of it the running part took
     LiveCut live;                      // where the running part ends
     size_t start = 0;                  // the sample at which it began
+    int64_t committed_ms = 0;          // the audio whose text a model that cuts itself last committed
     bool open = false;                 // it takes more audio
     bool ended = false;                // no more audio comes
     std::atomic<bool> cut{false};      // another part follows
@@ -733,7 +748,7 @@ class VcBackend final : public Backend {
     // Short parts cost more: Whisper computes 30 seconds for each. A model that is behind gets longer ones to catch up.
     const int32_t late = fresh.size() > size_t(kLatePart) * 16000 ? 30 : kLatePart;
     const int32_t seconds = r.early ? at_once(true) : std::min(at_once(true), late);
-    const auto cut = r.live.feed(fresh, size_t(seconds) * 16000);
+    const auto cut = r.live.feed(fresh, cuts_live_itself() ? 0 : size_t(seconds) * 16000);
     const size_t take = cut.value_or(fresh.size());
     mm_error e{};
     int32_t st = take ? mm_asr_stream_feed(engine_->e, r.id, fresh.data(), take * sizeof(float), &e) : MM_OK;
@@ -1151,6 +1166,14 @@ class VcBackend final : public Backend {
         r.segment_words.push_back(r.words.size() - words_before);
         if (!r.asr_stream) {
           r.sink->on_event(json{{"type", "segment"}, {"segment", seg}, {"delta", text}});
+        } else if (cuts_live_itself()) {
+          // No cut here says what is final, so the end of one of the model's parts does, about as often as a cut would:
+          // the event repeats the whole text.
+          const int64_t end_ms = ev.t1_ms + int64_t(r.offset_s * 1000);
+          if (end_ms - r.committed_ms >= kLatePart * 1000) {
+            r.committed_ms = end_ms;
+            r.sink->on_event(json{{"type", "transcript.text.snapshot"}, {"text", r.text}, {"audio_end_ms", end_ms}});
+          }
         } else if (seg.contains("speaker")) {
           // A live stream has no deltas to carry who spoke when: send the segment as OpenAI names it.
           seg["type"] = "transcript.text.segment";

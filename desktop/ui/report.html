@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Report a problem</title>
+<link rel="stylesheet" href="style.css">
+<script src="report.js" defer></script>
+</head>
+<body>
+<main class="report">
+  <h1>Report a problem</h1>
+  <label for="text">What went wrong?</label>
+  <textarea id="text" rows="5" maxlength="4000" autofocus></textarea>
+  <p>Nothing is sent until you press Send. This also works with usage statistics turned off. Everything that will be sent to PostHog:</p>
+  <pre id="preview" tabindex="0" aria-label="Everything that will be sent"></pre>
+  <button id="send" class="primary" disabled>Send</button>
+  <p id="sent" role="status"></p>
+</main>
+</body>
+</html>

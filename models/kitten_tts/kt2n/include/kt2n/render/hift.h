@@ -81,13 +81,18 @@ void* kt2n_hift_create2(const void* const* weights, int n_weights, int max_b, in
 // GPU has room for the parallel branches). The resblock grouping (kt2n_hift_set_group) does not apply.
 #define KT2N_HIFT_COMPACT 1
 void* kt2n_hift_create3(const void* const* weights, int n_weights, int max_b, int max_t, int max_frame_rows, int flags);
-// Same, KT2N_HIFT_COMPACT only, with the run scratch (every buffer a run writes before it reads it: f0, noise, sines,
-// source, STFT, upsampled chains, partial sums) carved from the caller's `scratch` instead of allocated; the
+// Same, with the run scratch (every buffer a run writes before it reads it: f0, noise, sines, source, STFT, upsampled
+// chains, partial sums) carved from the caller's `scratch` instead of allocated (scratch == nullptr: allocated); the
 // counters and constant tables stay the handle's own. The caller may reuse the scratch between runs (its contents
-// on entry do not matter: a run writes each scratch element before reading it). scratch_bytes must be at least
-// kt2n_hift_compact_scratch_bytes(max_b, max_frame_rows).
+// on entry do not matter: a run writes each scratch element before reading it, and a run's side streams start after
+// the caller's stream and join it before the run returns). scratch_bytes must be at least
+// kt2n_hift_scratch_bytes(max_b, max_frame_rows, flags).
 void* kt2n_hift_create4(const void* const* weights, int n_weights, int max_b, int max_t, int max_frame_rows, int flags,
                         void* scratch, size_t scratch_bytes);
+size_t kt2n_hift_scratch_bytes(int max_b, int max_frame_rows, int flags);
+// A compact layout of `base` for wider calls: the same weights, tables, streams and counters, run buffers carved from
+// `scratch` (which may be base's own: the two must never run at once). Destroy it before base.
+void* kt2n_hift_create_compact_view(void* base, int max_t, int max_frame_rows, void* scratch, size_t scratch_bytes);
 size_t kt2n_hift_compact_scratch_bytes(int max_b, int max_frame_rows);
 const char* kt2n_hift_last_error(void);
 void kt2n_hift_destroy(void* h);

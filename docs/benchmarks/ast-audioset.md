@@ -11,7 +11,7 @@
 | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **381 ms**<br>1.48 s<br>402 ms | **388 MiB**<br>431 MiB<br>836 MiB | **27**<br>7<br>25 | – |
 | EPYC 9575F CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **219 ms**<br>1.42 s<br>1.42 s | 278 MiB<br>**272 MiB**<br>846 MiB | – | **0.5 s**<br>1.5 s<br>5.5 s |
 | EPYC 9575F CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **154 ms**<br>1.05 s<br>179 ms | 284 MiB<br>**275 MiB**<br>845 MiB | – | **0.5 s**<br>1.1 s<br>3.4 s |
-| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **7.7 ms**<br>13.8 ms<br>11.5 ms | **801 MiB**<br>861 MiB<br>905 MiB | 700<br>593+<br>1031+ | – |
+| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **7.6 ms**<br>12.8 ms<br>11.0 ms | **770 MiB**<br>828 MiB<br>920 MiB | **2223**<br>930<br>2012 | – |
 | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **5.8 ms**<br>12.6 ms<br>7.0 ms | **660 MiB**<br>709 MiB<br>699 MiB | **2770**<br>678<br>– | 0.8 s<br>**0.7 s**<br>7.3 s |
 | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.2 ms**<br>12.7 ms<br>6.9 ms | **661 MiB**<br>677 MiB<br>699 MiB | **2548**<br>703<br>– | 0.8 s<br>0.8 s<br>7.3 s |
 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.5 ms**<br>13.1 ms<br>25.5 ms | **591 MiB**<br>645 MiB<br>653 MiB | **2417**<br>653<br>– | 0.7 s<br>**0.7 s**<br>9.5 s |

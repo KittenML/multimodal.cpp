@@ -9,12 +9,16 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
+import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 
@@ -41,6 +45,24 @@ def short_wav_inputs():
     return {"short.wav": truncated, "streaming.wav": streaming}
 
 
+def whisper_gguf(*, version=3, architecture=b"whisper", ftype=None, file_type=None, architecture_last=False):
+    def string(value):
+        return struct.pack("<Q", len(value)) + value
+
+    fields = []
+    if architecture is not None:
+        fields.append(string(b"general.architecture") + struct.pack("<I", 8) + string(architecture))
+    if ftype is not None:
+        fields.append(string(b"whisper.ftype") + struct.pack("<Ii", 5, ftype))
+    if file_type is not None:
+        fields.append(string(b"general.file_type") + struct.pack("<II", 4, file_type))
+    if architecture_last:
+        fields.reverse()
+    header = struct.pack("<4sIQQ", b"GGUF", version, 1, len(fields)) + b"".join(fields)
+    header += string(b"weight") + struct.pack("<IQQIQ", 2, 4, 4, 1, 0)  # one 4 x 4 F16 tensor
+    return header + bytes(-len(header) % 32) + bytes(32)
+
+
 class Runner(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -54,7 +76,7 @@ class Runner(BaseHTTPRequestHandler):
     def json_reply(self, body, status=200):
         self.reply(json.dumps(body).encode(), "application/json", status)
 
-    def stream(self, content_type, frames, pause=False, complete=True, pause_after=None):
+    def stream(self, content_type, frames, pause=False, complete=True, pause_after=()):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Transfer-Encoding", "chunked")
@@ -66,7 +88,7 @@ class Runner(BaseHTTPRequestHandler):
                 deadline = time.monotonic() + 5
                 while not Path("release-stream").exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
-            if index == pause_after:
+            if index in pause_after:
                 time.sleep(1.2)  # the progress line starts after half a second
         if complete:
             self.wfile.write(b"0\r\n\r\n")
@@ -84,6 +106,9 @@ class Runner(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         try:
+            if os.environ.get("TEST_WEIGHTS_RECEIPT"):
+                assert self.config_path.is_file(), "runner config was removed while the runner was live"
+                assert os.environ["TEST_LOCAL_WEIGHT"].encode() not in body, "local weights path leaked into request"
             if self.path in ("/v1/audio/transcriptions", "/v1/audio/translations"):
                 self.transcribe(body)
             elif self.path == "/v1/audio/speech":
@@ -98,11 +123,17 @@ class Runner(BaseHTTPRequestHandler):
             assert base64.b64decode(body["reference_audio_b64"]) == wav_bytes() and "voice" not in body, body
             assert body.get("reference_text", "own recording") == body["input"], body
             return self.reply(wav_bytes(), "audio/wav")
-        assert body["model"] == "fake-voice", body
-        if body["input"] in ("say this", "say it slowly", "say it in a second"):
+        if body["model"] == "fake-picky":
+            assert body["reference_audio_b64"] and body["reference_text"] == "reference transcript", body
+            return self.reply(wav_bytes(), "audio/wav")
+        assert body["model"] == "fake-voice" and "weights" not in body, body
+        if body["input"] in ("say this", "say it slowly", "say it when seen"):
             if body["input"] != "say this":
                 Path("speaking").touch()
-                time.sleep(30 if body["input"] == "say it slowly" else 1)
+                give_up = time.monotonic() + 30
+                # "when seen": the test removes the file after it has looked at this process.
+                while time.monotonic() < give_up and (body["input"] == "say it slowly" or Path("speaking").exists()):
+                    time.sleep(0.02)
             assert body.get("voice", "calm") == "calm", body
             return self.reply(wav_bytes(), "audio/wav")
         assert body["stream_format"] == "audio", body
@@ -130,6 +161,7 @@ class Runner(BaseHTTPRequestHandler):
             parts[name] = part.get_payload(decode=True)
             if name == "file":
                 assert parts[name] == short_wav_inputs().get(part.get_filename(), wav_bytes()), part.get_filename()
+        assert "weights" not in parts, parts.keys()
         assert parts["model"] in (b"fake-whisper", b"fake-kitten-asr-tiny", b"fake-diar") and "file" in parts, parts.keys()
         if parts["model"] == b"fake-diar":
             return self.json_reply({"text": "speaker_0", "segments": [{"speaker": "speaker_0", "start": 0.1, "end": 0.5}]})
@@ -138,6 +170,8 @@ class Runner(BaseHTTPRequestHandler):
         if "speaker_turns" in parts:  # of a recording list's part: the turns are on the part's clock
             turn = json.loads(parts["speaker_turns"])["turns"][0]
             assert (turn["start"], turn["end"]) == (0.1, 0.5), turn
+            if parts["response_format"] == b"rttm":
+                return self.reply(b"SPEAKER ref 1 0.100 0.400 <NA> <NA> speaker_0 <NA> <NA>\n", "text/plain")
             return self.reply(b"1\n00:00:00,100 --> 00:00:00,500\nspeaker_0: hello\n\n", "text/plain")
         if self.path.endswith("translations"):
             assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
@@ -171,9 +205,10 @@ class Runner(BaseHTTPRequestHandler):
                 return
             assert body["model"] == "fake-video", body
             if body.get("stream"):  # a terminal follows the steps
-                steps = [b'data: {"type":"video_generation.progress","step":%d,"steps":4}\n\n' % n for n in (1, 2)]
+                time.sleep(1.2)
+                steps = [b'data: {"type":"video_generation.progress","step":%d,"steps":4}\n\n' % n for n in (0, 2)]
                 result = {"type": "video_generation.completed", "b64_json": base64.b64encode(MP4).decode()}
-                self.stream("text/event-stream", [*steps, b"data: " + json.dumps(result).encode() + b"\n\n"], pause_after=1)
+                self.stream("text/event-stream", [*steps, b"data: " + json.dumps(result).encode() + b"\n\n"], pause_after=(0, 1))
                 return
             assert body["num_frames"] == 9, body
             assert body["task"] == "i2v" and base64.b64decode(body["image"]) == PNG, body
@@ -232,12 +267,37 @@ def fixtures(root):
              {"voice": dict(type="string", flag="--voice"), "speed": dict(type="float")}, ["wav", "pcm"], True)
     manifest(catalog, "copy", "speech", "/v1/audio/speech", ["clone"], {"text": text, "ref_audio": dict(audio, tasks=["clone"])},
              {"ref_text": dict(type="string", server="reference_text")}, ["wav"])
+    manifest(catalog, "picky", "speech", "/v1/audio/speech", ["tts", "clone"],
+             {"text": text, "ref_audio": dict(audio, tasks=["clone"], required=True, precisions=["q8_0"], min_seconds=1,
+                                              max_seconds=30, needs_words=True, server="reference_audio_b64"),
+              "ref_text": dict(types=["txt"], tasks=["clone"], server="reference_text")},
+             {"words": dict(type="string", server="reference_text")}, ["wav"])
+    picky = json.loads((catalog / "picky.json").read_text())
+    picky["precisions"]["q8_0"] = dict(backends=["cpu"], default_on=[], files=[])
+    (catalog / "picky.json").write_text(json.dumps(picky), encoding="utf-8")
     manifest(catalog, "whisper", "transcription", "/v1/audio/transcriptions", ["transcribe", "translate"],
              {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language"),
                                                  "diarizer": dict(type="enum", values=["diar"], server="diarizer"),
                                                  "vad": dict(type="bool", server="vad"),
                                                  "vad_threshold": dict(type="float", min=0, max=1, server="vad_threshold")},
              ["text", "srt"], True)
+    whisper = json.loads((catalog / "whisper.json").read_text())
+    whisper.update(id="whisper-turbo", aliases=["whisper-local-test"], server_model="fake-whisper")
+    pinned = "Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-f32.gguf"  # pinned, so its download size is known
+    whisper["precisions"]["f32"]["files"] = [pinned]
+    whisper["precisions"]["f32"]["server_config"] = {"backend": "multimodal", "pack": "$file:" + pinned,
+                                                     "revision": "pinned", "dtype": "fp32", "quant": "none"}
+    half = pinned.replace("f32", "f16")
+    whisper["precisions"]["f16"] = dict(backends=["cpu"], default_on=[], files=[half],
+                                        server_config={"backend": "multimodal", "pack": "$file:" + half,
+                                                       "revision": "pinned", "dtype": "fp16w+fp32acc", "quant": "none"})
+    # The fake runner needs little memory. Keep the real download sizes from triggering host-dependent warnings.
+    for precision in whisper["precisions"].values():
+        precision["memory_gb"] = 0.1
+    (catalog / "whisper-turbo.json").write_text(json.dumps(whisper))
+    kokoro = json.loads((catalog / "voice.json").read_text())
+    kokoro.update(id="kokoro", aliases=["tts-1"], precisions=whisper["precisions"])
+    (catalog / "kokoro.json").write_text(json.dumps(kokoro))
     manifest(catalog, "diar", "transcription", "/v1/audio/transcriptions", ["transcribe"],
              {"audio": dict(audio, main=True)}, {}, ["verbose_json"])
     manifest(catalog, "kitten-asr-tiny", "transcription", "/v1/audio/transcriptions", ["transcribe"],
@@ -363,6 +423,45 @@ def test(executable, root):
         assert (players / "played").read_bytes() == b"\n\n\n", "three pieces were not played one each"
         with wave.open(str(root / "piped.wav"), "rb") as audio:
             assert audio.getframerate() == VOICE_RATE and audio.readframes(audio.getnframes()) == PCM * 3
+        # The runner ends after the first sentence and another program opens its port: that one is sent nothing.
+        env["TEST_RUNNER_PID"] = str(root / "runner")
+        (players / "played").unlink()
+        asked = []
+
+        class Stranger(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+
+            do_POST = do_GET
+
+        with subprocess.Popen([*piped[:-1], "ended.wav"], stdin=subprocess.PIPE, **options) as run:
+            run.stdin.write(b"The first sentence. ")
+            run.stdin.flush()
+            deadline = time.monotonic() + 60
+            while not (players / "played").exists():
+                assert time.monotonic() < deadline and run.poll() is None, "the first sentence was not played"
+                time.sleep(0.02)
+            pid, port = map(int, (root / "runner").read_text().split())
+            os.kill(pid, signal.SIGKILL)
+            deadline = time.monotonic() + 15
+            # A killed process closes its port a moment before the system reports that it has ended.
+            state = ["ps", "-o", "stat=", "-p", str(pid)]
+            while subprocess.run(state, capture_output=True, text=True).stdout.strip()[:1] not in ("", "Z"):
+                assert time.monotonic() < deadline, "the runner did not end"
+                time.sleep(0.02)
+            while True:
+                try:
+                    stranger = HTTPServer(("127.0.0.1", port), Stranger)
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline, "the port stayed taken"
+                    time.sleep(0.02)
+            with stranger:
+                threading.Thread(target=stranger.serve_forever, daemon=True).start()
+                _, err = run.communicate(b"The second.", timeout=15)
+                stranger.shutdown()
+        del env["TEST_RUNNER_PID"]
+        assert run.returncode == 5 and not asked and b"signal 9" in err, (run.returncode, asked, err)
         # A line with nothing to say is not sent, long text without spaces is cut between characters, and with no
         # player the whole .wav is still written.
         (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
@@ -389,6 +488,23 @@ def test(executable, root):
     cli("copy", "own recording", "--voice", "anna", "--in", "ref_audio=ref.wav", "-o", "anna.wav")
     assert b"saved voices: anna" in cli("copy", "her words", "--voice", "ana", code=1).stderr
     print("PASS saved voice by name")
+
+    # One precision of this model copies a voice, and is chosen for it. What it cannot copy is refused before it loads.
+    for seconds in (0.5, 5, 30.5):
+        with wave.open(str(root / f"{seconds}.wav"), "wb") as audio:
+            audio.setparams((1, 2, 8000, 0, "NONE", ""))
+            audio.writeframes(b"\1\0" * int(8000 * seconds))
+    recording = lambda name: ("--in", f"ref_audio={name}", "--in", "ref_text=ref.txt")
+    for args, error in (((*recording("30.5.wav"),), b"error: the recording is 30.5 seconds long, and picky copies 1 to 30 seconds"),
+                        ((*recording("0.5.wav"),), b"error: the recording is 0.5 seconds long, and picky copies 1 to 30 seconds"),
+                        ((*recording("5.wav"),), None),
+                        (("--in", "ref_audio=5.wav"), b"error: picky needs the words spoken in the recording"),
+                        (("--in", "ref_audio=5.wav", "--set", "words= "), b"error: picky needs the words spoken in the recording")):
+        result = cli("picky", "her words", *args, "-o", "picky.wav", code=0 if error is None else 1)
+        assert b"picky:q8_0" in result.stderr if error is None else result.stderr.startswith(error), result.stderr
+    refused = cli("picky:f32", "her words", *recording("5.wav"), "-o", "picky.wav", code=1).stderr
+    assert refused.startswith(b"error: picky:f32 does not copy a voice\nhint: use picky:q8_0"), refused
+    print("PASS the precision that copies a voice")
 
     result = cli("voice", "streamed", "--stream", "--json", "-o", "streamed.wav")
     assert json.loads(result.stdout)["sample_rate"] == VOICE_RATE
@@ -430,6 +546,104 @@ def test(executable, root):
     cli("whisper", "ref.wav", "--set", "vad=true", "--set", "vad_threshold=0.6", "-o", "vad.txt")
     print("PASS multipart translation and streamed transcription JSON")
 
+    weights = root / "local models" / "local-whisper.gguf"
+    weights.parent.mkdir()
+    weights.write_bytes(b"local fixture")
+    receipt = root / "weights-config.json"
+    env["TEST_WEIGHTS_RECEIPT"] = str(receipt)
+    env["TEST_LOCAL_WEIGHT"] = str(weights)
+    scratch = root / "cache" / "scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    old_tmp = env.get("TMPDIR")
+    env["TMPDIR"] = str(scratch)
+    local = cli("whisper-local-test:f32", "ref.wav", "--set", "weights=" + str(weights), "--json", "-o", "-")
+    result = json.loads(local.stdout)
+    assert result["cache_hit"] is None and result["precision"] is None and result["text"] == "hello world", result
+    saved = json.loads(receipt.read_text())
+    loaded = saved["config"]["models"][0]
+    assert loaded["pack"] == str(weights) and not {"revision", "dtype", "quant"} & loaded.keys(), saved
+    assert not Path(saved["directory"]).exists(), saved
+    if os.name != "nt":
+        assert saved["mode"] == 0o700 and saved["owner"] == os.geteuid(), saved
+    many = cli("whisper-local-test:f32", "ref.wav", "ref.wav", "--set", "weights=" + str(weights), "--json", "-o", "-")
+    results = [json.loads(line) for line in many.stdout.splitlines()]
+    assert len(results) == 2 and all(item["cache_hit"] is None and item["precision"] is None and
+                                     item["text"] == "hello world" for item in results), results
+    assert not Path(json.loads(receipt.read_text())["directory"]).exists()
+    # Only an explicit precision that conflicts with unambiguous Whisper metadata stops the run.
+    args = ("ref.wav", "--set", "weights=" + str(weights), "-o", "-")
+    f16 = whisper_gguf(ftype=1, file_type=1)
+    receipt.unlink()
+    for model, data, tag in (("whisper-turbo:f32", whisper_gguf(version=2, ftype=1), b"f16"),
+                             ("whisper-local-test:f32", whisper_gguf(file_type=1), b"f16"),
+                             ("whisper-turbo:f32", f16, b"f16"),
+                             ("whisper-turbo:f16", whisper_gguf(ftype=0), b"f32"),
+                             ("whisper-turbo:f32", whisper_gguf(ftype=7, file_type=7), b"q8_0"),
+                             ("whisper-turbo:f32", whisper_gguf(ftype=12, file_type=14), b"q4_k"),
+                             ("whisper-turbo:f32", whisper_gguf(ftype=24, file_type=32), b"bf16")):
+        weights.write_bytes(data)
+        denied = cli(model, *args, code=1)
+        assert b"whisper-turbo:" + tag in denied.stderr and not receipt.exists(), denied.stderr
+    weights.write_bytes(f16)
+    for model in ("whisper-turbo", "whisper-local-test:f16"):
+        assert cli(model, *args).stdout.strip() == b"hello world"
+    for data in (whisper_gguf(), whisper_gguf(architecture=None, ftype=1),
+                 whisper_gguf(architecture=b"other", file_type=1), whisper_gguf(ftype=123, file_type=1),
+                 whisper_gguf(ftype=1, file_type=0), whisper_gguf(ftype=0, file_type=1)):
+        weights.write_bytes(data)
+        assert cli("whisper-turbo:f32", *args).stdout.strip() == b"hello world"
+    weights.write_bytes(b"local fixture")
+    print("PASS explicit Whisper precision tags are checked against local GGUF metadata")
+    receipt.unlink()
+    for model in ("whisper-turbo", "whisper-local-test:f16"):
+        weights.write_bytes(whisper_gguf(architecture=b"kokoro_tts", file_type=1, architecture_last=True))
+        denied = cli(model, *args, code=1)
+        assert b"for Kokoro" in denied.stderr and b"Whisper Turbo GGUF" in denied.stderr and not receipt.exists()
+    weights.write_bytes(f16)
+    for model in ("kokoro", "tts-1:f16"):
+        denied = cli(model, "say this", "--set", "weights=" + str(weights), "-o", "local.wav", code=1)
+        assert b"for Whisper" in denied.stderr and b"Kokoro GGUF" in denied.stderr and not receipt.exists()
+    for kind, tag in ((1, b"f16"), (32, b"bf16"), (14, b"q4_k"), (None, b"f16")):
+        weights.write_bytes(whisper_gguf(architecture=b"kokoro_tts", file_type=kind))
+        denied = cli("tts-1:f32", "say this", "--set", "weights=" + str(weights), "-o", "local.wav", code=1)
+        assert b"kokoro:" + tag in denied.stderr and not receipt.exists(), denied.stderr
+    # The multilingual pack has 38 MB of embedded language files before its tensor headers.
+    data = whisper_gguf(architecture=b"kokoro_tts")
+    name = b"audiocpp.embedded_files.data"
+    size = 38_543_468  # Keep the added field aligned to 32 bytes.
+    with weights.open("wb") as out:
+        out.write(data[:16] + struct.pack("<QQ", 2, len(name)) + name + struct.pack("<IIQ", 9, 0, size))
+        out.seek(size, 1)
+        out.write(data[24:])
+    denied = cli("kokoro:f32", "say this", "--set", "weights=" + str(weights), "-o", "local.wav", code=1)
+    assert b"kokoro:f16" in denied.stderr and not receipt.exists(), denied.stderr
+    # Whisper's Q8_0 is not a Kokoro tag. Leave an unknown declaration to the runner.
+    weights.write_bytes(whisper_gguf(architecture=b"kokoro_tts", file_type=7))
+    cli("tts-1:f32", "say this", "--set", "weights=" + str(weights), "-o", "local.wav")
+    # With no explicit tag the runner remains responsible for the supplied file.
+    weights.write_bytes(whisper_gguf(architecture=b"kokoro_tts", file_type=1))
+    local = cli("tts-1", "say this", "--set", "weights=" + str(weights), "--json", "-o", "local.wav")
+    result = json.loads(local.stdout)
+    assert result["cache_hit"] is None and result["precision"] is None and (root / "local.wav").read_bytes() == wav_bytes()
+    saved = json.loads(receipt.read_text())
+    loaded = saved["config"]["models"][0]
+    assert loaded["pack"] == str(weights) and not {"revision", "dtype", "quant"} & loaded.keys(), saved
+    assert not Path(saved["directory"]).exists(), saved
+    assert loaded["options"]["verify_sha256"] is True, loaded
+    if old_tmp is None:
+        del env["TMPDIR"]
+    else:
+        env["TMPDIR"] = old_tmp
+    assert not list((root / "cache" / "models").rglob("*.gguf"))
+    assert b"cannot read local Kokoro weights" in cli("kokoro", "hello", "--set", "weights=missing", code=1).stderr
+    assert b"cannot read local Whisper weights" in cli("whisper-turbo", "ref.wav", "--set", "weights=missing", code=1).stderr
+    assert b"only supported" in cli("voice", "hello", "--set", "weights=" + str(weights), code=1).stderr
+    assert b"more than once" in cli("whisper-turbo", "ref.wav", "--set", "weights=" + str(weights),
+                                    "--set", "weights=" + str(weights), code=1).stderr
+    del env["TEST_WEIGHTS_RECEIPT"]
+    del env["TEST_LOCAL_WEIGHT"]
+    print("PASS local Whisper and Kokoro weights stay in the private runner config")
+
     # A part that a manifest names, with speaker labels: the part's turns go to the speech model as they are, and the
     # result's times are the whole file's. The name is a Windows device's, so it gets a leading _.
     ffmpeg = root / "cut.py"  # in ffmpeg's place: the part is the whole of the fixture
@@ -439,8 +653,11 @@ def test(executable, root):
     (root / "part.jsonl").write_text('{"audio_filepath": "ref.wav", "uniq_id": "nul", "offset": 2}\n')
     old, env["MULTIMODAL_FFMPEG"] = env["MULTIMODAL_FFMPEG"], str(ffmpeg)
     cli("whisper", "part.jsonl", "--set", "diarizer=diar", "-o", "parts/.srt")
+    cli("whisper", "part.jsonl", "--set", "diarizer=diar", "-o", "parts/.rttm")
     env["MULTIMODAL_FFMPEG"] = old
     assert (root / "parts" / "_nul.srt").read_text() == "1\n00:00:02,100 --> 00:00:02,500\nspeaker_0: hello\n\n"
+    assert (root / "parts" / "_nul.rttm").read_text() == "SPEAKER ref 1 2.100 0.400 <NA> <NA> speaker_0 <NA> <NA>\n"
+    assert b"rttm needs speaker labels; add --set diarizer=diar" in cli("whisper", "ref.wav", "-o", "ref.rttm", code=1).stderr
     print("PASS a listed part with speaker labels")
 
     for name, audio in short_wav_inputs().items():
@@ -549,20 +766,30 @@ def test(executable, root):
     print("PASS an image model's picture goes through an upscaler")
     if os.name != "nt":
         import pty
-        ours, theirs = pty.openpty()
-        result = subprocess.run([executable, "run", "video", "a kite", "-o", "steps.mp4", "--device", "cpu"],
-                                timeout=15, **dict(options, stderr=theirs))
-        shown = b""
-        while select.select([ours], [], [], 0)[0]:  # read first: macOS blocks the close until the output is read
-            try:
-                shown += os.read(ours, 65536)
-            except OSError:
-                break
-        os.close(theirs)
-        os.close(ours)
-        assert result.returncode == 0 and (root / "steps.mp4").read_bytes() == MP4, shown
-        assert b"[========--------]" in shown and b"step 2 of 4" in shown, shown
+
+        def on_a_terminal(*args):
+            ours, theirs = pty.openpty()
+            result = subprocess.run([executable, "run", *args, "--device", "cpu"], timeout=15,
+                                    **dict(options, stderr=theirs))
+            shown = b""
+            while select.select([ours], [], [], 0)[0]:  # read first: macOS blocks the close until the output is read
+                try:
+                    shown += os.read(ours, 65536)
+                except OSError:
+                    break
+            os.close(theirs)
+            os.close(ours)
+            assert result.returncode == 0, shown
+            return shown
+
+        shown = on_a_terminal("video", "a kite", "-o", "steps.mp4")
+        assert (root / "steps.mp4").read_bytes() == MP4, shown
+        assert re.search(rb"reading the prompt\r.*step 1 of 4 +\r.*\[========--------\].*step 3 of 4", shown), shown
         print("PASS a terminal shows the steps of a video")
+        weights.write_bytes(whisper_gguf(ftype=0))
+        shown = on_a_terminal("whisper-turbo:f32", "ref.wav", "--set", "weights=" + str(weights), "-o", "given.txt")
+        assert b"download " not in shown, shown
+        print("PASS a given weights file is not announced as a download")
 
 
 def test_split_upload(executable, root):
@@ -577,6 +804,7 @@ def test_split_upload(executable, root):
     value = json.loads((root / "catalog" / "whisper.json").read_text())
     value["precisions"]["f32"]["files"] = [marker]
     (catalog / "whisper.json").write_text(json.dumps(value))
+    (catalog / "whisper-turbo.json").write_text(json.dumps(dict(value, id="whisper-turbo")))
     env = dict(os.environ, MULTIMODAL_HOME=str(home), MULTIMODAL_RUNNER_DIR=str(root),
                MULTIMODAL_CATALOG_DIR=str(catalog), MULTIMODAL_FFMPEG=shutil.which("true") or "/bin/true")
     with socket.socket() as s:
@@ -610,6 +838,11 @@ def test_split_upload(executable, root):
                         client.sendall(piece)
                     reply = b"".join(iter(lambda: client.recv(65536), b""))
                 assert reply.startswith(b"HTTP/1.1 200 ") and reply.endswith(b"hello world"), (cut, reply[:600])
+            # `run` uses this server, but not with --set weights: the server has other weights loaded.
+            for given, served in (([], True), (["--set", "weights=" + str(root / "ref.wav")], False)):
+                ran = subprocess.run([executable, "run", "whisper-turbo:f32", str(root / "ref.wav"), *given, "--device", "cpu",
+                                      "--json", "-o", "-"], cwd=root, env=env, timeout=15, capture_output=True)
+                assert ran.returncode == 0 and ("server" in json.loads(ran.stdout)) == served, (ran.stdout, ran.stderr)
         finally:
             server.terminate()
             server.wait(15)
@@ -703,6 +936,9 @@ def test_mcp(executable, root):
             picture = Path(call("make_image", prompt="a kite", images=pictures, settings=dict(seed=42, width=None)))
             assert picture.suffix == ".png" and picture.read_bytes() == PNG, picture
         assert "valid --set keys: " in call("speak", True, text="say this", settings=dict(sped=2))
+        for key, value in (("weights", "ref.wav"), ("weights=ref.wav\0", "")):  # the child splits at the first "="
+            said = call("transcribe", True, audio="ref.wav", settings={key: value})
+            assert "cannot set weights" in said, said
         assert "speak needs 'text'" in call("speak", True)
         assert "multimodal list --all" in call("make_video", True, prompt="a kite")
         assert "multimodal pull video" in call("make_video", True, prompt="a kite", model="video")
@@ -721,8 +957,9 @@ def test_mcp(executable, root):
         write(process, "notifications/cancelled", dict(requestId=100))
         assert stopped(), runners()
         assert call("transcribe", audio="ref.wav") == "hello world"
-        slow(process, 103, "say it in a second", save_as="late.wav")
+        slow(process, 103, "say it when seen", save_as="late.wav")
         (root / "late.wav").write_text("a new file of the user")
+        (root / "speaking").unlink()  # now the model may answer
         assert answer(process)["result"]["isError"] and (root / "late.wav").read_text() == "a new file of the user"
         slow(process, 102)
         process.stdin.close()
@@ -811,6 +1048,13 @@ def test_installed(executable, root, backend="cpu"):
                                 cwd=root, env=env, capture_output=True, timeout=15)
         assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
         print("PASS installed ROCm kernel paths")
+        # Kitten ASR's GPU runner waits shorter between the CPU graphs of a decode.
+        shutil.copytree(default_runner, default_runner.with_name("kitten-asr"))
+        voice_path.write_text(json.dumps(dict(voice, runner="kitten-asr")), encoding="utf-8")
+        result = subprocess.run([installed, "run", "voice", "installed", "--device", "rocm:0", "--stream", "-o", "-", "-q"],
+                                cwd=root, env=env, capture_output=True, timeout=15)
+        assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
+        print("PASS Kitten ASR GPU runner spin setting")
 
 
 if __name__ == "__main__":
@@ -835,7 +1079,16 @@ if __name__ == "__main__":
         parser.add_argument("--host", required=True)
         parser.add_argument("--port", type=int, required=True)
         parser.add_argument("--ffmpeg", type=Path, required=True)
+        parser.add_argument("--config", type=Path, required=True)
         args, _ = parser.parse_known_args()
+        if os.environ.get("TEST_WEIGHTS_RECEIPT"):
+            Runner.config_path = args.config
+            private = args.config.parent.parent
+            info = private.stat()
+            Path(os.environ["TEST_WEIGHTS_RECEIPT"]).write_text(json.dumps({
+                "config": json.loads(args.config.read_text()), "directory": str(private),
+                "mode": info.st_mode & 0o777, "owner": info.st_uid,
+            }))
         runner_dir = Path(sys.argv[0]).parent
         if runner_dir.name in ("image-cpu", "video-cpu"):
             assert os.environ.get("GOMP_SPINCOUNT", "") == os.environ.get("TEST_SPINCOUNT", "")
@@ -846,12 +1099,23 @@ if __name__ == "__main__":
             assert os.environ["AUDIOCPP_ESPEAK_DATA"] == str(runtime / "espeak-ng-data")
             default = "1000" if sys.platform == "linux" and os.uname().machine == "x86_64" else ""
             assert os.environ.get("GOMP_SPINCOUNT", "") == os.environ.get("TEST_SPINCOUNT", default)
+        if runner_dir.name == "kitten-asr" and sys.platform == "linux" and os.uname().machine == "x86_64":
+            assert os.environ["GOMP_SPINCOUNT"] == "30000"
         if runner_dir.name == "fake":
             runtime = runner_dir.with_name("runtime")
             assert os.environ["ROCBLAS_TENSILE_LIBPATH"] == str(runtime / "rocblas" / "library")
             assert os.environ["HIPBLASLT_TENSILE_LIBPATH"] == str(runtime / "hipblaslt" / "library")
             assert "GOMP_SPINCOUNT" not in os.environ
-        HTTPServer((args.host, args.port), Runner).serve_forever()
+        try:
+            server = HTTPServer((args.host, args.port), Runner)
+        except OSError as error:  # as a real runner reports it: the command then starts one on another port
+            failed = {"event": "listen_failed", "error": f"listen on {args.host}:{args.port}: {error}"}
+            print(json.dumps(failed), file=sys.stderr, flush=True)
+            sys.exit(1)
+        if os.environ.get("TEST_RUNNER_PID"):
+            Path(os.environ["TEST_RUNNER_PID"]).write_text(f"{os.getpid()} {args.port}")
+        print('{"event":"ready"}', flush=True)
+        server.serve_forever()
     else:
         with tempfile.TemporaryDirectory(prefix="multimodal-cli-routes-") as temp:
             executable = str(Path(sys.argv[1]).resolve())

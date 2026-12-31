@@ -5,6 +5,7 @@
 #include <gguf.h>
 
 #include "../apple_sgemm.h"
+#include "../media/fast_f16_sums.h"
 
 #include <algorithm>
 #include <atomic>
@@ -42,11 +43,40 @@ struct Linear { ggml_tensor *w, *b; };
 // weight x [columns of x]. With exact, a column gets the same bits whatever batch and length it is computed with: the int8
 // activations of Q8_0 turn a different last bit into another word, and ggml-cuda's usual kernels add a column up in an
 // order that depends on the shape. For int8 and F32 left operands, asking for Q8 activations and F32 sums selects an
-// order-fixed path (tools/ggml_cuda_exact_q.patch: whole-tile MMQ, and cuBLAS in FP32 instead of TF32). F16 weights go
-// 16 columns at a time, zeros filling the last group, to ggml's own tensor-core kernel.
-ggml_tensor* product(ggml_context* c, bool exact, ggml_tensor* weight, ggml_tensor* x) {
+// order-fixed path (tools/ggml_cuda_exact_q.patch: whole-tile MMQ, and cuBLAS in FP32 instead of TF32). F16 and BF16
+// weights go 16 columns at a time, zeros filling the last group, to ggml's own tensor-core kernel: cuBLAS adds in an
+// order that depends on the column count, and writes F16 products in 16 bits.
+//
+// With sums16, for the encoder of an F16 pack on a GeForce GPU (a BF16 pack is held as F16 there): the kernel of
+// tools/ggml_cuda_f16_sums.patch also adds a column up in one order at every width, and is faster there. Asking for Q8
+// activations keeps ggml from running such a product together with its neighbours, which it decides by where their
+// memory lies. It takes rows of whole 64s.
+//
+// With sums32, for F16 and BF16 packs on ROCm: rocBLAS adds such a product in 16 bits, and which of its kernels runs
+// depends on the column count, so a request could hear other words in a batch than alone. The flag, in the unused
+// weights' precision slot, sends the product to the kernel of tools/image_ggml_hip_wmma.patch, which adds in F32 and
+// takes 16 columns or more: fewer are padded.
+//
+// F16 and BF16 packs take any of this only with exact_batches, which the catalog sets where a batch was measured to give
+// each request its own words: compute capability 8.9 (on an RTX 4090) and gfx1100 (an RX 7900 XTX). Other cards keep
+// ggml's usual kernels and one request at a time. Not every one has these: RDNA4 ignores the flag, other ROCm cards have
+// no such kernel, and below compute capability 8.0 BF16 goes to cuBLAS.
+ggml_tensor* product(ggml_context* c, bool exact, bool sums16, bool sums32, ggml_tensor* weight, ggml_tensor* x) {
+  if (sums32) {
+    const int64_t n = x->ne[1];
+    if (n < 16) x = ggml_pad(c, x, 0, static_cast<int>(16 - n), 0, 0);
+    auto* y = ggml_mul_mat(c, weight, x);
+    y->op_params[2] = GGML_PREC_F32;  // and in one order, whatever the columns
+    return n < 16 ? ggml_view_2d(c, y, y->ne[0], n, y->nb[1], 0) : y;
+  }
   if (!exact) return ggml_mul_mat(c, weight, x);
-  if (weight->type != GGML_TYPE_F16) {
+  if (sums16 && weight->type == GGML_TYPE_F16 && weight->ne[0] % 64 == 0) {
+    auto* y = ggml_mul_mat(c, weight, x);
+    ggml_prec_set_acc(y, GGML_PREC_F16);
+    ggml_prec_set_src(y, GGML_PREC_Q8, 1);
+    return y;
+  }
+  if (weight->type != GGML_TYPE_F16 && weight->type != GGML_TYPE_BF16) {
     auto* y = ggml_mul_mat(c, weight, x);
     ggml_prec_set_acc(y, GGML_PREC_F32);
     ggml_prec_set_src(y, GGML_PREC_Q8, 1);
@@ -170,7 +200,7 @@ Model::Buffer::~Buffer() {
   if (context) ggml_free(context);
 }
 
-Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t backend)
+Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t backend, bool exact_batches)
     : backend_(backend), w_(std::make_unique<Weights>()) {
   struct Gguf {
     gguf_context* p = nullptr;
@@ -364,14 +394,29 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
       }
       ggml_backend_synchronize(backend_);
       mapping_.reset();
+      // GeForce GPUs have a faster exact kernel for F16 weights (see product()): hold a BF16 pack's values as F16, which
+      // has every one of them down to 6e-5 and fewer bits below.
+      if (exact_batches && vc::media::has_fast_f16_sums(backend_)) {
+        std::vector<ggml_tensor*> bf16;
+        for (const auto& [t, at] : placed) {
+          if (t->type != GGML_TYPE_BF16) continue;
+          t->type = GGML_TYPE_F16;
+          bf16.push_back(t);
+        }
+        vc::media::bfloat16_to_float16_in_place(backend_, bf16);
+      }
     }
     ggml_backend_buffer_set_usage(weights_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
     const char* backend_name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(device));
     const bool cuda = std::strcmp(backend_name, "CUDA") == 0;
     // CUDA only: the kernels that give reproducible products are in a CUDA patch.
-    exact_ = ggml_is_quantized(w_->linear.w->type) && cuda;
-    in_place_ = cuda || std::strcmp(backend_name, "ROCm") == 0;
+    const bool rocm = std::strcmp(backend_name, "ROCm") == 0;
+    const bool bits16 = exact_batches && (w_->linear.w->type == GGML_TYPE_F16 || w_->linear.w->type == GGML_TYPE_BF16);
+    exact_ = (ggml_is_quantized(w_->linear.w->type) || bits16) && cuda;
+    sums32_ = bits16 && rocm;
+    sums16_ = bits16 && cuda && w_->linear.w->type == GGML_TYPE_F16 && vc::media::has_fast_f16_sums(backend_);
+    in_place_ = cuda || rocm;
 
     derived_.context = new_context(1);
     w_->prompt1 = ggml_new_tensor_2d(derived_.context, prompt1->type, kDim, kPromptHidden);
@@ -555,7 +600,9 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
   e->graph = graph;
   const auto times = [&](ggml_tensor* weight, ggml_tensor* x) {
-    return exact_ ? product(c, exact_, weight, x) : mm::mul_mat(c, weight, x, !gpu_);
+    // conv_in's product is of two F32 tensors.
+    const bool sums32 = sums32_ && weight->type != GGML_TYPE_F32;
+    return exact_ || sums32 ? product(c, exact_, sums16_, sums32, weight, x) : mm::mul_mat(c, weight, x, !gpu_);
   };
   const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, times(l.w, x), l.b); };
   const auto norm = [&](const Norm& n, ggml_tensor* x) {
@@ -650,11 +697,12 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
     // [head dim, frames, heads, streams]: heads stay their own dimension so that each one is multiplied by its own
     // position keys (mul_mat repeats a smaller left operand in runs, not cyclically).
     ggml_tensor* relative = ggml_reshape_4d(c, qv, kHeadDim, frames, kHeads, streams);
-    if (!exact_) {
+    if (!exact_ && !sums32_) {
       relative = ggml_mul_mat(c, positions[i], relative);
     } else {
-      // cuBLAS in FP32 also adds in an order that depends on the column count, so this is one product per chunk and head.
-      // Heads go last, where mul_mat can share their keys. Fewer than four columns still changed with the batch count.
+      // cuBLAS and rocBLAS in FP32 also add in an order that depends on the column count, so this is one product per chunk
+      // and head. Heads go last, where mul_mat can share their keys. Fewer than four columns still changed with the batch
+      // count.
       const int64_t each = static_cast<int64_t>(chunks) * streams, columns = std::max(chunk, 4);
       relative = ggml_cont(c, ggml_permute(c, relative, 0, 1, 3, 2));
       relative = ggml_reshape_4d(c, relative, kHeadDim, chunk, each, kHeads);
@@ -805,7 +853,8 @@ void Model::build_decoder(int streams, int window) {
   const auto keep = [&](ggml_tensor* old, ggml_tensor* next) {
     return ggml_add(c, old, ggml_mul(c, ggml_sub(c, next, old), d->update));
   };
-  const auto times = [&](ggml_tensor* weight, ggml_tensor* x) { return product(c, exact_, weight, x); };
+  // A token's products have one column a request, where the F16-sum kernel is slower than the 16-column one.
+  const auto times = [&](ggml_tensor* weight, ggml_tensor* x) { return product(c, exact_, false, sums32_, weight, x); };
   ggml_tensor* x = ggml_get_rows(c, w_->embedding, d->tokens);
   ggml_tensor* state = nullptr;
   for (int i = 0; i < 2; ++i) {

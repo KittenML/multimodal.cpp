@@ -828,6 +828,15 @@ if(KITTEN_BUILD_C_LIBRARY)
         add_test(NAME kt_x86_isa_test COMMAND kt_x86_isa_test)
         set_tests_properties(kt_x86_isa_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     endif()
+    # Conv1dInt8 gives the same bytes at every thread count. Same build and ctest as above.
+    if(ENABLE_OPENMP AND OpenMP_CXX_FOUND AND NOT BUILD_SHARED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+       AND TARGET_PROCESSOR_LC MATCHES "^(amd64|x86_64)$")
+        enable_testing()
+        add_executable(kt_conv1d_int8_threads_test EXCLUDE_FROM_ALL src/layers/conv1d_int8_threads_test.cpp)
+        target_include_directories(kt_conv1d_int8_threads_test PRIVATE src)
+        target_link_libraries(kt_conv1d_int8_threads_test PRIVATE kitten_tts08 OpenMP::OpenMP_CXX)
+        add_test(NAME kt_conv1d_int8_threads_test COMMAND kt_conv1d_int8_threads_test)
+    endif()
 endif()
 
 # ── Apple Accelerate route (optional) ─────────────────────────

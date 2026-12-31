@@ -25,6 +25,7 @@
         "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_xiaoyi", "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang"
       ]
     },
+    "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"},
     "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "server": "speed"},
     "language": {"type": "string", "flag": "--language", "server": "language"}
   },

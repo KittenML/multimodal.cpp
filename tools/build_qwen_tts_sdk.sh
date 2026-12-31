@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-destination=${1:?usage: build_qwen_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH]}
+destination=${1:?usage: build_qwen_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH, or for cuda GGML_PREFIX]}
 backend=${2:?select a backend}
 arch=${3:-}
 tool_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -11,8 +11,9 @@ flags=(-DQWEN_SHARED=ON -DGGML_NATIVE=OFF -DGGML_BLAS=ON -DBUILD_SHARED_LIBS=OFF
 case "$backend" in
   cpu) ;;
   cuda)
-    flags+=(-DGGML_CUDA=ON)
-    if [[ -n "$arch" ]]; then flags+=("-DCMAKE_CUDA_ARCHITECTURES=$arch"); fi
+    # Linux CUDA links the package's shared ggml, where the GPU kernels are.
+    ggml=$(cd "${3:?cuda needs the shared ggml prefix}" && pwd)
+    flags+=("-DCMAKE_PREFIX_PATH=$ggml")
     ;;
   rocm)
     rocm=${ROCM_PATH:-/opt/rocm}
@@ -42,11 +43,15 @@ trap 'rm -rf -- "$source"' EXIT
 git -C "$source" init -q
 git -C "$source" fetch --depth=1 https://github.com/ServeurpersoCom/qwentts.cpp.git "$revision"
 git -C "$source" checkout -q --detach FETCH_HEAD
-git -C "$source" submodule update --init --recursive --depth=1
-test "$(git -C "$source/ggml" rev-parse HEAD)" = "$ggml_revision"
+if [[ $backend != cuda ]]; then
+  git -C "$source" submodule update --init --recursive --depth=1
+  test "$(git -C "$source/ggml" rev-parse HEAD)" = "$ggml_revision"
+fi
 git -C "$source" apply "$tool_dir/qwen_tts_min_new_tokens.patch"
 git -C "$source" apply "$tool_dir/qwen_tts_greedy_repetition.patch"
 git -C "$source" apply "$tool_dir/qwen_tts_reference_codec_tail.patch"
+# A code is drawn from the kept candidates also when the random number is 1 or above the sum of their probabilities.
+git -C "$source" apply "$tool_dir/qwen_tts_sampler_draw.patch"
 if [[ $backend == android ]]; then
   # Android arm64 CPU (baseline ARMv8.0 ISA, every arm64 phone loads it): NEON codec conv1d and snake, NEON talker
   # V transpose; llamafile SGEMM is set with the android flags above. The 64-step talker KV window is applied with
@@ -61,6 +66,8 @@ fi
 if [[ $backend == metal ]]; then
   # Compile the Metal kernels a graph uses, not all of them at a first start. Made for ggml 4b32604, hence -C1.
   git -C "$source/ggml" apply -C1 "$tool_dir/ggml_metal_on_demand.patch"
+  # No tensor API where it cannot take bfloat: the first iOS 26.0, whose tensor matmuls return wrong values.
+  git -C "$source/ggml" apply -C1 "$tool_dir/ggml_metal_tensor_bfloat.patch"
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
   git -C "$source/ggml" apply -C2 "$tool_dir/ggml_metal_report_failure.patch"
 fi
@@ -106,6 +113,8 @@ elif [[ $host_os == Linux && ( $backend == cuda || $backend == rocm ) ]]; then
   if [[ $backend == cuda ]]; then
     flags+=(-DMM_QWEN_RVQ_BLAS=ON)
   fi
+  # A new reference's codebook search on several threads (same codes): it holds up every request being spoken.
+  git -C "$source" apply "$tool_dir/qwen_tts_rvq_threads.patch"
 fi
 if [[ $backend == cuda || $backend == rocm || $backend == metal ]]; then
   # Talker KV cache grows from 256 positions instead of reserving 4,096 (448 MiB); opt-in encoder release.
@@ -115,20 +124,31 @@ if [[ $backend == cuda || $backend == rocm || $backend == metal ]]; then
     # One request takes the memory of one, however large max_batch is: caches and codec lanes grow when another joins, a
     # request without room on the card waits, and 5 s after the last one the extra memory goes back.
     git -C "$source" apply "$tool_dir/qwen_tts_kv_sets.patch"
-    # CUDA graphs are recorded only while one request runs (the driver never gives their memory back); HIP records none.
-    git -C "$source/ggml" apply "$tool_dir/qwen_tts_ggml_cuda_trim.patch"
+    # A request alone keeps its decode graphs, so it is still spoken after another program has filled the card.
+    git -C "$source" apply "$tool_dir/qwen_tts_codec_one_lane.patch"
+    # A new reference waits until the answers being streamed are ahead of playback, so encoding it stalls none of them.
+    git -C "$source" apply "$tool_dir/qwen_tts_ref_wait.patch"
+    # A batch keeps one buffer for its step graphs, taken when a request joins. On a card another program fills, the newest
+    # requests wait in host memory instead of being cut off, and a request that cannot join waits.
+    git -C "$source" apply "$tool_dir/qwen_tts_batch_memory.patch"
+    # The clean-up also frees recorded CUDA and HIP graphs. The shared ggml of Linux CUDA has the same two functions
+    # (ggml_cuda_trim.patch).
+    if [[ $backend == rocm ]]; then git -C "$source/ggml" apply "$tool_dir/qwen_tts_ggml_cuda_trim.patch"; fi
   fi
 fi
 if [[ $backend == cuda ]]; then
   # Opt-in, off by default: MM_QWEN_TTS_CODEC_F32=1 keeps the F32 pack's codec conv kernels F32 (F32 direct conv_2d,
   # F32 depthwise im2col) instead of loading them as F16, for FP32-matched comparisons against F32 peers.
   git -C "$source" apply "$tool_dir/qwen_tts_codec_f32.patch"
-  # F32 conv_2d kernels take a tiled F32 implicit GEMM (F32 FMA, no tensor cores) instead of ggml's per-output direct
-  # kernel; only reached with F32 conv weights, i.e. with MM_QWEN_TTS_CODEC_F32=1. GGML_CUDA_CONV2D_F32_DIRECT=1 restores it.
-  git -C "$source/ggml" apply "$tool_dir/qwen_tts_ggml_cuda_conv2d_f32.patch"
+  # Those F32 kernels take the shared ggml's F32 implicit GEMM (F32 FMA, no tensor cores).
+  git -C "$source" apply "$tool_dir/qwen_tts_shared_ggml.patch"
+  # A request alone keeps the talker hidden states in a one column buffer of its own: in the wide one it was 6 % slower on
+  # an RTX 5090. (ROCm showed no such loss and keeps one column per seat.)
+  git -C "$source" apply "$tool_dir/qwen_tts_bridge_grow.patch"
 fi
-if [[ $backend == cuda || $backend == rocm ]]; then
-  # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+if [[ $backend == rocm ]]; then
+  # A graph the GPU could not run (out of memory) fails its own request, and the next one runs. (The shared ggml of
+  # Linux CUDA has these patches already.)
   git -C "$source/ggml" apply "$tool_dir"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
 fi
 if [[ $backend == rocm ]]; then
@@ -205,7 +225,11 @@ licenses="$prefix/share/licenses/qwen-native"
 mkdir -p "$prefix/include" "$prefix/lib" "$licenses"
 cp "$source/src/qwen.h" "$prefix/include/"
 cp "$source/LICENSE" "$licenses/LICENSE.qwentts"
-cp "$source/ggml/LICENSE" "$licenses/LICENSE.ggml"
 find "$source/build" \( -name libqwen.so -o -name libqwen.dylib \) -exec cp -P {} "$prefix/lib/" \;
 [[ -f "$prefix/lib/libqwen.so" || -f "$prefix/lib/libqwen.dylib" ]]
-printf 'qwentts.cpp %s\nggml %s\n' "$revision" "$ggml_revision" >"$licenses/revisions.txt"
+printf 'qwentts.cpp %s\n' "$revision" >"$licenses/revisions.txt"
+# The shared ggml of Linux CUDA brings its own license and is not at the submodule's revision.
+if [[ $backend != cuda ]]; then
+  cp "$source/ggml/LICENSE" "$licenses/LICENSE.ggml"
+  printf 'ggml %s\n' "$ggml_revision" >>"$licenses/revisions.txt"
+fi

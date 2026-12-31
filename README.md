@@ -60,7 +60,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 - **OpenAI-compatible API** for speech, transcription, images and video.
 - **Works with [Open WebUI and llama-swap](docs/apps.md)**, and with Claude and Cursor through [`multimodal mcp`](docs/cli.md#use-from-an-assistant).
 - **Voice for [Home Assistant](docs/home-assistant.md)**, through the Wyoming protocol proxy wyoming_openai.
-- **[Built-in web page](docs/ui.md)** served by `multimodal serve`.
+- **[Built-in web page](docs/ui.md)**, opened by `multimodal run`.
 - **Models load on demand** and unload when idle.
 
 ### Install and hardware
@@ -75,7 +75,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 
 On Linux or macOS, install and generate `hello.wav`. For Windows, see the [Windows guide](docs/hardware/windows.md).
 
-The installer needs `curl`. The Linux CPU downloads need glibc 2.36 or newer, for example Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04; the CUDA and ROCm downloads, and every download up to v0.1.4, need 2.38. On older systems, [build from source](docs/build.md).
+The installer needs `curl`. The Linux CPU downloads need glibc 2.36 or newer, for example Debian 12, Raspberry Pi OS 12 or Ubuntu 24.04; the CUDA and ROCm downloads need 2.38. On older systems, [build from source](docs/build.md).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh
@@ -84,18 +84,18 @@ multimodal run kokoro "Hello" -o hello.wav
 multimodal run whisper-turbo hello.wav
 ```
 
-The last command writes the speech back as text. Each model is downloaded on its first run. To use them from a browser or an API client, start the server.
+The last command writes the speech back as text. Each model is downloaded on its first run. To use them in your browser, open the page:
 
 ```sh
-multimodal serve
+multimodal run
 ```
 
-Open http://127.0.0.1:8000 to download models, make speech, pictures and videos, and transcribe recordings. See [Local page](docs/ui.md).
+It opens a page, normally at http://127.0.0.1:8000, where you can download models, make speech, pictures and videos, and transcribe recordings. See [Local page](docs/ui.md). For apps and API clients, start the server with [`multimodal serve`](docs/server.md).
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/local-page-dark.png">
-    <img src="docs/local-page-light.png" alt="The local page with a text for several voices, the voices of Kokoro and three finished recordings" width="800">
+    <img src="docs/local-page-light.png" alt="The local page with a text for three voices and three finished recordings" width="800">
   </picture>
 </p>
 
@@ -138,7 +138,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 |---|---|---|---|
 | Speech | [`breeze`](docs/models/breeze.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`chatterbox-turbo`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA (Linux); Metal (iPhone) |
+| Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA; Metal (iPhone) |
 | Speech | [`drama`](docs/models/drama.md) | iq3_xxs | CPU, CUDA, ROCm, Metal |
 | Speech | [`kitten-tts-2-gguf`](docs/models/kittentts.md) | q8_0, ternary | CPU, CUDA, ROCm, Metal |
 | Speech | [`kitten-tts-2-mini`](docs/models/kittentts.md) | f32, int8, int4 | CPU, CUDA (Linux) |
@@ -149,10 +149,12 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Speech | [`kitten-tts-nano-0.8`](docs/models/kittentts.md) | f32, int8 | CPU, CUDA (Linux) |
 | Speech | [`kokoro`](docs/models/kokoro.md) | f32, bf16, f16, q4_k, f32-multilingual | CPU, CUDA, ROCm, Metal |
 | Speech | [`kyutai`](docs/models/kyutai.md) | bf16 | CPU |
-| Speech | [`mithi`](docs/models/mithi.md) † | f32 | CPU, CUDA, ROCm |
+| Speech | [`mithi`](docs/models/mithi.md) | f32 | CPU, CUDA, ROCm |
 | Speech | [`omnivoice`](docs/models/omnivoice.md) | q8_0 | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-base`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Speech | [`qwen3-tts-base-1.7b`](docs/models/qwen3-tts.md#17b-base) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-custom`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Speech | [`qwen3-tts-design-1.7b`](docs/models/qwen3-tts.md#17b-voicedesign) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`sano`](docs/models/sano.md) | f32 | CPU, CUDA, ROCm |
 | Speech | [`vieneu-v3-turbo`](docs/models/vieneu.md) | int8, bf16 | CPU, CUDA, ROCm |
 | Transcription | [`cohere-transcribe-2.0`](docs/models/cohere-transcribe.md) | bf16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
@@ -174,10 +176,11 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`flux2`](docs/models/flux2.md) | f32, bf16, f16, fp8, nvfp4, q8_0, q6_k, q5_k, q5_1, q5_0, q4_k, q4_1, q4_0, q3_k, q2_k | CPU, CUDA, ROCm, Metal |
 | Image | [`z-image`](docs/models/z-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Image | [`ideogram-4.6-dev`](docs/models/ideogram.md) | bf16, fp8, q8_0, q4_k | CPU, CUDA, ROCm (Linux x86-64); other platforms not yet run |
 | Image | [`minimax-h3-image`](docs/models/minimax-h3.md) † | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
 | Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`qwen-image-2.1-turbo`](docs/models/qwen-image.md#turbo) | f32, bf16, f16, q8_0, q4_k | CPU (Linux, Windows, Android, macOS), CUDA (x86-64 Linux, Windows), ROCm (x86-64 Linux), Metal |
-| Upscaling | [`real-esrgan`](docs/models/real-esrgan.md) | f16, f32 | CPU (Linux, Windows, macOS), CUDA (x86-64 Linux), ROCm (x86-64 Linux), Metal (macOS) |
+| Upscaling | [`real-esrgan`](docs/models/real-esrgan.md) | f16, f32 | CPU (Linux, Windows, Android, macOS), CUDA (x86-64 Linux), ROCm (x86-64 Linux), Metal (macOS) |
 | Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal (`q4_k` only) |
 | Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CPU (Linux, Windows), CUDA, ROCm |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |

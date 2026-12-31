@@ -23,6 +23,11 @@
 
 #include <espeak-ng/speak_lib.h>
 
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 namespace {
 
 using U32 = std::u32string;
@@ -372,6 +377,10 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[k], "--keep-flags")) g_remove_flags = false;
     else if (!std::strcmp(argv[k], "--text")) selftest = true;
   }
+#if defined(_WIN32)
+  _setmode(_fileno(stdin), _O_BINARY);  // frames, not text: no CR/LF translation, no Ctrl-Z end of file
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
   if (!data || !voice) {
     std::fprintf(stderr, "usage: multimodal-gpl-g2p --data DIR --voice CODE [--keep-flags] [--text  (stdin lines)]\n");
     return 2;

@@ -1,5 +1,5 @@
-// The BreezeTTS streaming controls a request may set. Its decoder graph holds 25 + frames_per_event + lookahead frames
-// and the attention mask grows with the square of that, so one large value would take gigabytes.
+// The BreezeTTS streaming controls a request may set. Its decoder graph holds frames_per_event frames and lookahead
+// delays each chunk, so one large value would take gigabytes or hold back all the audio.
 #pragma once
 
 #include <cmath>

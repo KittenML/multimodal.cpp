@@ -6,7 +6,8 @@
 
 The key/value block and every non-weight tensor (norms, biases, convolutions, embeddings, tables, embedded files) are
 copied byte for byte. "Weights" are the 2-D matmul matrices (no norm/embedding/table/bias word in the name); only
-those move to bf16, f16, q8_0 or q4_k (--conv adds the 16-bit float convolutions). Target f32 also widens every other float or quantised tensor. A row length that
+those and the Whisper token embedding move to bf16, f16, q8_0 or q4_k (--conv adds the 16-bit float convolutions).
+Target f32 also widens every other float or quantised tensor. A row length that
 is not a multiple of the block size stays as it is. --include REGEX adds tensors the name filter would skip. Q8_0 and Q4_K use ggml's block layouts (Q4_K follows
 quantize_row_q4_K_ref: 20-step scale search per 32 values, 6-bit scales and minimums). Needs numpy; a quantised
 source also needs `pip install gguf`.
@@ -200,9 +201,12 @@ def encode(x, kind):
 def retype(source, output, precision, include=None, conv=None, like=None):
     g = Gguf(source)
     shape = {n: k for n, _, k, _ in Gguf(like).tensors} if like else None
+    # whisper.cpp sizes the token embedding from whisper.ftype. Match the get_model.py recipe.
+    embedding = "decoder.token_embedding.weight" if "whisper.ftype" in g.int_keys else None
     target = TARGETS[precision]
     widen = target == F32
-    types = [plan(kind, name, dims, target, widen, include, conv) for name, dims, kind, _ in g.tensors]
+    types = [plan(kind, name, dims, target, widen, ".*" if name == embedding else include, conv)
+             for name, dims, kind, _ in g.tensors]
     if shape and target in (Q8_0, Q4_K):  # only the tensors the template holds at a block type
         types = [t if shape.get(n, F32) in (Q8_0, Q4_K, Q4_0, Q5_0) or t == k else k for (n, _, k, _), t in zip(g.tensors, types)]
     if shape and target == BF16:  # keep tensors the model's F16 layout requires in F32

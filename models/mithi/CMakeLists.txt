@@ -18,6 +18,16 @@ foreach(_b cuda hip phone)
     include("${CMAKE_CURRENT_SOURCE_DIR}/${_b}/backend.cmake")
   endif()
 endforeach()
+# The desktop engines run the text front end as separate native programs, installed beside the server:
+# mithi_fe_native and its GPL eSpeak NG helper (phone/frontend.cmake). The phone backend links the front end in.
+if(ANDROID OR IOS OR MM_MITHI_PHONE)
+  target_compile_definitions(mm_model_mithi PRIVATE MM_MITHI_PHONE_ENGINE=1)
+else()
+  include("${CMAKE_CURRENT_SOURCE_DIR}/phone/frontend.cmake")
+  add_dependencies(mm_model_mithi mithi_fe_native multimodal-gpl-g2p)
+  install(TARGETS mithi_fe_native multimodal-gpl-g2p RUNTIME DESTINATION ${MM_EXE_INSTALL_DIR})
+  target_link_libraries(mm_model_mithi PUBLIC ${CMAKE_DL_LIBS})  # dladdr, to find them
+endif()
 mm_target(mm_model_mithi)
 set_target_properties(mm_model_mithi PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
                       POSITION_INDEPENDENT_CODE ON)

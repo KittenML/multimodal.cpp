@@ -10,8 +10,8 @@
 |---|---|---|---|---|---|
 | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.59 s**<br>6.99 s<br>9.33 s | **3.36 GiB**<br>4.94 GiB<br>5.77 GiB | 1<br>1<br>0 |
 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | 260 ms<br>– | 4.11 GiB<br>4.08 GiB | 4<br>– |
-| NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **130 ms**<br>221 ms<br>301 ms | 3.10 GiB<br>3.13 GiB<br>**2.72 GiB** | 32<br>15<br>**63** |
-| AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **263 ms**<br>418 ms<br>762 ms | **2.13 GiB**<br>2.80 GiB<br>2.19 GiB | 54<br>28<br>**144** |
+| NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **132 ms**<br>198 ms<br>197 ms | 3.25 GiB<br>3.25 GiB<br>**2.59 GiB** | **95**<br>17<br>54 |
+| AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **212 ms**<br>392 ms<br>344 ms | **2.18 GiB**<br>2.89 GiB<br>2.36 GiB | **276**<br>29<br>161 |
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **4.50 s**<br>5.22 s | **3.28 GiB**<br>5.19 GiB | 2<br>2 |
 | Galaxy S25 Ultra | 32-bit | Multimodal.cpp<br>audio.cpp | **3.92 s**<br>4.58 s | **3.28 GiB**<br>5.19 GiB | – |
 | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>audio.cpp | **1.20 s**<br>1.66 s | **1.93 GiB**<br>2.76 GiB | **6+**<br>5 |

@@ -2,6 +2,7 @@
 
 #include "cpu_core_binding.h"
 #include "gpu_scratch.h"
+#include "graph_cancellation.h"
 #include "fast_f16_sums.h"
 #include "minimax_h3_vision.h"
 #include "minimax_h3_weights.h"
@@ -11,6 +12,8 @@
 #include "qwen_image_21_noise.h"
 #include "ggml_weight_stream.h"
 #include "qwen_image_21_preprocess.h"
+#include "qwen_image_21_text_lock.h"
+#include "registered_memory.h"
 #include "qwen_image_21_vae.h"
 #include "qwen_image_tokenizer.h"
 #include "vc/ggml_finish.h"
@@ -33,6 +36,7 @@
 #include <map>
 #include <mutex>
 #include <numeric>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -50,38 +54,6 @@ using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
 using Workspace = std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)>;
 using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_free)>;
-
-class CpuGraphCancellation {
- public:
-  CpuGraphCancellation(ggml_backend_t backend, const std::function<void()>& check_cancel)
-      : backend_(backend), check_cancel_(check_cancel) {
-    if (backend_) {
-      set_abort_ = cpu_abort_callback(backend_);
-      set_abort_(backend_, abort, this);
-    }
-  }
-
-  CpuGraphCancellation(const CpuGraphCancellation&) = delete;
-  CpuGraphCancellation& operator=(const CpuGraphCancellation&) = delete;
-
-  ~CpuGraphCancellation() {
-    if (set_abort_) set_abort_(backend_, nullptr, nullptr);
-  }
-
- private:
-  static bool abort(void* data) noexcept {
-    try {
-      static_cast<const CpuGraphCancellation*>(data)->check_cancel_();
-      return false;
-    } catch (...) {
-      return true;
-    }
-  }
-
-  ggml_backend_t backend_;
-  ggml_backend_set_abort_callback_t set_abort_ = nullptr;
-  const std::function<void()>& check_cancel_;
-};
 
 Context tensor_context(size_t bytes) {
   Context context(ggml_init({bytes, nullptr, true}), &ggml_free);
@@ -182,7 +154,7 @@ std::vector<float> read_floats(ggml_tensor* tensor) {
 
 Backend cpu_backend(int threads) {
   if (threads < 1 || threads > 128) throw std::invalid_argument("invalid Qwen Image CPU thread count");
-  ggml_backend_load_all();
+  load_backends();
   Backend backend(ggml_backend_init_by_name("CPU", nullptr), &ggml_backend_free);
   if (!backend) throw std::runtime_error("Qwen Image GGML CPU backend is unavailable");
   set_cpu_threads(backend.get(), threads);
@@ -321,8 +293,8 @@ class TextEncoder {
  public:
   TextEncoder(const std::filesystem::path& index, ggml_backend_t backend, bool discard_converted_pages,
               ggml_backend_t stream_device, ggml_backend_t vision_device, bool stream_weights, ggml_backend_t text_device,
-              RequestMemory* memory)
-      : weights_(index), embedding_(weights_.at("model.language_model.embed_tokens.weight")),
+              RequestMemory* memory, bool page_lock_text)
+      : weights_(index, false, nullptr, {}, page_lock_text), embedding_(weights_.at("model.language_model.embed_tokens.weight")),
         constants_(tensor_context(1 << 20)), buffer_(nullptr, &ggml_backend_buffer_free), backend_(backend),
         discard_converted_pages_(discard_converted_pages), stream_device_(stream_device), vision_device_(vision_device),
         stream_weights_(stream_weights || text_device), text_device_(text_device), memory_(memory) {
@@ -358,11 +330,51 @@ class TextEncoder {
       if (text_device_ && std::any_of(sources.begin(), sources.end(), [](const auto* source) { return source->type != GGML_TYPE_BF16; }))
         throw std::invalid_argument("Qwen Image accelerator_text needs the BF16 text encoder");
     }
+#if defined(__linux__)
+    if (text_device_ && page_lock_text) {
+      setenv("GGML_CUDA_REGISTER_HOST", "1", 0);  // ggml registers host memory only with this set
+      for (const auto& layer : sources_)
+        for (const auto* source : layer) lock_bytes_ += source->bytes;
+    }
+#else
+    (void)page_lock_text;
+#endif
     if (!stream_weights_) {
       buffer_ = allocate(constants_.get(), backend_);
       ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
       for (const auto& [tensor, source] : uploads) weights_.upload(tensor, *source, discard_converted_pages);
     }
+  }
+
+  // Page-locks the streamed layers where their file is mapped, on a thread of its own, once: the device then reads them at
+  // the speed of the bus, where the ring copies them at the speed of one memcpy (16 GB/s). The bytes are the same, so the
+  // pictures are. Call it after a picture: neither the server's start nor the first picture then waits for it. Where the
+  // system cannot do this, every prompt keeps streaming through the ring.
+  void lock_text() {
+    if (!lock_bytes_ || locker_.joinable()) return;
+#if defined(__linux__)
+    locker_ = std::thread([this] {
+      try {
+        // The first picture's reply goes out first: locking holds up GPU calls, and delayed that reply by 0.4 s.
+        // shortcut: a fixed second; have the server say when the reply has gone if one ever takes longer to make.
+        for (int i = 0; i < 100 && !stop_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        while (!mapped_ && !stop_) std::this_thread::sleep_for(std::chrono::milliseconds(10));  // map_pages() is done
+        if (stop_) return;
+        if (!qwen_image_lock_fits(lock_bytes_)) throw std::runtime_error("not enough free system memory to page-lock it");
+        if (!weights_.shared()) throw std::runtime_error("its file system cannot share the mapping");
+        const auto start = std::chrono::steady_clock::now();
+        if (!lock_file()) {
+          if (stop_) return;
+          throw std::runtime_error("this system cannot page-lock a mapped file");
+        }
+        page_locked_ = true;
+        std::fprintf(stderr, "qwen-image: text encoder page-locked, %.1f GB in %.1f s\n", double(lock_bytes_) / 1e9,
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+      } catch (const std::exception& error) {
+        std::fprintf(stderr, "qwen-image: text encoder is read from its file: %s\n", error.what());
+      }
+    });
+#endif
   }
 
   // The ring copies from the file's mapping when that is faster than reading the file. Pages that are not mapped yet then
@@ -446,7 +458,9 @@ class TextEncoder {
 
   ~TextEncoder() {
     stop_ = true;
+    if (locker_.joinable()) locker_.join();
     if (populate_.joinable()) populate_.join();
+    unlock_file();  // before weights_ unmaps
   }
 
   VisionEmbedding encode_vision(QwenImage21Extent extent, std::span<const uint8_t> rgba) const {
@@ -564,6 +578,7 @@ class TextEncoder {
     const auto inputs = text_input(data.get(), count);
     if (ring_) {
       const auto lock = turn_.own();
+      const std::shared_lock prompting(prompt_);
       RequestMemory request(text_device_);
       return encode_on_accelerator(std::move(data), inputs, tokens, references, check_cancel, text_device_, memory_ ? *memory_ : request);
     }
@@ -644,6 +659,7 @@ class TextEncoder {
     struct GivesWay {};
     while (ring_ && memory_) {
       const auto lock = turn_.ahead();
+      const std::shared_lock prompting(prompt_);
       const auto full = [&] { return (!ahead_ || !ahead_->memory.held()) && memory_->available() < size_t(1) << 30; };
       if (full()) return {};  // ask before taking anything: the running request may need what is left
       if (!ahead_) {
@@ -688,6 +704,77 @@ class TextEncoder {
     ggml_tensor* sine;
     ggml_tensor* mask;
   };
+
+#if defined(__linux__)
+  // Locks the file's own pages (read-only, which is what ggml's call asks for): no second copy. False: this host cannot, or
+  // the encoder is going. Each call holds the driver: it goes a piece at a time, only while no prompt is being encoded, and
+  // rests as long as each took.
+  bool lock_file() {
+    auto* device = ggml_backend_get_device(text_device_);
+    if (!is_cuda(device)) return false;
+    auto* registry = ggml_backend_dev_backend_reg(device);
+    const auto lock = reinterpret_cast<bool (*)(void*, size_t)>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_register_host_buffer"));
+    unlock_ = reinterpret_cast<void (*)(void*)>(ggml_backend_reg_get_proc_address(registry, "ggml_backend_unregister_host_buffer"));
+    if (!lock || !unlock_) return false;
+    use_text_device();
+    const auto page = uintptr_t(sysconf(_SC_PAGESIZE));
+    std::map<uintptr_t, uintptr_t> pages;  // where the pages of each tensor start and end
+    for (const auto& layer : sources_)
+      for (const auto* source : layer) {
+        auto& end = pages[uintptr_t(source->data) / page * page];
+        end = std::max(end, (uintptr_t(source->data) + source->bytes + page - 1) / page * page);
+      }
+    for (auto next = pages.begin(); next != pages.end();) {  // the runs of pages
+      auto [begin, end] = *next++;
+      while (next != pages.end() && next->first <= end) end = std::max(end, (next++)->second);
+      // Stop short of the run's end: a copy that starts in locked memory must end in the same lock, and the file's next
+      // weight starts in the run's last page. run_locked() cuts its copies here; the device's driver stages the rest.
+      end -= end % WeightRing::kLockPiece;
+      for (uintptr_t at = begin, to; at < end; at = to) {
+        to = std::min(end, at - at % WeightRing::kLockPiece + WeightRing::kLockPiece);
+        std::chrono::steady_clock::duration took;
+        {
+          const std::unique_lock no_prompt(prompt_);
+          const auto start = std::chrono::steady_clock::now();
+          if (stop_ || !lock(reinterpret_cast<void*>(at), to - at)) {
+            unlock_file();
+            return false;
+          }
+          took = std::chrono::steady_clock::now() - start;
+        }
+        locked_.push_back(reinterpret_cast<void*>(at));
+        std::this_thread::sleep_for(took);
+      }
+    }
+    return true;
+  }
+#endif
+  // A lock is taken on the thread's current device, device 0 on a new thread: another card than this one, maybe a full one.
+  // Asking for this device's memory makes it current.
+  void use_text_device() {
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(text_device_), &free, &total);
+  }
+
+  void unlock_file() {
+    if (locked_.empty()) return;
+    use_text_device();
+    for (void* run : locked_) unlock_(run);
+    locked_.clear();
+  }
+
+  // Queues streamed text weights on the ring's queue, group by group: before() and after() as in WeightRing::run. A copy's
+  // source is the file's data of one of `sources`; once those pages are page-locked, the device reads them itself. Not for
+  // a prompt encoded ahead, which runs beside another prompt's denoising: on an A100 with driver 595 the waits of the
+  // direct path stalled that denoising for the whole upload (512x512, 4 users: 0.81 -> 0.59 images/s).
+  template <class Before, class After>
+  void copy_weights(std::vector<std::vector<WeightRing::Copy>>& groups, std::span<const MiniMaxH3Weight* const> sources,
+                    const Before& before, const After& after, bool ahead) const {
+    if (page_locked_ && !ahead) return ring_->run_locked(groups, before, after);
+    ring_->run(groups, before, after, [&](const uint8_t* data, size_t bytes) {
+      if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
+    }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
+  }
 
   static TextInput text_input(ggml_context* data, int64_t count) {
     return {ggml_new_tensor_2d(data, GGML_TYPE_F32, kTextWidth, count), ggml_new_tensor_3d(data, GGML_TYPE_F32, 64, 1, count),
@@ -839,7 +926,7 @@ class TextEncoder {
       ggml_backend_t backend;
       ~Drain() { ggml_backend_synchronize(backend); }
     } const drain{queue};
-    ring_->run(groups, [&](size_t group) {
+    copy_weights(groups, sources, [&](size_t group) {
       check_cancel();
       if (group >= halves.size()) ggml_backend_event_wait(ring_->queue(), halves[group % 2].computed.get());
     }, [&](size_t group) {
@@ -850,9 +937,7 @@ class TextEncoder {
       ggml_backend_event_record(half.computed.get(), queue);
       const size_t layer = group / 2;
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
-    }, [&](const uint8_t* data, size_t bytes) {
-      if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
-    }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
+    }, queue != text_device_);
     if (kept) submit(kept);
     ggml_backend_synchronize(queue);
     memory.encoded(graphs);
@@ -884,14 +969,19 @@ class TextEncoder {
   mutable Buffer resident_buffer_{nullptr, &ggml_backend_buffer_free};
   mutable std::vector<Qwen3VLTextWeights> resident_;
   mutable bool encoding_ = false;  // under turn_
+  mutable std::shared_mutex prompt_;  // shared by whoever encodes a prompt, taken whole for one piece of lock_file()
   std::unique_ptr<WeightRing> ring_;  // with text_device_
+  size_t lock_bytes_ = 0;             // of the streamed layers, to page-lock; 0: never
+  std::vector<void*> locked_;         // the runs of the file's pages that lock_file() locked
+  void (*unlock_)(void*) = nullptr;
+  std::atomic<bool> page_locked_{false};
   mutable std::unique_ptr<Ahead> ahead_;
   bool direct_ = false;
   std::vector<Qwen3VLTextWeights> layers_;
   std::vector<std::array<const MiniMaxH3Weight*, kTextWeights.size()>> sources_;
   mutable std::unique_ptr<VisionWeights> vision_;
   std::atomic<bool> stop_{false}, mapped_{false}, shared_{false};
-  std::thread populate_;
+  std::thread populate_, locker_;
 };
 
 }  // namespace
@@ -908,7 +998,7 @@ struct QwenImage21Pipeline::Model {
         bool cast_denoise_weights, bool discard_text_pages, bool stream_edit_text, bool accelerator_vision,
         bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks, bool cache_edit_prefix,
         bool transpose_attention_values, bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
-        bool accelerator_text, bool fast_float16_sums, int spare_denoise_blocks, size_t resident_text_layers)
+        bool accelerator_text, bool fast_float16_sums, int spare_denoise_blocks, size_t resident_text_layers, bool page_lock_text)
       : text_backend(cpu_backend(threads)),
         accelerator(accelerator_backend(device)),
         blas(cpu_blas_backend(cpu_blas, threads, device)),
@@ -918,7 +1008,7 @@ struct QwenImage21Pipeline::Model {
         text(weights_file(shared_checkpoint, "text_encoder.gguf", "text_encoder/model.safetensors.index.json"),
              text_backend.get(), discard_text_pages,
              stream_edit_text ? compute_device() : nullptr, accelerator_vision ? compute_device() : nullptr,
-             stream_text_weights, accelerator_text ? compute_device() : nullptr, memory.get()),
+             stream_text_weights, accelerator_text ? compute_device() : nullptr, memory.get(), page_lock_text),
         float16_sums(fast_float16_sums && flash_attention && accelerator && has_fast_f16_sums(backend)),
         transformer(weights_file(checkpoint, "transformer.gguf", "transformer"), compute_device(),
                     device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks, float16_sums, text.ring(),
@@ -1019,9 +1109,10 @@ struct QwenImage21Pipeline::Model {
 
   std::vector<float> denoise(const DenoiseCondition& positive, const DenoiseCondition* negative,
                              float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
-                             const std::function<void()>& check_cancel, const std::function<void(int)>& step_done) const {
+                             const std::function<void()>& check_cancel, const std::function<void(int)>& step_done,
+                             const std::function<void(std::span<const float>)>& preview) const {
     if (flash_attention && !transformer.uses_mapped_blocks())
-      return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel, step_done);
+      return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel, step_done, preview);
     const auto spare_bytes = transformer.allocate_spare();  // the last decode took their memory
     transformer.copy_spare();
     bfloat16_to_float16_in_place(backend, spare_bytes);
@@ -1197,6 +1288,8 @@ struct QwenImage21Pipeline::Model {
     std::vector<float> start(image_latents.begin(), image_latents.end());
     std::transform(start.begin(), start.end(), start.begin(), bf16);
     set(image, start.data());
+    std::vector<float> previous;  // the target's latents before the running step, for previews
+    if (preview) previous.assign(start.end() - target_tokens * 64, start.end());
     const auto frozen = qwen_image_21_timestep(0.0f);
     ggml_backend_tensor_set(timesteps, frozen.data(), sizeof(frozen), sizeof(frozen));
     for (int step = 0; step < steps; ++step) {
@@ -1210,6 +1303,7 @@ struct QwenImage21Pipeline::Model {
       if (step > 0 && cached) {
         compute(backend, cached);
         ggml_backend_tensor_copy(cached_next, target);
+        if (preview) show(preview, target, previous, interval, sigmas[step + 1]);
         if (step_done) step_done(step + 1);
         continue;
       }
@@ -1241,6 +1335,7 @@ struct QwenImage21Pipeline::Model {
         compute(backend, graph);
       }
       ggml_backend_tensor_copy(next, target);
+      if (preview) show(preview, target, previous, interval, sigmas[step + 1]);
       if (step_done) step_done(step + 1);
     }
     return read_floats(target);
@@ -1251,7 +1346,8 @@ struct QwenImage21Pipeline::Model {
   // own graph over a shared workspace, so its weights can be resident or arrive in the streaming slot just before it runs.
   std::vector<float> denoise_split(const DenoiseCondition& positive, const DenoiseCondition* negative,
                                    float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
-                                   const std::function<void()>& check_cancel, const std::function<void(int)>& step_done) const {
+                                   const std::function<void()>& check_cancel, const std::function<void(int)>& step_done,
+                                   const std::function<void(std::span<const float>)>& preview) const {
     const int steps = int(sigmas.size()) - 1;
     const int64_t target_tokens = positive.sequence.target_tokens;
     const int64_t reference_tokens = positive.sequence.image_tokens - target_tokens;
@@ -1379,6 +1475,8 @@ struct QwenImage21Pipeline::Model {
     if (negative) upload_prefix_input(prompts.back(), *negative);
     if (reference) set(reference, image_latents.data());
     set(target, image_latents.data() + reference_tokens * 64);
+    std::vector<float> previous;  // the target's latents before the running step, for previews
+    if (preview) previous.assign(image_latents.begin() + reference_tokens * 64, image_latents.end());
     const auto frozen = qwen_image_21_timestep(0.0f);
     set(prefix.timestep, frozen.data());
     const auto submit = [&](ggml_cgraph* work) {
@@ -1426,6 +1524,7 @@ struct QwenImage21Pipeline::Model {
       }
       submit(end);
       if (!vc::ggml_finish(backend)) throw std::runtime_error("Qwen Image graph compute failed");
+      if (preview) show(preview, target, previous, interval, sigmas[step + 1]);
       if (step_done) step_done(step + 1);
     }
     memory->ran(graphs);
@@ -1454,6 +1553,29 @@ struct QwenImage21Pipeline::Model {
     for (size_t pixel = 0; pixel < tokens; ++pixel)
       for (size_t channel = 0; channel < 64; ++channel)
         latents.push_back((encoded[channel * tokens + pixel] - latent_mean[channel]) / latent_std[channel]);
+  }
+
+  // Unnormalize and arrange channels as the VAE decoder takes them.
+  std::vector<float> vae_input(std::span<const float> latents) const {
+    const size_t plane = latents.size() / 64;
+    std::vector<float> planar(latents.size());
+    for (size_t channel = 0; channel < 64; ++channel)
+      for (size_t pixel = 0; pixel < plane; ++pixel)
+        planar[channel * plane + pixel] = latents[pixel * 64 + channel] * latent_std[channel] + latent_mean[channel];
+    return planar;
+  }
+
+  // Recover the step's clean estimate from the Euler update and its actual (possibly rounded) interval.
+  void show(const std::function<void(std::span<const float>)>& preview, ggml_tensor* target,
+            std::vector<float>& previous, float interval, float sigma) const {
+    if (interval == 0) return;  // a repeated sigma gives no estimate
+    auto clean = read_floats(target);
+    for (size_t i = 0; i < clean.size(); ++i) {
+      const float now = clean[i];
+      clean[i] -= (now - previous[i]) * sigma / interval;
+      previous[i] = now;
+    }
+    preview(vae_input(clean));
   }
 
   std::vector<uint8_t> decode(std::span<const float> latents, int width, int height) const {
@@ -1495,11 +1617,7 @@ struct QwenImage21Pipeline::Model {
     }
     const auto placement = place_vae(data.get(), graphs);
     const size_t plane = size_t(width) * height;
-    std::vector<float> planar(latents.size());
-    for (size_t channel = 0; channel < 64; ++channel)
-      for (size_t pixel = 0; pixel < plane; ++pixel)
-        planar[channel * plane + pixel] = latents[pixel * 64 + channel] * latent_std[channel] + latent_mean[channel];
-    set(input, planar.data());
+    set(input, vae_input(latents).data());
     for (auto* graph : graphs) compute(backend, graph);
     if (memory) memory->ran(graphs);
     const auto rgba = read_floats(output);
@@ -1555,13 +1673,13 @@ QwenImage21Pipeline::QwenImage21Pipeline(const std::filesystem::path& checkpoint
                                          bool cache_edit_prefix, bool transpose_attention_values,
                                          bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
                                          bool accelerator_text, bool float16_sums, int spare_denoise_blocks,
-                                         size_t resident_text_layers)
+                                         size_t resident_text_layers, bool page_lock_text)
     : model_(std::make_unique<Model>(checkpoint, shared_checkpoint, threads, device,
                                     float_denoise_inputs, cast_denoise_weights,
                                     discard_text_pages, stream_edit_text, accelerator_vision, stream_text_weights,
                                     cpu_blas, stream_denoise_blocks, cache_edit_prefix, transpose_attention_values,
                                     direct_vae_convolution, bf16_denoise_gemm, flash_attention, accelerator_text,
-                                    float16_sums, spare_denoise_blocks, resident_text_layers)) {}
+                                    float16_sums, spare_denoise_blocks, resident_text_layers, page_lock_text)) {}
 
 QwenImage21Pipeline::~QwenImage21Pipeline() = default;
 
@@ -1598,7 +1716,8 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
                                                 std::span<const QwenImage21Reference> references, int output_resolution,
                                                 std::optional<std::string_view> negative_prompt, float guidance_scale,
                                                 std::span<const float> sigmas, const QwenImage21Prompt& prepared,
-                                                const std::function<void(int)>& step_done) const {
+                                                const std::function<void(int)>& step_done,
+                                                const std::function<void(std::span<const float>)>& preview) const {
   const auto& limits = model_->limits;
   if (prompt.empty() || width < 32 || height < 32 || width > limits.side || height > limits.side ||
       width % 32 || height % 32 || steps < 1 || steps > 100)
@@ -1616,8 +1735,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
       if (model.memory) model.memory->release();
     }
   } release_on_failure{*model_};
-  const auto cpu = model_->accelerator ? nullptr : model_->text_backend.get();
-  CpuGraphCancellation cancel_graph(cpu, check_cancel);
+  const GraphCancellation cancel_graphs({model_->text_backend.get(), model_->accelerator.get()}, check_cancel);
   const int grid_width = width / 16, grid_height = height / 16;
   const size_t samples = size_t(grid_width) * grid_height * 64;
   std::vector<float> generated_noise;
@@ -1704,12 +1822,15 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   phase("text");
   if (model_->held_vae && model_->memory) model_->memory->release();  // the text encoder's buffers give their place to the VAE
   const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas, shift_sigmas);
-  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel, step_done);
+  if (step_done) step_done(0);
+  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule,
+                                 check_cancel, step_done, preview);
   phase("denoise");
   check_cancel();
   auto rgba = model_->decode(latents, grid_width, grid_height);
   phase("vae_decode");
   std::fprintf(stderr, "qwen-image phases ms:%s\n", phases.c_str());
+  model_->text.lock_text();
   return {std::move(rgba), std::move(latents)};
 }
 

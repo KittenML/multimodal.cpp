@@ -2,7 +2,7 @@
 
 Native C++/CUDA backend of the Multimodal.cpp `mithi` plugin (shared plugin files: `the shared plugin layout`).
 No Python in the serving path: the text front end (Maya normaliser, misaki/espeak-ng G2P, SentencePiece) runs in
-out-of-process helpers (`models/mithi/frontend/mithi_fe_helper.py`, GPL espeak-ng stays outside the engine).
+out-of-process helpers (the native `mithi_fe_native`, `models/mithi/phone`; GPL espeak-ng stays in a further process).
 Precision: X tier (fp32 storage and arithmetic, TF32 off, no fast-math); the writer's bf16 checkpoint weights are
 stored as bf16 and widened exactly in registers.
 
@@ -41,8 +41,8 @@ curl -s -o out.pcm -H 'Content-Type: application/json' http://127.0.0.1:8000/v1/
 ```
 
 The converter disables TF32 for both CUDA matmul and cuDNN to produce FP32 reference audio.
-Plugin options (`options` in the server model entry): `assets`, `helper_python`, `helper_script`, `helpers` (front-end
-processes, default 2), `decoder_threads` (2), `check_every` (writer host poll interval in steps, 4), `graphs` (true),
+Plugin options (`options` in the server model entry): `assets`, `helpers` (front-end processes, default 2),
+`helper_python` + `helper_script` (run the Python reference front end instead of the native one), `decoder_threads` (2), `check_every` (writer host poll interval in steps, 4), `graphs` (true),
 `max_text_bytes`, `max_queue`, `helper_warm` (comma list of languages the front-end helpers load at start; default
 English only, so the first request in another language pays ~1.5 s of G2P loading). Env: `MM_MITHI_PROFILE=1` (decoder stage times on stderr), `MM_MITHI_DFT=1` (direct DFT
 instead of cuFFT), `MM_MITHI_FP32_WRITER=1` (fp32 weight reads, same results), `MM_MITHI_FUSE=1` (fused LN+GEMV / head

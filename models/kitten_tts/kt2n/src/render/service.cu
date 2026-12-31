@@ -356,7 +356,7 @@ RenderService::RenderService(const RenderServiceConfig& cfg, std::vector<RenderS
   Impl& m = *impl_;
   m.cfg = cfg;
   m.arena = std::make_unique<RenderArena>(cfg.arena);
-  m.pool = std::make_unique<HostPagePool>(m.arena->pool());
+  m.pool = std::make_unique<HostPagePool>(m.arena->pool(), m.arena->mapped_pages());
   m.slots = std::make_unique<SlotPool>(cfg.arena.slots);
   m.build_slot = m.slots->acquire();  // reserved for voice-prefix builds
   m.caller = std::make_unique<RenderCaller>(cfg.caller, m.arena->pool(), m.arena->state(), m.arena->voices(),
@@ -1030,5 +1030,15 @@ int32_t RenderService::inflight() const {
 RenderArena& RenderService::arena() { return *impl_->arena; }
 RenderCaller& RenderService::caller() { return *impl_->caller; }
 HostPagePool& RenderService::pool() { return *impl_->pool; }
+int32_t RenderService::mapped_pages() const { return impl_->arena->mapped_pages(); }
+int32_t RenderService::grow_pool(int32_t pages) {
+  if (impl_->arena->grow_pool(pages)) impl_->pool->extend(pages);
+  return impl_->arena->mapped_pages();
+}
+bool RenderService::trim_pool() {
+  if (!impl_->pool->shrink(impl_->arena->first_pages())) return false;
+  impl_->arena->trim_pool();
+  return true;
+}
 
 }  // namespace kt2n::render

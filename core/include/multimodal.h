@@ -322,6 +322,11 @@ MM_API int32_t mm_batch_policy_get(mm_engine* engine, mm_model_id model, mm_batc
  * (otherwise MM_ERR_UNSUPPORTED). Changing buckets re-records graphs (blocks). */
 MM_API int32_t mm_batch_policy_set(mm_engine* engine, mm_model_id model, const mm_batch_policy* policy, mm_error* err);
 
+/* shared != 0: another process has a model on the same device, or loads one, or the host limits this one's memory. A
+ * model that holds more device memory than it needs gives it back, when it can before this returns, and takes no more
+ * until called with 0. */
+MM_API int32_t mm_model_share_device(mm_engine* engine, mm_model_id model, int32_t shared);
+
 /* One conductor step, as seen by an observer. */
 typedef struct mm_step_info {
   uint32_t struct_size;

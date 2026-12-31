@@ -83,6 +83,12 @@ struct RendererConfig {
   //     shared_workspace_bytes): calls of both roles run one after the other on the GPU, each flow on a zeroed
   //     workspace. Every stage keeps its own sizes and layout, so the same bytes are rendered.
   bool alias_workspaces = false;
+  //   hift_in_workspace (two HiFT handles, eager or graph stages, no pipelined post stage, SM partition or aux role):
+  //     each role's HiFT run scratch is its own flow workspace, which a role's flow and HiFT never use at once (one
+  //     stream), so the handles hold no workspace of their own and no role waits for the other. S_urgent's workspace
+  //     grows to its handle's need; S_bulk's size stays (it decides how a stream:false batch is split), and launches
+  //     too large for the parallel layout in it take the compact one. Each flow starts on zeros. Same PCM.
+  bool hift_in_workspace = false;
 };
 
 class Renderer {

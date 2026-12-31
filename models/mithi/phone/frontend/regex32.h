@@ -39,6 +39,7 @@ class Regex32 {
     if (p.rfind("(?u)", 0) == 0) p = p.substr(4);
     p = py_escapes(p);
     U32 u = from_utf8(p);
+    caseless_ = (extra_flags & PCRE2_CASELESS) != 0;
     int ec = 0;
     PCRE2_SIZE eo = 0;
     code_ = pcre2_compile(reinterpret_cast<PCRE2_SPTR>(u.data()), u.size(), PCRE2_UTF | PCRE2_UCP | extra_flags, &ec, &eo, nullptr);
@@ -61,8 +62,8 @@ class Regex32 {
   };
   bool search(const U32& s, size_t start, Match* m, bool anchored = false) const {
     pcre2_match_data* md = pcre2_match_data_create_from_pattern(code_, nullptr);
-    int rc = pcre2_match(code_, reinterpret_cast<PCRE2_SPTR>(s.data()), s.size(), start, anchored ? PCRE2_ANCHORED : 0,
-                         md, nullptr);
+    U32 folded;
+    int rc = pcre2_match(code_, subject(s, &folded), s.size(), start, anchored ? PCRE2_ANCHORED : 0, md, nullptr);
     bool hit = rc >= 0;
     if (hit) {
       PCRE2_SIZE* ov = pcre2_get_ovector_pointer(md);
@@ -118,8 +119,8 @@ class Regex32 {
   bool ok() const { return code_ != nullptr; }
   bool find(const U32& s, size_t start, bool anchored, size_t* ms, size_t* me) const {
     pcre2_match_data* md = pcre2_match_data_create_from_pattern(code_, nullptr);
-    int rc = pcre2_match(code_, reinterpret_cast<PCRE2_SPTR>(s.data()), s.size(), start,
-                         anchored ? PCRE2_ANCHORED : 0, md, nullptr);
+    U32 folded;
+    int rc = pcre2_match(code_, subject(s, &folded), s.size(), start, anchored ? PCRE2_ANCHORED : 0, md, nullptr);
     bool hit = rc >= 0;
     if (hit) {
       PCRE2_SIZE* ov = pcre2_get_ovector_pointer(md);
@@ -131,7 +132,15 @@ class Regex32 {
   }
 
  private:
+  // Python's re.I also reads İ and ı as i, PCRE2 does not. One code point for one, so match offsets stay put.
+  PCRE2_SPTR subject(const U32& s, U32* folded) const {
+    if (!caseless_ || s.find_first_of(U"\x130\x131") == U32::npos) return reinterpret_cast<PCRE2_SPTR>(s.data());
+    *folded = s;
+    for (char32_t& c : *folded) if (c == 0x130 || c == 0x131) c = U'i';
+    return reinterpret_cast<PCRE2_SPTR>(folded->data());
+  }
   pcre2_code* code_ = nullptr;
+  bool caseless_ = false;
 };
 
 

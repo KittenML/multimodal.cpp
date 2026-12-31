@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,7 @@ struct ZImageRequest {
   // BF16 activations for quantized weights (not int8) and FP32 matmul sums (not F16 ones on GeForce), as the publisher's
   // code computes. Slower.
   bool publisher_precision = false;
+  std::function<void(std::span<const float>)> preview;  // predicted clean latent before progress, text to image
 };
 
 struct ZImageOutput {
@@ -41,19 +43,29 @@ struct ZImageOutput {
 // `steps` when none does.
 inline int z_image_first_step(int steps, double strength) { return repaint_first_step(steps, strength); }
 
+// What may wait in host memory when the device cannot hold every weight.
+struct ZImageMemory {
+  // -1 keeps the text encoder on the device; 0 (free memory) or a budget in MiB streams its layers from host memory when
+  // the weights do not fit in it.
+  int64_t offload_budget_mib = -1;
+  // No "offload" option: on an NVIDIA or Radeon card, stream the text encoder when the weights alone cannot fit.
+  bool automatic = false;
+  // On an NVIDIA or Radeon card, transformer layers move to host memory when a request finds too little memory, or is over
+  // the budget, and are copied in while it runs (lent_blocks.h). A run that fits is the same. False for "none".
+  bool lend = true;
+};
+
 // Tongyi-MAI Z-Image (Turbo): Qwen3 text encoder, single-stream flow transformer, FLUX.1 VAE.
 class ZImage {
  public:
-  // offload_budget_mib: -1 keeps every weight on the device; 0 (free memory) or a budget in MiB streams the text
-  // encoder's layers from host memory when the weights do not fit in it.
   ZImage(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
          const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend,
-         int64_t offload_budget_mib = -1);
+         const ZImageMemory& memory = {});
   ~ZImage();
   ZImage(const ZImage&) = delete;
   ZImage& operator=(const ZImage&) = delete;
 
-  // cancel() throws to stop between steps; progress(step) follows each denoising step.
+  // cancel() throws to stop between steps; progress(0) comes before the first denoising step, progress(step) after each.
   ZImageOutput generate(const ZImageRequest& request, const std::function<void()>& cancel = {},
                         const std::function<void(int)>& progress = {});
 

@@ -32,7 +32,6 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -53,10 +52,14 @@
 #include "kt2n/cuda_caps.h"
 #include "kt2n/prefill.h"
 #include "kt2n/engine.h"
+#if !defined(KT2N_GGML)
+#include "kt2n/lazy_range.h"
+#endif
 #include "kt2n/post/encoder.h"
 #include "kt2n/post/post.h"
 #include "kt2n/post/response.h"
 #include "kt2n/sha256.h"
+#include "../../../../../core/include/vc/file_range.h"
 #include "policy.h"
 #include "text_front.h"
 #include "json.h"
@@ -563,6 +566,10 @@ struct kt2n_engine {
   int max_streams = 10;
   int row_cap = 10;  // rows served at once (engine_rows); <= max_streams
   std::string row_cap_why = "seats";
+  bool in_order = false;  // elastic seats asked for: requests start in arrival order (hold_new_lanes)
+  std::atomic<bool> shared{false}, grew{false};  // kt2n_engine_share_device; elastic seats took memory
+  std::atomic<double> drain_until{0.0};  // shared: until then, nothing new starts while grown memory is still held
+  int base_rows = 0;  // > 0: elastic seats (burst_streams): row_cap while requests overlap, this many for one alone
   std::unique_ptr<kt2n::engine::LmBackend> lm;
   std::unique_ptr<kt2n::engine::RenderBackend> render;
   std::unique_ptr<kt2n::engine::TextFront> text;
@@ -762,6 +769,7 @@ class CacheLoader final : public VoiceLoader {
       // The pool's free pages are held by open rows' reservations: they come back when those rows finish (the cache's
       // page budget already counts this voice), so wait instead of dropping other voices.
       if (rc == kRenderBackpressure) return kPending;
+      if (rc == kRenderNoRoom) return kWaitRoom;  // elastic pool that cannot grow: drop an idle voice
       if (rc != 0) return kFailed;
       s.stage = 2;
     }
@@ -1781,8 +1789,8 @@ void launch(Engine* e, std::vector<Row*> rows, render::Phase phase, bool async, 
 int startup_sharing(Engine* e) {
   // admission snapshot queued_requests: requests holding a lane, not complete.
   int n = 0;
-  for (Request* q : e->lanes)
-    if (!q->generation_complete && !q->cancelled.load()) ++n;
+  for (Request* q : e->lanes)  // in order: a request still waiting for its first row shares nothing
+    if (!q->generation_complete && !q->cancelled.load() && (!e->in_order || q->next_index > 0)) ++n;
   return std::max(1, n);
 }
 
@@ -1857,6 +1865,12 @@ void admit(Engine* e) {
   }
   std::vector<Request*> keep, gone;
   if (e->vcache) cache_end_session_keeps(e);
+  // In order: behind a new request whose voice is not in yet, no other new one pins a voice, so requests for one voice
+  // cannot keep another voice out of a full cache.
+  bool hold_pins = false;
+  // Shared with grown memory: the started requests finish and no other one starts, or clients that keep sending would
+  // keep the memory from the model that is loading.
+  const bool drain = e->grew.load() && e->shared.load() && mono_s() < e->drain_until.load();
   for (Request* q : e->lanes) {
     bool live;
     {
@@ -1883,7 +1897,12 @@ void admit(Engine* e) {
     }
     if (live) {
       keep.push_back(q);
-      if (e->vcache) cache_pin(e, q);
+      if (drain && q->next_index == 0) {
+        if (e->vcache) cache_unpin(e, q, true);  // its voice may sit in the memory that goes back
+      } else if (e->vcache && !(hold_pins && q->next_index == 0)) {
+        cache_pin(e, q);
+        hold_pins |= e->in_order && q->next_index == 0 && !voice_usable(e, q->voice);
+      }
     } else {
       q->in_lanes = false;
       gone.push_back(q);
@@ -1894,9 +1913,17 @@ void admit(Engine* e) {
   if (e->vcache)
     for (Request* q : gone) cache_unpin(e, q);
   e->lanes.swap(keep);
+  int row_cap = e->row_cap;
+  if (e->base_rows) {  // elastic seats: the extra rows and their memory are for overlapping requests only
+    const bool shared = e->shared.load(), overlap = e->lanes.size() > 1 && !shared;
+    e->lv.request_batch_size = overlap || drain ? e->row_cap : e->base_rows;
+    e->render->set_burst(overlap);
+    if (overlap) e->grew = true;
+    if (shared && !drain) row_cap = e->base_rows;  // the started ones keep their seats while they drain
+  }
   e->sharing = startup_sharing(e);
   int active_count = int(e->active.size());
-  const int capacity = std::min(e->max_streams, e->row_cap) - active_count;
+  const int capacity = std::min(e->max_streams, row_cap) - active_count;
   if (capacity <= 0 || e->lanes.empty()) return;
   std::vector<pol::LaneView> views;
   std::vector<bool> continuing;
@@ -1906,6 +1933,19 @@ void admit(Engine* e) {
       views.push_back({q->next_index < q->jobs.size() && voice_usable(e, q->voice), q->inflight});
       continuing.push_back(q->next_index > 0);
     }
+  }
+  if (e->in_order) {
+    // A started request that has more to say and no row decoding will need one: a new request must not take it, or
+    // they take turns on one seat and all of them finish late.
+    bool lacks = false;
+    for (Request* q : e->lanes) {
+      if (q->next_index == 0 || (q->c_sealed && q->next_index >= q->jobs.size())) continue;
+      bool decoding = false;
+      for (uint64_t k : e->active) decoding |= e->rows[k]->req == q;
+      lacks |= !decoding;
+    }
+    pol::hold_new_lanes(&views, continuing, lacks || drain);
+    e->lane_cursor = 0;  // arrival order, not round robin
   }
   std::vector<int> taken;
   if (e->capacity_order && e->row_cap < e->max_streams) {
@@ -2010,6 +2050,7 @@ void admit(Engine* e) {
       e->render->close_row(row->key);
       put_back();
       e->lm_backpressure++;
+      if (e->in_order) break;  // nothing behind it starts before it
       continue;
     }
     timeline(e, q, KT2N_TL_SCHEDULER_ADMITTED,
@@ -2527,6 +2568,19 @@ void maybe_yield_lm_to_render(Engine* e) {
   ++e->lm_render_yield_switches;
 }
 
+// kt2n_engine_share_device: what elastic seats took goes back, once no started request is left.
+void give_back(Engine* e) {
+  if (!e->shared.load() || !e->grew.load() || !e->rows.empty() || e->render->inflight() > 0) return;
+  for (Request* q : e->lanes)
+    if (q->next_index > 0) return;  // between two of its segments
+  const bool lm = e->lm->trim();               // before the voices: it frees the last rows' hold on them
+  if (e->vcache && e->vcache->busy()) return;  // voices on their way out: next turn
+  if (lm && e->render->trim())
+    e->grew = false;
+  else if (e->vcache)
+    e->vcache->drop_idle();  // cached voices sit in the grown memory: give them up, then try again
+}
+
 void conductor(Engine* e) {
   std::vector<lm::TokenEvent> events;
   while (!e->stop.load()) {
@@ -2588,6 +2642,7 @@ void conductor(Engine* e) {
     }
     // Voice cache (LRU / NONE): finish loads, drop voices, start queued loads.
     if (e->vcache) e->vcache->pump();
+    give_back(e);
     // Step 3: the interleaved clone build, if due.
     {
       std::lock_guard<std::mutex> lk(e->build_mu);
@@ -3285,24 +3340,30 @@ struct AutoProbe {
   // kDefaultCheckBelow (the check is skipped there).
   bool decide_only = false;
   uint64_t default_pool_extra_bytes = 0;  // voice cache ALL: the default pool's every-voice prefix pages beyond low's
-  // decide_only, once the check has read them: the text front end (tokenizer loaded, grammars not started) and the
-  // parsed voices file, handed to the DEFAULT create that follows (CreateHandoff) so it does not read them again.
+  // Stopped at the fit decision: the text front end (tokenizer loaded, grammars not started) and the parsed voices
+  // file, handed to the DEFAULT create that follows (CreateHandoff) so it does not read them again.
   std::unique_ptr<TextFront> text;
   std::optional<kt2n::voice::VoicesBlob> vblob;
 };
-// The DEFAULT create after its memory check (default_create_checked) takes over what the check read for the same
-// config: the same tokenizer, grammar settings and voices file, so the same engine as reading them again.
+// The DEFAULT create after its memory check (default_create_checked) or after the AUTO probe takes over what that read
+// for the same config: the same tokenizer, grammar settings and voices file, so the same engine as reading them again.
 struct CreateHandoff {
   std::unique_ptr<TextFront> text;
   std::optional<kt2n::voice::VoicesBlob> vblob;
 };
 thread_local CreateHandoff* g_create_handoff = nullptr;
-// The default profile needs at least this much more than the low profile's standard-size estimate: measured
-// 3.9 GB more on an RTX 5060 Ti (default 12,736 MiB with one voice vs an estimate of 8,827 MiB) — its vocoder handle for
-// 32 rows x 1,024 frames, the token embedding on the GPU and larger workspaces, whatever the GPU. Below the estimate +
-// this margin + the default profile's 10% floor, AUTO does not try the default profile at all (on a 12 GB RTX 3060
-// a default create that fails only at its final memory check took 8.5 s).
-constexpr uint64_t kAutoDefaultMargin = uint64_t(2) << 30;
+// The default profile's smaller footprint: the vocoder's run scratch in the flow workspaces, the text embedding on the
+// host, graphs prewarmed only for the rows served. CUDA only: ROCm keeps the previous sizes and AUTO rule until they
+// are measured on an AMD card.
+#if defined(KT2N_HIP)
+constexpr bool kSmallDefault = false;
+#else
+constexpr bool kSmallDefault = true;
+#endif
+// What the default profile needs on top of the low profile's standard-size estimate. With kSmallDefault nothing: its
+// measured need (6.4 GiB) is under that estimate (8.6 GiB). Without it, 3.9 GB more was measured on an RTX 5060 Ti
+// (default 12,736 MiB with one voice vs an estimate of 8,827 MiB), so AUTO asks for 2 GiB more at least.
+constexpr uint64_t kAutoDefaultMargin = kSmallDefault ? 0 : uint64_t(2) << 30;
 // An explicit DEFAULT create checks its memory before allocating only below this much free memory: the default
 // profile with every built-in voice prepared and one stream took 21,180 MiB on an RTX 4090, so on GPUs with more free
 // memory it fits and the check (which reads the tokenizer and the voices file once more) is skipped.
@@ -3476,6 +3537,23 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
   // request_batch_size = the reference decode rows (= its seats). Here the decode rows are row_cap: the same as
   // max_streams unless the seats exceed the GPU's row fit (capacity mode).
   e->lv.request_batch_size = e->row_cap;
+  // Elastic seats (burst_streams): create sizes and allocates as for max_streams; the rows past it get their K/V slots
+  // and decoder pages while requests overlap and memory is free. The voice cache is needed: it drops idle voices when
+  // the pool cannot grow.
+  int burst = 0;
+#if !defined(KT2N_GGML) && !defined(KT2N_HIP)  // seats need CUDA; HIP keeps the queueing it had
+  // Asked for, whether or not this card can have them: the caller sends that many requests at once, and on fewer seats
+  // they must be served in turn, not side by side.
+  e->in_order = cfg->struct_size >= offsetof(kt2n_engine_config, burst_streams) + sizeof(int32_t) &&
+                cfg->burst_streams > e->max_streams;
+  if (e->in_order && !low_mem && cached_voices && cfg->lm_file && cfg->s3gen_file &&
+      std::string(cfg->s3gen_file) != "l7-standin" && cfg->render_pages <= 0 && !std::getenv("KT2N_L7_POOL_PAGES") &&
+      kt2n::LazyRange::supported(cfg->device)) {
+    std::string why;
+    burst = engine_rows(cfg->burst_streams, cfg->device, true, &why);
+    if (burst <= e->row_cap) burst = 0;
+  }
+#endif
   if (const char* v = std::getenv("KT2N_CAPACITY_ORDER")) e->capacity_order = std::atoi(v) != 0;
   if (e->row_cap < e->max_streams)
     std::fprintf(stderr, "[kt2n engine] seats %d, rows %d (%s): admitted requests beyond %d rows wait in admission\n",
@@ -3489,7 +3567,7 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
   // uploaded and the voices prepared on the GPU; wait_ready() below, before the workers start, joins it and reports
   // a grammar error with the same code and message (after the GPU loads instead of before them). The tokenizer the
   // sizing below needs loads here. In the automatic profile's probe the load starts once the probe carries on.
-  if (g_create_handoff && g_create_handoff->text) {  // read by the memory check just before (default_create_checked)
+  if (g_create_handoff && g_create_handoff->text) {  // read just before by the memory check or the AUTO probe
     e->text = std::move(g_create_handoff->text);
     e->text->start_loading();  // the grammars now load in the background, as with TextFront::Load::kBackground
   } else {
@@ -3509,9 +3587,9 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     for (const auto& rec : vblob->voices) prefix_tokens += rec.lm_prefix.size();
   } else if (cfg->voices_file) {
     try {
-      std::ifstream f(cfg->voices_file, std::ios::binary);
-      std::vector<uint8_t> blob((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-      if (blob.empty()) throw std::runtime_error("cannot read voices_file");
+      std::vector<uint8_t> blob;
+      if (!vc::FileRange(cfg->voices_file).read_all(blob) || blob.empty())
+        throw std::runtime_error("cannot read voices_file");
       vblob = kt2n::voice::parse_voices_blob(blob.data(), blob.size());
       for (const auto& rec : vblob->voices) prefix_tokens += rec.lm_prefix.size();
     } catch (const std::exception& ex) {
@@ -3525,6 +3603,8 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
   // budget instead of the catalogue.
   kt2n::engine::VoiceCacheLimits cache_lim;
   int cache_table_rows = 0, cache_row_pages = 0, cache_max_voice_pages = 0;
+  int cache_base_pages = 0;  // elastic seats: the prefix pages of max_streams' voices (backed at create)
+  uint64_t cache_base_lm = 0;  // and their LM voice store bytes
   if (cached_voices) {
     std::vector<kt2n::engine::VoiceCost> costs;
     int max_tp = 0, hidden_voices = 0;
@@ -3580,6 +3660,8 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       n = int(std::min<uint64_t>(by_bytes, uint64_t(costs.size()) + (inference_only ? 0 : 72)));
       n = std::max(1, n);
     }
+    const int n_base = n;
+    n = std::max(n, burst);  // overlapping requests can each hold their own voice
     cache_lim.max_voices = n;
     cache_lim.max_bytes = cache_bytes;
     cache_lim.max_lm_bytes = uint64_t(n) * max_lm;
@@ -3591,6 +3673,8 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     cache_lim.max_lm_bytes = std::max(cache_lim.max_lm_bytes, max_cat_lm);
     cache_lim.max_pages = std::max(cache_lim.max_pages, max_cat_pages);
     cache_max_voice_pages = max_cat_pages;
+    cache_base_pages = std::min(cache_lim.max_pages, std::max(n_base * max_pages, max_cat_pages));
+    cache_base_lm = std::min(cache_lim.max_lm_bytes, std::max(uint64_t(n_base) * max_lm, max_cat_lm));
     cache_table_rows = n + hidden_voices + 1;  // + the hidden voices (not counted) + one spare
     // Rows' pages: the same 40 pages per row as the catalogue pool, and at least one row at its largest budget
     // (chars x 4.4 capped at 2,341 tokens, from position 0), so one row always fits beside a full cache.
@@ -3912,11 +3996,12 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       g_auto_probe->fitted = fit.fitted;
       g_auto_probe->free_bytes = free_before;
       g_auto_probe->floor_bytes = fit.floor;
-      // The standard low sizes fit: stop here so that the caller tries the default profile first -- unless even the
-      // default profile's smallest possible need (the standard estimate + kAutoDefaultMargin + the free-memory floor
-      // a default create would keep: min_free_device_bytes, or 10% for an engine of bounded capacity) is more than
-      // is free, then carry on as the standard low profile. "Free" is what the fit used: the measured free memory,
-      // or less with the test knob KT2N_LOW_FIT_FREE_MB (so a test on a large GPU can take this branch).
+      // The standard low sizes fit: stop here so that the caller tries the default profile first. Without kSmallDefault,
+      // not when even its smallest possible need (the standard estimate + kAutoDefaultMargin + the free-memory floor a
+      // default create would keep: min_free_device_bytes, or 10% for an engine of bounded capacity) is more than is
+      // free. (With it, sizes that are not fitted already mean the free memory covers the estimate, and the default
+      // create still refuses below its floor.) "Free" is what the fit used: the measured free memory, or less with the
+      // test knob KT2N_LOW_FIT_FREE_MB (so a test on a large GPU can take this branch).
       const uint64_t default_floor = mem_fields && cfg->min_free_device_bytes > 0 ? cfg->min_free_device_bytes
                                      : bounded_capacity                           ? device_total / 10
                                                                                   : 0;
@@ -3928,14 +4013,19 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
         return KT2N_OK;
       }
       const bool default_may_fit =
-          g_auto_probe->std_need_bytes == 0 ||
+          kSmallDefault || g_auto_probe->std_need_bytes == 0 ||
           g_auto_probe->fit_free_bytes >= g_auto_probe->std_need_bytes + kAutoDefaultMargin + default_floor;
       if (!fit.fitted && default_may_fit) {
         g_auto_probe->stopped = true;
+        g_auto_probe->text = std::move(e->text);
+        g_auto_probe->vblob = std::move(vblob);
         return KT2N_OK;
       }
       e->text->start_loading();  // carrying on as the low profile (fitted, or standard sizes)
     }
+    // Only prefill reads the text embedding, and only the rows of its new tokens: they stay in the mapped engine file
+    // (-592 MiB of GPU memory, same results); decode's audio slice stays on the GPU.
+    if (kSmallDefault) lc.host_embedding = true;
     // Lab knobs (A/B and tests): KT2N_LM_HOST_EMBED=0|1 overrides the embedding placement, KT2N_LM_PREFILL_TOKENS
     // the prefill call size (64..4096).
     if (const char* v = std::getenv("KT2N_LM_HOST_EMBED"); v && *v) lc.host_embedding = std::atoi(v) != 0;
@@ -3963,6 +4053,11 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     if (const char* v = std::getenv("KT2N_DEBUG_MEM"); v && *v == '1')
       std::fprintf(stderr, "[mem] lm sizing: host_embedding %d max_prefill_tokens %d voice_store %zu MiB max_rows %d\n",
                    lc.host_embedding ? 1 : 0, lc.max_prefill_tokens, lc.voice_store_bytes >> 20, lc.max_rows);
+    if (burst) {  // every seat's K/V slot has an address; today's are backed at create
+      lc.mapped_rows = std::min(lc.max_rows, std::max(1, e->row_cap));  // one more beside them is backed on demand
+      lc.mapped_voice_store_bytes = size_t(cache_base_lm + cache_base_lm / 8 + (size_t{1} << 20));
+      lc.max_rows = std::min(64, std::max(lc.max_rows, burst + 2));
+    }
     e->lm = make_l3_lm(lc, &msg);
     if (!e->lm) {
       set_err(err, KT2N_ERR_INVALID_ARGUMENT, "LM: " + msg, "lm_file");
@@ -4134,7 +4229,11 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
           cfg->custom_voice_max_prefix_ids > 0)
         e->custom_prefix_limit = cfg->custom_voice_max_prefix_ids <= 1024 ? cfg->custom_voice_max_prefix_ids : 0;
     }
-    ro.prewarm_rows = env_int("KT2N_L7_PREWARM_ROWS", 0);
+    // Graphs are memory too (~200 MiB per row bucket set): with kSmallDefault, prewarm the rows of max_streams (row_cap
+    // before any burst); more rows (overlapping requests of elastic seats) are captured when first used.
+    // The low-memory profile keeps every row bucket, so that serving captures nothing.
+    ro.prewarm_rows = env_int("KT2N_L7_PREWARM_ROWS",
+                              kSmallDefault && !low_mem ? std::min(20, std::max(1, e->row_cap)) : 0);
     ro.prewarm_tokens = env_int("KT2N_L7_PREWARM_TOKENS", ro.prewarm_tokens);
     ro.reserve_pages = env_int("KT2N_L7_RESERVE", 1) != 0;
     const bool cache_pool = low_mem || cached_voices;
@@ -4153,23 +4252,6 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       // whole group runs on S_urgent (stream_for of its most urgent row).
       ro.urgent_ws_long_rows = e->row_cap > 1;
       ro.hift_share = e->max_streams == 1;
-      // Several streams (own S_urgent HiFT handle): S_urgent's HiFT rows are commit rows (a call with a commit 0 / 1
-      // row; finals and whole renders go to S_bulk), so a row is at most the mel cache plus two frames per token of
-      // the widest commit; a call has at most `slots` rows. Grouping is unchanged (up to max_b rows of 2,048 / T
-      // frame-rows), so the handle needs T x min(rows, max_b) frame-rows. Conductor experiment switches that send
-      // finals to S_urgent keep the default.
-      const bool urgent_routing = std::getenv("KT2N_HOLD_URGENT") || std::getenv("KT2N_BUFFER_URGENT_MS") ||
-                               std::getenv("KT2N_BUFFER_ROLE");
-      if (!ro.hift_share && !urgent_routing && ro.hift_max_frame_rows == 0) {
-        int widest = e->lv.preview_tokens;
-        for (const auto* sched : {&e->lv.helper_schedule, &e->lv.alone_schedule})
-          for (int w : *sched) widest = std::max(widest, w);
-        const int t = kt2n::render::kMelCacheFrames + kt2n::render::kMelPerToken * widest;
-        if (t <= 1024) {
-          ro.hift_max_t = t;
-          ro.hift_max_frame_rows = std::min(2048, t * std::min(ro.slots, 32));
-        }
-      }
       ro.free_pe_tables = true;
       ro.prewarm_geometries = true;
       ro.evict_while_reserved = true;
@@ -4185,6 +4267,43 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
       // (least recently used) to stay under the cap, so requests are not admitted one at a time behind idle prefixes.
       ro.prefix_cap_pages = ro.pool_pages - 40 * e->row_cap;
     }
+    if (burst) {  // the pool's addresses cover every seat's rows; today's pages are backed at create
+      ro.mapped_pages = ro.pool_pages - (cache_lim.max_pages - cache_base_pages);
+      ro.rows_floor = cache_row_pages;
+      ro.seats = burst;
+      // A multiple of 32 pages puts every plane of the pool on a 2 MiB granule.
+      // Room for every row at a full budget: addresses cost nothing, and pages are backed only as rows reserve them.
+      ro.pool_pages = (cache_lim.max_pages + burst * cache_row_pages + 31) / 32 * 32;
+      ro.slots = std::min(64, burst + 4);
+      ro.max_rows = ro.slots;
+      // One voice still has to fit what create backs, or it would be taken and then fail until the seats grow.
+      cache_lim.max_voice_pages = std::min(cache_base_pages, cache_lim.max_pages);
+      cache_lim.max_voice_lm_bytes = cache_base_lm;
+      // The seats' slot state and the pool's 2 MiB pieces cost about 100 MiB. S_urgent's workspace sized to the calls it
+      // can get (prompts up to the longest voice that fits) gives back more, so a model that fits beside one seat still
+      // fits.
+      ro.urgent_ws_prompt_tokens = (cache_lim.max_voice_pages - 1) * kt2n::render::kPageTokens;
+      ro.urgent_ws_long_rows = true;
+    }
+    // Several handles (own S_urgent HiFT handle): S_urgent's HiFT rows are commit rows (a call with a commit 0 / 1 row;
+    // finals and whole renders go to S_bulk), so a row is at most the mel cache plus two frames per token of the widest
+    // commit. The handle holds the rows decoding at once and one finishing beside them; a call with more rows runs in
+    // more launches. Conductor experiment switches that send finals to S_urgent keep the default.
+    const bool urgent_routing = std::getenv("KT2N_HOLD_URGENT") || std::getenv("KT2N_BUFFER_URGENT_MS") ||
+                                std::getenv("KT2N_BUFFER_ROLE");
+    if ((kSmallDefault || low_mem) && !ro.hift_share && !urgent_routing && ro.hift_max_frame_rows == 0) {
+      int widest = e->lv.preview_tokens;
+      for (const auto* sched : {&e->lv.helper_schedule, &e->lv.alone_schedule})
+        for (int w : *sched) widest = std::max(widest, w);
+      const int t = kt2n::render::kMelCacheFrames + kt2n::render::kMelPerToken * widest;
+      if (t <= 1024) {
+        ro.hift_max_t = t;
+        ro.hift_max_frame_rows = std::min(2048, t * std::min((burst ? burst : e->row_cap) + 1, 32));
+      }
+    }
+    // The default profile keeps a handle per role; with kSmallDefault their run scratch lives in the roles' flow
+    // workspaces.
+    ro.hift_in_workspace = kSmallDefault && !low_mem && env_int("KT2N_L7_HIFT_IN_WS", 1) != 0;
 #if KT2N_ENGINE_WITH_L7
     e->render = make_l7_render(ro, &msg);
 #else
@@ -4458,6 +4577,11 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     return KT2N_ERR_INVALID_ARGUMENT;
   }
   debug_mem("text front end ready");
+  if (burst) {  // sized and allocated as for max_streams above; from here requests are admitted up to burst_streams
+    e->base_rows = e->row_cap;
+    e->max_streams = cfg->burst_streams;
+    e->row_cap = burst;
+  }
   kt2n_engine* raw = e.get();
   const int nt = text_threads(cfg);
   const int np = cfg->threads_post > 0 ? cfg->threads_post : 2;
@@ -4507,7 +4631,8 @@ static bool size_lab_switch_set() {
   for (const char* k : {"KT2N_L7_POOL_PAGES", "KT2N_L7_WORKSPACE_MB", "KT2N_L7_PREWARM", "KT2N_L7_RENDER_GRAPHS",
                         "KT2N_L7_HIFT_FRAME_ROWS", "KT2N_L7_HIFT_BULK_T", "KT2N_L7_HIFT_BULK_FRAME_ROWS",
                         "KT2N_L7_PREWARM_ROWS", "KT2N_L7_PREWARM_TOKENS", "KT2N_LM_MAX_CTX", "KT2N_LM_HOST_EMBED",
-                        "KT2N_LM_PREFILL_TOKENS"})
+                        "KT2N_LM_PREFILL_TOKENS",
+                        "KT2N_L7_HIFT_IN_WS"})
     if (std::getenv(k)) return true;
 #else
   extern char** environ;
@@ -4633,13 +4758,18 @@ KT2N_API int32_t kt2n_engine_create(const kt2n_engine_config* cfg, kt2n_engine**
   if (!probe.stopped) {  // the default profile cannot fit: the low profile carried on
     (*out)->auto_profile = "low";
     say_low(*out, std::to_string(free_mib) + " MiB free after the CUDA context; the default profile needs about " +
-                      std::to_string((probe.std_need_bytes + kAutoDefaultMargin + probe.default_floor_bytes) >> 20) +
+                      std::to_string((probe.std_need_bytes +
+                                      (kSmallDefault ? 0 : kAutoDefaultMargin + probe.default_floor_bytes)) >> 20) +
                       " MiB or more");
     return KT2N_OK;
   }
   c.memory_profile = KT2N_MEMORY_PROFILE_DEFAULT;
   kt2n_error default_err{};
-  rc = engine_create_impl(&c, out, &default_err);
+  CreateHandoff handoff{std::move(probe.text), std::move(probe.vblob)};
+  {
+    CreateScope<CreateHandoff> scope(g_create_handoff, &handoff);
+    rc = engine_create_impl(&c, out, &default_err);
+  }
   if (rc == KT2N_OK) {
     (*out)->auto_profile = "default";
     return KT2N_OK;
@@ -5459,6 +5589,18 @@ KT2N_API void kt2n_events_release(kt2n_engine* e, const kt2n_event* events, int3
   if (!e || !events) return;
   std::lock_guard<std::mutex> lk(e->ev_mu);
   for (int32_t i = 0; i < n; ++i) e->outstanding.erase({events[i].id, events[i].seq});
+}
+
+KT2N_API void kt2n_engine_share_device(kt2n_engine* e, int32_t shared) {
+  if (!e) return;
+  // The other model loads when this returns, so wait for the started requests and the release. shortcut: 60 s at most
+  // (the router gives up at 65); a request still running then keeps the memory, and new ones start again beside it.
+  e->drain_until = mono_s() + 60.0;
+  e->shared = shared != 0;
+  e->cv.notify_all();
+  while (e->shared.load() && e->grew.load() && !e->stop.load() && !e->backend_failed.load() &&
+         mono_s() < e->drain_until.load())
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
 }
 
 KT2N_API int32_t kt2n_engine_low_memory_limits(kt2n_engine* e, kt2n_low_memory_limits* out) {

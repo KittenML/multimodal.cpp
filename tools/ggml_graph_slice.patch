@@ -1,0 +1,79 @@
+Public graph helpers and two CUDA registry procs that audio.cpp calls on its own ggml copy: a slice of a graph as a graph,
+setting a graph's node count, forgetting the CUDA graph captured for a graph, and the CUDA stream. Additive: no existing path changes.
+
+diff --git a/include/ggml.h b/include/ggml.h
+index 0eab5f4d..63faa692 100644
+--- a/include/ggml.h
++++ b/include/ggml.h
+@@ -2792,6 +2792,9 @@ extern "C" {
+     GGML_API int                   ggml_graph_n_nodes(struct ggml_cgraph * cgraph);
+ 
+     GGML_API void   ggml_graph_add_node(struct ggml_cgraph * cgraph, struct ggml_tensor * tensor);
++    // nodes [begin, end) of graph as their own graph, allocated in ctx
++    GGML_API struct ggml_cgraph * ggml_graph_slice(struct ggml_context * ctx, struct ggml_cgraph * graph, int begin, int end);
++    GGML_API void   ggml_graph_set_n_nodes(struct ggml_cgraph * cgraph, int n_nodes);
+ 
+     GGML_API size_t ggml_graph_overhead(void);
+     GGML_API size_t ggml_graph_overhead_custom(size_t size, bool grads);
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 1fd6b54d..eadf9f39 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -5234,8 +5234,32 @@ static const ggml_cuda_block_functions * ggml_backend_cuda_dev_block_functions(g
+     return ggml_cuda_get_block_functions(ggml_cuda_info().devices[ctx->device].cc);
+ }
+ 
++// Forgets the CUDA graph captured for this graph (they are keyed by the first node).
++static void ggml_backend_cuda_clear_graph(ggml_backend_t backend, const ggml_cgraph * graph) {
++#ifdef USE_CUDA_GRAPH
++    if (graph != nullptr && graph->n_nodes > 0) {
++        ((ggml_backend_cuda_context *) backend->context)->cuda_graphs.erase(graph->nodes[0]);
++    }
++#else
++    GGML_UNUSED(backend);
++    GGML_UNUSED(graph);
++#endif
++}
++
++static void * ggml_backend_cuda_get_stream(ggml_backend_t backend) {
++    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
++    ggml_cuda_set_device(cuda_ctx->device);
++    return (void *) cuda_ctx->stream();
++}
++
+ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     GGML_UNUSED(reg);
++    if (strcmp(name, "ggml_backend_cuda_get_stream") == 0) {
++        return (void *)ggml_backend_cuda_get_stream;
++    }
++    if (strcmp(name, "ggml_backend_cuda_clear_graph") == 0) {
++        return (void *)ggml_backend_cuda_clear_graph;
++    }
+     if (strcmp(name, "ggml_backend_dev_packed_block_functions") == 0) {
+         return (void *)ggml_backend_cuda_dev_block_functions;
+     }
+diff --git a/src/ggml.c b/src/ggml.c
+index 1c5e4192..4b62bc86 100644
+--- a/src/ggml.c
++++ b/src/ggml.c
+@@ -7857,6 +7857,20 @@ void ggml_graph_cpy(struct ggml_cgraph * src, struct ggml_cgraph * dst) {
+     }
+ }
+ 
++struct ggml_cgraph * ggml_graph_slice(struct ggml_context * ctx, struct ggml_cgraph * graph, int begin, int end) {
++    GGML_ASSERT(begin >= 0 && begin <= end && end <= graph->n_nodes);
++    struct ggml_object * obj = ggml_new_object(ctx, GGML_OBJECT_TYPE_GRAPH, sizeof(struct ggml_cgraph));
++    struct ggml_cgraph * view = (struct ggml_cgraph *) ((char *) ctx->mem_buffer + obj->offs);
++    *view = ggml_graph_view(graph, begin, end);
++    view->uid = ggml_graph_next_uid();
++    return view;
++}
++
++void ggml_graph_set_n_nodes(struct ggml_cgraph * cgraph, int n_nodes) {
++    GGML_ASSERT(n_nodes >= 0 && n_nodes <= cgraph->size);
++    cgraph->n_nodes = n_nodes;
++}
++
+ struct ggml_cgraph * ggml_graph_dup(struct ggml_context * ctx, struct ggml_cgraph * cgraph, bool force_grads) {
+     struct ggml_cgraph * result = ggml_new_graph_custom(ctx, cgraph->size, cgraph->grads || force_grads);
+     ggml_graph_cpy(cgraph, result);

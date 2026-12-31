@@ -3,8 +3,6 @@
 // backend per language for the life of the process). Thread-safety: one caller at a time per client (mutex).
 #pragma once
 
-#include <sys/types.h>
-
 #include <map>
 #include <memory>
 #include <mutex>
@@ -16,17 +14,16 @@ namespace mfe {
 class G2PHelperProcess {
  public:
   G2PHelperProcess(std::string exe, std::string data, std::string voice, bool keep_flags);
-  ~G2PHelperProcess();
+  ~G2PHelperProcess();  // stops the helper
   // phonemizer EspeakBackend.phonemize([text]) -> list of lines; false on transport failure
   bool phonemize(const std::string& text, std::vector<std::string>* lines, std::string* err);
 
  private:
+  struct Child;  // the running helper and its pipes
   bool start(std::string* err);
-  void stop();
   std::string exe_, data_, voice_;
   bool keep_flags_ = false;
-  pid_t pid_ = -1;
-  int to_ = -1, from_ = -1;
+  std::unique_ptr<Child> child_;
   long long next_id_ = 1;
   std::mutex mu_;
 };

@@ -2,6 +2,8 @@
 #include "media_fields.h"
 #include "video_input.h"
 
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -39,9 +41,23 @@ static void video_edit_limits() {
   expect(!vc::retake_range(1.96, 5.0, 1.96, from, to), "a start at the video's end");
 }
 
+// Every setting a catalog entry lets `multimodal run` send must be a field the server takes, or each run is refused.
+static void catalog_settings_are_fields() {
+  for (const auto& file : std::filesystem::directory_iterator(MM_CATALOG_DIR)) {
+    if (file.path().extension() != ".json") continue;
+    const auto model = json::parse(std::ifstream(file.path()));
+    const auto kind = model.value("kind", "");
+    if (kind != "image" && kind != "video") continue;
+    const auto params = model.value("params", json::object());  // items() refers to it: not a temporary
+    for (const auto& [name, param] : params.items())
+      accepted(kind.c_str(), {{param.value("server", name), param.value("default", json(true))}});
+  }
+}
+
 int main() {
   try {
     video_edit_limits();
+    catalog_settings_are_fields();
     accepted("image", {{"model", "m"}, {"prompt", "a kite"}, {"image", {"AA==", "AA=="}}, {"size", "auto"}, {"steps", 4},
                        {"seed", -1}, {"guidance_scale", 2}, {"negative_prompt", "blur"}, {"output_resolution", 512},
                         {"boxes", json::array()}, {"flow_shift", 8}, {"sigmas", {1, 0.5}}, {"publisher_precision", true}, {"pack_weights", "on"}, {"n", 1},
@@ -53,7 +69,8 @@ int main() {
                        {"input_fidelity", "high"}, {"output_format", "png"}, {"output_compression", 100}, {"stream", false},
                        {"mask", nullptr}, {"task", "t2i"}});
     accepted("image", {{"stream", true}});
-    accepted("video", {{"stream", true}});
+    accepted("video", {{"stream", true}, {"preview", true}});
+    refused("video", "preview", "yes", "expected true or false");
 
     refused("image", "num_inference_steps", 50, "Accepted fields: model, prompt, image, size,");
     refused("image", "true_cfg_scale", 4, "'true_cfg_scale' is not a field of an image request");

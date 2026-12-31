@@ -182,6 +182,9 @@ struct RenderCallerConfig {
   // the same start state as the first call of a fresh engine. Needs eager stages (use_graphs = false), no aux
   // role and no pipelined post stage. Execution only: the same kernels on the same inputs.
   size_t shared_workspace_bytes = 0;
+  // The post stage carves its scratch from the role's workspace (RendererConfig::hift_in_workspace): each call zeroes
+  // what its flow stages use first. Not with pipeline_post.
+  bool post_scratch_in_workspace = false;
   bool use_graphs = true;                // false = run the stages eagerly (debug)
   // Each role gets a second stream (same priority) for the post stage, so the HiFT of call k overlaps the flow
   // of call k + 1 on the same role; the call's PCM copy and completion event follow the post stage. Execution
@@ -290,6 +293,7 @@ class RenderCaller {
   void set_timing(bool on) { timing_ = on; }
   void set_post_stage(const RenderPostStage& post);
   // RenderCallerConfig::shared_workspace_bytes > 0: the shared buffer (else nullptr) and its size.
+  void* workspace(StreamRole role) const;  // the role's flow workspace (workspace_bytes(role) long)
   void* shared_workspace() const;
   size_t shared_workspace_bytes() const;
 

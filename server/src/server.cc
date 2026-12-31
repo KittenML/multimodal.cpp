@@ -74,6 +74,7 @@
 #include "voice_detector.h"
 #include "realtime.h"
 #include "video_input.h"
+#include "vc/ready.h"
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -405,7 +406,9 @@ class Server {
     }
     tcp::endpoint ep{addr, static_cast<unsigned short>(opt.port)};
     acceptor_.open(ep.protocol(), ec);
+#if !defined(_WIN32)  // there it would open a port that another program listens on
     if (!ec) acceptor_.set_option(net::socket_base::reuse_address(true), ec);
+#endif
     if (!ec) acceptor_.bind(ep, ec);
     if (!ec) acceptor_.listen(net::socket_base::max_listen_connections, ec);
     if (ec) {
@@ -701,8 +704,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (const auto value = body.find("stream"); value != body.end() && !value->is_null()) stream = value->get<bool>();
     if (const auto value = body.find("preview"); value != body.end() && !value->is_null()) {
       p.preview = value->get<bool>();
-      if (p.preview && (task != "image" || requires_reference || !stream))
-        return send_error(invalid("preview", "previews require streamed image generation"));
+      if (p.preview && (requires_reference || !stream))
+        return send_error(invalid("preview", "previews require streamed text to image or text to video"));
     }
     if (const auto value = body.find("embed_settings"); value != body.end() && !value->is_null()) {
       if (!value->is_boolean()) return send_error(invalid("embed_settings", "expected true or false"));
@@ -722,7 +725,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (const auto ref = body.find("image"); ref != body.end()) {
       if (p.preview && ((ref->is_string() && !ref->get_ref<const std::string&>().empty()) ||
                         (ref->is_array() && !ref->empty())))
-        return send_error(invalid("preview", "previews require streamed image generation without reference images"));
+        return send_error(invalid("preview", "previews require generation without reference images"));
       if (task == "image" && ref->is_array()) {
         if (ref->size() > 10) return send_error(invalid("image", "at most 10 reference images"));
         for (const auto& item : *ref) {
@@ -786,6 +789,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (!p.end_reference.empty()) expected = p.reference.empty() ? "e2v" : "flf2v";
     if (!p.audio_reference.empty()) expected = "a2v";
     if (!p.video_reference.empty()) expected = "retake";
+    if (p.preview && task == "video" && std::string_view(expected) != "t2v")
+      return send_error(invalid("preview", "previews require text to video without references"));
     const auto clip_kind = body.value("task", expected);
     if (task == "video" && clip_kind != expected)
       return send_error(invalid("task", std::string("use ") + expected + " with the supplied reference images"));
@@ -872,7 +877,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       p.settings["boxes"] = boxes;
     }
     if (task == "image" && body.contains("sigmas") && !body.at("sigmas").is_null()) p.settings["sigmas"] = body.at("sigmas");  // checked by the backend
-    for (const char* field : {"cfg_normalization", "cfg_truncation", "max_sequence_length", "publisher_precision", "pack_weights"})  // checked by the backend
+    for (const char* field : {"cfg_normalization", "cfg_truncation", "max_sequence_length", "publisher_precision", "pack_weights",
+                              "mu", "std", "alpha", "snapback"})  // checked by the backend
       if (task == "image" && body.contains(field) && !body.at(field).is_null()) p.settings[field] = body.at(field);
     if (task == "image" && body.contains("prompt_upsampling")) {
       if (!body.at("prompt_upsampling").is_boolean()) return send_error(invalid("prompt_upsampling", "expected true or false"));
@@ -2659,6 +2665,10 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
   std::signal(SIGPIPE, SIG_IGN);
 #endif
+#ifdef MM_EDGE_WAN
+  // A video to edit is decoded by a second copy of this program, before any server, model or device starts.
+  if (argc == 2 && std::string_view(argv[1]) == vc::video_decoder_flag) return vc::video_decoder_child();
+#endif
   Options o;
   bool exit_on_stdin_eof = false;
   std::string keys_file;
@@ -2815,6 +2825,10 @@ int main(int argc, char** argv) {
   else if (o.lanes_json == "none") o.lanes_json.clear();
   vc::set_default_lanes_json(o.lanes_json);
   o.voice_detector = packaged("silero_vad_16k.safetensors");
+  if (!o.voice_detector.empty() && cfg.contains("models"))
+    for (auto& model : cfg["models"])
+      if (model.value("plugin", model.value("name", std::string())).starts_with("kitten-asr-"))
+        model["options"]["voice_detector"] = o.voice_detector;
   vc::log_json({{"event", "starting"}, {"models", cfg.value("models", json::array()).size()}, {"host", o.host},
                 {"lanes_json", o.lanes_json.empty() ? std::string("builtin") : o.lanes_json},
                 {"port", o.port}, {"auth", !o.api_keys.empty()}});
@@ -2875,6 +2889,7 @@ int main(int argc, char** argv) {
   };
   signals.async_wait(on_signal);
   vc::log_json({{"event", "ready"}, {"host", o.host}, {"port", o.port}, {"threads", o.threads}});
+  if (exit_on_stdin_eof) vc::say_ready();
   std::vector<std::thread> pool;
   for (int i = 1; i < o.threads; ++i) pool.emplace_back([&] { srv.ioc.run(); });
   srv.ioc.run();

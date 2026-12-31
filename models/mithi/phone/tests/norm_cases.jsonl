@@ -1,0 +1,127 @@
+{"lang": "en", "text": "The crowd reached 100000 by noon.", "norm": "The crowd reached one, zero, zero, zero, zero, zero by noon."}
+{"lang": "en", "text": "It was minus 5 degrees, or -5 on the dial.", "norm": "It was minus five degrees, or minus five on the dial."}
+{"lang": "en", "text": "Room 007 is on floor 0.", "norm": "Room seven is on floor zero."}
+{"lang": "en", "text": "We counted 1000000000 grains.", "norm": "We counted one, zero, zero, zero, zero, zero, zero, zero, zero, zero grains."}
+{"lang": "en", "text": "The value is -0.75 today.", "norm": "The value is minus zero point seven five today."}
+{"lang": "en", "text": "The 1,000th visitor won.", "norm": "The one, zeroth visitor won."}
+{"lang": "en", "text": "She came 2.5th in the average.", "norm": "She came two.fifth in the average."}
+{"lang": "en", "text": "The 1990s were loud.", "norm": "The ninetys were loud."}
+{"lang": "en", "text": "The deadline is 12/03/2025.", "norm": "The deadline is twelve March two thousand twenty five."}
+{"lang": "en", "text": "Submit by 2025-03-12.", "norm": "Submit by twelve March two thousand twenty five."}
+{"lang": "en", "text": "Due 3-4-2025.", "norm": "Due three April two thousand twenty five."}
+{"lang": "en", "text": "See you on Jan 5.", "norm": "See you on five January."}
+{"lang": "en", "text": "The event runs March 3-5, 2026.", "norm": "The event runs three March-five, two thousand twenty six."}
+{"lang": "en", "text": "Born 07/08/90.", "norm": "Born seven August nineteen hundred ninety."}
+{"lang": "en", "text": "Meet on Monday, September 9th.", "norm": "Meet on Monday, ninth September."}
+{"lang": "en", "text": "The train leaves at 18:45.", "norm": "The train leaves at eighteen forty five."}
+{"lang": "en", "text": "Lap time was 1:23:45.", "norm": "Lap time was one hour twenty three minutes forty five seconds."}
+{"lang": "en", "text": "Come at 3 pm.", "norm": "Come at three p m."}
+{"lang": "en", "text": "Open 9 AM to 5 PM.", "norm": "Open nine a m to five p m."}
+{"lang": "en", "text": "Wake me at 07:05.", "norm": "Wake me at seven five."}
+{"lang": "en", "text": "The show starts at 8.30pm.", "norm": "The show starts at eight thirty p m."}
+{"lang": "en", "text": "It is 00:00 now.", "norm": "It is zero hundred now."}
+{"lang": "en", "text": "Call between 2:15 and 3:45.", "norm": "Call between two fifteen and three forty five."}
+{"lang": "en", "text": "The ticket is $5.", "norm": "The ticket is five dollars."}
+{"lang": "en", "text": "He owes me $1,250.", "norm": "He owes me one thousand two hundred fifty dollars."}
+{"lang": "en", "text": "The deal is worth $3.5 million.", "norm": "The deal is worth three point five million dollars."}
+{"lang": "en", "text": "That is £42.50.", "norm": "That is forty two pounds fifty cents."}
+{"lang": "en", "text": "Lunch was €12.", "norm": "Lunch was twelve euros."}
+{"lang": "en", "text": "The price is ₹1,650.", "norm": "The price is one thousand six hundred fifty rupees."}
+{"lang": "en", "text": "Pay USD 20 today.", "norm": "Pay twenty dollars today."}
+{"lang": "en", "text": "A budget of ₹2.5 crore.", "norm": "A budget of two point five crore rupees."}
+{"lang": "en", "text": "Rs. 500 only.", "norm": "five hundred rupees only."}
+{"lang": "en", "text": "Refunds of $0.01 and $1.01.", "norm": "Refunds of zero dollars one cent and one dollar one cent."}
+{"lang": "en", "text": "The fund holds $2bn.", "norm": "The fund holds two bn dollars."}
+{"lang": "en", "text": "Up 3%-5% overall.", "norm": "Up three to five percent overall."}
+{"lang": "en", "text": "Add 1/2 cup of sugar.", "norm": "Add half cup of sugar."}
+{"lang": "en", "text": "About 3/4 of them agreed.", "norm": "About three quarters of them agreed."}
+{"lang": "en", "text": "The mix is 2:1.", "norm": "The mix is two to one."}
+{"lang": "en", "text": "A 16:9 screen.", "norm": "A sixteen to nine screen."}
+{"lang": "en", "text": "A 24/7 service.", "norm": "A twenty four over seven service."}
+{"lang": "en", "text": "Drive at 60 km/h.", "norm": "Drive at sixty kilometers per hour."}
+{"lang": "en", "text": "The speed limit is 55 mph.", "norm": "The speed limit is fifty five miles per hour."}
+{"lang": "en", "text": "The file is 4 GB and 250 MB.", "norm": "The file is four G B and two hundred fifty M B."}
+{"lang": "en", "text": "Add 200 ml of milk.", "norm": "Add two hundred millilitres of milk."}
+{"lang": "en", "text": "A 5G phone with 8GB RAM.", "norm": "A five G phone with eight G B RAM."}
+{"lang": "en", "text": "He ran 100m in 10s.", "norm": "He ran one hundred M in tens."}
+{"lang": "en", "text": "The engine makes 150 hp at 6000 rpm.", "norm": "The engine makes one hundred fifty H P at six thousand R P M."}
+{"lang": "en", "text": "Visit https://example.com/help now.", "norm": "Visit example dot com slash help now."}
+{"lang": "en", "text": "Email support@example.com today.", "norm": "Email support at example dot com today."}
+{"lang": "en", "text": "Go to www.kittenml.com.", "norm": "Go to W W W dot kittenml dot com."}
+{"lang": "en", "text": "Call +91 98765 43210.", "norm": "Call plus nine, one, nine, eight, seven, six, five, four, three, two, one, zero."}
+{"lang": "en", "text": "My number is 9876543210.", "norm": "My number is nine, eight, seven, six, five, four, three, two, one, zero."}
+{"lang": "en", "text": "Your OTP is 482913, valid for 10 minutes.", "norm": "Your OTP is four, eight, two, nine, one, three, valid for ten minutes."}
+{"lang": "en", "text": "Flight AI-302 lands at gate B12.", "norm": "Flight A, I, three, zero, two lands at gate B twelve."}
+{"lang": "en", "text": "The PIN code is 560001.", "norm": "The PIN code is five, six, zero, zero, zero, one."}
+{"lang": "en", "text": "Call 1-800-555-0199.", "norm": "Call one, eight, zero, zero, five, five, five, zero, one, nine, nine."}
+{"lang": "en", "text": "Invoice #4521 is overdue.", "norm": "Invoice four, five, two, one is overdue."}
+{"lang": "en", "text": "Covid-19 and MP3 files.", "norm": "Covid one nine and M P three files."}
+{"lang": "en", "text": "The committee met on 14 February 2025 at 10:30 a.m. to discuss the budget of $4.2 million. Dr. Mehta reported that sales had risen 18% since 2022, while costs fell by 3.5 points. The committee met on 14 February 2025 at 10:30 a.m. to discuss the budget of $4.2 million. Dr. Mehta reported that sales had risen 18% since 2022, while costs fell by 3.5 points. The committee met on 14 February 2025 at 10:30 a.m. to discuss the budget of $4.2 million. Dr. Mehta reported that sales had risen 18% since 2022, while costs fell by 3.5 points. The committee met on 14 February 2025 at 10:30 a.m. to discuss the budget of $4.2 million. Dr. Mehta reported that sales had risen 18% since 2022, while costs fell by 3.5 points. ", "norm": "The committee met on fourteen February two thousand twenty five at ten thirty a m to discuss the budget of four point two million dollars. doctor Mehta reported that sales had risen eighteen percent since two thousand twenty two, while costs fell by three point five points. The committee met on fourteen February two thousand twenty five at ten thirty a m to discuss the budget of four point two million dollars. doctor Mehta reported that sales had risen eighteen percent since two thousand twenty two, while costs fell by three point five points. The committee met on fourteen February two thousand twenty five at ten thirty a m to discuss the budget of four point two million dollars. doctor Mehta reported that sales had risen eighteen percent since two thousand twenty two, while costs fell by three point five points. The committee met on fourteen February two thousand twenty five at ten thirty a m to discuss the budget of four point two million dollars. doctor Mehta reported that sales had risen eighteen percent since two thousand twenty two, while costs fell by three point five points."}
+{"lang": "hi", "text": "कमरा 007 ऊपर है।", "norm": "कमरा सात ऊपर है।"}
+{"lang": "hi", "text": "कुल 100000000 लोग।", "norm": "कुल एक, शून्य, शून्य, शून्य, शून्य, शून्य, शून्य, शून्य, शून्य लोग।"}
+{"lang": "hi", "text": "तापमान -5 डिग्री है।", "norm": "तापमान माइनस पाँच डिग्री है।"}
+{"lang": "hi", "text": "कल 15 अगस्त 2025 को सुबह 7:30 बजे ट्रेन है।", "norm": "कल पंद्रह अगस्त दो हजार पच्चीस को सुबह सात बजकर तीस मिनट ट्रेन है।"}
+{"lang": "hi", "text": "बैठक 12/03/2025 को है।", "norm": "बैठक बारह मार्च दो हजार पच्चीस को है।"}
+{"lang": "hi", "text": "दुकान 10:00 से 18:30 तक खुली है।", "norm": "दुकान दस बजे से अठारह बजकर तीस मिनट तक खुली है।"}
+{"lang": "hi", "text": "इसकी कीमत ₹1,250.50 है।", "norm": "इसकी कीमत एक हजार दो सौ पचास रुपये पचास पैसे है।"}
+{"lang": "hi", "text": "मुझे $20 चाहिए।", "norm": "मुझे बीस डॉलर चाहिए।"}
+{"lang": "hi", "text": "आज का तापमान 32°C है और हवा 15 km/h चल रही है।", "norm": "आज का तापमान बत्तीस डिग्री सेल्सियस है और हवा पंद्रह के एम प्रति घंटा चल रही है।"}
+{"lang": "hi", "text": "वह 5 kg आटा लाया।", "norm": "वह पाँच के जी आटा लाया।"}
+{"lang": "hi", "text": "मेरा फ़ोन नंबर 9876543210 है और पिन 482913 है।", "norm": "मेरा फोन नंबर नौ, आठ, सात, छह, पाँच, चार, तीन, दो, एक, शून्य है और पिन चार, आठ, दो, नौ, एक, तीन है।"}
+{"lang": "hi", "text": "वह 1st आया।", "norm": "वह पहला आया।"}
+{"lang": "bn", "text": "আজ ১৫ তারিখ, দাম ২৫০ টাকা। সকাল 7:30 টায় 12.5% ছাড়।", "norm": "আজ পনেরো তারিখ, দাম দুইশো পঞ্চাশ টাকা। সকাল সাতটা বেজে ত্রিশ মিনিট বারো দশমিক পাঁচ শতাংশ ছাড়।"}
+{"lang": "gu", "text": "આજે 15/08/2025 છે અને ભાવ ₹250 છે, 3 km દૂર.", "norm": "આજે પંદર ઓગસ્ટ બે હજાર પચ્ચીસ છે અને ભાવ બસો પચાસ રૂપિયા છે, ત્રણ કે એમ દૂર."}
+{"lang": "kn", "text": "ಇಂದು 2025 ರಲ್ಲಿ 15 ಜನರು ₹250 ಕೊಟ್ಟರು, 10:30 ಕ್ಕೆ.", "norm": "ಇಂದು ಎರಡು ಸಾವಿರದ ಇಪ್ಪತ್ತೈದರಲ್ಲಿ ಹದಿನೈದು ಜನರು ಇನ್ನೂರ ಐವತ್ತು ರೂಪಾಯಿ ಕೊಟ್ಟರು, ಹತ್ತು ಗಂಟೆ ಮೂವತ್ತು ನಿಮಿಷ ಕ್ಕೆ."}
+{"lang": "ml", "text": "ഇന്ന് 15 ആം തീയതി, വില ₹250, 12.5% കിഴിവ്.", "norm": "ഇന്ന് പതിനഞ്ച് ആം തീയതി, വില ഇരുനൂറ്റി അമ്പത് രൂപ, പന്ത്രണ്ട് ദശാംശം അഞ്ച് ശതമാനം കിഴിവ്."}
+{"lang": "mr", "text": "माझा नंबर 9876543210 आहे. 2025 मध्ये 3 kg.", "norm": "माझा नंबर नऊ, आठ, सात, सहा, पाच, चार, तीन, दोन, एक, शून्य आहे. दोन हजार पंचवीस मध्ये तीन के जी."}
+{"lang": "or", "text": "ଆଜି 15 ତାରିଖ, ଦାମ ₹250, 2025 ରେ।", "norm": "ଆଜି ପନ୍ଦର ତାରିଖ, ଦାମ ଦୁଇ ଶହ ପଚାଶ ଟଙ୍କା, ଦୁଇ ହଜାର ପଚିଶି ରେ।"}
+{"lang": "pa", "text": "ਅੱਜ 15 ਤਾਰੀਖ ਹੈ, ਕੀਮਤ ₹250 ਹੈ, 10:30 ਵਜੇ।", "norm": "ਅੱਜ ਪੰਦਰਾਂ ਤਾਰੀਖ ਹੈ, ਕੀਮਤ ਦੋ ਸੌ ਪੰਜਾਹ ਰੁਪਏ ਹੈ, ਦਸ ਵੱਜ ਕੇ ਤੀਹ ਮਿੰਟ।"}
+{"lang": "ta", "text": "இன்று 15 ஆம் தேதி, விலை ₹250, 5 இல் 2025.", "norm": "இன்று பதினைந்து ஆம் தேதி, விலை இருநூற்று ஐம்பது ரூபாய், ஐந்தில் இரண்டாயிரத்து இருபத்தைந்து."}
+{"lang": "te", "text": "నా ఫోన్ నంబర్ 9876543210. 2025 లో 12.5% పెరిగింది.", "norm": "నా ఫోన్ నంబర్ తొమ్మిది, ఎనిమిది, ఏడు, ఆరు, ఐదు, నాలుగు, మూడు, రెండు, ఒకటి, సున్నా. రెండు వేల ఇరవై ఐదులో పన్నెండు పాయింట్ ఐదు శాతం పెరిగింది."}
+{"lang": "en", "text": "Dr. Rao carried 12 kg across 5 km.", "norm": "doctor Rao carried twelve kilograms across five kilometers."}
+{"lang": "en", "text": "The box weighs 1 kg.", "norm": "The box weighs one kilograms."}
+{"lang": "en", "text": "The box weighs 12 kg.", "norm": "The box weighs twelve kilograms."}
+{"lang": "en", "text": "The path is 1 km long.", "norm": "The path is one kilometers long."}
+{"lang": "en", "text": "The path is 5 km long.", "norm": "The path is five kilometers long."}
+{"lang": "en", "text": "The box weighs 12kg.", "norm": "The box weighs twelve kilograms."}
+{"lang": "en", "text": "The box weighs 12 KG.", "norm": "The box weighs twelve kilograms."}
+{"lang": "en", "text": "The label is 12 kgx.", "norm": "The label is twelve kgx."}
+{"lang": "en", "text": "The label is 12 km2.", "norm": "The label is twelve K M two."}
+{"lang": "en", "text": "The scale changed by -12 kg.", "norm": "The scale changed by minus twelve kg."}
+{"lang": "en", "text": "The box weighs 12.5 kg.", "norm": "The box weighs twelve point five kilograms."}
+{"lang": "en", "text": "The load weighs 1,260 kg.", "norm": "The load weighs one thousand two hundred sixty kilograms."}
+{"lang": "en", "text": "The load weighs 2-5 kg.", "norm": "The load weighs two to five kg."}
+{"lang": "en", "text": "Copy the USB drive and record the ID.", "norm": "Copy the USB drive and record the ID."}
+{"lang": "en", "text": "The ribbon measures 12.05 centimeters.", "norm": "The ribbon measures twelve point zero five centimeters."}
+{"lang": "en", "text": "The 3rd entry received 12.5% of the votes.", "norm": "The third entry received twelve point five percent of the votes."}
+{"lang": "en", "text": "The library opens at 9:30 a.m.", "norm": "The library opens at nine thirty a m"}
+{"lang": "hi", "text": "इस डिब्बे का भार 12 kg है।", "norm": "इस डिब्बे का भार बारह के जी है।"}
+{"lang": "hi", "text": "नमस्ते, आज मौसम बहुत अच्छा है।", "norm": "नमस्ते, आज मौसम बहुत अच्छा है।"}
+{"lang": "en", "text": "The load is 12kg/m.", "norm": "The load is one, two, K, G, M."}
+{"lang": "en", "text": "The label is 12kg:batch.", "norm": "The label is twelve kilograms, batch."}
+{"lang": "en", "text": "The label is 12kg.part.", "norm": "The label is twelve kilograms.part."}
+{"lang": "en", "text": "The label is 12kg–item.", "norm": "The label is twelve kilograms item."}
+{"lang": "en", "text": "The label is 12kg—item.", "norm": "The label is twelve kilograms item."}
+{"lang": "en", "text": "The load is 2kg–5kg.", "norm": "The load is two kilograms five kilograms."}
+{"lang": "en", "text": "The load is 2kg—5kg.", "norm": "The load is two kilograms five kilograms."}
+{"lang": "en", "text": "The load is 2 kg - 5 kg.", "norm": "The load is two kilograms - five kilograms."}
+{"lang": "en", "text": "The load is 2kg—5kg. Another weighs 12kg.", "norm": "The load is two kilograms five kilograms. Another weighs twelve kilograms."}
+{"lang": "en", "text": "12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg. 12kg.", "norm": "twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms. twelve kilograms."}
+{"lang": "en", "text": "Fe2O3, DL 54 AB 6230 USD0.01", "norm": "F E two O three, D L fifty four AB six thousand two hundred thirty zero dollars one cent"}
+{"lang": "en", "text": "It was -5 °C in the 1990s, about -12.5% on the '70s.", "norm": "It was minus five celsius in the ninetys, about minus twelve point five percent on the seventys."}
+{"lang": "en", "text": "Mix 1/2 cup and 3/4 cup at 5:05 pm.", "norm": "Mix half cup and three quarters cup at five five p m."}
+{"lang": "en", "text": "Call +91 98765 43210 or visit www.irctc.co.in before 12/03/2025.", "norm": "Call plus nine, one, nine, eight, seven, six, five, four, three, two, one, zero or visit W W W dot I R C T C dot co dot in before twelve March two thousand twenty five."}
+{"lang": "en", "text": "Account 254745-292939-526185, OTP 492817.", "norm": "Account two, five, four, seven, four, five, two, nine, two, nine, three, nine, five, two, six, one, eight, five, OTP four, nine, two, eight, one, seven."}
+{"lang": "hi", "text": "शाम Rs1657 अरब", "norm": "शाम एक हजार छह सौ सत्तावन arab रुपये"}
+{"lang": "mr", "text": "$2अब्ज", "norm": "दोन arab डॉलर"}
+{"lang": "hi", "text": "V१.२ और O2", "norm": "वी एक दशमलव दो और ओ दो"}
+{"lang": "bn", "text": "২২-০২-৯০", "norm": "বাইশ ফেব্রুয়ারি উনিশশো নব্বই"}
+{"lang": "bn", "text": "২০/৫/৯০ evening", "norm": "বিশ মে উনিশশো নব্বই evening"}
+{"lang": "kn", "text": "೦೭/೧೨/೪೫ no. chapter", "norm": "ಏಳು ಡಿಸೆಂಬರ್ ಎರಡು ಸಾವಿರದ ನಲವತ್ತೈದು no. chapter"}
+{"lang": "ta", "text": "௨௨.௦௯.௦௧.", "norm": "செப்டம்பர் இருபத்திரண்டாம் தேதி இரண்டாயிரத்து ஒன்று."}
+{"lang": "pa", "text": "੧੩.੧.੫੮", "norm": "ਤੇਰਾਂ ਜਨਵਰੀ ਉੱਨੀ ਸੌ ਅਠਵੰਜਾ"}
+{"lang": "kn", "text": "level İ 00s", "norm": "level İ ಸೊನ್ನೆs"}
+{"lang": "bn", "text": "6 pm - 11 pmİ", "norm": "সন্ধ্যা ছয়টা - এগারো pmİ"}
+{"lang": "ml", "text": "23 മണിക്ക് 57 मिनट ൧൨PMİ", "norm": "ഇരുപത്തിമൂന്ന് മണിക്ക് അമ്പത്തിയേഴ് मिनट പന്ത്രണ്ട്PMİ"}
+{"lang": "bn", "text": "101000 amazon.in/deals-2024² 1920s", "norm": "101000 amazon.in/deals-2024² 1920s"}
+{"lang": "en", "text": "v1.10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", "norm": "v1.10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}

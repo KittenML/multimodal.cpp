@@ -186,7 +186,7 @@ __global__ void k_istft16(const float* __restrict__ x, float* __restrict__ y, in
 #pragma unroll
     for (int f = 0; f <= 8; ++f) {
       float mag = expf(x[(size_t)f * F + m]);
-      mag = fminf(mag, 100.0f);
+      mag = mag > 100.0f ? 100.0f : mag;  // unlike fminf, keeps NaN for the check in engine.cc
       const float ph = sinf(x[(size_t)(9 + f) * F + m]);
       const float re = mag * cosf(ph), im = mag * sinf(ph);
       const int k = (f * n) & 15;
@@ -200,7 +200,7 @@ __global__ void k_istft16(const float* __restrict__ x, float* __restrict__ y, in
     env = fmaf(w, w, env);
   }
   float o = env > 1e-11f ? acc / env : 0.f;
-  o = fminf(fmaxf(o, -0.99f), 0.99f);
+  o = o > 0.99f ? 0.99f : o < -0.99f ? -0.99f : o;  // keeps NaN
   if (t < nfade) o = o * fade[t];
   y[t] = o;
 }
@@ -581,6 +581,8 @@ struct S3Gen::Impl {
     TB_CUDA(cudaMalloc(&d_cat, 2 * kTE * 4));
     TB_CUDA(cudaMalloc(&d_mixed, kTE * 4));
     TB_CUDA(cudaMalloc(&d_mish, kTE * 4));
+    // cudaMemcpy of the weights may return before their last bytes are on the card, and g.st does not wait for them.
+    TB_CUDA(cudaStreamSynchronize(nullptr));
     for (int step = 0; step < 2; ++step) {
       float host[2 * 320];
       for (int which = 0; which < 2; ++which) {  // 0 = t, 1 = r
@@ -593,7 +595,9 @@ struct S3Gen::Impl {
           host[which * 320 + 160 + k] = std::cos(a);
         }
       }
-      TB_CUDA(cudaMemcpy(d_sin, host, sizeof host, cudaMemcpyHostToDevice));
+      // On the stream that reads it. A plain cudaMemcpy is not ordered with g.st: step 1's table could land before step
+      // 0 had read its own, or after step 1 had read, and every sound of this load was then wrong or near silent.
+      TB_CUDA(cudaMemcpyAsync(d_sin, host, sizeof host, cudaMemcpyHostToDevice, g.st));
       linear(g, d_sin, 2, 320, l1.w, kTE, l1.b, d_h, ACT_SILU);
       linear(g, d_h, 2, kTE, l2.w, kTE, l2.b, d_te);
       // cat([t_emb, r_emb]) is exactly d_te viewed as one row of 2048

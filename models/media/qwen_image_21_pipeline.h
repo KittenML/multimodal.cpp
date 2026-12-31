@@ -84,7 +84,7 @@ class QwenImage21Pipeline {
                                bool transpose_attention_values = false, bool direct_vae_convolution = false,
                                bool bf16_denoise_gemm = false, bool flash_attention = false,
                                bool accelerator_text = false, bool float16_sums = false, int spare_denoise_blocks = 0,
-                               size_t resident_text_layers = 0);
+                               size_t resident_text_layers = 0, bool page_lock_text = false);
   ~QwenImage21Pipeline();
 
   static constexpr int kDenoiseBlocks = 32;
@@ -103,7 +103,9 @@ class QwenImage21Pipeline {
                              std::span<const QwenImage21Reference> references, int output_resolution,
                              std::optional<std::string_view> negative_prompt, float guidance_scale,
                              std::span<const float> sigmas, const QwenImage21Prompt& prepared,
-                             const std::function<void(int)>& step_done = {}) const;
+                             const std::function<void(int)>& step_done = {},
+                             // Optional clean VAE input before step_done, [64][height / 16][width / 16].
+                             const std::function<void(std::span<const float>)>& preview = {}) const;
 
   // Encodes the prompts of a later request without references, from another thread while generate() runs. Returns an empty
   // result when the text encoder is not on the accelerator or there is too little free memory. shortcut: an edit waits for its

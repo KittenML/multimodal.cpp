@@ -540,14 +540,15 @@ index 600c92a..e854e56 100644
                  half2 tmpx_gate = make_half2(0.0f, 0.0f);
                  if constexpr (has_fusion) {
                      if (use_gate) {
-@@ -306,8 +335,9 @@ static __global__ void mul_mat_vec_f(
+@@ -306,8 +335,10 @@ static __global__ void mul_mat_vec_f(
                  gate_x2 = (const nv_bfloat162 *) gate_x;
              }
          }
 +        mmvf_ahead<nv_bfloat162, block_size> ahead;
          for (int col2 = tid; col2 < ncols2; col2 += block_size) {
 -            const nv_bfloat162 tmpx = x2[col2];
-+            const nv_bfloat162 tmpx = ahead.get(x2, col2, ncols2);
++            // not for one column: reading ahead made a BF16 decode step 6 % slower on an RTX 3090
++            const nv_bfloat162 tmpx = ncols_dst == 1 ? x2[col2] : ahead.get(x2, col2, ncols2);
              [[maybe_unused]] nv_bfloat162 tmpx_gate;
              if constexpr (has_fusion) {
                  if (use_gate) {

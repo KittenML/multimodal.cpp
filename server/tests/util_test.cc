@@ -9,6 +9,7 @@
 #include <iostream>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 #include "host.h"
@@ -20,6 +21,7 @@
 #include "offload_option.h"
 
 #ifdef MM_GGML_MEDIA
+#include "latent_preview.h"
 #include "png_encode.h"
 #endif
 
@@ -32,10 +34,27 @@ static int fails = 0;
     }                                                               \
   } while (0)
 
+// Different builds can run server_util at the same time under the same temporary directory.
+static const std::filesystem::path& test_directory() {
+  static const auto directory = [] {
+    const auto root = std::filesystem::temp_directory_path();
+    std::random_device random;
+    for (int attempt = 0; attempt < 32; ++attempt) {
+      auto path = root / ("mm-server-util-" + std::to_string(random()));
+      if (std::filesystem::create_directory(path)) return path;
+    }
+    throw std::runtime_error("could not create a directory for server_util");
+  }();
+  return directory;
+}
+
 #ifdef MM_TEST_EDGE_MP4
 #include <edge-dit.h>
+#include <cerrno>
 #include <cmath>
+#include <csignal>
 #include <future>
+#include "vc/h264.h"
 #include "video_input.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -67,7 +86,7 @@ static void edge_mp4_colour_test() {
   const auto encoded = vc::encode_edge_mp4({&image, 1, nullptr, 0, 0, 0}, side, side, 24, false);
   std::vector<uint8_t> bytes(encoded.size());
   const int size = av_base64_decode(bytes.data(), encoded.c_str(), static_cast<int>(bytes.size()));
-  const auto path = std::filesystem::temp_directory_path() / "mm_edge_mp4_colour_test.mp4";
+  const auto path = test_directory() / "mm_edge_mp4_colour_test.mp4";
   std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), size);
   AVFormatContext* file = nullptr;
   CHECK(avformat_open_input(&file, path.string().c_str(), nullptr, nullptr) == 0);
@@ -125,14 +144,33 @@ static void edge_mp4_test() {
   ed_image_t noisy{noise_side, noise_side, 3, noise.data()};
   ed_video_t clip{&noisy, 1, nullptr, 0, 0, 0};
   CHECK(!vc::encode_edge_mp4(clip, noise_side, noise_side, fps, false).empty());
+  // The largest picture that OpenH264 takes, and a larger one: never MPEG-4 Part 2 instead, which no browser plays.
+  if (!avcodec_find_encoder_by_name("libopenh264") && !avcodec_find_encoder_by_name("libx264")) return;
+  for (const int height : {2304, 4096}) {
+    std::vector<uint8_t> large(size_t(4096) * height * 3);
+    ed_image_t picture{4096, uint32_t(height), 3, large.data()};
+    CHECK(vc::h264_size_error(4096, height, 32).empty() == (height == 2304));
+    try {
+      const auto encoded = vc::encode_edge_mp4({&picture, 1, nullptr, 0, 0, 0}, 4096, height, fps, false);
+      std::vector<uint8_t> bytes(encoded.size());
+      const int size = av_base64_decode(bytes.data(), encoded.c_str(), static_cast<int>(bytes.size()));
+      CHECK(std::string_view(reinterpret_cast<const char*>(bytes.data()), std::max(size, 0)).find("avc1") != std::string_view::npos);
+    } catch (const std::runtime_error&) {
+      CHECK(height == 4096);
+    }
+  }
 }
 
 // A clip from the engine's encoder: a red that brightens frame by frame, and a tone of `samples` stereo samples.
-static std::string clip_mp4(int width, int height, int fps, int count, int samples) {
+static std::string clip_mp4(int width, int height, int fps, int count, int samples, bool textured = false) {
   std::vector<std::vector<uint8_t>> pictures(count, std::vector<uint8_t>(width * height * 3));
   std::vector<ed_image_t> frames;
   for (int i = 0; i < count; ++i) {
-    for (size_t p = 0; p < pictures[i].size(); p += 3) pictures[i][p] = uint8_t(60 + 8 * i), pictures[i][p + 1] = 120, pictures[i][p + 2] = 40;
+    for (size_t p = 0; p < pictures[i].size(); p += 3) {
+      pictures[i][p] = uint8_t(60 + 8 * i);
+      pictures[i][p + 1] = uint8_t(textured ? 2 * (p / 3 % width) : 120);
+      pictures[i][p + 2] = uint8_t(textured ? 2 * (p / 3 / width) : 40);
+    }
     frames.push_back({uint32_t(width), uint32_t(height), 3, pictures[i].data()});
   }
   std::vector<float> stereo(samples * 2);
@@ -155,8 +193,8 @@ struct Remux {
 };
 
 static std::string remux(const std::string& mp4, const Remux& change) {
-  const auto from = std::filesystem::temp_directory_path() / "mm_video_input_from.mp4";
-  const auto to = std::filesystem::temp_directory_path() / "mm_video_input_to.mp4";
+  const auto from = test_directory() / "mm_video_input_from.mp4";
+  const auto to = test_directory() / "mm_video_input_to.mp4";
   std::ofstream(from, std::ios::binary).write(mp4.data(), mp4.size());
   AVFormatContext* in = nullptr;
   AVFormatContext* out = nullptr;
@@ -280,6 +318,26 @@ static void video_input_shape_test() {
   ntsc.rate = {30000, 1001};
   CHECK(vc::decode_source_video(remux(mp4, ntsc), {}, source).empty() && source.fps == 30);
   CHECK(source.frames == 21 && source.pcm.size() == size_t(std::llround(25.0 / 30 * 48000)) * 2);
+
+  // At input scale the centre crop must copy exact RGB bytes, even with padding after each decoded row.
+  const auto textured = clip_mp4(96, 96, 25, 9, 1024, true);
+  CHECK(vc::decode_source_video(textured, {}, source).empty());
+  const bool full = source.width == 96 && source.height == 96 && source.frames == 9 && source.rgb.size() == 9 * 96 * 96 * 3;
+  CHECK(full);
+  if (!full) return;
+  for (const auto& crop : {vc::VideoRequest{64, 96}, vc::VideoRequest{96, 64}}) {
+    vc::SourceVideo part;
+    CHECK(vc::decode_source_video(textured, crop, part).empty());
+    CHECK(part.width == crop.width && part.height == crop.height && part.frames == 9);
+    const int left = (96 - crop.width) / 2, top = (96 - crop.height) / 2;
+    std::vector<uint8_t> expected;
+    for (int frame = 0; frame < 9; ++frame)
+      for (int y = 0; y < crop.height; ++y) {
+        const auto row = source.rgb.begin() + ((frame * 96 + top + y) * 96 + left) * 3;
+        expected.insert(expected.end(), row, row + crop.width * 3);
+      }
+    CHECK(part.rgb == expected);
+  }
 }
 
 // Uploads that would take far more memory or sound than a clip needs, and running out of memory, are refused.
@@ -416,7 +474,6 @@ static void video_input_header_test() {
 #ifdef MM_TEST_CPU_GEMM
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
 #include <ggml.h>
 
 #include <algorithm>
@@ -424,6 +481,13 @@ static void video_input_header_test() {
 #include <vector>
 
 #include "cpu_gemm.h"
+#include "ggml_cpu_backend.h"
+
+static ggml_backend_t test_cpu() {
+  auto* cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+  if (!cpu) throw std::runtime_error("no CPU backend");
+  return cpu;
+}
 
 // Every CPU GEMM this machine can run, against a double-precision reference: a partial output panel (37 = 32 + 5), a depth
 // tail (523 = 2x256 + 11), token tails for the 6, 8 and 32 row tiles, and two batches, for F32, BF16 and F16 weights.
@@ -431,8 +495,8 @@ static void video_input_header_test() {
 static void cpu_gemm_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tokens) {
   using vc::media::CpuGemm;
   const int64_t depth = ggml_is_quantized(type) ? 768 : 523, outputs = 37, batch = 2;  // quantised rows: whole blocks
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 3);
+  ggml_backend_t cpu = test_cpu();
+  vc::media::set_cpu_threads(cpu, 3);
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* w = ggml_new_tensor_3d(inputs, type, depth, outputs, batch);
   auto* x = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, depth, tokens, batch);
@@ -496,7 +560,7 @@ static void cpu_gemm_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tok
 // A weight rearranged into panel order at load gives the same bytes as one packed inside every product.
 static void cpu_gemm_packed_weight_test(vc::media::CpuGemm kernel) {
   const int64_t depth = 544, outputs = 64, tokens = 21;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* w = ggml_new_tensor_2d(inputs, GGML_TYPE_BF16, depth, outputs);
   auto* x = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, depth, tokens);
@@ -530,7 +594,7 @@ static void cpu_gemm_packed_weight_test(vc::media::CpuGemm kernel) {
 // The cache-blocked convolution against ggml's im2col followed by the same GEMM.
 static void cpu_conv_test(vc::media::CpuGemm kernel, ggml_type type, int side, int stride, int padding) {
   const int64_t width = 37, height = 21, channels = 40, outputs = 35;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* w = ggml_new_tensor_4d(inputs, type, side, side, channels, outputs);
   auto* b = ggml_new_tensor_1d(inputs, GGML_TYPE_F32, outputs);
@@ -569,7 +633,7 @@ static double as_bf16(double value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16
 // BF16 activations: the product of the rounded input, to FP32 accuracy. Quantised weights are rounded too.
 static void cpu_gemm_rounded_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tokens) {
   const int64_t depth = ggml_is_quantized(type) ? 2560 : 2592, outputs = 64;  // quantised rows: whole blocks
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* w = ggml_new_tensor_2d(inputs, type, depth, outputs);
   auto* x = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, depth, tokens);
@@ -617,7 +681,7 @@ static void cpu_gemm_rounded_test(vc::media::CpuGemm kernel, ggml_type type, int
 // and the probabilities are rounded; a probability next to a rounding boundary can go either way.
 static void cpu_attention_test(vc::media::CpuGemm kernel, int64_t queries, int64_t prefix, ggml_type mask_type, bool bfloat) {
   const int64_t width = 128, heads = 3, keys = prefix + queries;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
   auto* q = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, width, heads, queries);
   auto* k = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, width, heads, queries);
@@ -693,7 +757,7 @@ static void cpu_rotary_test(vc::media::CpuHeadRounding rounding) {
   using vc::media::CpuHeadRounding;
   const int64_t width = 128, heads = 3, tokens = 11;
   static constexpr vc::media::CpuRotaryAxes axes{{16, 56, 56}};
-  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_t cpu = test_cpu();
   ggml_context* inputs = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
   auto* x = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, width * heads, tokens);
   auto* scale = ggml_new_tensor_1d(inputs, GGML_TYPE_F32, width);
@@ -747,8 +811,8 @@ static void cpu_rotary_test(vc::media::CpuHeadRounding rounding) {
 // quantised or float weights, a SwiGLU layer and the gated residual. BF16 arithmetic takes BF16 and quantised weights.
 static void cpu_fused_test(vc::media::CpuGemm kernel, ggml_type type, bool bfloat) {
   const int64_t width = 768, inner = 320, tokens = 45;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 3);
+  ggml_backend_t cpu = test_cpu();
+  vc::media::set_cpu_threads(cpu, 3);
   ggml_context* inputs = ggml_init({12 * ggml_tensor_overhead(), nullptr, true});
   auto* hidden = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, width, tokens);
   auto* table = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, 3 * width, 2);
@@ -836,8 +900,8 @@ static void cpu_fused_test(vc::media::CpuGemm kernel, ggml_type type, bool bfloa
 // The fused norms of the image decoders against ggml's operations.
 static void cpu_image_norm_test(bool group, bool silu) {
   const int64_t width = 45, height = 27, channels = 64;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 3);
+  ggml_backend_t cpu = test_cpu();
+  vc::media::set_cpu_threads(cpu, 3);
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
   auto* x = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, width, height, channels);
   auto* w = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, 1, 1, channels);
@@ -871,11 +935,12 @@ static void cpu_image_norm_test(bool group, bool silu) {
 static void cpu_gemm_tests() {
   using vc::media::CpuHeadRounding;
   if (vc::media::cpu_gemm_kernels().empty()) return;
+  ggml_backend_load_all();
   for (const bool group : {false, true})
     for (const bool silu : {false, true}) cpu_image_norm_test(group, silu);
   for (const auto rounding : {CpuHeadRounding::none, CpuHeadRounding::ends, CpuHeadRounding::steps}) cpu_rotary_test(rounding);
   for (const auto kernel : vc::media::cpu_gemm_kernels()) {
-    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_K})
+    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q5_1, GGML_TYPE_Q4_K})
       for (const int64_t tokens : {2, 13, 45}) cpu_gemm_test(kernel, type, tokens);
     cpu_gemm_packed_weight_test(kernel);
     for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16}) {
@@ -892,7 +957,7 @@ static void cpu_gemm_tests() {
     for (const auto type : {GGML_TYPE_F32, GGML_TYPE_F16}) cpu_fused_test(kernel, type, false);
     for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, GGML_TYPE_BF16, tokens);
     if (vc::media::cpu_gemm_rounds(kernel))
-      for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K})
+      for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_Q5_1, GGML_TYPE_Q4_K})
         for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, type, tokens);
   }
 }
@@ -902,7 +967,7 @@ static void cpu_gemm_tests() {
 static void ltx_weights_test() {
   using namespace vc;
   using ltx_weights_detail::Row;
-  const auto path = (std::filesystem::temp_directory_path() / "mm_ltx_weights_test.gguf").string();
+  const auto path = (test_directory() / "mm_ltx_weights_test.gguf").string();
   const auto identify = [&](const Row& row, uint32_t type, const std::string& prefix, bool cut = false) {
     std::string file = "GGUF";
     const auto put = [&](auto value) { file.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
@@ -938,6 +1003,23 @@ static void ltx_weights_test() {
 }
 
 #ifdef MM_GGML_MEDIA
+// The red and green planes are two frames apart. Smooth each channel separately, repeating edge pixels.
+static void preview_test() {
+  const float latent[] = {64, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 128};
+  const float weights[] = {1, 0, 0, 0, 1, 0, 0, 0, 9};
+  const uint8_t rgb[] = {49, 2, 9, 7, 14, 9, 7, 14, 9, 1, 98, 9};
+  CHECK(vc::preview_png(latent, 8, 2, 2, {2, 1, weights, 0}) == vc::base64(vc::encode_png(rgb, 2, 2, 3)));
+}
+
+// Pick the upper left, centre (second channel) and lower right cells as we slide across and start a new row.
+static void preview_neighbours_test() {
+  const float latent[] = {1, 2, 3, 4, 5, 6, 99, 99, 11, 12, 13, 14, 15, 16};
+  float weights[3 * 19] = {};  // nine cells, two channels and a bias
+  weights[0] = weights[19 + 9] = weights[38 + 16] = 1;
+  const uint8_t rgb[] = {1, 11, 5, 1, 12, 6, 2, 13, 6, 1, 14, 5, 1, 15, 6, 2, 16, 6};
+  CHECK(vc::preview_png(latent, 8, 3, 2, {2, 1, weights}) == vc::base64(vc::encode_png(rgb, 3, 2, 3)));
+}
+
 // libpng reads back the pixels of pictures with one strip and with several.
 static void png_test() {
   std::mt19937 random(1);
@@ -1148,6 +1230,91 @@ static void realtime_test() {
   CHECK(told("A dog") == "" && told("A dog ran") == "");     // what was sent cannot be taken back
 }
 
+#if defined(MM_TEST_EDGE_MP4) && defined(__linux__) && !defined(__ANDROID__)
+static size_t open_files() {
+  size_t count = 0;
+  for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) ++count;
+  return count;
+}
+
+// A program that stands in for a decoder that hangs, fails or crashes.
+static std::string stand_in(const char* name, const char* script) {
+  const auto path = test_directory() / name;
+  std::ofstream(path) << "#!/bin/sh\n" << script << "\n";
+  std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  return path.string();
+}
+
+// Decoding in the child gives the frames and sound of decoding here. A child that runs out of memory or time, is
+// cancelled, fails or crashes is an error, and leaves no process or open file behind.
+static void video_input_child_test() {
+  const std::string mp4 = clip_mp4(128, 96, 25, 21, 48000 * 21 / 25);
+  const std::string large = clip_mp4(1280, 704, 25, 61, 1024);
+  if (mp4.size() <= 12 || large.size() <= 12) return;
+  const size_t files = open_files();
+  const auto nothing_left = [&] { return waitpid(-1, nullptr, WNOHANG) == -1 && errno == ECHILD && open_files() == files; };
+
+  vc::VideoRequest nine, small;
+  nine.frames = 9;
+  small.width = small.height = 64;
+  for (const auto& request : {vc::VideoRequest{}, nine, small}) {
+    vc::SourceVideo here, child;
+    CHECK(vc::decode_source_video(mp4, request, here).empty() && vc::decode_source_video_isolated(mp4, request, child).empty());
+    CHECK(child.width == here.width && child.height == here.height && child.fps == here.fps && child.frames == here.frames);
+    CHECK(child.rate == here.rate && child.channels == here.channels && child.rgb == here.rgb && child.pcm == here.pcm);
+  }
+  vc::SourceVideo source;
+  CHECK(vc::decode_source_video_isolated("not a video at all", {}, source) == "provide an MP4, MOV, MKV or WebM video");
+  CHECK(nothing_left());
+
+  // A stop signals the server's whole process group, the decoding child with it, at any time from its first moment on.
+  // The decode goes on: the server decides when it ends.
+  int signalled = 0;
+  const auto stop_signals = [&] {
+    std::ifstream children("/proc/thread-self/children");
+    for (pid_t child = 0; children >> child; ++signalled)
+      for (const int stop : {SIGINT, SIGTERM, SIGHUP}) kill(child, stop);
+    return false;
+  };
+  CHECK(vc::decode_source_video_isolated(mp4, {}, source, stop_signals).empty() && source.frames == 21);
+  CHECK(signalled > 0 && nothing_left());
+
+  vc::VideoRequest tight;  // 165 MB of frames: none of these is enough, whether it runs out at the start or partway
+  for (const int mib : {1, 16, 32, 64, 96}) {
+    tight.max_decode_memory = uint64_t(mib) << 20;
+    CHECK(vc::decode_source_video_isolated(large, tight, source).find("memory") != std::string::npos && source.rgb.empty());
+  }
+  CHECK(vc::decode_source_video_isolated(large, {}, source).empty() && source.frames == 61);
+
+  const std::string stalls = stand_in("mm_decoder_stalls", "exec sleep 60");
+  const std::string quits = stand_in("mm_decoder_quits", "exit 7");
+  const std::string crashes = stand_in("mm_decoder_crashes", "kill -SEGV $$");
+  vc::VideoRequest hurried;
+  hurried.max_decode_seconds = 0;
+  auto start = std::chrono::steady_clock::now();
+  CHECK(vc::decode_source_video_isolated(mp4, hurried, source, {}, stalls.c_str()).find("too long") != std::string::npos);
+  CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20) && nothing_left());
+  // Cancelled while the upload is still going in: more than the socket holds, and nothing reads it.
+  start = std::chrono::steady_clock::now();
+  const auto soon = [&] { return std::chrono::steady_clock::now() - start > std::chrono::milliseconds(100); };
+  CHECK(vc::decode_source_video_isolated(std::string(4 << 20, 'x'), {}, source, soon, stalls.c_str()) == "cancelled");
+  CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(5) && nothing_left());
+  for (const auto& program : {quits, std::string("/no/such/decoder")}) {
+    bool threw = false;
+    try {
+      vc::decode_source_video_isolated(mp4, {}, source, {}, program.c_str());
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    CHECK(threw && source.rgb.empty() && nothing_left());
+  }
+  CHECK(vc::decode_source_video_isolated(mp4, {}, source, {}, crashes.c_str()).find("decoding the video failed") == 0);
+  CHECK(nothing_left());
+  CHECK(vc::decode_source_video_isolated(mp4, {}, source).empty() && source.frames == 21 && nothing_left());
+  for (const auto& path : {stalls, quits, crashes}) std::filesystem::remove(path);
+}
+#endif
+
 // A picture or clip reply is written without walking its base64, and reads the same as before.
 static void media_reply_test() {
   using json = nlohmann::json;
@@ -1166,10 +1333,18 @@ static void media_reply_test() {
   for (const auto& reply : replies) CHECK(vc::dump_media(reply) == vc::dump_text(reply));
 }
 
-int main() {
+int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
+#ifdef MM_TEST_EDGE_MP4
+  if (argc == 2 && std::string_view(argv[1]) == vc::video_decoder_flag) return vc::video_decoder_child();
+#if defined(__linux__)
+  std::signal(SIGPIPE, SIG_IGN);  // as the server does
+#endif
+#endif
   realtime_test();
   ltx_weights_test();
 #ifdef MM_GGML_MEDIA
+  preview_test();
+  preview_neighbours_test();
   png_test();
   png_text_test();
 #endif
@@ -1188,6 +1363,9 @@ int main() {
   video_input_shape_test();
   video_input_memory_test();
   video_input_header_test();
+#if defined(__linux__) && !defined(__ANDROID__)
+  video_input_child_test();
+#endif
 #endif
   // shared "offload" model option
   {
@@ -1203,6 +1381,19 @@ int main() {
       try { vc::parse_offload(J{{"offload", bad}}); } catch (const std::invalid_argument&) { threw = true; }
       CHECK(threw);
     }
+    // "auto" never takes more than the model's own settings: LTX-2.5 went from 21 to 41 GiB on a large card.
+    const auto with = [](J options, J offload) { options["offload"] = std::move(offload); return options; };
+    const auto without = [](J options) { options.erase("offload"); return options; };
+    const J ltx{{"max_vram_gb", 23.3}, {"dit_offload", true}, {"vae_offload", true}}, size{{"device_budget_mib", 8192}};
+    CHECK(vc::video_offload(ltx) == ltx && without(vc::video_offload(with(ltx, "auto"))) == ltx);
+    const auto capped = vc::video_offload(with(ltx, size));
+    CHECK(capped.at("max_vram_gb") == 8.0 && capped.at("dit_offload") == false && capped.at("text_encoder_offload") == false);
+    CHECK(vc::video_offload(with(ltx, "none")).at("max_vram_gb") == 0.0);
+    const J klein{{"device", "CUDA0"}};
+    CHECK(without(vc::flux2_offload(with(klein, "auto"), false)) == klein);  // it fits: the text encoder stays on the card
+    CHECK(without(vc::flux2_offload(with(klein, "auto"), true)) == vc::flux2_offload(klein, true));
+    CHECK(vc::flux2_offload(klein, true).at("stream_text") == true && vc::flux2_offload(with(klein, size), false).at("stream_text") == true);
+    CHECK(vc::flux2_offload(with(klein, "none"), true).at("stream_text") == false);
   }
   // base64 (RFC 4648 vectors)
   CHECK(vc::base64("") == "");
@@ -1348,6 +1539,9 @@ int main() {
 #ifdef MM_TEST_CPU_GEMM
   cpu_gemm_tests();
 #endif
+  std::error_code cleanup_error;
+  std::filesystem::remove_all(test_directory(), cleanup_error);
+  CHECK(!cleanup_error);
   std::cout << (fails ? "FAIL" : "PASS") << " util_test (" << fails << " failures)\n";
   return fails ? 1 : 0;
 }

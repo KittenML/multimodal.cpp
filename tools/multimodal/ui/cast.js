@@ -1,3 +1,4 @@
+import {t} from "./i18n.js";
 // A text for several voices, written like a play: a line that starts with the name of a voice is read by that voice, up to
 // the next such line. It takes two of them, so that a text with a colon in it stays one. `voices` has `plain` names.
 // The server makes the pauses inside a part; those at its ends are the seconds of `pause` before the next one.
@@ -13,6 +14,38 @@ function around(text) {
 function voicePrefix(text, voices) {
   const colon = text.slice(0, 61).search(/[:：]/);
   return {colon, voice: voices.get(plain(text.slice(0, Math.max(colon, 0))))};
+}
+
+// Whether a voice comes with the model: some precisions list more of them than the setting does.
+export const builtIn = (m, voice) => [m.params.voice?.values, ...Object.values(m.precisions ?? {}).map(p => p.voices)].some(all => all?.includes(voice));
+
+// Where an emotion goes: in front of the words it is for. That is the start of the cursor's line, after the name of a voice,
+// or the last pause or [voice:NAME] before the cursor, because an emotion counts up to the next one. It replaces those there.
+export function placeEmotion(text, cursor, emotion, emotions, voices) {
+  const start = text.slice(0, cursor).lastIndexOf("\n") + 1, line = text.slice(start).split("\n", 1)[0];
+  const [before, words] = around(line), {colon, voice} = voicePrefix(words, voices);
+  let from = voice ? line.indexOf(words, before.length) + colon + 1 : 0;
+  for (const {0: mark, index} of line.matchAll(/\[(?:pause: ?[\d.]|voice:)[^[\]\n]*\]/gi)) {
+    const end = index + mark.length;
+    if (index >= from && (start + end <= cursor || !line.slice(from, index).trim())) from = end;
+  }
+  const any = emotions.map(tag => tag.replace(/[[\]]/g, "\\$&")).join("|");
+  const [there] = line.slice(from).match(new RegExp(`^(?:\\s*(?:${any}))*\\s*`, "i"));
+  return {from: start + from, to: start + from + there.length, words: `${from ? " " : ""}${emotion} `};
+}
+
+// The names at the start of a line that no voice has. Only in a dialogue: every line starts with a name, one of them is a
+// voice, or such a name comes back.
+export function strangers(text, voices) {
+  const names = [];
+  let known = false, other = 0;
+  for (const line of text.split("\n")) {
+    const [, words] = around(line), [head, name] = words.match(/^(\p{L}[\p{L}\p{M}\p{N}.'’_-]*(?: [\p{L}\p{M}\p{N}.'’_-]+){0,2}) ?[:：](?!\/\/)/u) ?? [];
+    if (voicePrefix(words, voices).voice) known = true;
+    else if (head) names.push(name);
+    else if (words.trim()) other++;
+  }
+  return known || names.length > 1 && !other || new Set(names).size < names.length ? [...new Set(names)] : [];
 }
 
 export function cast(text, voices) {
@@ -75,7 +108,7 @@ export function clipPCM(pcm, rate) {
 function linePCM(sound, line) {
   const start = wavHeaderBytes + line.start * 2, end = start + line.frames * 2;
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < wavHeaderBytes || end <= start || end > (sound?.size ?? 0))
-    throw Error("This line's audio is missing from the recording.");
+    throw Error(t("This line's audio is missing from the recording."));
   return sound.slice(start, end);
 }
 
@@ -89,7 +122,7 @@ export function assembleLines(rate, lines, tail, source, replacements) {
   let frames = 0;
   for (const line of lines) {
     const clip = replacements?.get(line.id) ?? linePCM(source, line);
-    if (clip.size === 0 || clip.size % 2) throw Error("The model returned no complete sound for this line.");
+    if (clip.size === 0 || clip.size % 2) throw Error(t("The model returned no complete sound for this line."));
     const pause = Math.round(rate * line.pause) + (placed.length ? Math.round(rate * .4) : 0);
     if (pause) parts.push(new Int16Array(pause));
     frames += pause;
@@ -102,7 +135,7 @@ export function assembleLines(rate, lines, tail, source, replacements) {
     parts.push(new Int16Array(pause));
     frames += pause;
   }
-  if (frames * 2 + 36 > 0xffffffff) throw Error("This recording is too large for one WAV file.");
+  if (frames * 2 + 36 > 0xffffffff) throw Error(t("This recording is too large for one WAV file."));
   return {sound: new Blob([wavHeader(frames * 2, rate), ...parts], {type: "audio/wav"}), lines: placed, frames};
 }
 

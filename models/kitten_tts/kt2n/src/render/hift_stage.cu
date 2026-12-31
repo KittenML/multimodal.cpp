@@ -83,6 +83,14 @@ struct HiftStage::Impl {
   }
   int32_t slots = 0, max_b = 0;
   int32_t max_t[kR] = {}, max_fr[kR] = {};  // per role: urgent, bulk (bulk covers whole renders), aux (0 = none)
+  // HiftRoleSize::scratch too small for the parallel layout at max_fr: handle[r] is parallel up to narrow_fr[r]
+  // frame-rows; a larger launch takes wide[r], a compact view of it in the same buffer. Rows are grouped by max_fr[r]
+  // either way, so the launches (and their bytes) do not change.
+  void* wide[kR] = {};
+  int32_t narrow_fr[kR] = {};
+  void* handle_for(int32_t role, int32_t B, int32_t T) const {
+    return wide[role] != nullptr && B * T > narrow_fr[role] ? wide[role] : handle[role];
+  }
   float* mel_cache = nullptr;  // [slots][80 * 8]
   float* src = nullptr;        // [slots][2][3840]
   float* held = nullptr;       // [slots][2][3840]
@@ -116,7 +124,7 @@ struct HiftStage::Impl {
     hift_pack_kernel<<<dim3(unsigned((kMel * T + 255) / 256), unsigned(B)), 256, 0, s>>>(d_pack[role], T, mel_out,
                                                                                        mel_cache, d_in[role]);
     check(cudaGetLastError(), "hift pack kernel");
-    const int rc = kt2n_hift_run_rows(handle[role], B, T, d_in[role], d_rows[role], nullptr, nullptr, s);
+    const int rc = kt2n_hift_run_rows(handle_for(role, B, T), B, T, d_in[role], d_rows[role], nullptr, nullptr, s);
     if (rc != 0) throw std::runtime_error(std::string("kt2n_hift_run_rows: ") + kt2n_hift_last_error());
   }
   cudaGraphExec_t capture(int32_t role, int32_t B, int32_t T, const float* mel_out, cudaStream_t s) {
@@ -147,6 +155,8 @@ HiftStage::~HiftStage() {
   Impl& m = *impl_;
   for (auto& kv : m.graphs) cudaGraphExecDestroy(kv.second);
   if (m.shared) m.handle[0] = nullptr;  // the same handle as handle[1]
+  for (void* h : m.wide)
+    if (h) kt2n_hift_destroy(h);  // views first
   for (void* h : m.handle)
     if (h) kt2n_hift_destroy(h);
   if (m.ev_shared) cudaEventDestroy(m.ev_shared);
@@ -275,14 +285,26 @@ std::unique_ptr<HiftStage> HiftStage::load(const std::string& path, int32_t slot
         // branches run one after the other and reuse their scratch (same bytes, ~1/3 of the workspace).
         // shared_scratch (the render caller's shared workspace, low-memory profile): the compact handle's run scratch
         // lives there (kt2n_hift_create4); the caller orders every flow and HiFT run on it one after the other.
+        const int32_t t = both ? std::max(m.max_t[0], m.max_t[1]) : m.max_t[r];
+        const int32_t fr = both ? std::max(m.max_fr[0], m.max_fr[1]) : m.max_fr[r];
+        // With a role's scratch: the parallel layout for the launches that fit it, a compact view for larger ones.
+        int flags = both ? KT2N_HIFT_COMPACT : 0;
+        int32_t narrow = fr;
+        if (!both && z.scratch != nullptr) {
+          while (narrow > 0 && kt2n_hift_scratch_bytes(max_b, narrow, 0) > z.scratch_bytes) narrow -= 64;
+          if (narrow < std::min(fr, 256)) flags = KT2N_HIFT_COMPACT, narrow = fr;  // too little for any usual call
+        }
         m.handle[r] = kt2n_hift_create4(const_cast<const void* const*>(m.weights.data()), int(m.weights.size()), max_b,
-                                        both ? std::max(m.max_t[0], m.max_t[1]) : m.max_t[r],
-                                        both ? std::max(m.max_fr[0], m.max_fr[1]) : m.max_fr[r],
-                                        both ? KT2N_HIFT_COMPACT : 0, both ? shared_scratch : nullptr,
-                                        both ? shared_scratch_bytes : 0);
+                                        std::min(t, narrow), narrow, flags, both ? shared_scratch : z.scratch,
+                                        both ? shared_scratch_bytes : z.scratch_bytes);
         if (m.handle[r] == nullptr) throw std::runtime_error(std::string("kt2n_hift_create: ") + kt2n_hift_last_error());
         if (z.tc_min_k != -1 && kt2n_hift_set_policy(m.handle[r], z.tc_min_k, 0) != 0)
           throw std::runtime_error(std::string("kt2n_hift_set_policy: ") + kt2n_hift_last_error());
+        if (narrow < fr) {
+          m.narrow_fr[r] = narrow;
+          m.wide[r] = kt2n_hift_create_compact_view(m.handle[r], t, fr, z.scratch, z.scratch_bytes);
+          if (m.wide[r] == nullptr) throw std::runtime_error(std::string("kt2n_hift_create: ") + kt2n_hift_last_error());
+        }
         if (both) {
           if (urgent.tc_min_k != bulk.tc_min_k || bulk_ctx != nullptr)
             throw std::runtime_error("shared HiFT handle needs one tc policy and no bulk green context");
@@ -414,7 +436,7 @@ CUstream_st* hift_post(void* ctx, const CallPlan& plan, const CallDesc& h, const
         check(cudaStreamWaitEvent(ps, m.ev_packed[role][j], 0), "hift wait packed");
         check(cudaMemcpyAsync(m.d_rows[role], hr, size_t(B) * sizeof(Kt2nHiftRow), cudaMemcpyHostToDevice, ps), "hift rows");
         m.shared_wait(ps, role);
-        const int rc = kt2n_hift_run_rows(m.handle[role], B, T, in, m.d_rows[role], nullptr, nullptr, ps);
+        const int rc = kt2n_hift_run_rows(m.handle_for(role, B, T), B, T, in, m.d_rows[role], nullptr, nullptr, ps);
         if (rc != 0) throw std::runtime_error(std::string("kt2n_hift_run_rows: ") + kt2n_hift_last_error());
         m.shared_done(ps, role);
         check(cudaEventRecord(m.ev_free[role][j], ps), "hift in free");
@@ -528,7 +550,7 @@ void HiftStage::warm(const RenderCaller& caller) {
           "hift warm rows");
     check(cudaMemsetAsync(m.d_in[z.role], 0, size_t(z.B) * size_t(z.T) * kMel * sizeof(float), s), "hift warm in");
     m.shared_wait(s, z.role);
-    if (kt2n_hift_run_rows(m.handle[z.role], z.B, z.T, m.d_in[z.role], m.d_rows[z.role], nullptr, nullptr, s) != 0)
+    if (kt2n_hift_run_rows(m.handle_for(z.role, z.B, z.T), z.B, z.T, m.d_in[z.role], m.d_rows[z.role], nullptr, nullptr, s) != 0)
       throw std::runtime_error(std::string("hift warm: ") + kt2n_hift_last_error());
     m.shared_done(s, z.role);
     check(cudaStreamSynchronize(s), "hift warm");

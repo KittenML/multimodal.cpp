@@ -1,0 +1,19 @@
+diff --git a/src/sampling-graph.h b/src/sampling-graph.h
+index e6c604d..48324ed 100644
+--- a/src/sampling-graph.h
++++ b/src/sampling-graph.h
+@@ -171,8 +171,12 @@ static inline struct ggml_tensor * sampler_tail_build(struct ggml_context * gctx
+     struct ggml_tensor * cumsum     = ggml_cumsum(gctx, probs);
+     struct ggml_tensor * cross_mask = ggml_step(gctx, ggml_sub(gctx, cumsum, u));
+     struct ggml_tensor * idxf       = ggml_sum_rows(gctx, cross_mask);  // [1, N]
+-    struct ggml_tensor * rank =
+-        ggml_cast(gctx, ggml_scale_bias(gctx, idxf, -1.0f, (float) candidates->ne[0]), GGML_TYPE_I32);
++    // It may never cross: u is 1.0 for the largest philox words, and the probabilities can sum to less than u. The rank
++    // must stay a candidate's: with nothing crossed (idxf 0) it is 0, the most likely token, which every tail keeps.
++    struct ggml_tensor * rank = ggml_cast(
++        gctx,
++        ggml_mul(gctx, ggml_scale_bias(gctx, idxf, -1.0f, (float) candidates->ne[0]), ggml_step(gctx, idxf)),
++        GGML_TYPE_I32);
+ 
+     struct ggml_tensor * ids3d = ggml_reshape_3d(gctx, cand_ids, 1, cand_ids->ne[0], N);
+     struct ggml_tensor * idx   = ggml_get_rows(gctx, ids3d, rank);  // [1, 1, N]

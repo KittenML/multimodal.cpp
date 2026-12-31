@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <numeric>
 #include <regex>
 #include <string_view>
 #include <vector>
@@ -315,11 +316,71 @@ string leading_zeros(const string& s) {
     });
 }
 
+// Fraction signs are written out, "2 1/2" gets its "and" and "1/2 lb" its unit; the front ends then say the "1/2".
+string fractions(string s) {
+    static const struct { const char *sign, *written; } signs[] = {
+        {"\xc2\xbd", "1/2"}, {"\xc2\xbc", "1/4"}, {"\xc2\xbe", "3/4"}, {"\xe2\x85\x93", "1/3"}, {"\xe2\x85\x94", "2/3"},
+        {"\xe2\x85\x95", "1/5"}, {"\xe2\x85\x96", "2/5"}, {"\xe2\x85\x97", "3/5"}, {"\xe2\x85\x98", "4/5"},
+        {"\xe2\x85\x99", "1/6"}, {"\xe2\x85\x9a", "5/6"}, {"\xe2\x85\x9b", "1/8"}, {"\xe2\x85\x9c", "3/8"},
+        {"\xe2\x85\x9d", "5/8"}, {"\xe2\x85\x9e", "7/8"}};
+    for (const auto& f : signs)
+        for (size_t i = 0; (i = s.find(f.sign, i)) != string::npos;)
+            s.replace(i, std::string_view(f.sign).size(),
+                      string(i && alnum(s[i - 1]) ? " " : "") + (&f == signs && priced(s, i) ? "0.5" : f.written));
+    if (s.find('/') == string::npos) return s;
+
+    static const struct { const char *written, *one, *more; } units[] = {
+        {"%", "percent", "percent"}, {"lb", "pound", "pounds"}, {"lbs", "pound", "pounds"},
+        {"oz", "ounce", "ounces"}, {"kg", "kilogram", "kilograms"}, {"mg", "milligram", "milligrams"},
+        {"ml", "milliliter", "milliliters"}, {"km", "kilometer", "kilometers"}, {"cm", "centimeter", "centimeters"},
+        {"mm", "millimeter", "millimeters"}, {"mi", "mile", "miles"}, {"ft", "foot", "feet"}, {"hr", "hour", "hours"},
+        {"hrs", "hour", "hours"}, {"min", "minute", "minutes"}, {"mins", "minute", "minutes"},
+        {"sec", "second", "seconds"}, {"secs", "second", "seconds"}, {"tsp", "teaspoon", "teaspoons"},
+        {"tbsp", "tablespoon", "tablespoons"}, {"mb", "megabyte", "megabytes"}, {"gb", "gigabyte", "gigabytes"},
+        {"tb", "terabyte", "terabytes"}, {"mph", "mile per hour", "miles per hour"}};
+    // Capitals matter: "Mb" is megabits, "mM" and "Mg" are chemistry, and "NE 1/4 Sec. 14" is a section of land.
+    static const std::regex fraction(
+        "(\\d[ -])?(\\d{1,2})/(\\d{1,2})(?:(?:rd|th|RD|TH)[Ss]\\b)?(?![\\d/]|(?:st|nd|rd|th|ST|ND|RD|TH)\\b)"
+        "(?: ?(%|(?:[Ll][Bb][Ss]?|[Oo][Zz]|[Kk][Gg]|mg|MG|m[Ll]|ML|[Kk][Mm]|cm|CM|mm|[Mm]i|[Ff][Tt]|[Hh]rs?|HRS|"
+        "mins?|MINS?|secs?|SECS|[Tt]sp|TSP|[Tt]bsp|TBSP|[MGT]B|mph|MPH)\\b)|([AaBbKkM])\\b)?((?:-|\xe2\x80\x93)(?=\\d))?");
+    return rewrite(s, fraction, [&](const std::smatch& m, size_t from, size_t to) {
+        size_t first = from;  // where the number starts
+        while (first && digit(s[first - 1])) --first;
+        const bool whole = m[1].matched && from - first < 3;  // not the year of "In 2024 1/2 of us"
+        // Not "24/7", "50/60 Hz", "$3/4 lb", a date, or the end of "10/4 1/2" or "2.5 1/2".
+        if (!is_fraction(m.str(2), m.str(3)) || (!m[1].matched && (first != from || priced(s, from))) ||
+            joined(s, first, "/.:"))
+            return m.str(0);
+        string said = (whole ? string(1, s[from]) + " and " : m.str(1)) + m.str(2) + "/" + m.str(3), unit = m.str(4);
+        for (char& c : unit) c = static_cast<char>(c | 0x20);
+        for (const auto& u : units)
+            if (unit == u.written) said += string(" ") + (whole ? u.more : u.one);
+        if (m[5].matched) {  // "2 1/2M" is millions; the letter of "Phase 1/2a" and "Scale 1/5K" stays on its number
+            const char letter = m.str(5)[0];
+            if (!whole || letter == 'A' || (letter != 'k' && letter >= 'a')) return m.str(0);
+            said += letter == 'M' ? " million" : letter == 'B' ? " billion" : " thousand";
+        }
+        if (!m[6].matched) return said + (alnum(at(s, to)) ? " " : "");
+        // "1/2-3/4", "1/2-1" and "9 1/2-12" are ranges; "1/4-20" and "1 1/4-7" are screw threads.
+        size_t end = to;
+        while (digit(at(s, end))) ++end;
+        const double limit = whole ? 4 * std::max(1.0, std::strtod(s.c_str() + first, nullptr)) : 4;
+        return said + (at(s, end) == '/' || std::strtod(s.c_str() + to, nullptr) <= limit ? " to " : m.str(6));
+    });
+}
+
 }  // namespace
 
+bool is_fraction(const std::string& numerator, const std::string& denominator) {
+    if (numerator.size() > 2 || denominator.size() > 2) return false;
+    const int n = std::atoi(numerator.c_str()), d = std::atoi(denominator.c_str());
+    return n < d && std::gcd(n, d) == 1;
+}
+
 std::string spoken_numbers(const std::string& text, const Letters& letters) {
-    if (text.find_first_of("0123456789") == std::string::npos) return text;
-    return leading_zeros(money(letter_suffixes(minus_signs(ranges(times(phones(text), letters))), letters)));
+    const string said = fractions(text);
+    if (said.find_first_of("0123456789") == string::npos) return said;
+    return leading_zeros(money(letter_suffixes(minus_signs(ranges(times(phones(said), letters))), letters)));
 }
 
 }  // namespace kt_numbers

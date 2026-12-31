@@ -1,0 +1,25 @@
+BF16 output from the CUDA im2col, as audio.cpp's ggml copy gives it: a codec with BF16 weights convolves in BF16
+(Drama's encoder of a voice to clone). Without it that request aborted on the assertion below.
+
+diff --git a/src/ggml-cuda/im2col.cu b/src/ggml-cuda/im2col.cu
+index d377f285..d3de5475 100644
+--- a/src/ggml-cuda/im2col.cu
++++ b/src/ggml-cuda/im2col.cu
+@@ -86,7 +86,7 @@ void ggml_cuda_op_im2col(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     cudaStream_t stream = ctx.stream();
+ 
+     GGML_ASSERT(src1->type == GGML_TYPE_F32);
+-    GGML_ASSERT( dst->type == GGML_TYPE_F16 || dst->type == GGML_TYPE_F32);
++    GGML_ASSERT( dst->type == GGML_TYPE_F16 || dst->type == GGML_TYPE_F32 || dst->type == GGML_TYPE_BF16);
+ 
+     const int32_t s0 = ((const int32_t*)(dst->op_params))[0];
+     const int32_t s1 = ((const int32_t*)(dst->op_params))[1];
+@@ -113,6 +113,8 @@ void ggml_cuda_op_im2col(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+ 
+     if(dst->type == GGML_TYPE_F16) {
+         im2col_cuda_f16(src1_d, (half *) dst_d, IW, IH, OW, OH, KW, KH, IC, N, IC_IH_IW, IH_IW, s0, s1, p0, p1, d0, d1, stream);
++    } else if (dst->type == GGML_TYPE_BF16) {
++        im2col_cuda<nv_bfloat16>(src1_d, (nv_bfloat16 *) dst_d, IW, IH, OW, OH, KW, KH, IC, N, IC_IH_IW, IH_IW, s0, s1, p0, p1, d0, d1, stream);
+     } else {
+         im2col_cuda_f32(src1_d, (float *) dst_d, IW, IH, OW, OH, KW, KH, IC, N, IC_IH_IW, IH_IW, s0, s1, p0, p1, d0, d1, stream);
+     }

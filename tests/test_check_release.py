@@ -250,16 +250,22 @@ class PictureChecks(unittest.TestCase):
 
 
 class ClipChecks(unittest.TestCase):
-    def check_clip(self, frames, sound=None, pcm=b""):
+    def check_clip(self, frames, sound=None, pcm=b"", video_args=None, broken=None):
         def run(args, **_):
-            if "-map" in args:
-                return types.SimpleNamespace(stdout=pcm)
-            if "rawvideo" in args:
-                return types.SimpleNamespace(stdout=b"".join(frames))
+            if "-map" in args or "rawvideo" in args:
+                audio = "-map" in args
+                failed = broken == ("audio" if audio else "video")
+                return types.SimpleNamespace(stdout=pcm if audio else b"".join(frames), returncode=int(failed and audio),
+                                             stderr=b"partial file" if failed and not audio else b"")
             return types.SimpleNamespace(stderr="  Stream #0:0: Video: h264, yuv420p, 128x96, 24 fps, 24 tbr")
 
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(check.subprocess, "run", run):
-            return made_checker(folder, {}).check_clip("a.mp4", None, *([] if sound is None else [sound]))
+            checker = made_checker(folder, {"m": {"kind": "video", "manifest": {}}})
+            if video_args is not None:
+                checker.options.video_args = video_args
+                checker.request = mock.Mock(return_value=(Path("a.mp4"), {"wall_s": 1.5}))
+                return checker.other_case("request", "m", "q8", "cuda:0")[0]
+            return checker.check_clip("a.mp4", None, *([] if sound is None else [sound]))
 
     def setUp(self):
         self.moving = [b"".join(drawn_apple(128, 96, shift=i)[2]) for i in range(9)]
@@ -268,6 +274,19 @@ class ClipChecks(unittest.TestCase):
         self.assertIn("9 frames", self.check_clip(self.moving))
         shelves = [b"".join(apple_before_shelves(128, 96, shift=i)[2]) for i in range(9)]
         self.assertIn("9 frames", self.check_clip(shelves))
+
+    def test_video_size_matches_request(self):
+        self.assertIn("9 frames", self.check_clip(self.moving, video_args="--size 128x96"))
+        for size in ("128x192", "256x96"):
+            with self.subTest(size=size):
+                with self.assertRaisesRegex(check.RequestFailed, "128x96") as error:
+                    self.check_clip(self.moving, video_args="--size " + size)
+                self.assertEqual(error.exception.measured["wall_s"], 1.5)
+
+    def test_decode_errors_with_usable_output_fail(self):
+        for stream, reason in (("video", "partial file"), ("audio", "ffmpeg exited 1")):
+            with self.subTest(stream=stream), self.assertRaisesRegex(check.CheckFailed, reason):
+                self.check_clip(self.moving, True, array.array("h", [400, -400] * 9000).tobytes(), broken=stream)
 
     def test_a_broken_frame_that_is_not_the_middle_one_fails(self):
         for broken in 0, 8:
@@ -329,6 +348,17 @@ class RowChecks(unittest.TestCase):
                 row = quiet(checker.attempt, case, "m", "q8", "cpu", checker.speech_case, case, "m", "q8", "cpu")
                 self.assertEqual((row["result"], row["wall_s"]), (result, 1.0), row["detail"])
 
+    def test_voice_design_is_asked_with_a_description(self):
+        # Without --instructions a VoiceDesign model refuses the request.
+        for manifest, described in (({"tasks": ["tts"], "inputs": {}, "features": {"voice_design": "now"}}, True),
+                                    ({"tasks": ["tts"], "inputs": {}, "features": {}}, False),
+                                    ({"tasks": ["tts", "clone"], "inputs": {}, "features": {"voice_design": "now"}}, False)):
+            checker = made_checker(self.folder, {"m": {"manifest": manifest}})
+            checker.request = mock.Mock(side_effect=check.CheckFailed("stop"))
+            quiet(checker.attempt, "request", "m", "q8", "cpu", checker.speech_case, "request", "m", "q8", "cpu")
+            self.assertEqual("--instructions" in checker.request.call_args[0][3], described)
+            checker.done.clear()
+
     def test_a_failed_live_session_keeps_its_time(self):
         check.write_wav(self.folder / "fixtures" / "long.wav", array.array("h", [0]) * 16000, 16000)
         checker = made_checker(self.folder, {"m": {"kind": "asr"}})
@@ -345,6 +375,28 @@ class RowChecks(unittest.TestCase):
         self.assertEqual(row["result"], "FAIL")
         self.assertGreaterEqual(row.get("wall_s", 0), 0.04)
 
+    def test_live_requires_visible_text_before_the_last_audio(self):
+        check.write_wav(self.folder / "fixtures" / "long.wav", array.array("h", [0]) * 8000, 16000)
+        server = types.SimpleNamespace(process=types.SimpleNamespace(pid=1), port=1, close=lambda: None)
+        for event, result in (({"type": "transcript.text.snapshot", "text": ""}, "FAIL"),
+                              ({"type": "transcript.text.delta", "delta": "  "}, "FAIL"),
+                              ({"type": "transcript.text.delta", "delta": "The"}, "PASS"),
+                              ({"type": "transcript.text.snapshot", "text": "The"}, "PASS")):
+            checker = made_checker(self.folder, {"m": {"kind": "asr"}})
+            session = mock.Mock()
+            session.closed.is_set.return_value = False
+            session.messages = [(time.monotonic() - 1, event),
+                                (float("inf"), {"type": "transcript.text.delta", "delta": "The"}),
+                                (float("inf"), {"type": "transcript.text.done", "text": " ".join(check.LONG)})]
+            with self.subTest(event=event), mock.patch.object(check, "Server", return_value=server), \
+                    mock.patch.object(check, "Watch", return_value=types.SimpleNamespace(stop=dict)), \
+                    mock.patch.object(check, "WebSocket", return_value=session):
+                row = quiet(checker.run_case, "live", "m", "q8", "cpu")
+                self.assertEqual(row["result"], result, row)
+                self.assertIn("wall_s", row)
+                if result == "FAIL":
+                    self.assertIn("no text", row["detail"])
+
     def test_busy_cpu_alone_is_still_compared_with_the_idle_time(self):
         events = []
 
@@ -354,12 +406,35 @@ class RowChecks(unittest.TestCase):
 
         checker = made_checker(self.folder, {"m": {"kind": "asr"}})
         with mock.patch.object(check.Checker, "asr_case", asr_case), \
+                mock.patch.object(check.os, "cpu_count", return_value=255), \
+                mock.patch.object(check.os, "sched_getaffinity", create=True, return_value={2, 3, 16, 17}), \
                 mock.patch.object(check.subprocess, "Popen", lambda *args: events.append("spin") or mock.Mock()):
             row = quiet(checker.run_case, "busy-cpu", "m", "q8", "cpu")
         self.assertEqual(row["result"], "FAIL")
         self.assertIn("stalled", row["detail"])
-        self.assertEqual(events[:2], ["request", "spin"])  # the idle time is measured on an idle processor
+        self.assertEqual(events, ["request", "spin", "spin", "spin", "spin", "busy-cpu"])
 
+    def test_busy_workers_without_affinity(self):
+        with mock.patch.object(check.os, "sched_getaffinity", create=True, side_effect=OSError), \
+                mock.patch.object(check.os, "cpu_count", side_effect=[3, None]):
+            self.assertEqual(check.busy_workers(), 3)
+            self.assertEqual(check.busy_workers(), 1)
+
+    def test_busy_cpu_reaps_workers_if_another_worker_fails_to_start(self):
+        checker = made_checker(self.folder, {"m": {}})
+        first, second, request = mock.Mock(), mock.Mock(), mock.Mock()
+        starts = [first, second, OSError("cannot start worker")]
+        with mock.patch.object(check, "busy_workers", return_value=3), \
+                mock.patch.object(check.subprocess, "Popen", side_effect=starts):
+            row = quiet(checker.attempt, "busy-cpu", "m", "q8", "cpu", request)
+        self.assertEqual(row["result"], "FAIL")
+        self.assertIn("cannot start worker", row["detail"])
+        self.assertIn("wall_s", row)
+        request.assert_not_called()
+        for worker in (first, second):
+            worker.kill.assert_called_once_with()
+            worker.wait.assert_called_once_with()
+        self.assertEqual(checker.load, [])
 
     def test_the_load_stops_when_the_request_ends_and_before_the_judge(self):
         events = []
@@ -380,7 +455,7 @@ class RowChecks(unittest.TestCase):
             return "heard", {"wall_s": 1.0}
 
         checker.done[("request", "m", "q8", "cpu")] = {"wall_s": 1.0}
-        with mock.patch.object(check.os, "cpu_count", lambda: 1), \
+        with mock.patch.object(check, "busy_workers", return_value=1), \
                 mock.patch.object(check.subprocess, "Popen", lambda *args: load):
             row = quiet(checker.attempt, "busy-cpu", "m", "q8", "cpu", judged)
         self.assertEqual(row["result"], "PASS", row["detail"])
@@ -441,6 +516,16 @@ class LiveSocket(unittest.TestCase):
         self.assertIsInstance(stopped[0], check.CheckFailed)
 
 
+class Filters(unittest.TestCase):
+    def test_bad_selection_fails_at_argument_parsing(self):
+        for flag, value in (("--models", ""), ("--models", " , "), ("--cases", ""), ("--cases", "request,hours")):
+            with self.subTest(flag=flag, value=value), contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as error:
+                    check.parse(["multimodal", flag, value])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(flag, errors.getvalue().splitlines()[-1])
+
+
 class Program:
     """A package whose pull and rm write and remove files in the model cache as the program does."""
 
@@ -476,6 +561,9 @@ class WholeRuns(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.work = Path(folder.name).resolve()
         self.home = self.work / "home"
+        self.binary = self.work / "package" / "bin" / "multimodal"
+        self.binary.parent.mkdir(parents=True)
+        self.binary.write_bytes(b"first build")
 
     def run_check(self, models, *options, pull_code=0, meanwhile=lambda model: None):
         def fixtures(checker, device):
@@ -486,12 +574,14 @@ class WholeRuns(unittest.TestCase):
             meanwhile(model)
             checker.record(case, model, precision, device, "PASS", wall_s=1.0)
 
-        argv = ["check_release.py", "multimodal", "--work", str(self.work), *options]
+        argv = ["check_release.py", str(self.binary), "--work", str(self.work), *options]
         with mock.patch.object(check, "Package", lambda binary, home, work: Program(home, work, models, pull_code)), \
                 mock.patch.object(check, "discover", lambda *args: (["cpu"], ["cpu"], models)), \
                 mock.patch.object(check.Checker, "make_fixtures", fixtures), \
                 mock.patch.object(check.Checker, "run_case", run_case), mock.patch.object(sys, "argv", argv):
-            code = quiet(check.main)
+            self.output = io.StringIO()
+            with contextlib.redirect_stdout(self.output):
+                code = check.main()
         results = self.work / "results.jsonl"
         rows = [json.loads(line) for line in results.read_text().splitlines()] if results.exists() else []
         return code, rows
@@ -499,6 +589,57 @@ class WholeRuns(unittest.TestCase):
     def cache(self):
         root = self.home / "models/org/repo/rev"
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+    def test_plan_filters_models_and_precisions_but_includes_test_recordings(self):
+        models = {m: listed_model(q8=[], f32=[]) for m in ("mine", "skip", "other", "kokoro", "whisper-turbo")}
+        for model in models.values():
+            model["bytes"] = {"q8": 100_000_000, "f32": 400_000_000}
+        for filters in (["--default-precision-only"], ["--cases", "busy-cpu"]):
+            with self.subTest(filters=filters):
+                code, rows = self.run_check(models, "--plan", "--models", "mine,skip", "--skip", "skip", *filters)
+                self.assertEqual((code, rows), (0, []))
+                lines = self.output.getvalue().splitlines()
+                self.assertEqual(lines[:-1], ["mine q8 cpu 0.1 GB", "kokoro q8 cpu 0.1 GB (test recordings)",
+                                              "whisper-turbo q8 cpu 0.1 GB (test recordings)"])
+                self.assertTrue(lines[-1].startswith("0.3 GB"))
+
+    def test_plan_counts_the_saved_speaker_and_the_selected_judge_precision(self):
+        models = {m: listed_model(q8=[], f32=[]) for m in ("kokoro", "kitten-tts-mini-0.8", "whisper-turbo")}
+        models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
+        models["whisper-turbo"]["manifest"]["precisions"]["f32"]["aliases"] = ["full"]
+        saved = self.work / "fixtures" / "done"
+        saved.parent.mkdir()
+        saved.write_text("kitten-tts-mini-0.8")
+        for judge, tag in (("whisper", "q8"), ("whisper-turbo:f32", "f32"), ("whisper:f32", "f32"),
+                           ("full", "f32"), ("full:q8", "q8")):
+            with self.subTest(judge=judge):
+                self.run_check(models, "--plan", "--cases", "two-models", "--judge", judge)
+                self.assertEqual([line.split()[:2] for line in self.output.getvalue().splitlines()[:-1]],
+                                 [["kitten-tts-mini-0.8", "q8"], ["whisper-turbo", tag]])
+
+    def test_plan_preserves_previous_results(self):
+        models = {"mine": listed_model(q8=["G/mine-q8.gguf"])}
+        code, rows = self.run_check(models, "--cases", "request")
+        self.assertEqual(code, 0)
+        self.assertTrue(rows)
+        self.assertEqual(self.run_check(models, "--plan"), (0, rows))
+
+    def test_unknown_names_fail_before_overwriting_results(self):
+        results = self.work / "results.jsonl"
+        results.write_text("previous run")
+        for flag in ("--models", "--skip"):
+            for mode in ([], ["--plan"]):
+                with self.subTest(flag=flag, mode=mode):
+                    with self.assertRaisesRegex(SystemExit, f"{flag}: typo"):
+                        self.run_check({"mine": listed_model(q8=[])}, flag, "mine,typo", *mode)
+                    self.assertEqual(results.read_text(), "previous run")
+
+    def test_spaces_between_names_and_unavailable_models_are_allowed(self):
+        models = {name: listed_model(q8=[]) for name in ("a", "b", "c", "d")}
+        models["d"].update(offered={}, status="other platforms")
+        code, rows = self.run_check(models, "--models", "a, b, c, d", "--skip", "a, c", "--cases", "request")
+        self.assertEqual(code, 0)
+        self.assertEqual({r["model"]: r["result"] for r in rows}, {"a": "NOT RUN", "b": "PASS", "c": "NOT RUN"})
 
     def test_delete_weights_removes_only_what_the_run_downloaded(self):
         models = {"mine": listed_model(q8=["G/mine-q8.gguf", "G/tokens.json"], f32=["G/mine-f32.gguf", "G/tokens.json"]),
@@ -508,13 +649,19 @@ class WholeRuns(unittest.TestCase):
         before = self.cache()
         judge = {"W/judge.gguf", ".verified/W/judge.gguf", ".refs/whisper-turbo--q8.json"}
 
-        self.run_check(models, "--delete-weights", "--cases", "no-such-case")
+        self.run_check(models, "--delete-weights", "--cases", "long-text")  # not offered for transcription
         self.assertEqual(self.cache(), before)
         self.run_check(models, "--delete-weights", "--default-precision-only")
         self.assertEqual(self.cache(), before | judge)  # its own q8 weights are gone, the shared and older files are not
         shutil.rmtree(self.home)
         self.run_check(models, "--delete-weights")
         self.assertEqual(self.cache(), judge)
+
+    def test_delete_weights_keeps_the_judge_selected_by_alias_and_tag(self):
+        models = {"a": listed_model(q8=["A/a.gguf"]), "whisper-turbo": listed_model(f16=["W/w.gguf"])}
+        models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
+        self.run_check(models, "--delete-weights", "--cases", "request", "--judge", "whisper:f16")
+        self.assertEqual(self.cache(), {"W/w.gguf", ".verified/W/w.gguf", ".refs/whisper-turbo--f16.json"})
 
     def test_delete_weights_keeps_what_the_user_pulled_during_the_run(self):
         models = {"a": listed_model(q8=["G/a.gguf"]), "b": listed_model(q8=["G/b.gguf"])}
@@ -538,6 +685,148 @@ class WholeRuns(unittest.TestCase):
         code, rows = self.run_check({"m": listed_model(q8=["G/m.gguf"])}, pull_code=3)
         self.assertEqual((code, [row["result"] for row in rows]), (1, ["FAIL"]))
         self.assertIn("HTTP 404", rows[0]["detail"])
+
+    def assert_resume_refused(self, models):
+        previous = {p: p.read_bytes() for p in self.work.iterdir() if p.is_file()}
+        with mock.patch.object(Program, "run", side_effect=AssertionError("the package was started")), \
+                self.assertRaisesRegex(SystemExit, "--resume.*fresh --work"):
+            self.run_check(models, "--resume")
+        self.assertEqual(previous, {p: p.read_bytes() for p in self.work.iterdir() if p.is_file()})
+
+    def test_resume_needs_the_same_build_even_when_version_matches(self):
+        models = {"mine": listed_model(q8=[])}
+        code, rows = self.run_check(models, "--cases", "request")
+        self.assertEqual(code, 0)
+        self.assertTrue(rows[0]["build_sha256"])
+        self.assertEqual(self.run_check(models, "--cases", "request", "--resume", pull_code=3), (0, rows))
+        self.binary.write_bytes(b"other build")
+        self.assert_resume_refused(models)
+        self.assertEqual(self.run_check(models, "--resume", "--plan"), (0, rows))
+        self.binary.unlink()
+        self.assert_resume_refused(models)
+
+    def test_resume_can_start_a_run_and_keep_failed_rows(self):
+        models = {"mine": listed_model(q8=[])}
+        code, rows = self.run_check(models, "--cases", "request", "--resume", pull_code=3)
+        self.assertEqual((code, rows[0]["result"]), (1, "FAIL"))
+        self.assertEqual(self.run_check(models, "--cases", "request", "--resume"), (1, rows))
+
+    def test_resume_checks_installed_runners(self):
+        models = {"mine": listed_model(q8=[])}
+        runners = self.binary.parent.parent / "libexec" / "multimodal"
+        for folder in ("tts", "tts-cpu", "cuda/tts"):
+            with self.subTest(folder=folder):
+                runner = runners / folder / ("multimodal-server.exe" if sys.platform == "win32" else "multimodal-server")
+                runner.parent.mkdir(parents=True)
+                runner.write_bytes(b"one")
+                self.run_check(models, "--cases", "request")
+                runner.write_bytes(b"two")
+                self.assert_resume_refused(models)
+                runner.unlink()
+                self.assert_resume_refused(models)
+
+    def test_resume_checks_libraries_helpers_and_catalog_with_an_unchanged_runner(self):
+        models = {"mine": listed_model(q8=[])}
+        prefix = self.binary.parent.parent
+        runner = prefix / "libexec" / "multimodal" / "tts-cpu" / "multimodal-server"
+        runner.parent.mkdir(parents=True)
+        runner.write_bytes(b"same runner")
+        for name in ("libexec/multimodal/tts-cpu/libspeech.so.1.2", "libexec/multimodal/runtime/cuda-runners.txt",
+                     "libexec/multimodal/runtime/ggml/cpu/ggml.dll", "share/multimodal/catalog/mine.json",
+                     "lib/libggml.so.0.9", "bin/ffmpeg", "bin/avcodec-61.dll"):
+            with self.subTest(name=name):
+                path = prefix / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"one")
+                self.run_check(models, "--cases", "request")
+                path.write_bytes(b"two")
+                self.assert_resume_refused(models)
+                path.unlink()
+                self.assert_resume_refused(models)
+
+    def test_resume_checks_linked_runtime_directories(self):
+        models = {"mine": listed_model(q8=[])}
+        runtime = self.work / "shared"
+        runtime.mkdir()
+        link = self.binary.parent.parent / "libexec" / "multimodal" / "runtime"
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(runtime, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(str(error))
+        library = runtime / "libggml.so.1"
+        library.write_bytes(b"one")
+        self.run_check(models, "--cases", "request")
+        library.write_bytes(b"two")
+        self.assert_resume_refused(models)
+        shutil.rmtree(runtime)
+        self.assert_resume_refused(models)
+
+    def test_resume_never_appends_to_a_partial_line(self):
+        models = {"mine": listed_model(q8=[])}
+        _, rows = self.run_check(models, "--cases", "request")
+        (self.work / "results.jsonl").write_text(json.dumps(rows[0]))
+        self.assert_resume_refused(models)
+
+    def test_resume_needs_results_if_previous_work_remains(self):
+        models = {"mine": listed_model(q8=[])}
+        for name in ("report.md", "serve.log"):
+            with self.subTest(name=name):
+                path = self.work / name
+                path.write_text("previous run")
+                self.assert_resume_refused(models)
+                path.unlink()
+
+    def test_resume_refuses_unverified_rows_before_using_any(self):
+        models = {"mine": listed_model(q8=[])}
+        _, rows = self.run_check(models, "--cases", "request")
+        old = dict(rows[0])
+        old.pop("build_sha256")
+        results = self.work / "results.jsonl"
+        for bad in ("", "broken", json.dumps(old), json.dumps(dict(rows[0], result="unknown")),
+                    json.dumps(dict(old, build_sha256="different"))):
+            with self.subTest(bad=bad):
+                results.write_text(bad + "\n" + json.dumps(rows[0]) + "\n" if bad else "")
+                self.assert_resume_refused(models)
+        results.unlink()
+        results.mkdir()
+        self.assert_resume_refused(models)
+
+    def test_speech_judge_uses_the_catalog_id_and_requested_precision(self):
+        models = {"whisper-turbo": listed_model(q8=[], f16=[])}
+        models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
+        checker = made_checker(self.work, models)
+        checker.options.judge = "whisper:f16"
+        checker.transcript = mock.Mock(return_value=("heard", {}))
+        checker.judge("answer.wav", "cpu")
+        self.assertEqual(checker.transcript.call_args.args[:3], ("whisper-turbo", "f16", "cpu"))
+
+    def test_malformed_judge_never_falls_back_to_a_default(self):
+        models = {"whisper-turbo": listed_model(q8=[])}
+        for selector in ("whisper-turbo:", ":q8", "whisper-turbo:q8:f32", ""):
+            with self.subTest(selector=selector), self.assertRaisesRegex(SystemExit, "invalid model selector"):
+                self.run_check(models, "--judge", selector, "--plan")
+
+    def test_two_models_pulls_and_requests_the_selected_judge(self):
+        models = {"kokoro": listed_model(q8=[]), "whisper-turbo": listed_model(q8=[], f16=[])}
+        models["whisper-turbo"]["manifest"]["aliases"] = ["whisper"]
+        for selector, listener, tag in (("whisper", "whisper-turbo", "q8"),
+                                        ("whisper-turbo:f16", "whisper-turbo:f16", "f16"),
+                                        ("whisper:f16", "whisper-turbo:f16", "f16")):
+            with self.subTest(selector=selector), \
+                    mock.patch.object(check.Checker, "two_models_case", return_value=("ok", {"wall_s": 1})) as run:
+                code, rows = self.run_check(models, "--cases", "two-models", "--models", "whisper-turbo",
+                                            "--judge", selector)
+                self.assertEqual((code, [row["result"] for row in rows]), (0, ["PASS"]))
+                run.assert_called_once_with("kokoro", listener, "cpu")
+                self.assertEqual(self.cache(), {".refs/kokoro--q8.json", f".refs/whisper-turbo--{tag}.json"})
+                shutil.rmtree(self.home)
+
+    def test_two_models_does_not_substitute_an_unavailable_judge_precision(self):
+        models = {"kokoro": listed_model(q8=[]), "whisper-turbo": listed_model(q8=[])}
+        _, rows = self.run_check(models, "--cases", "two-models", "--judge", "whisper-turbo:f16")
+        self.assertEqual([row["result"] for row in rows], ["NOT RUN"])
+        self.assertEqual(self.cache(), set())
 
     def test_a_broken_download_before_the_two_models_check_is_recorded(self):
         models = {"kokoro": listed_model(q8=["K/k.gguf"]), "whisper-turbo": listed_model(q8=["W/w.gguf"])}

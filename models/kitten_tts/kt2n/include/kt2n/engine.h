@@ -253,6 +253,13 @@ typedef struct kt2n_engine_config {
   /* Appended (no ABI bump; read only when struct_size covers it). ggml builds: CPU threads the language model and the
    * decoder share. 0 = half of the logical CPUs. */
   int32_t threads_compute;
+
+  /* Appended. > max_streams: up to this many requests are served at once. Create still takes only the memory of
+   * max_streams; each further request's K/V slot and decoder pages are taken while requests overlap and the GPU has
+   * room (1 GiB stays free). Requests beyond the seats there are start in arrival order. The memory is kept until
+   * destroy or kt2n_engine_share_device. Extra seats need CUDA with virtual memory management, voice cache lru or
+   * none, not the low memory profile, and render_pages 0. Non-CUDA builds ignore it. 0 = off. */
+  int32_t burst_streams;
 } kt2n_engine_config;
 
 /* Where voice conditioning lives on the GPU.
@@ -299,17 +306,18 @@ typedef enum kt2n_memory_profile {
 /* KT2N_MEMORY_PROFILE_AUTO creates the engine with the default profile, exactly as KT2N_MEMORY_PROFILE_DEFAULT,
  * when it fits the free GPU memory, and otherwise with the low profile, exactly as KT2N_MEMORY_PROFILE_LOW (one line
  * on stderr says so, with the free memory). It first runs the low profile's fit: when that has to shrink its sizes,
- * or when the free memory is below the default profile's smallest possible need (the low profile's standard need +
- * 2 GiB + the default profile's free-memory floor), the default profile cannot fit and the engine is the low profile;
- * otherwise it tries the default profile and falls back to the low profile if that create fails. When even the low
+ * the default profile cannot fit and the engine is the low profile; otherwise it tries the default profile and falls
+ * back to the low profile if that create fails. ROCm builds also take the low profile, without that try, when the free
+ * memory is below the low profile's standard need + 2 GiB + the default profile's free-memory floor. When even the low
  * profile does not fit, create fails with its KT2N_ERR_TOO_SMALL message (how much free memory one stream needs).
  * The voice cache mode is never changed. kt2n_stats_json then has "memory_profile_auto": "default" or "low".
  * kitten-tts-native uses it unless --memory-profile is given. */
 /* KT2N_MEMORY_PROFILE_DEFAULT (also a zero-initialised config) on a GPU with less than 22 GiB free: create first runs
  * the low profile's fit without allocating (it reads the tokenizer and voices file, which the create then reuses) and
  * fails with KT2N_ERR_TOO_SMALL, "the default memory profile needs about N MiB ...", before any model memory is
- * allocated when the free memory is below the default profile's smallest possible need (as above, plus the pool pages
- * of every voice prefix with KT2N_VOICE_CACHE_ALL). It does not check when render_pages is set. */
+ * allocated when the free memory is below the default profile's smallest possible need (the low profile's standard
+ * need + the default profile's free-memory floor, + 2 GiB on ROCm, + the pool pages of every voice prefix with
+ * KT2N_VOICE_CACHE_ALL). It does not check when render_pages is set. */
 /* KT2N_MEMORY_PROFILE_LOW sizes buffers for the calls the engine can make
  * instead of the largest ones. Requests served one at a time give the same
  * results as the default profile. Requests that arrive together may start in
@@ -357,6 +365,11 @@ typedef struct kt2n_low_memory_limits {
                                       tokens, 532 characters) */
 } kt2n_low_memory_limits;
 KT2N_API int32_t kt2n_engine_low_memory_limits(kt2n_engine* engine, kt2n_low_memory_limits* out);
+
+/* shared != 0: another model is on the device, or loads there, or the host limits this one's memory. No elastic seats
+ * (burst_streams) then. Memory they took is given back once the requests already started are done, with no new one
+ * starting until then; the call returns when it is back, or after 60 s. */
+KT2N_API void kt2n_engine_share_device(kt2n_engine* engine, int32_t shared);
 
 KT2N_API uint32_t kt2n_abi_version(void);
 /* Static string: git sha, build time, CUDA version, compiled archs. */

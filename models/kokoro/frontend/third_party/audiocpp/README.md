@@ -6,7 +6,8 @@ the hashes of the original files. One pattern in `g2p_multilingual.cpp` differs:
 ties, `(^e^n-^u^s)`, so the pattern that takes them out has a `^` too. A full stop or comma inside a number or a name
 ("2.5", "1,000,000", "example.com") does not cut the text there, so eSpeak reads it whole
 (`models/ggml_tts/sdk-kokoro-numbers.patch` does the same for the audio.cpp route). The errors for Japanese without its
-dictionary or without MeCab say what to do.
+dictionary or without MeCab say what to do. Joining Japanese words stops at the longest word of the dictionary and
+gives the same words.
 
 | file here | upstream path |
 |---|---|

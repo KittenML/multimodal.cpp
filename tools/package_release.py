@@ -103,6 +103,10 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it. Not
             # applied on Windows yet, where that model's exact attention runs as separate matrix multiplies.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
+        # The graph trim qwen-tts had in its own ggml copy.
+        patches.append(ROOT / "tools" / "ggml_cuda_trim.patch")
+        # Flash attention adds V*softmax in FP16 on Turing and later: 13% off at 32k keys without this.
+        patches.append(ROOT / "tools" / "ggml_cuda_flash_f32_sums.patch")
     if variables["platform"] == "linux-x64":
         # GCC 11/12 may eliminate stores needed by the AMX tile configuration.
         patches.append(ROOT / "tools" / "ggml_linux_amx_tile_config.patch")
@@ -113,12 +117,20 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_on_demand.patch")
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+        patches.append(ROOT / "tools" / "ggml_metal_q4_k_scale.patch")
         # Copies that keep the shape, or fill a packed destination, skip four 64-bit divisions per thread.
         patches.append(ROOT / "tools" / "ggml_metal_cpy.patch")
         # Apple M6, Whisper's encoder only (it opts in): its flash attention keeps the scores in registers.
         patches.append(ROOT / "tools" / "ggml_metal_fa_sg.patch")
         # Likewise: the adds, GELU and F16 copy after its matmuls happen in the matmul's own store.
         patches.append(ROOT / "tools" / "ggml_metal_mul_mat_tail.patch")
+        # Likewise: the F16 copy after its layer norms is written by the norm kernel itself.
+        patches.append(ROOT / "tools" / "ggml_metal_norm_f16.patch")
+        # The flash attention and matmul tail above on the iPhone 17 Pro's A19 Pro too, and the tail for any weight type
+        # (AST AudioSet opts in).
+        patches.append(ROOT / "tools" / "ggml_metal_encoder_a19.patch")
+        # A cancelled picture stops inside its denoising step, which takes up to minutes on a small Mac.
+        patches.append(ROOT / "tools" / "ggml_metal_abort.patch")
         # Real-ESRGAN's convolutions, as internal ops.
         patches.append(ROOT / "tools" / "ggml_metal_sr_ops.patch")
     if sys.platform == "win32":
@@ -128,11 +140,38 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     # A memory plan is reused only for a graph wired like the one it was made for.
     patches.append(ROOT / "tools" / "ggml_alloc_topology.patch")
+    # A GGUF's numeric arrays are read in one call: embedded sidecar files made each open cost hundreds of milliseconds.
+    patches.append(ROOT / "tools" / "ggml_gguf_bulk_arrays.patch")
     if variables["backend"] == "cuda":
         patches.append(ROOT / "tools" / "ggml_cuda_q8_mmq_admission.patch")
     if variables["backend"] in ("cuda", "rocm"):
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches += [ROOT / "tools" / f"ggml_cuda_report_failure{part}.patch" for part in ("", "_chunks", "_cublas")]
+    else:
+        # A refused compute buffer leaves no layout behind. ggml_cuda_report_failure.patch does this for CUDA and ROCm.
+        patches.append(ROOT / "tools" / "ggml_failed_buffer_layout.patch")
+    if variables["platform"] == "linux-x64" and variables["backend"] in ("cuda", "rocm"):
+        # Kitten ASR's weight types and kernels: its Linux GPU runner links this ggml. The ggml half of its llama.cpp
+        # patches applies as it is, except for the files that the ggml_kitten_asr*.patch files carry.
+        kasr = ROOT / "models" / "kitten_asr" / "kasr"
+        gpu = "cuda" if variables["backend"] == "cuda" else "hip"
+        patches += [kasr / "llama.cpp.patch", kasr / "llama-arm-packed.patch", kasr / "llama.cpp-cuda-packed.patch",
+                    ROOT / "tools" / "ggml_kitten_asr.patch", ROOT / "tools" / f"ggml_kitten_asr_{gpu}.patch"]
+    if variables["backend"] == "cuda":
+        # Graph slices and CUDA graph/stream procs that audio.cpp calls (models/ggml_tts/shared_ggml).
+        patches.append(ROOT / "tools" / "ggml_graph_slice.patch")
+        # NVML only when a matmul asks for the card's brand: loading it at every start delayed first requests.
+        patches.append(ROOT / "tools" / "ggml_cuda_lazy_nvml.patch")
+        # audio.cpp rounds to BF16 precision after most operations: one op for it, fused into its producers.
+        patches.append(ROOT / "tools" / "ggml_round_bf16.patch")
+        # audio.cpp takes strided views of one-frame (one element wide) permuted tensors while streaming.
+        patches.append(ROOT / "tools" / "ggml_view_one_wide.patch")
+        # A BF16 codec's convolutions lay their input out in BF16 (Drama encoding a voice to clone).
+        patches.append(ROOT / "tools" / "ggml_cuda_im2col_bf16.patch")
+        # Speech decoders' transposed convolutions find the taps of an output sample once, as audio.cpp's ggml did.
+        patches.append(ROOT / "tools" / "ggml_cuda_conv_transpose_1d_taps.patch")
+        # Fuse the scale after SwiGLU and the modulation after weighted RMS normalization.
+        patches.append(ROOT / "tools" / "ggml_cuda_dit_fusions.patch")
     flags = [expand(flag, variables) for flag in profile]
     system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
@@ -166,7 +205,12 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         run(["git", "-C", source, "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", revision], env, log)
         run(["git", "-C", source, "checkout", "--detach", "FETCH_HEAD"], env, log)
         for patch in patches:
-            run(["git", "-C", source, "apply", patch], env, log)
+            part = []
+            if patch.parent.name == "kasr":  # a llama.cpp patch: only its ggml/include and ggml/src files
+                part = ["-p2", *(f"--exclude=src/{name}" for name in (
+                    "CMakeLists.txt", "ggml-cpu/ggml-cpu.c", "ggml-cpu/ggml-cpu.cpp", "ggml-cpu/ops.cpp", "gguf.cpp", "ggml-cuda/ggml-cuda.cu")),
+                    "--include=include/*", "--include=src/*"]
+            run(["git", "-C", source, "apply", *part, patch], env, log)
         run(["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
              "-DGGML_NATIVE=OFF", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF",
              "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", f"-DCMAKE_INSTALL_PREFIX={prefix}",
@@ -245,9 +289,10 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
                 fingerprint.update(dependency.read_bytes())
         # Scripts and patches under models/ that the SDK steps read: a change to one must rebuild the SDK.
         steps = json.dumps(sdk_recipe)
-        inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.sh", steps)}
-        if "build_ggml_tts_sdk.sh" in steps:
+        inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.(?:sh|cmake)", steps)}
+        if "build_ggml_tts_sdk.sh" in steps or "models/ggml_tts/" in steps:
             inputs.update((ROOT / "models" / "ggml_tts").glob("*.patch"))
+            inputs.update((ROOT / "models" / "ggml_tts" / "shared_ggml").glob("*"))
         for source in sorted(path for path in inputs if path.is_file()):
             fingerprint.update(source.relative_to(ROOT).as_posix().encode())
             fingerprint.update(source.read_bytes())
@@ -301,6 +346,8 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
          "--component", "MultimodalRunner", *strip], env, log)
+    for library in recipe.get("drop_libraries", []):  # shared ggml backends this runner never runs an op on
+        (stage / "libexec" / "multimodal" / name / library).unlink()
     if os.name == "nt" and name == "kokoro":
         run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
              "--component", "MultimodalHostRuntime"], env, log)
@@ -351,7 +398,8 @@ def build_cli(args, recipes, build_dir, stage, env):
 
 
 def prune_catalog(stage, runners):
-    """Leave out the precisions and models that no packaged runner can run: the package offers only what it holds."""
+    """Leave out the precisions and models that no packaged runner can run: the package offers only what it holds.
+    Where the default of a device goes, the first precision left for that device takes its place."""
     packaged = {name.removesuffix("-cpu") for name, _, _ in runners}
     for path in (stage / "share" / "multimodal" / "catalog").glob("*.json"):
         model = json.loads(path.read_text(encoding="utf-8"))
@@ -360,6 +408,10 @@ def prune_catalog(stage, runners):
         if not kept:
             path.unlink()
         elif len(kept) < len(model["precisions"]):
+            for backend in {name for entry in model["precisions"].values() for name in entry["default_on"]}:
+                able = [entry for entry in kept.values() if backend in entry["backends"]]
+                if able and not any(backend in entry["default_on"] for entry in able):
+                    able[0]["default_on"].append(backend)
             model["precisions"] = kept
             path.write_text(json.dumps(model, indent=1) + "\n", encoding="utf-8")
 
@@ -787,9 +839,10 @@ def write_runner_parts(stage, before, built, archive, key):
     pending.replace(archive)
 
 
-def unpack_runner_parts(directory, stage, key, fallback, runners):
+def unpack_runner_parts(directory, stage, key, fallback, runners, left_out=()):
     """Install the files from every runner-parts-*.tar under directory into the stage, in runner order (later
-    files replace earlier ones, as successive runner installs do), renaming CPU fallback runners."""
+    files replace earlier ones, as successive runner installs do), renaming CPU fallback runners. The runners in
+    left_out are the full package's that this smaller one goes without."""
     expected = {name: backend for name, _, backend in runners}
     order = {name: index for index, (name, _, _) in enumerate(runners)}
     archives = sorted(directory.rglob("runner-parts-*.tar"))
@@ -811,18 +864,22 @@ def unpack_runner_parts(directory, stage, key, fallback, runners):
             target = name
             if manifest["key"] != key and expected.get(name + "-cpu") == "cpu":
                 target = name + "-cpu"
+            if target in left_out:
+                continue
             if expected.get(target) != backend:
                 raise ValueError(f"{path.name} holds a {backend} {name} runner that {key} does not package")
             if target in found:
                 raise ValueError(f"{target} is in both {found[target]} and {path.name}")
             found[target] = path.name
             targets[name] = target
-        plans.append((min(order[target] for target in targets.values()), path, targets))
+        if targets:
+            skipped = manifest["runners"].keys() - targets.keys()
+            plans.append((min(order[target] for target in targets.values()), path, targets, skipped))
     missing = [name for name in expected if name not in found]
     if missing:
         raise ValueError(f"no runner parts for {', '.join(missing)}\nhint: build them with --runners and put the "
                          f"runner-parts-*.tar files under {directory}")
-    for _, path, targets in sorted(plans, key=lambda plan: plan[0]):
+    for _, path, targets, skipped in sorted(plans, key=lambda plan: plan[0]):
         with tarfile.open(path) as parts, tempfile.TemporaryDirectory(prefix="parts-", dir=stage.parent) as scratch:
             if hasattr(tarfile, "tar_filter"):
                 parts.extractall(scratch, filter="tar")
@@ -832,8 +889,11 @@ def unpack_runner_parts(directory, stage, key, fallback, runners):
                 if member.isdir() or member.name == PARTS_MANIFEST:
                     continue
                 relative = Path(member.name)
-                if relative.parts[:2] == ("libexec", "multimodal") and relative.parts[2] in targets:
-                    relative = Path("libexec", "multimodal", targets[relative.parts[2]], *relative.parts[3:])
+                if relative.parts[:2] == ("libexec", "multimodal"):
+                    if relative.parts[2] in skipped:
+                        continue
+                    if relative.parts[2] in targets:
+                        relative = Path("libexec", "multimodal", targets[relative.parts[2]], *relative.parts[3:])
                 destination = stage / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 if destination.is_symlink() or destination.exists():
@@ -877,8 +937,8 @@ def package(args):
     android = args.platform == "android-arm64"
     if android and args.backend != "cpu":
         raise ValueError("android-arm64 packages are CPU only\nhint: pass cpu as the backend")
-    if android and (args.runners is not None or args.assemble or args.export_runners):
-        raise ValueError("android-arm64 is built as one package\nhint: drop --runners, --assemble and --export-runners")
+    if android and args.runners is not None:
+        raise ValueError("android-arm64 is built as one package\nhint: drop --runners")
     if args.only is not None and (args.assemble or args.export_runners):  # its parts would take a full export's name
         raise ValueError("--only cannot be used with --assemble or --export-runners\nhint: drop one of them")
     # Android has one package per ABI, named without a backend: multimodal-VERSION-android-arm64.tar.gz.
@@ -904,8 +964,10 @@ def package(args):
     if fallback:
         for name, recipe in profiles[fallback].items():
             runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
+    left_out = []
     if args.kitten:
-        runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
+        left_out = [name for name, _, _ in runners if name.removesuffix("-cpu") not in KITTEN_RUNNERS]
+        runners = [runner for runner in runners if runner[0] not in left_out]
     if args.only is not None:
         # install.sh builds for this computer and names its AMD GPUs; a release is built for every GPU.
         runners = only_runners(runners, args.only, key)
@@ -1022,7 +1084,7 @@ def package(args):
             before_runners = stage_paths(stage)
         failures = []
         if args.assemble:
-            unpack_runner_parts(args.assemble.resolve(), stage, key, fallback, runners)
+            unpack_runner_parts(args.assemble.resolve(), stage, key, fallback, runners, left_out)
         for name, recipe, backend in to_build:
             runner_variables = dict(variables, backend=backend, arch=arch.get(backend, ""))
             runner_cache = cache / "cpu" if args.backend != "cpu" and backend == "cpu" else cache
@@ -1069,7 +1131,9 @@ def package(args):
             # Phone binaries cannot run on the build host: check every NEEDED library resolves inside the package.
             package_android.bundle_release(stage, Path(env["ANDROID_NDK"]), run, env, log)
         else:
-            cuda_files = bundle_release(stage, cache_home / "packaging", args.backend, run, env, log)
+            # The Kitten runners link only the CUDA runtime and cuBLAS; staging stops at a library that is missing.
+            cuda_files = bundle_release(stage, cache_home / "packaging", args.backend, run, env, log,
+                                        cuda_extras=not args.kitten)
         runtime = stage / "libexec" / "multimodal" / "runtime"
         windows_cuda = os.name == "nt" and args.backend == "cuda"
         if os.name == "nt":
@@ -1082,6 +1146,7 @@ def package(args):
             (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")
         if not android:  # phone binaries cannot run here; FFmpeg's LGPL configuration was checked when it was built
             check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime)
+        if not android and not args.kitten:  # the tool that reaches an iPhone is a fifth of a --kitten download
             app_url = None
             if args.preview or env.get("GITHUB_REF_TYPE") == "tag":
                 app_url = (f"https://github.com/KittenML/multimodal.cpp/releases/download/{args.version}/"
@@ -1116,8 +1181,8 @@ def package(args):
                 f"Corresponding source: https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n",
                 encoding="utf-8",
             )
-        if android and any(name.removesuffix("-cpu") == "mithi" for name, _, _ in runners):
-            # The phone's native text front end ports spaCy's tokenizer and tagger, and its helper is GPL eSpeak NG.
+        if any(name.removesuffix("-cpu") == "mithi" for name, _, _ in runners):
+            # The native text front end ports spaCy's tokenizer and tagger, and its helper is GPL eSpeak NG.
             mithi = stage / "share" / "licenses" / "mithi"
             mithi.mkdir(parents=True)
             shutil.copy2(ROOT / "models" / "kitten_tts" / "lite" / "licenses" / "spaCy.txt", mithi)
@@ -1125,7 +1190,7 @@ def package(args):
             commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             (mithi / "source.txt").write_text(
                 "multimodal-gpl-g2p is GPL-3.0-or-later. Corresponding source, with its build scripts "
-                "(models/mithi/phone: gpl_g2p, frontend.cmake, third_party/fetch.sh):\n"
+                "(models/mithi/phone: gpl_g2p, frontend.cmake, third_party/fetch.cmake):\n"
                 f"https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n"
                 "https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz\n",
                 encoding="utf-8",
@@ -1161,6 +1226,26 @@ def package(args):
             checksums.replace(out / checksums.name)
 
 
+def package_with_kitten(args):
+    """The full package, then the --kitten one from the runners that the first one built or unpacked."""
+    if args.kitten or args.only is not None or args.runners is not None or args.vck_only or args.check_only or (
+            args.platform == "ios-arm64"):
+        raise ValueError("--with-kitten adds a second archive to a full desktop or Android package\n"
+                         "hint: drop --kitten, --only, --runners, --vck-only and --check-only")
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".kitten-", dir=out) as working:
+        parts = args.assemble or args.export_runners or Path(working) / "parts"
+        package(argparse.Namespace(**vars(args) | {"export_runners": None if args.assemble else parts}))
+        small = Path(working) / "dist"
+        package(argparse.Namespace(**vars(args) | {
+            "kitten": True, "assemble": parts, "export_runners": None, "output": small}))
+        with (out / "SHA256SUMS").open("a", encoding="ascii") as checksums:
+            checksums.write((small / "SHA256SUMS").read_text(encoding="ascii"))
+        for archive in small.glob("multimodal-*"):
+            archive.replace(out / archive.name)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build, install and archive a multimodal release.")
     parser.add_argument("version")
@@ -1170,10 +1255,13 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true", help="allow a branch with only the runner sources")
     smaller = parser.add_mutually_exclusive_group()
     smaller.add_argument("--kitten", action="store_true",
-                         help="package only Kitten TTS and Kitten ASR: their runners and models, without eSpeak NG")
+                         help="package only Kitten TTS and Kitten ASR: their runners and models, without eSpeak NG "
+                              "and the iPhone tool")
     smaller.add_argument("--only", metavar="NAME,NAME",
                          help="package only these runners or the runners of these models (a name, alias or "
                               "name:precision), with their CPU fallbacks and catalog entries (see docs/build.md)")
+    parser.add_argument("--with-kitten", action="store_true",
+                        help="after the full package, also archive the --kitten one from the same runners")
     parser.add_argument("--check-only", action="store_true",
                         help="print the runners the package would hold, or why it cannot be built, and stop")
     parser.add_argument("--quick-archive", action="store_true",
@@ -1192,7 +1280,8 @@ if __name__ == "__main__":
     modes.add_argument("--export-runners", type=Path, metavar="DIR",
                        help="after a full build, also write the runners as installed, before runtime bundling, to "
                             "DIR/runner-parts-PLATFORM-BACKEND.tar, for --assemble to reuse as CPU fallbacks")
+    args = parser.parse_args()
     try:
-        package(parser.parse_args())
+        package_with_kitten(args) if args.with_kitten else package(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"error: {error}")

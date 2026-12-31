@@ -501,9 +501,6 @@ u32 nfkc_lite(const u32& in) {
         else if (c == 0xAA) o += U'a';
         else if (c == 0xBA) o += U'o';
         else if (c == 0xB5) o += (char32_t)0x3BC;
-        else if (c == 0xBC) o += U"1⁄4";
-        else if (c == 0xBD) o += U"1⁄2";
-        else if (c == 0xBE) o += U"3⁄4";
         else if (c == 0x2024) o += U'.';
         else if (c == 0x2025) o += U"..";
         else if (c == 0x2026) o += U"...";

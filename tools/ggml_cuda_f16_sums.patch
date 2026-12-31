@@ -456,7 +456,17 @@ index 0a31c21..b53b33a 100644
  #include "graph.cuh"
  #include "binbcast.cuh"
  #include "dsv4-hc.cuh"
-@@ -1960,6 +1962,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -853,7 +855,8 @@ static bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
+             for (int src_idx = 0; src_idx < GGML_MAX_SRC; ++src_idx) {
+                 const ggml_tensor * src = cgraph->nodes[j]->src[src_idx];
+ 
+-                if (!src || src->op == GGML_OP_NONE || src == logits_may_alias) {
++                // Inputs count: the allocator frees them after their last use, so a later node's memory can be theirs.
++                if (!src || (src->op == GGML_OP_NONE && !(src->flags & GGML_TENSOR_FLAG_INPUT)) || src == logits_may_alias) {
+                     continue;
+                 }
+ 
+@@ -1960,6 +1963,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
  
      ggml_tensor * node = cgraph->nodes[i];
  
@@ -474,7 +484,7 @@ index 0a31c21..b53b33a 100644
      // a scaled matmul only takes part in the gate/up/GLU fusion, which passes its weight scale on
      const bool scaled_mm = (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) && ggml_get_src_scale(node, 0);
  
-@@ -2418,6 +2431,14 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -2418,6 +2432,14 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
      }
  
      if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE }, {})) {
@@ -544,7 +554,7 @@ new file mode 100644
 index 0000000..b2c5ff4
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cu
-@@ -0,0 +1,1472 @@
+@@ -0,0 +1,1474 @@
 +#include "mmh.cuh"
 +#include "f16-sums.cuh"
 +#include "fattn-h.cuh"
@@ -1474,8 +1484,10 @@ index 0000000..b2c5ff4
 +static int mmh_try_heads(ggml_backend_cuda_context & ctx, const mmh_graph & graph, const int i) {
 +    const ggml_tensor * norm = graph.node(i);
 +    const ggml_tensor * src  = norm->src[0];
-+    if (src->ne[0] != 128 || src->ne[3] != 1 || !graph.rows(src) || !ggml_is_contiguous(src) || !graph.is(i, GGML_OP_RMS_NORM) || !graph.passes(i) ||
-+            !graph.is(i + 1, GGML_OP_MUL) || graph.node(i + 1)->src[0] != norm || !graph.row(graph.node(i + 1)->src[1], 128)) {
++    // passes() goes last: it reads the rest of the graph, and a decode captures its graph again as its context grows
++    if (src->ne[0] != 128 || src->ne[3] != 1 || !graph.rows(src) || !ggml_is_contiguous(src) || !graph.is(i, GGML_OP_RMS_NORM) ||
++            !graph.is(i + 1, GGML_OP_MUL) || graph.node(i + 1)->src[0] != norm || !graph.row(graph.node(i + 1)->src[1], 128) ||
++            !graph.is(i + 2, GGML_OP_ROPE) || ggml_get_op_params_i32(graph.node(i + 2), 2) != GGML_ROPE_TYPE_NORMAL || !graph.passes(i)) {
 +        return 0;
 +    }
 +    mmh_ropes ropes{};

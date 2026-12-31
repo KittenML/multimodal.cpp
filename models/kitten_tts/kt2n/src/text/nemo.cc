@@ -15,8 +15,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 
+#include "../../../../../core/include/vc/file_range.h"
 #include "fast_tagger.h"
 #include "pyre.h"
 #include "unicode.h"
@@ -41,6 +43,14 @@ using KtRelabeler = fst::LabelLookAheadRelabeler<StdArc>;
 
 double now_ms() {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Null when the file cannot be read. It is read whole: OpenFst itself fetches a few bytes at a time.
+StdVectorFst* read_fst(const std::string& path) {
+  std::string data;
+  if (!vc::FileRange(path).read_all(data)) return nullptr;
+  std::istringstream in(std::move(data));
+  return StdVectorFst::Read(in, fst::FstReadOptions(path));
 }
 
 // pynini.accep(string) in byte mode: a linear chain 0 -> 1 -> ... -> n.
@@ -542,7 +552,7 @@ NemoGrammar::~NemoGrammar() = default;
 std::unique_ptr<NemoGrammar> NemoGrammar::load(const std::string& dir, std::string* error) {
   std::unique_ptr<NemoGrammar> g(new NemoGrammar());
   try {
-    std::unique_ptr<StdVectorFst> plain(StdVectorFst::Read(dir + "/tagger.fst"));
+    std::unique_ptr<StdVectorFst> plain(read_fst(dir + "/tagger.fst"));
     if (!plain) {
       *error = "tagger.fst unreadable";
       return nullptr;
@@ -568,8 +578,8 @@ std::unique_ptr<NemoGrammar> NemoGrammar::load(const std::string& dir, std::stri
       *error = "tagger lookahead build failed";
       return nullptr;
     }
-    g->impl_->verbalizer.reset(StdVectorFst::Read(dir + "/verbalizer.fst"));
-    g->impl_->post.reset(StdVectorFst::Read(dir + "/post_processor.fst"));
+    g->impl_->verbalizer.reset(read_fst(dir + "/verbalizer.fst"));
+    g->impl_->post.reset(read_fst(dir + "/post_processor.fst"));
     if (!g->impl_->verbalizer || !g->impl_->post) {
       *error = "verbalizer.fst / post_processor.fst unreadable";
       return nullptr;
@@ -601,8 +611,8 @@ std::unique_ptr<NemoGrammar> NemoGrammar::load_sharing(const NemoGrammar& base, 
       return nullptr;
     }
     g->impl_->plain_tagger = base.impl_->plain_tagger;
-    g->impl_->verbalizer.reset(StdVectorFst::Read(dir + "/verbalizer.fst"));
-    g->impl_->post.reset(StdVectorFst::Read(dir + "/post_processor.fst"));
+    g->impl_->verbalizer.reset(read_fst(dir + "/verbalizer.fst"));
+    g->impl_->post.reset(read_fst(dir + "/post_processor.fst"));
     if (!g->impl_->verbalizer || !g->impl_->post) {
       *error = "verbalizer.fst / post_processor.fst unreadable";
       return nullptr;

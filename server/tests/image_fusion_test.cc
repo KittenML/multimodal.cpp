@@ -464,13 +464,53 @@ void maps(ggml_backend_t backend) {
   }
 }
 
+// The graph allocator frees an input after its last use, so a later node's memory can be its memory. The F16 cast that runs
+// inside the fused rotation must then stay a step of its own, or it writes over positions the kernel still reads.
+void positions_stay_whole(ggml_backend_t backend) {
+  constexpr int64_t width = 128, heads = 24;
+  std::vector<ggml_fp16_t> results[2];
+  for (const bool kept : {false, true}) {
+    auto* context = ggml_init({size_t(1) << 20, nullptr, true});
+    auto* rows = ggml_new_tensor_3d(context, GGML_TYPE_F32, width, heads, kTokens);
+    auto* scale = ggml_new_tensor_1d(context, GGML_TYPE_F32, width);
+    auto* positions = ggml_new_tensor_1d(context, GGML_TYPE_I32, 4 * kTokens);
+    for (auto* input : {rows, scale, positions}) ggml_set_input(input);
+    if (kept) ggml_set_output(positions);  // never freed: the reference
+    int sections[4] = {20, 20, 20, int(width / 2) - 60};
+    auto* turned = ggml_rope_multi(context, ggml_mul(context, ggml_rms_norm(context, rows, 1e-6f), scale), positions, nullptr,
+                                   int(width), sections, GGML_ROPE_TYPE_IMROPE, 0, 5e6f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+    auto* result = ggml_cast(context, turned, GGML_TYPE_F16);
+    ggml_set_output(result);
+    auto* graph = ggml_new_graph(context);
+    ggml_build_forward_expand(graph, result);
+    auto* allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+    std::mt19937 random(1);
+    bool ran = ggml_gallocr_alloc_graph(allocator, graph);
+    if (ran) {
+      for (auto* input : {rows, scale, positions}) fill(input, random);
+      ran = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+    }
+    if (ran) {
+      results[kept].resize(size_t(ggml_nelements(result)));
+      ggml_backend_tensor_get(result, results[kept].data(), 0, ggml_nbytes(result));
+    }
+    ggml_gallocr_free(allocator);
+    ggml_free(context);
+  }
+  if (results[0].empty() || results[0] != results[1]) {
+    std::printf("FAIL rotated heads in F16: the positions were written over\n");
+    ++failures;
+  }
+}
+
 }  // namespace
 
 int main() {
   ggml_backend_load_all();
   ggml_backend_t backend = ggml_backend_init_by_name("ROCm0", nullptr);
   if (backend) transformer(backend), maps(backend);
-  else if ((backend = ggml_backend_init_by_name("CUDA0", nullptr))) f16_sums(backend), bfloat16_products(backend);
+  else if ((backend = ggml_backend_init_by_name("CUDA0", nullptr)))
+    f16_sums(backend), bfloat16_products(backend), positions_stay_whole(backend);
   else return std::puts("SKIP no AMD or NVIDIA GPU"), 77;
   decoder(backend);
   ggml_backend_free(backend);

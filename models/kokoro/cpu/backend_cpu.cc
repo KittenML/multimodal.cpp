@@ -181,7 +181,7 @@ class KokoroCpu final : public vc::ModelInstance {
     if (p.language && *p.language) {
       lang = request_language(p.language, lang);
       if (lang.empty() || langs_.find(lang) == std::string::npos)
-        return Status::Error(MM_ERR_UNSUPPORTED, "Kokoro language is not loaded; see g2p_langs", "language");
+        return unavailable_language(langs_);
     }
     auto job = std::make_shared<Job>();
     job->id = h.id;

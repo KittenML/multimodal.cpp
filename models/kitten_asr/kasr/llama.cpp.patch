@@ -5,8 +5,12 @@ Apply with: git -C <llama.cpp checkout> apply models/kitten_asr/kasr/llama.cpp.p
   dequantization and get_rows support; a Metal language-version fix; backend pause/resume
   exports for GGML_BACKEND_DL; the GGML_CPU_X86_AVX2_MIN and GGML_CPU_ARM_NEON_ONLY variant filters;
   on Linux x86-64, how long CPU threads wait for each other before they sleep is set by GGML_MAX_SPINS (not limited).
-- llama: UTF-8 output paths on Windows in the quantizer; a seed that always mixes in the clock.
-- mtmd: Qwen3-Audio fixes (padded-frame trim, mel floor) and the mtmd_kitten_* audio window and mel API.
+- llama: UTF-8 output paths on Windows in the quantizer; a seed that always mixes in the clock; in the Qwen3-VL
+  decoder, op param 1 on the Q/K RMS norm, which a ggml that folds norm, weight and M-RoPE into one kernel
+  reads to give the separate kernels' bits.
+- mtmd: Qwen3-Audio fixes (padded-frame trim, mel floor) and the mtmd_kitten_* audio window and mel API; with
+  KASR_SYSTEM_GGML, a view after each LayerNorm, so that the shared ggml does not fold its weight and bias into the
+  norm kernel.
 Comments that start with "kitten:" explain each change.
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
@@ -1398,3 +1402,41 @@ diff --git a/include/llama.h b/include/llama.h
 +        // 0 full reserve, 1 reserve one output row when supported.
 +        int32_t kitten_asr_demand_outputs;
      };
+diff --git a/tools/mtmd/mtmd-graph.cpp b/tools/mtmd/mtmd-graph.cpp
+index 350aa4c..a20f1f5 100644
+--- a/tools/mtmd/mtmd-graph.cpp
++++ b/tools/mtmd/mtmd-graph.cpp
+@@ -407,6 +407,13 @@ ggml_tensor * mtmd_graph::build_norm(
+     cur = type == NORM_TYPE_RMS
+         ? ggml_rms_norm(ctx0, cur, norm_eps)
+         : ggml_norm(ctx0, cur, norm_eps);
++#ifdef KASR_SYSTEM_GGML
++    if (type != NORM_TYPE_RMS) {
++        // A view between the norm and its weight: the shared CUDA or HIP ggml folds weight and bias into the norm
++        // kernel, which rounds differently from the engine's own ggml. Not elsewhere: Metal's fused kernel needs it.
++        cur = ggml_reshape_4d(ctx0, cur, cur->ne[0], cur->ne[1], cur->ne[2], cur->ne[3]);
++    }
++#endif
+ 
+     if (mw) {
+         cur = ggml_mul(ctx0, cur, mw);
+diff --git a/src/models/qwen3vl.cpp b/src/models/qwen3vl.cpp
+index ed9fe65..39d1f9b 100644
+--- a/src/models/qwen3vl.cpp
++++ b/src/models/qwen3vl.cpp
+@@ -101,11 +101,15 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
+ 
+             Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
+             cb(Qcur, "Qcur_normed", il);
++            // op param 1 of the norm: a CUDA or HIP ggml that folds norm, weight and M-RoPE into one kernel then
++            // gives the separate kernels' bits (tools/ggml_kitten_asr_*.patch); every other backend ignores it
++            ((int32_t *) Qcur->src[0]->op_params)[1] = 1;
+ 
+             Qcur = build_rope(Qcur, inp_pos, il);
+ 
+             Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, NULL, LLM_NORM_RMS, il);
+             cb(Kcur, "Kcur_normed", il);
++            ((int32_t *) Kcur->src[0]->op_params)[1] = 1;
+ 
+             Kcur = build_rope(Kcur, inp_pos, il);
+ 

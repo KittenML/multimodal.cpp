@@ -1,9 +1,11 @@
 #include "catalog.h"
 #include "android.h"
+#include "vc/h264.h"
 #include "vc/voice_alias.h"
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +18,13 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <vector>
+#include <windows.h>
+#endif
 
 #if defined(__linux__)
 #include <sched.h>
@@ -63,6 +72,8 @@ std::string keys(const json& object) {
 }
 
 std::string number(double value) {
+  // Keep exact integer limits such as a 32-bit seed usable as command-line arguments.
+  if (std::abs(value) < 0x1p53 && value == std::trunc(value)) return std::to_string(static_cast<int64_t>(value));
   std::ostringstream out;
   out << value;
   return out.str();
@@ -110,10 +121,12 @@ void add_text_encoders(Model& model, const json& encoders) {
       if (!contains(precision.files, file)) continue;
       std::map<std::string, std::shared_ptr<const Precision>, std::less<>> others;
       precision.default_encoder = own;
+      // An encoder that streams is never whole on the device (FLUX.3), so its size does not move the peak.
+      const bool streamed = precision.server_config.value("options", json::object()).value("stream_text", false);
       for (const auto& [name, theirs] : encoders.items()) {
         if (name == own) continue;
         const auto other = theirs.at("file").get<std::string>();
-        const double more = theirs.at("memory_gb").get<double>() - mine.at("memory_gb").get<double>();
+        const double more = streamed ? 0 : theirs.at("memory_gb").get<double>() - mine.at("memory_gb").get<double>();
         auto copy = std::make_shared<Precision>(precision);
         copy->text_encoder = name;
         std::replace(copy->files.begin(), copy->files.end(), file, other);
@@ -123,12 +136,11 @@ void add_text_encoders(Model& model, const json& encoders) {
           copy->memory_gb_source = "estimate";
         }
         for (auto& [backend, peak] : copy->memory_by_backend) {
-          // Metal's measured process footprint uses mapped text weights; subtracting their file size can make it negative.
+          // On a Mac the minimum is of a model that reads its text encoder from the file: another size does not move it.
+          const double gb = peak.gb + more;
+          const double least = peak.minimum_gb <= 0 ? 0 : backend == "metal" ? std::min(peak.minimum_gb, gb) : peak.minimum_gb + more;
           // Retain the baseline when a file-size delta cannot estimate both the peak and any minimum.
-          if (backend != "metal" && peak.gb + more > 0 && (peak.minimum_gb <= 0 || peak.minimum_gb + more > 0)) {
-            peak.gb += more;
-            if (peak.minimum_gb > 0) peak.minimum_gb += more;
-          }
+          if (gb > 0 && (peak.minimum_gb <= 0 || least > 0)) peak.gb = gb, peak.minimum_gb = least;
           peak.source = "estimate";
         }
         others.emplace(name, std::move(copy));
@@ -136,6 +148,16 @@ void add_text_encoders(Model& model, const json& encoders) {
       precision.other_encoders = std::move(others);
     }
   }
+}
+
+// A setting's backends, without the platform names: "cuda-windows" stands in for "cuda" on Windows, as in server_config.
+json backends_here(const json& patches) {
+  const auto platform = std::string("-") + cpu_platform();
+  auto here = json::object();
+  for (const auto& [name, patch] : patches.items())
+    if (name.ends_with(platform)) here[name.substr(0, name.size() - platform.size())] = patch;
+    else if (name.find('-') == name.npos && !patches.contains(name + platform)) here[name] = patch;
+  return here;
 }
 
 Model load_model(const std::filesystem::path& path) {
@@ -167,11 +189,13 @@ Model load_model(const std::filesystem::path& path) {
   model.inputs = doc.at("inputs");
   model.outputs = doc.at("outputs");
   model.features = doc.at("features");
+  model.text_tags = doc.value("text_tags", std::vector<std::string>{});
   if (!model.inputs.is_object() || !model.outputs.is_object() || !model.features.is_object() ||
       !doc.at("params").is_object() || !doc.at("precisions").is_object())
     throw std::runtime_error("inputs, outputs, features, params and precisions must be objects");
 
-  for (const auto& [name, entry] : doc.at("params").items()) {
+  for (auto& [name, entry] : doc.at("params").items()) {
+    if (entry.contains("$backend")) entry["$backend"] = backends_here(entry.at("$backend"));
     Param param;
     param.name = name;
     param.type = entry.at("type");
@@ -179,8 +203,12 @@ Model load_model(const std::filesystem::path& path) {
     param.server = entry.value("server", name);
     param.def = entry.value("default", json{});
     const auto by_backend = entry.value("$backend", json::object());
-    for (const auto& [backend, patch] : by_backend.items())
-      param.backend_def[backend] = patch.at("default");
+    for (const auto& [backend, patch] : by_backend.items()) {
+      if (patch.contains("default")) param.backend_def[backend] = patch.at("default");
+      if (patch.contains("min") || patch.contains("max") || patch.contains("above") || patch.contains("status") || patch.contains("values"))
+        param.backend_limits[backend] = patch;
+    }
+    param.engine_limits = entry.value("engine", json::object());
     if (entry.contains("min")) param.min = entry.at("min").get<double>();
     if (entry.contains("max")) param.max = entry.at("max").get<double>();
     if (entry.contains("step")) param.step = entry.at("step").get<double>();
@@ -195,6 +223,13 @@ Model load_model(const std::filesystem::path& path) {
     precision.tag = tag;
     precision.runner = entry.value("runner", model.runner);
     precision.stream = entry.value("stream", model.outputs.value("stream", false));
+    if (entry.contains("voices")) {
+      precision.voices = entry.at("voices").get<std::vector<std::string>>();
+      const auto voice = model.params.find("voice");
+      if (voice == model.params.end() || voice->second.type != "enum" || precision.voices.empty() ||
+          (!voice->second.def.is_null() && !contains(precision.voices, voice->second.def.get<std::string>())))
+        throw std::runtime_error(tag + " voices must list the presets including the default voice");
+    }
     precision.backends = entry.at("backends").get<std::vector<std::string>>();
     precision.default_on = entry.at("default_on").get<std::vector<std::string>>();
     precision.cpu_platforms = entry.value("cpu_platforms", std::vector<std::string>{});
@@ -225,12 +260,23 @@ Model load_model(const std::filesystem::path& path) {
     };
     if (const auto peaks = entry.find("memory_by_backend"); peaks != entry.end()) {
       for (const auto& [backend, peak] : peaks->items())
-        precision.memory_by_backend.emplace(backend, memory_peak(peak));
+        if (!backend.ends_with("-windows")) precision.memory_by_backend.emplace(backend, memory_peak(peak));
+      // "cuda-windows": a Windows runner with other settings ("cuda-windows" in server_config) uses other memory.
+      if (std::string_view(cpu_platform()) == "windows")
+        for (const auto& [backend, peak] : peaks->items())
+          if (backend.ends_with("-windows"))
+            precision.memory_by_backend.insert_or_assign(backend.substr(0, backend.size() - 8), memory_peak(peak));
     }
     if (const auto peaks = entry.find("cpu_memory_by_platform"); peaks != entry.end() && contains(precision.backends, "cpu")) {
       if (const auto peak = peaks->find(cpu_platform()); peak != peaks->end())
         precision.memory_by_backend.insert_or_assign("cpu", memory_peak(*peak));
     }
+    if (const auto peaks = entry.find("cuda_memory_by_platform"); peaks != entry.end()) {
+      if (const auto peak = peaks->find(cpu_platform()); peak != peaks->end())
+        precision.memory_by_backend.insert_or_assign("cuda", memory_peak(*peak));
+    }
+    precision.cpu_if_gpu_memory_short =
+        contains(entry.value("cpu_if_gpu_memory_short", std::vector<std::string>{}), cpu_platform());
     precision.server_config = entry.value("server_config", json::object());
     if (!precision.server_config.is_object())
       throw std::runtime_error(tag + " server_config must be an object");
@@ -304,6 +350,13 @@ Model load_model(const std::filesystem::path& path) {
         precision.backend_platforms.emplace(backend, std::move(names));
       }
     }
+    if (const auto patch = entry.find("converted_config"); patch != entry.end()) {
+      auto earlier = std::make_shared<Precision>(precision);
+      earlier->source = "convert";
+      earlier->files.clear();
+      earlier->server_config.merge_patch(*patch);
+      precision.earlier = std::move(earlier);
+    }
     model.precisions.emplace(tag, std::move(precision));
   }
   add_text_encoders(model, doc.value("text_encoders", json::object()));
@@ -313,6 +366,8 @@ Model load_model(const std::filesystem::path& path) {
 
 std::string target_cpu_platform;
 unsigned target_cpus = 0;
+unsigned target_quota = 0;
+unsigned target_cores = 0;
 
 unsigned available_cpus() {
   if (target_cpus) return target_cpus;
@@ -325,11 +380,15 @@ unsigned available_cpus() {
   return logical ? logical : 4;
 }
 
-unsigned within_quota(unsigned cpus) { return target_cpus ? cpus : cgroup_cpus(cpus, "/"); }
+unsigned within_quota(unsigned cpus) {
+  if (!target_cpus) return cgroup_cpus(cpus, "/");
+  return target_quota ? std::min(cpus, target_quota) : cpus;
+}
 
 // Physical cores among the CPUs this process may use. Dense matrix kernels gain nothing from the second hardware thread
 // of a core, and AMX tiles lose time when both threads share the tile unit.
 unsigned available_cores() {
+  if (target_cpus && target_cores) return target_cores;
 #if defined(__linux__)
   cpu_set_t set;
   CPU_ZERO(&set);
@@ -348,6 +407,22 @@ unsigned available_cores() {
   return available_cpus();
 }
 
+#ifdef _WIN32
+// Physical cores of the machine; 0 when Windows does not say. available_cores() counts logical CPUs there.
+unsigned windows_cores() {
+  DWORD bytes = 0;
+  GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bytes);
+  std::vector<char> buffer(bytes);
+  const auto at = [&](DWORD offset) {
+    return reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() + offset);
+  };
+  if (!bytes || !GetLogicalProcessorInformationEx(RelationProcessorCore, at(0), &bytes)) return 0;
+  unsigned cores = 0;
+  for (DWORD offset = 0; offset < bytes; offset += at(offset)->Size) ++cores;
+  return cores;
+}
+#endif
+
 unsigned cpu_limit(std::string_view limit) {
 #if defined(__ANDROID__)
   // Phones have no SMT, so the desktop "half" limits (one thread per physical core) become the performance cores.
@@ -355,12 +430,25 @@ unsigned cpu_limit(std::string_view limit) {
   if (limit == "quota" || limit == "half-quota" || limit == "cores") return std::min(phone, 128u);
   if (limit == "half-hardware-16") return std::min(phone, 16u);
 #endif
+  // "physical:N": "cores:N" that also counts physical cores on Windows, where "cores" counts logical CPUs. Only Drama
+  // asks for it, so a model that asks for "cores:N" keeps its thread count.
+  if (limit.starts_with("physical:")) {
+    unsigned cores = cpu_limit("cores");
+#ifdef _WIN32
+    if (const auto physical = windows_cores(); physical && !target_cpus) cores = std::min(cores, physical);
+#endif
+    return std::min(cores, cpu_limit(limit.substr(9)));
+  }
   if (limit == "half-hardware-16") {
     const auto logical = target_cpus ? target_cpus : std::thread::hardware_concurrency();
     return std::clamp(logical / 2, 1u, 16u);
   }
   // "cores:8": one thread for each physical core, at most 8.
   if (limit.starts_with("cores:")) return std::min(cpu_limit("cores"), cpu_limit(limit.substr(6)));
+  // "quota:4": one thread for each physical core, within a container's CPU quota, at most 4. Keep the two threads these
+  // runners start with when two CPUs can run them (a 2-core machine, or a quota that rounds down to one CPU).
+  if (limit.starts_with("quota:"))
+    return std::min(std::max(cpu_limit("cores"), cpu_limit("2")), cpu_limit(limit.substr(6)));
   unsigned cpus = available_cpus();
   // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
   constexpr unsigned max_threads = 128;
@@ -409,6 +497,12 @@ void resolve_config(json& value, const std::filesystem::path& files_dir) {
 void apply_patch(json& config, const json& patches, std::string_view key) {
   if (const auto patch = patches.find(std::string(key)); patch != patches.end())
     config.merge_patch(*patch);
+}
+
+// The "$backend" patch for the backend, or "<backend>-<platform>" in its place where the runner there takes other settings.
+void apply_backend_patch(json& config, const json& patches, std::string_view backend) {
+  const auto own = std::string(backend) + '-' + cpu_platform();
+  apply_patch(config, patches, patches.contains(own) ? std::string_view(own) : backend);
 }
 
 std::string& cpu_platform_override() {
@@ -477,6 +571,8 @@ std::optional<int> dimension(std::string_view text) {
 
 std::string numeric_error(const Param& param, double value) {
   if (!std::isfinite(value)) return "must be finite";
+  if (param.above && value <= *param.above) return "must be above " + number(*param.above);
+  if (param.min && param.max && *param.min == *param.max && value != *param.min) return "must be " + number(*param.min);
   if (param.min && param.max && (value < *param.min || value > *param.max))
     return "is out of range (" + number(*param.min) + "-" + number(*param.max) + ")";
   if (param.min && value < *param.min) return "must be at least " + number(*param.min);
@@ -486,9 +582,40 @@ std::string numeric_error(const Param& param, double value) {
   return {};
 }
 
-std::string validate_param(const Model& model, const Param& param, const json& value) {
+// The three names nearest to a mistyped one: those that start with it, then the fewest edits, ignoring case.
+std::string lower(std::string text) {
+  for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return text;
+}
+
+std::vector<std::string> closest_names(const std::vector<std::string>& names, const std::string& wanted) {
+  const auto typed = lower(wanted);
+  std::vector<std::pair<std::size_t, std::string>> scored;
+  for (const auto& name : names) {
+    const auto known = lower(name);
+    std::vector<std::size_t> row(known.size() + 1);
+    for (std::size_t j = 0; j < row.size(); ++j) row[j] = j;
+    for (std::size_t i = 1; i <= typed.size(); ++i) {
+      auto diagonal = row[0];
+      row[0] = i;
+      for (std::size_t j = 1; j < row.size(); ++j) {
+        const auto above = row[j];
+        row[j] = std::min({above + 1, row[j - 1] + 1, diagonal + (typed[i - 1] != known[j - 1])});
+        diagonal = above;
+      }
+    }
+    scored.emplace_back(typed.size() > 2 && known.starts_with(typed) ? 0 : row.back(), name);
+  }
+  std::ranges::stable_sort(scored, {}, [](const auto& entry) { return entry.first; });
+  std::vector<std::string> best;
+  for (std::size_t i = 0; i < scored.size() && i < 3; ++i) best.push_back(scored[i].second);
+  return best;
+}
+
+std::string validate_param(const Model& model, const Param& param, const json& value, const Precision* precision) {
   if (param.status == "planned" || param.status == "future")
     return "--set " + param.name + " is " + param.status + " for " + model.id;
+  if (param.status == "unsupported") return "--set " + param.name + " is unsupported for " + model.id;
   const auto used = "--set " + param.name + "=" +
       (value.is_string() ? value.get<std::string>() : value.dump());
   const auto model_name = " for " + model.id;
@@ -516,9 +643,21 @@ std::string validate_param(const Model& model, const Param& param, const json& v
   }
   if (!value.is_string()) return "--set " + param.name + " must be text" + model_name;
   const auto& text = value.get_ref<const std::string&>();
-  if (type == "enum" && !contains(param.values, text))
-    return (param.flag.empty() ? used : param.flag + " " + text) + " is unsupported" + model_name +
-           ". Valid values: " + join(param.values);
+  if (type == "enum") {
+    const auto& values = param.name == "voice" && precision && !precision->voices.empty() ? precision->voices : param.values;
+    // A model is named as everywhere else, so its precision can follow. The model checks that when it runs.
+    if (!contains(values, param.name == "diarizer" ? text.substr(0, text.find(':')) : text)) {
+      const auto refused = (param.flag.empty() ? used : param.flag + " " + text) + " is unsupported" + model_name;
+      if (param.name == "voice") {
+        for (const auto& [tag, other] : model.precisions)
+          if (contains(other.voices, text)) return refused + ". The " + tag + " precision has it";
+        // A long list hides the one that was meant.
+        if (values.size() > 12)
+          return refused + ". Closest of " + std::to_string(values.size()) + " voices: " + join(closest_names(values, text));
+      }
+      return refused + ". Valid values: " + join(values);
+    }
+  }
   if (model.id == "kokoro" && param.name == "voice" && !param.values.empty()) {
     // Kokoro also accepts weighted blends such as af_heart(2)+af_bella.
     std::string_view voices = text;
@@ -637,9 +776,11 @@ std::vector<const Model*> Catalog::all() const {
   return result;
 }
 
-void set_target_platform(std::string_view cpu_platform, unsigned cpus) {
+void set_target_platform(std::string_view cpu_platform, unsigned cpus, unsigned quota, unsigned cores) {
   target_cpu_platform = cpu_platform;
   target_cpus = cpus;
+  target_quota = quota;
+  target_cores = cores;
 }
 
 unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root) {
@@ -746,6 +887,27 @@ std::uint64_t cgroup_ram(std::uint64_t bytes, const std::filesystem::path& syste
   return bytes;
 }
 
+std::string unknown_tags(const Model& model, std::string_view text) {
+  std::vector<std::string> unknown;
+  if (model.text_tags.empty()) return {};
+  const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+  const auto lower = [](std::string value) {
+    for (auto& c : value) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return value;
+  };
+  for (std::size_t at = text.find_first_of("[<"); at != text.npos; at = text.find_first_of("[<", at + 1)) {
+    const bool square = text[at] == '[';
+    auto end = at + 1;
+    // A tag starts with a letter: not "[3]", "[pause:2s]" or "a < b".
+    while (end < text.size() && (letter(text[end]) || (square && end > at + 1 && (text[end] == ' ' || text[end] == '-')))) ++end;
+    if (end == at + 1 || end == text.size() || text[end] != (square ? ']' : '>')) continue;
+    const std::string tag(text.substr(at, end + 1 - at));
+    if (!contains(model.text_tags, lower(tag)) && !contains(unknown, tag)) unknown.push_back(tag);
+  }
+  if (unknown.empty()) return {};
+  return model.name + " has no tag " + join(unknown) + " and may read it aloud. Its tags: " + join(model.text_tags, " ");
+}
+
 std::string default_precision(const Model& model, std::string_view backend) {
   std::string general;
   for (const auto& [tag, precision] : model.precisions) {
@@ -777,6 +939,11 @@ double default_max_memory_gib(std::uint64_t ram, double cards_gib) {
   return ram > 0 ? std::min(most, have) : most;
 }
 
+std::uint64_t metal_memory(std::uint64_t ram, std::uint64_t limit_mb) {
+  if (limit_mb > 0) return std::min(ram, limit_mb << 20);
+  return ram > (std::uint64_t{32} << 30) ? ram / 4 * 3 : ram / 3 * 2;
+}
+
 std::string format_memory_gb(double gib) {
   const double gb = gib * gib_in_gb;
   std::ostringstream out;
@@ -799,24 +966,18 @@ std::filesystem::path converted_dir(const std::filesystem::path& home, const Mod
   return std::filesystem::absolute(home / "converted" / model.id / precision.tag);
 }
 
-std::string convert_command(const Precision& precision, std::string_view backend) {
-  auto command = precision.convert_command;
-  constexpr std::string_view token = "$backend";
-  // Android's CPU engine reads a pack of its own (Mithi), which the converter calls "android".
-  if (backend == "cpu" && std::string_view(cpu_platform()) == "android-arm64") backend = "android";
-  if (const auto at = command.find(token); at != std::string::npos) command.replace(at, token.size(), backend);
-  return command;
-}
+namespace {
 
-std::vector<std::filesystem::path> conversion_extras(const Precision& precision, std::string_view backend) {
+// The "$file:" paths in the config a converted precision runs with on `backend`.
+std::vector<std::string> config_paths(const Precision& precision, std::string_view backend) {
   auto entry = precision.server_config;
   const auto patches = entry.value("$backend", json::object());
   const auto cpu_patches = entry.value("$cpu_platform", json::object());
   entry.erase("$backend");
   entry.erase("$cpu_platform");
-  apply_patch(entry, patches, backend);
+  apply_backend_patch(entry, patches, backend);
   if (backend == "cpu") patch_cpu_platform(entry, cpu_patches);
-  std::vector<std::filesystem::path> extras;
+  std::vector<std::string> paths;
   const std::function<void(const json&)> walk = [&](const json& value) {
     if (value.is_object() || value.is_array()) {
       for (const auto& item : value) walk(item);
@@ -824,27 +985,57 @@ std::vector<std::filesystem::path> conversion_extras(const Precision& precision,
     }
     if (!value.is_string()) return;
     const std::string_view token = value.get_ref<const std::string&>();
-    if (!token.starts_with("$file:../")) return;
+    if (token.starts_with("$file:")) paths.emplace_back(token.substr(6));
+  };
+  walk(entry);
+  return paths;
+}
+
+}  // namespace
+
+std::vector<std::filesystem::path> conversion_extras(const Precision& precision, std::string_view backend) {
+  std::vector<std::filesystem::path> extras;
+  for (const auto& path : config_paths(precision, backend)) {
+    if (!path.starts_with("../")) continue;
     // Keep the leading ".." and two names after them: "../../.setup/mithi-cpu-runtime/bin/python" is the
     // environment "../../.setup/mithi-cpu-runtime", which is what gets copied.
     std::filesystem::path extra;
     int names = 0;
-    for (const auto& part : std::filesystem::path(token.substr(6))) {
+    for (const auto& part : std::filesystem::path(path)) {
       extra /= part;
       if (part != ".." && ++names == 2) break;
     }
     if (std::find(extras.begin(), extras.end(), extra) == extras.end()) extras.push_back(extra);
-  };
-  walk(entry);
+  }
   return extras;
 }
 
 bool converted(const Precision& precision, std::string_view backend, const std::filesystem::path& dir) {
   std::error_code error;
   if (!std::filesystem::is_directory(dir, error) || std::filesystem::is_empty(dir, error) || error) return false;
+  // What the config names inside the folder must be there: a pack of an earlier layout is not converted.
+  for (const auto& path : config_paths(precision, backend))
+    if (!path.starts_with("..") && !std::filesystem::exists(dir / path, error)) return false;
   for (const auto& extra : conversion_extras(precision, backend))
     if (!std::filesystem::exists(dir / extra, error)) return false;
+  // Mithi shares the text front end across devices, but each engine reads different weights.
+  if (precision.runner == "mithi") {
+    const auto has = [&](const char* name) { return std::filesystem::is_regular_file(dir / name, error); };
+    if (backend == "cuda") return has("mithi.vcmp");
+    if (backend == "rocm") return has("mithi.json") && has("mithi.safetensors");
+    if (backend == "cpu") {
+      if (!has("manifest.json") || !has("mithi_decoder_fp32_arch.json")) return false;
+      if (std::string_view(cpu_platform()) != "android-arm64" && has("mithi-v1-flash-cpu.gguf")) return true;
+      return has("mithi_small.msw") && has("mithi_decoder_fp32.bin");
+    }
+  }
   return true;
+}
+
+const Precision& installed_form(const std::filesystem::path& home, const Model& model, const Precision& precision,
+                                std::string_view backend) {
+  return precision.earlier && converted(*precision.earlier, backend, converted_dir(home, model, precision)) ? *precision.earlier
+                                                                                                           : precision;
 }
 
 bool converted_any(const Precision& precision, const std::filesystem::path& dir) {
@@ -854,7 +1045,7 @@ bool converted_any(const Precision& precision, const std::filesystem::path& dir)
 }
 
 std::string conversion_hint(const Precision& precision, std::string_view backend, const std::filesystem::path& dir) {
-  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + convert_command(precision, backend) +
+  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + precision.convert_command +
                      "; then copy the contents of the folder it prints (FOLDER) to " + dir.string();
 #if defined(__ANDROID__)
   hint += " (over adb: adb push FOLDER/. " + dir.string() + ")";
@@ -865,13 +1056,18 @@ std::string conversion_hint(const Precision& precision, std::string_view backend
 }
 
 json runner_config(const Model& model, const Precision& precision, std::string_view backend,
-                   const std::filesystem::path& files_dir) {
+                   const std::filesystem::path& files_dir, std::string_view card) {
   auto entry = precision.server_config;
   const auto patches = entry.value("$backend", json::object());
   const auto cpu_patches = entry.value("$cpu_platform", json::object());
+  const auto cards = entry.value("$card", json::object());
   entry.erase("$backend");
   entry.erase("$cpu_platform");
-  apply_patch(entry, patches, backend);
+  entry.erase("$card");
+  apply_backend_patch(entry, patches, backend);
+  apply_patch(entry, cards, card);
+  // A GPU can need other settings on Windows, where an engine can be less tested ("cuda-windows").
+  if (std::string_view(cpu_platform()) == "windows") apply_patch(entry, patches, std::string(backend) + "-windows");
   if (backend == "cpu") patch_cpu_platform(entry, cpu_patches);
   auto engine = entry.value("$engine", json::object());
   entry.erase("$engine");
@@ -903,6 +1099,45 @@ void select_gpu(json& config, std::string_view backend, int index) {
   }
 }
 
+Param param_on(const Param& param, std::string_view backend) {
+  auto result = param;
+  const auto narrow = [&](const json& own) {
+    if (own.contains("min")) result.min = std::max(own.at("min").get<double>(), result.min.value_or(-INFINITY));
+    if (own.contains("max")) result.max = std::min(own.at("max").get<double>(), result.max.value_or(INFINITY));
+    if (own.contains("above")) result.above = own.at("above").get<double>();
+    result.status = own.value("status", result.status);
+    result.values = own.value("values", result.values);
+  };
+  narrow(param.engine_limits);
+  if (const auto own = param.backend_limits.find(backend); own != param.backend_limits.end()) narrow(own->second);
+  return result;
+}
+
+namespace {
+
+std::string refused(const Model& model, const Param& param, const json& value, const Precision* precision,
+                    std::string_view backend) {
+  auto error = validate_param(model, param_on(param, backend), value, precision);
+  // The engine for this hardware may be the only one that refuses it.
+  if (!error.empty() && param.backend_limits.contains(backend) &&
+      validate_param(model, param_on(param, {}), value, precision).empty())
+    error += backend == "cuda" ? " on an NVIDIA GPU" : backend == "rocm" ? " on an AMD GPU" :
+             backend == "cpu" ? " on a CPU" : " with " + std::string(backend);
+  return error;
+}
+
+}  // namespace
+
+std::string engine_error(const Model& model, const Param& param, const json& value, std::string_view backend) {
+  if (param.engine_limits.empty() && !param.backend_limits.contains(backend)) return {};
+  auto own = param;
+  own.min.reset();
+  own.max.reset();
+  own.step.reset();
+  own.status.clear();
+  return refused(model, own, value, nullptr, backend);
+}
+
 json param_default(const Param& param, std::string_view backend) {
   const auto own = param.backend_def.find(std::string(backend));
   return own == param.backend_def.end() ? param.def : own->second;
@@ -932,6 +1167,8 @@ std::string param_name(const Model& model, std::string_view name) {
 }
 
 void set_threads(json& model_config, int threads) {
+  // Only Turbo's ggml plugin takes a thread count. The native CUDA runner rejects unknown options.
+  if (model_config.value("name", "") == "chatterbox-turbo" && !model_config.contains("plugin")) return;
   auto& options = model_config["options"];
   options["threads"] = threads;
   if (options.contains("text_threads")) options["text_threads"] = threads;
@@ -944,8 +1181,40 @@ json load_options(const Model& model, const json& request) {
   return options;
 }
 
+void use_listed_voice(const Model& model, json& params, const Precision* precision) {
+  const auto voice = params.find("voice");
+  const auto param = model.params.find("voice");
+  if (voice == params.end() || !voice->is_string() || param == model.params.end()) return;
+  const auto& voices = precision && !precision->voices.empty() ? precision->voices : param->second.values;
+  const auto wanted = voice->get<std::string>();
+  if (contains(voices, wanted)) return;
+  const auto typed = lower(wanted);
+  const auto found = std::find_if(voices.begin(), voices.end(), [&](const auto& name) { return lower(name) == typed; });
+  if (found != voices.end()) *voice = *found;
+}
+
+std::string video_size_error(const Model& model, const json& params, std::string_view backend) {
+  if (model.kind != "video" || !model.params.contains("width") || !model.params.contains("height")) return {};
+  const auto side = [&](const char* name) -> std::int64_t {
+    const auto& param = model.params.at(name);
+    const auto given = params.find(name);
+    const auto value = given == params.end() || given->is_null() ? param_default(param, backend) : *given;
+    return value.is_number_integer() ? value.get<std::int64_t>() : 0;
+  };
+  auto width = side("width"), height = side("height");
+  if (const auto size = params.find("size"); size != params.end() && size->is_string()) {
+    const auto& text = size->get_ref<const std::string&>();
+    const auto separator = std::min(text.find('x'), text.size() - 1);
+    width = dimension(std::string_view(text).substr(0, separator)).value_or(0);
+    height = dimension(std::string_view(text).substr(separator + 1)).value_or(0);
+  }
+  const auto& [most_across, most_down] = std::pair(model.params.at("width").max, model.params.at("height").max);
+  if (width > most_across.value_or(width) || height > most_down.value_or(height)) return {};  // refused for its range
+  return vc::h264_size_error(width, height, static_cast<std::int64_t>(model.params.at("height").step.value_or(16)));
+}
+
 std::string validate_request(const Model& model, const json& params, const json& inputs,
-                             std::string_view task) {
+                             std::string_view task, const Precision* precision, std::string_view backend) {
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
   if (!task.empty() && !contains(model.tasks, task))
     return "task '" + std::string(task) + "' is unsupported for " + model.id +
@@ -960,9 +1229,9 @@ std::string validate_request(const Model& model, const json& params, const json&
       return "unknown --set key '" + key + "' for " + model.id +
           ". Valid keys: " + (names.empty() ? "none" : join(names));
     }
-    const auto error = validate_param(model, found->second, value);
-    if (!error.empty()) return error;
+    if (auto error = refused(model, found->second, value, precision, backend); !error.empty()) return error;
   }
+  if (auto error = params.is_object() ? video_size_error(model, params, backend) : std::string(); !error.empty()) return error;
   for (const auto& [role, value] : inputs.items()) {
     const auto accepted = model.inputs.find(role);
     if (accepted == model.inputs.end())
@@ -1048,8 +1317,10 @@ std::string render_loaded(const json& models) {
   std::set<std::string> ids;
   for (const auto& model : models) ids.insert(model.value("id", ""));
   const bool copies = ids.size() < models.size();
+  const bool sizes = std::ranges::any_of(models, [](const auto& model) { return model.contains("offload"); });
   std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "RAM IN USE", "STATE", "UNLOADS IN"}};
   if (copies) rows.front().push_back("DEVICE");
+  if (sizes) rows.front().push_back("OFFLOAD");
   for (const auto& model : models) {
     std::string left = "-";
     if (model.contains("expires_in")) {
@@ -1060,6 +1331,7 @@ std::string render_loaded(const json& models) {
                     model.contains("ram_gb") ? format_memory_gb(model.value("ram_gb", 0.0) / gib_in_gb) : "-",
                     model.value("state", ""), std::move(left)});
     if (copies) rows.back().push_back(model.value("device", ""));
+    if (sizes) rows.back().push_back(model.value("offload", "-"));
   }
   std::ostringstream out;
   table(out, rows);
@@ -1075,6 +1347,10 @@ std::string render_show(const Model& model) {
   if (!model.aliases.empty()) details.push_back({"Aliases", join(model.aliases)});
   if (!model.license_url.empty()) details.push_back({"License URL", model.license_url});
   if (!model.text_encoders.empty()) details.push_back({"Text encoders", join(model.text_encoders) + " (--text-encoder)"});
+  if (model.accepts_local_weights())
+    details.push_back({"Local weights", model.id == "kokoro"
+        ? "--set weights=FILE (run only, matching GGUF with FILE.sha256)"
+        : "--set weights=FILE (run only, GGUF matching the selected precision)"});
   table(out, details);
 
   out << "\nPRECISIONS\n";
@@ -1088,7 +1364,7 @@ std::string render_show(const Model& model) {
       const auto peak = precision.memory_by_backend.find(backend);
       if (peak != precision.memory_by_backend.end() && peak->second.gb > 0) {
         auto scope = peak->second.scope;
-        if (scope.empty()) scope = backend == "cpu" ? "host RSS" : backend == "metal" ? "process footprint" : "device";
+        if (scope.empty()) scope = backend == "cpu" ? "host RSS" : backend == "metal" ? "whole model" : "device";
         memory.push_back({tag, backend, format_memory_gb(peak->second.gb), scope, peak->second.source});
       }
     }
@@ -1123,14 +1399,10 @@ std::string render_show(const Model& model) {
     out << "\nMEMORY\n";
     table(out, memory);
   }
-  const auto by_backend = [](std::string_view command) { return command.find("$backend") != std::string_view::npos; };
-  if (!model.convert_command.empty() && !by_backend(model.convert_command))
+  if (!model.convert_command.empty())
     out << "Prepare with " << model.convert_command << '\n';
   for (const auto& [tag, precision] : model.precisions) {
-    if (by_backend(precision.convert_command)) {
-      for (const auto& backend : precision.backends)
-        out << "Prepare " << tag << " on " << backend << " with " << convert_command(precision, backend) << '\n';
-    } else if (!precision.convert_command.empty() && precision.convert_command != model.convert_command) {
+    if (!precision.convert_command.empty() && precision.convert_command != model.convert_command) {
       out << "Prepare " << tag << " with " << precision.convert_command << '\n';
     }
   }
@@ -1143,9 +1415,12 @@ std::string render_show(const Model& model) {
       auto label = role;
       if (definition.value("main", false)) label += " (main)";
       if (!status.empty()) label += " (" + status + ")";
-      inputs.push_back({std::move(label),
-                        join(definition.value("types", std::vector<std::string>{})),
-                        join(definition.value("tasks", model.tasks))});
+      auto types = join(definition.value("types", std::vector<std::string>{}));
+      if (definition.contains("max_seconds"))
+        types += ", " + definition.value("min_seconds", json(0)).dump() + " to " + definition.at("max_seconds").dump() + " s";
+      if (definition.contains("precisions"))
+        types += ", " + join(definition.at("precisions").get<std::vector<std::string>>()) + " only";
+      inputs.push_back({std::move(label), std::move(types), join(definition.value("tasks", model.tasks))});
     }
     table(out, inputs);
   }
@@ -1158,6 +1433,10 @@ std::string render_show(const Model& model) {
            if (streamed.empty()) return std::string("no");
            return streamed.size() == model.precisions.size() ? std::string("yes") : join(streamed) + " only";
          }() << '\n';
+  if (model.features.value("annotations", "") == "now")
+    out << "Details  emotion, pauses, emphasis and accent: multimodal run " << model.id
+        << " speech.wav -o speech.verbose_json\n";
+  if (!model.text_tags.empty()) out << "Tags     " << join(model.text_tags, " ") << '\n';
   const auto sample_rate = model.outputs.find("sample_rate");
   if (sample_rate != model.outputs.end() && sample_rate->is_number_integer() && *sample_rate > 0)
     out << "PCM      " << sample_rate->get<double>() / 1000 << " kHz, mono s16le\n";
@@ -1166,9 +1445,18 @@ std::string render_show(const Model& model) {
     std::vector<std::vector<std::string>> params{{"KEY", "TYPE", "DEFAULT", "VALUES", "FLAG"}};
     for (const auto& [key, param] : model.params) {
       auto values = join(param.values);
-      if (param.min || param.max)
-        values = (param.min ? number(*param.min) : "-") + " to " + (param.max ? number(*param.max) : "-") +
-                 (values.empty() ? "" : " or " + values);
+      const auto range = [](const Param& here) {
+        if (here.status == "unsupported") return here.status;
+        if (!here.min && !here.max && !here.above) return join(here.values);
+        if (here.min && here.max && *here.min == *here.max) return number(*here.min);
+        const bool above = here.above && *here.above >= here.min.value_or(*here.above);
+        return (above ? "above " + number(*here.above) : here.min ? number(*here.min) : "-") + " to " +
+               (here.max ? number(*here.max) : "-");
+      };
+      if (const auto any = param_on(param, {}); any.min || any.max || any.above)
+        values = range(any) + (values.empty() ? "" : " or " + values);
+      for (const auto& [backend, limits] : param.backend_limits)
+        values += (values.empty() ? "" : ", ") + backend + ": " + range(param_on(param, backend));
       auto default_value = param.def.is_string() ? param.def.get<std::string>() : param.def.dump();
       if (param.def.is_number_integer() && (param.type == "float" || param.type == "number"))
         default_value += ".0";
@@ -1178,6 +1466,14 @@ std::string render_show(const Model& model) {
                        values, param.flag});
     }
     table(out, params);
+    std::map<std::vector<std::string>, std::string> voices;  // a list, and the precisions that have it
+    for (const auto& [tag, precision] : model.precisions) {
+      if (precision.voices.empty()) continue;
+      auto& tags = voices[precision.voices];
+      tags += (tags.empty() ? "" : ", ") + tag;
+    }
+    for (const auto& [names, tags] : voices)
+      out << "\nVOICES (" << tags << "): " << names.size() << '\n' << join(names) << '\n';
   }
   if (!model.features.empty()) {
     out << "\nFEATURES\n";

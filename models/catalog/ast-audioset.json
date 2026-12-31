@@ -106,7 +106,7 @@
         "AST-AudioSet-GGUF/ast-audioset-f32.gguf"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 0.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.1}},
+      "memory_by_backend": {"cpu": {"memory_gb": 0.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.1}, "rocm": {"memory_gb": 0.668, "memory_gb_source": "measured", "memory_gb_scope": "one request, 24 GB card"}},
       "server_config": {
         "name": "ast-audioset",
         "backend": "multimodal",

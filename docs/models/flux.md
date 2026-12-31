@@ -1,5 +1,15 @@
 # FLUX.3 Image Klein image generation
 
+FLUX.3 Image Klein makes and edits pictures from text. Its CUDA build can also place things with layout boxes.
+
+## Models
+
+| Model | Denoiser precision | Text encoder and VAE |
+| --- | --- | --- |
+| `flux` | `q8_0` (default), `q4_k`, `bf16` and others | BF16; a [smaller encoder](#smaller-text-encoder) is optional |
+
+`multimodal show flux` lists the other precisions.
+
 ## Run it
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
@@ -15,9 +25,13 @@ The HTTP examples use `jq` to extract PNGs.
 
 Generate a PNG from a text prompt.
 
+CLI:
+
 ```sh
 multimodal run flux 'A red kite over a grassy field' --size 128x128 --steps 4 --seed 42 -o kite.png
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
@@ -28,11 +42,18 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ### Image editing
 
-Use a text prompt and an existing PNG or JPEG. The CUDA build accepts up to ten ordered references. One over 1024 pixels a side is scaled down, and its edges are cut to multiples of 16.
+Use a text prompt and an existing PNG or JPEG.
+
+- The CUDA build accepts up to ten ordered references.
+- One over 1024 pixels a side is scaled down, and its edges are cut to multiples of 16.
+
+CLI:
 
 ```sh
 multimodal run flux 'Make the kite blue' --size 128x128 --steps 4 --in image=kite.png -o blue-kite.png
 ```
+
+HTTP:
 
 ```bash
 jq -n --rawfile ref1 <(base64 < kite.png | tr -d '\n') \
@@ -46,6 +67,8 @@ jq -n --rawfile ref1 <(base64 < kite.png | tr -d '\n') \
 
 The CUDA build accepts boxes with normalized coordinates in `[y_min,x_min,y_max,x_max]` order.
 
+CLI:
+
 ```sh
 multimodal run flux 'A grassy field' --size 512x512 --steps 8 --set 'boxes=[{"bbox":[0.1,0.1,0.4,0.4],"desc":"red kite"}]' -o layout.png
 ```
@@ -55,6 +78,8 @@ Windows PowerShell 5.1 drops unescaped quotes inside an argument and splits a va
 ```powershell
 multimodal run flux 'A grassy field' --size 512x512 --steps 8 --set 'boxes=[{\"bbox\":[0.1,0.1,0.4,0.4],\"desc\":\"kite\"}]' -o layout.png
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
@@ -76,9 +101,13 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `boxes` | a list of [layout boxes](#layout-boxes) | none |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 
+CLI:
+
 ```sh
 multimodal run flux 'A red kite over a grassy field' --size 768x512 --steps 8 --seed -1 --set flow_shift=8 -o settings.png
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
@@ -87,13 +116,38 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > settings.png
 ```
 
+For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
+
 ## Precision and memory
 
-Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. At 1024×1024, CUDA uses about 10 GB of device memory in Q8_0 and 7.5 GB in Q4_K. ROCm uses about the same, or 7.8 GB and 5.2 GB on Radeon RX 7000 and 9000 cards with up to 24 GB.
+Q8_0 is the default denoiser precision. The text encoder and VAE use BF16; `--text-encoder` asks for a [smaller encoder](#smaller-text-encoder).
 
-On Apple silicon, Metal runs Q8_0 and Q4_K. A 512×512 picture or edit peaked at about 6.5 GB and 4 GB of process footprint, respectively. Mapped weight files add to resident memory, so use a Mac with at least 16 GB. On a 16 GB Mac, editing with a 1024×1024 output runs out of memory in Q8_0. Use Q4_K or a smaller size. See `multimodal show flux` for other precisions.
+GPU memory at 1024×1024:
 
-When an NVIDIA card has too little memory for a request, part of the denoiser waits in system memory and is copied to the card while it runs. A tested RTX 3060 12 GB ran BF16 at 1024×1024 and a ten-reference Q8_0 edit at 512×512. A tested RTX 3070 8 GB ran Q8_0 at 1024×1024. Lent blocks need system memory, up to about 11 GB of weights in BF16 or 6 GB in Q8_0. The tested pictures matched and lending took longer.
+| Device | `q8_0` | `q4_k` |
+| --- | --- | --- |
+| CUDA | about 10 GB | 7.5 GB |
+| ROCm | about the same as CUDA | about the same as CUDA |
+| ROCm, Radeon RX 7000 and 9000 cards with up to 24 GB | 7.8 GB | 5.2 GB |
+
+### Apple silicon
+
+- Metal runs Q8_0 and Q4_K.
+- A 512×512 picture or edit peaked at about 6.5 GB and 4 GB of process footprint, respectively.
+- Mapped weight files add to resident memory, so use a Mac with at least 16 GB.
+- On a 16 GB Mac, editing with a 1024×1024 output runs out of memory in Q8_0. Use Q4_K or a smaller size.
+- A smaller Mac takes Q4_K by itself when no precision is named and Q8_0 is not downloaded.
+
+### NVIDIA cards with less memory
+
+When an NVIDIA card has too little memory for a request, part of the denoiser waits in system memory and is copied to the card while it runs.
+
+| Tested card | Ran |
+| --- | --- |
+| RTX 3060 12 GB | BF16 at 1024×1024, and a ten-reference Q8_0 edit at 512×512 |
+| RTX 3070 8 GB | Q8_0 at 1024×1024 |
+
+Lent blocks need system memory, up to about 11 GB of weights in BF16 or 6 GB in Q8_0. The tested pictures matched and lending took longer.
 
 ### More memory for faster new prompts
 
@@ -122,7 +176,7 @@ This is supported, but not the best choice for every server:
 - The flag applies to every model the server runs. Use it on a server that runs only FLUX.
 - While FLUX is busy, another model may not find enough GPU memory. While it is idle, loading another model may unload it; on an RTX 4090 the next image then took 8.8 s.
 
-On NVIDIA GPUs, `--offload auto` and a size such as `12GB` both keep the default, which copies the text encoder for every new prompt.
+On NVIDIA GPUs, `auto` keeps the default, and a size is an error.
 
 ### Less graphics memory on AMD
 
@@ -136,21 +190,33 @@ On Radeon RX 7000 and 9000 cards with up to 24 GB, `--offload auto` or a size su
 | BF16, new prompt | 7.8 s | 7.8 s |
 | BF16, repeated prompt at 512×512 | **1.92 s** | 1.97 s |
 
-With a repeated prompt at 512×512, an RX 7900 XTX needs 2.54 s instead of 2.35 s. The blocks cross the PCIe link at every step. At 3.5 GB/s, that card takes 7.3 s with a repeated prompt at 512×512 and 11.9 s instead of 11.0 s with a new prompt at 1024×1024.
+With a repeated prompt at 512×512, an RX 7900 XTX needs 2.54 s instead of 2.35 s.
 
-For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
+The blocks cross the PCIe link at every step. At 3.5 GB/s, that card takes:
 
-## Smaller text encoder (your own server config)
+- 7.3 s with a repeated prompt at 512×512,
+- 11.9 s instead of 11.0 s with a new prompt at 1024×1024.
 
-`multimodal pull` and `multimodal serve` use the BF16 text encoder. To use a 4-bit one in a [server you configure yourself](../build.md#development-builds), quantize the downloaded file first. On Linux, with Python and NumPy:
+## FLUX notes
 
-```sh
-git clone https://github.com/KittenML/multimodal.cpp
-cd multimodal.cpp
-multimodal pull flux
-python3 tools/gguf_retype.py "$(find "${MULTIMODAL_HOME:-$HOME/.cache/multimodal}" -name flux-3-image-klein-text-encoder-bf16.gguf -size +1G | head -n 1)" flux-text-q4_k.gguf --type q4_k
-```
+### Smaller text encoder
 
-The last command takes 2 to 6 minutes on 8 CPU threads. Matrices become Q4_K. Norms and the embedding table stay as they are, so the text weights drop from 8.0 GB to 2.8 GB. On an x86 CPU, time per image and peak memory at 256 and 512 pixels were the same as with BF16: the gain is the smaller file. Small lettering can come out worse.
+The text encoder is `bf16` whatever the denoiser's precision. `--text-encoder q8_0` or `q4_k` loads a smaller one (`run`, `pull` and `serve`; over HTTP, the `text_encoder` field of a picture request or a download).
 
-In the server config, point `assets.text` at the new file and set `"text_float32": false`. With `"stream_text": true` on a CPU, the 4-bit layers are read in place from the mapped file. Pre-quantized text on CUDA and ROCm is untested. On ARM CPUs such as phones, set `"cpu_repack": true` with a Q4_K or Q4_0 denoiser. It is off by default.
+- This is supported but not the optimal path: it is a lower precision.
+- With `q8_0` pictures stay close to those of the `bf16` encoder; with `q4_k` details and layout can change.
+- Use it to save system memory and download.
+- FLUX copies the encoder to the GPU a layer at a time, so peak GPU memory stays about the same.
+
+With the `q4_k` denoiser:
+
+| Text encoder | `bf16` | `q8_0` | `q4_k` |
+| --- | --- | --- | --- |
+| Peak system memory, RTX 3070 8 GB, 1024×1024 | 6.8 GiB | 3.9 GiB | 2.4 GiB |
+| First picture, RTX 3070 8 GB, 1024×1024 | 26 s | 23 s | 21 s |
+| Later prompts, RTX 3070 8 GB, 1024×1024 | about 18 s | about 18 s | about 18 s |
+| First picture, RTX 3090 | 19 s | 15 s | 13 s |
+| Later prompts, RTX 3090 | 10 s | 10 s | 10 s |
+| Download | 11.7 GB | 8.3 GB | 6.5 GB |
+
+In a [server you configure yourself](../build.md#development-builds), set `"cpu_repack": true` with a Q4_K or Q4_0 denoiser on ARM CPUs such as phones. It is off by default.

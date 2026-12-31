@@ -113,12 +113,29 @@ void split_long(const std::string& text, size_t limit, const std::string& voice,
     *voices = {voice};
   }
   const auto in = [](std::string_view signs, char c) { return signs.find(c) != std::string_view::npos; };
+  // Chinese and Japanese put no space after a mark: a sentence or clause ends at the mark, or at what closes it.
+  static constexpr std::string_view kStops[] = {"。", "！", "？", "…"}, kPauses[] = {"，", "、", "；", "："},
+                                    kClosers[] = {"」", "』", "）", "”", "’", "》", "】"};
+  const auto one_of = [](const auto& marks, std::string_view head) -> size_t {
+    for (const auto mark : marks)
+      if (head.ends_with(mark)) return mark.size();
+    return 0;
+  };
+  const auto starts = [](const auto& marks, std::string_view tail) {
+    return std::any_of(std::begin(marks), std::end(marks), [&](std::string_view mark) { return tail.starts_with(mark); });
+  };
   for (size_t i = 0; i < parts->size(); ++i) {
     const auto [begin, end] = (*parts)[i];
     if (end - begin <= limit) continue;
     size_t sentence = 0, comma = 0, word = 0;
     for (size_t at = begin + 1; at <= begin + limit; ++at) {
-      if (!space(at)) continue;
+      const auto tail = std::string_view(text).substr(at);
+      if (starts(kStops, tail) || starts(kPauses, tail) || starts(kClosers, tail)) continue;  // not before a mark
+      auto head = std::string_view(text).substr(0, at);
+      while (const size_t closer = one_of(kClosers, head)) head.remove_suffix(closer);
+      if (one_of(kStops, head)) sentence = at;
+      else if (one_of(kPauses, head)) comma = at;
+      if (!space(at) || one_of(kStops, head) || one_of(kPauses, head)) continue;
       const char last = in("\"')", text[at - 1]) && at > begin + 1 ? text[at - 2] : text[at - 1];
       (in(".!?", last) || text[at] == '\n' ? sentence : in(",;:", last) ? comma : word) = at;
     }

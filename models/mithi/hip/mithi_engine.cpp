@@ -4,6 +4,7 @@
 #include "../../../kernels/hip/mithi/mk_kokoro_kernels.h"
 #include "../../../kernels/hip/mithi/mithi_kernels.h"
 #include "mithi_engine.h"
+#include "../gpu_weights.h"
 
 #include <algorithm>
 #include <chrono>
@@ -118,6 +119,7 @@ struct Engine::Impl {
   std::vector<uint8_t> is_pause;
 
   std::vector<char> host;  // safetensors file (freed after load)
+  mithi::GpuTensors gguf_host;  // or the tensors of a GGUF (freed after load)
   char* wdev = nullptr;
   std::map<std::string, Tensor> W;
   std::vector<void*> owned;  // extra device allocations
@@ -217,8 +219,7 @@ struct Engine::Impl {
   }
 
   // ================================================================== load
-  void load() {
-    const std::string st_path = o.pack_dir + "/mithi.safetensors";
+  void read_safetensors(const std::string& st_path) {
     std::ifstream f(st_path, std::ios::binary | std::ios::ate);
     if (!f) throw std::runtime_error("cannot open " + st_path);
     const size_t sz = size_t(f.tellg());
@@ -229,6 +230,32 @@ struct Engine::Impl {
     std::memcpy(&hl, host.data(), 8);
     json hdr = json::parse(host.begin() + 8, host.begin() + 8 + hl);
     const size_t base = 8 + hl;
+    for (auto it = hdr.begin(); it != hdr.end(); ++it) {
+      if (it.key() == "__metadata__") continue;
+      const auto& v = it.value();
+      if (v["dtype"] != "F32") throw std::runtime_error("tensor " + it.key() + " is not F32");
+      Tensor T;
+      for (auto& sh : v["shape"]) T.shape.push_back(sh.get<int64_t>());
+      T.h = (const float*)(host.data() + base + v["data_offsets"][0].get<size_t>());
+      W[it.key()] = T;
+    }
+  }
+
+  void load() {
+    if (o.weights.empty()) {
+      read_safetensors(o.pack_dir + "/mithi.safetensors");
+      std::ifstream mf(o.pack_dir + "/mithi.json");
+      if (!mf) throw std::runtime_error("cannot open mithi.json");
+      meta = json::parse(mf);
+    } else {
+      meta = mithi::read_manifest(o.pack_dir);
+      mithi::GgufPack gguf(o.weights);
+      gguf_host = mithi::hip_tensors(gguf, meta);
+      for (const auto& [name, t] : gguf_host) {
+        W[name].shape = t.shape;
+        W[name].h = t.v.data();
+      }
+    }
     // Device copies only for tensors a kernel reads in fp32 (host data stays readable during load):
     //  - tail convs (3-D taps) run from their (K, Cin, Cout) transposed copies when conv_mode == 2 and K is 3/5/7/11;
     //  - writer decoder GEMM weights run from exact bf16 copies; depth heads and code embeddings from packed buffers;
@@ -250,19 +277,10 @@ struct Engine::Impl {
     };
     size_t total = 0;
     std::vector<std::pair<std::string, size_t>> plan;  // name -> device offset
-    for (auto it = hdr.begin(); it != hdr.end(); ++it) {
-      if (it.key() == "__metadata__") continue;
-      const auto& v = it.value();
-      if (v["dtype"] != "F32") throw std::runtime_error("tensor " + it.key() + " is not F32");
-      Tensor T;
-      for (auto& sh : v["shape"]) T.shape.push_back(sh.get<int64_t>());
-      const size_t b0 = v["data_offsets"][0].get<size_t>();
-      T.h = (const float*)(host.data() + base + b0);
-      if (device_needed(it.key(), T.shape)) {
-        plan.push_back({it.key(), total});
-        total += (T.numel() * 4 + 255) & ~size_t(255);
-      }
-      W[it.key()] = T;
+    for (const auto& [name, T] : W) {
+      if (!device_needed(name, T.shape)) continue;
+      plan.push_back({name, total});
+      total += (T.numel() * 4 + 255) & ~size_t(255);
     }
     HC(hipMalloc(&wdev, std::max<size_t>(total, 256)));
     engine_bytes += total;
@@ -275,9 +293,6 @@ struct Engine::Impl {
       }
       HC(hipMemcpy(wdev, blob.data(), total, hipMemcpyHostToDevice));
     }
-    std::ifstream mf(o.pack_dir + "/mithi.json");
-    if (!mf) throw std::runtime_error("cannot open mithi.json");
-    meta = json::parse(mf);
     voices = meta["voices"].get<std::vector<std::string>>();
     wlangs = meta["writer_langs"].get<std::vector<std::string>>();
     breath_id = meta["breath_id"];
@@ -310,6 +325,7 @@ struct Engine::Impl {
     load_tail();
     host.clear();
     host.shrink_to_fit();
+    gguf_host.clear();
     for (auto& kv : W) kv.second.h = nullptr;
   }
 

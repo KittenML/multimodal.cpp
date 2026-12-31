@@ -814,16 +814,15 @@ Shape Conv1dInt8::forward(const TensorView* inputs, int n_inputs,
     }
 #endif
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(_OPENMP)
-    // ── Kitten TTS 2 tiny models on x86-64 (any thread count) ──────────────────
+    // ── x86-64 (any thread count) ──────────────────────────────────────────────
     // Quantize every padded input row once (threads split the rows; padding rows are zero), then each thread takes
     // whole blocks of 64 output rows and runs every tap on one block before the next (gemm_int8_dequant_accum, the
     // one-thread kernel). The block's float sums (64 x C_out) stay in the L2 cache across the taps. The per-tap path
     // below copies the padded input, re-quantizes it for each tap, writes and re-reads a T_out x C_out float buffer per
     // tap and passes over the whole output in memory once per tap, with three barriers per tap: int8 scaled poorly with
     // threads, and 16 single-thread processes saturated the memory bus. Each element still adds the taps in the same
-    // order through the same kernel tile (blocks start at multiples of 64 rows), so the one-thread output is unchanged
-    // and the layer's output does not depend on the thread count. Kitten TTS 0.8 keeps the per-tap path (its audio
-    // must not change).
+    // order through the same kernel tile (blocks start at multiples of 64 rows), so the output does not depend on the
+    // thread count. The per-tap path below rounds its float sums differently at one thread and at several.
     if (!w_per_k_packed_.empty() && int8_rows_split()) {
         const int nth = omp_get_max_threads();
         const int T_padded = T + 2 * padding;

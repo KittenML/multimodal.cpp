@@ -1,0 +1,126 @@
+diff --git a/include/whisper.h b/include/whisper.h
+index bff88ef..22a62c9 100644
+--- a/include/whisper.h
++++ b/include/whisper.h
+@@ -126,7 +126,12 @@ extern "C" {
+         struct whisper_aheads dtw_aheads;
+ 
+         size_t dtw_mem_size; // TODO: remove
++
++        // With flash_attn false: a whisper_full call with skip_dtw runs the decoder with flash attention where the
++        // backend has FP32 flash attention (CUDA).
++        bool decoder_flash_no_words;
+     };
++#define WHISPER_HAS_DECODER_FLASH_NO_WORDS 1
+ 
+     typedef struct whisper_token_data {
+         whisper_token id;  // token id
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 005724c..7f97130 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -929,6 +929,10 @@ struct whisper_state {
+     // ggml_flash_attn_ext computes F32 keys and values with GGML_PREC_F32 in FP32 on this backend
+     bool fp32_attention = false;
+ 
++    // The decoder and the cross-attention keys use flash attention: always with flash_attn, and with
++    // decoder_flash_no_words for a request that needs no alignment (skip_dtw), the encoder unchanged.
++    bool flash_decoder = false;
++
+     whisper_vad_context * vad_context = nullptr;
+ 
+     struct vad_segment_info {
+@@ -1146,8 +1150,8 @@ static void whisper_kv_cache_seq_cp(
+     }
+ }
+ 
+-static uint32_t whisper_kv_cache_get_padding(const struct whisper_context & wctx) {
+-    if (!wctx.params.flash_attn || !wctx.params.use_gpu) {
++static uint32_t whisper_kv_cache_get_padding(const struct whisper_context & wctx, bool flash_attn) {
++    if (!flash_attn || !wctx.params.use_gpu) {
+         return 1u;
+     }
+ 
+@@ -2422,7 +2426,7 @@ static struct ggml_cgraph * whisper_build_graph_cross(
+         struct ggml_tensor * k;
+         struct ggml_tensor * v;
+ 
+-        if (wctx.params.flash_attn) {
++        if (wstate.flash_decoder) {
+             k = ggml_view_1d(ctx0, wstate.kv_cross.k, n_state*n_ctx,
+                     (ggml_element_size(wstate.kv_cross.k)*n_state)*(il*n_ctx_pad));
+ 
+@@ -2560,7 +2564,7 @@ static bool whisper_encode_internal(
+                         wstate.ctx_vitisai, mel, wstate.embd_enc,
+                         wstate.kv_cross.k, wstate.kv_cross.v,
+                         hp.n_text_layer, n_ctx, hp.n_text_state,
+-                        hp.n_text_head, wctx.params.flash_attn)) {
++                        hp.n_text_head, wstate.flash_decoder)) {
+                         return false;
+                     }
+                 } else if (!whisper_vitisai_encode(wstate.ctx_vitisai, mel, wstate.embd_enc)) {
+@@ -2725,7 +2729,7 @@ static struct ggml_cgraph * whisper_build_graph_decoder(
+                 struct ggml_tensor * k;
+                 struct ggml_tensor * v;
+ 
+-                if (wctx.params.flash_attn) {
++                if (wstate.flash_decoder) {
+                     k = ggml_view_1d(ctx0, kv_self.k, n_tokens*n_state,
+                             (ggml_element_size(kv_self.k)*n_state)*(il*n_ctx + kv_head));
+ 
+@@ -2760,7 +2764,7 @@ static struct ggml_cgraph * whisper_build_graph_decoder(
+                         ggml_element_size(kv_self.k)*n_state_head,
+                         ggml_element_size(kv_self.k)*n_state*n_ctx*il);
+ 
+-            if (wctx.params.flash_attn) {
++            if (wstate.flash_decoder) {
+                 struct ggml_tensor * V =
+                     ggml_view_3d(ctx0, kv_self.v,
+                             n_state_head, n_kv, n_head,
+@@ -2833,7 +2837,7 @@ static struct ggml_cgraph * whisper_build_graph_decoder(
+                         ggml_reshape_3d(ctx0, Qcur, n_state_head, n_head, n_tokens),
+                         0, 2, 1, 3);
+ 
+-            if (wctx.params.flash_attn) {
++            if (wstate.flash_decoder) {
+                 struct ggml_tensor * Kcross =
+                     ggml_view_3d(ctx0, wstate.kv_cross.k,
+                             n_state_head, n_audio_ctx, n_head,
+@@ -3053,7 +3057,7 @@ static bool whisper_decode_internal(
+             return false;
+         }
+ 
+-        const uint32_t pad = whisper_kv_cache_get_padding(wctx);
++        const uint32_t pad = whisper_kv_cache_get_padding(wctx, wstate.flash_decoder);
+         kv_self.n = std::min(kv_self.size, std::max(pad, GGML_PAD(whisper_kv_cache_cell_max(kv_self), pad)));
+ 
+         //kv_self.n = std::min((int32_t) hparams.n_text_ctx, std::max(32, whisper_kv_cache_cell_max(kv_self)));
+@@ -3659,6 +3663,8 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+         WHISPER_LOG_INFO("%s: kv cross size = %7.2f MB\n", __func__, memory_size / 1e6);
+     }
+ 
++    state->flash_decoder = ctx->params.flash_attn;
++
+     // only the flash_attn path copies the keys and values there
+     if (ctx->params.flash_attn && !whisper_kv_cache_init(state->kv_pad, state->backends[0], ctx->itype,
+                 ctx->model.hparams.n_audio_state,
+@@ -3900,6 +3906,7 @@ struct whisper_context_params whisper_context_default_params() {
+             /*.heads            =*/ NULL,
+         },
+         /*.dtw_mem_size         =*/ 1024*1024*128,
++        /*.decoder_flash_no_words =*/ false,
+     };
+     return result;
+ }
+@@ -7279,6 +7286,11 @@ int whisper_full_with_state(
+ 
+     result_all.clear();
+ 
++    // Set before the first encode, which lays the cross-attention cache out for it. Alignment reads attention scores,
++    // so a request with word timestamps keeps the explicit attention.
++    state->flash_decoder = ctx->params.flash_attn ||
++        (ctx->params.decoder_flash_no_words && params.skip_dtw && state->fp32_attention);
++
+     if (n_samples > 0) {
+         // compute log mel spectrogram
+         if (whisper_pcm_to_mel_with_state(ctx, state, samples, n_samples, params.n_threads) != 0) {

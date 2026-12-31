@@ -3,6 +3,8 @@ param(
     [switch]$Kitten
 )
 
+# The install line of the docs runs this text in the user's own window: this block keeps its settings and names out of it.
+& {
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repo = 'KittenML/multimodal.cpp'
@@ -10,14 +12,17 @@ $platform = 'windows-x64'
 # Engine or model names, such as 'kokoro': build a package with only these from source, then install it.
 $only = $env:MULTIMODAL_ONLY
 
-# A source build ends a failure with a `throw`: `exit` would close the window that ran `irm ... | iex`, and the
-# message with it.
-$stopped = 'MULTIMODAL_ONLY install failed; the error is above'
+$stopped = 'the install failed; the error is above'
+
+# A file ends with an exit code. In a window `exit` would close it, and the message with it.
+function Stop-Script($Code) {
+    if ($PSCommandPath) { exit $Code }
+    throw $stopped
+}
 
 function Stop-Install($Message, $Hint, $Code = 1) {
     [Console]::Error.WriteLine("error: $Message`nhint: $Hint")
-    if ($env:MULTIMODAL_ONLY) { throw $stopped }
-    exit $Code
+    Stop-Script $Code
 }
 
 function Show-Stage($Name, $Detail) {
@@ -29,11 +34,39 @@ function Show-Stage($Name, $Detail) {
 function Download-Asset($Name, $Destination) {
     if ($only) {
         Copy-Item -LiteralPath $selectedAssets[$Name] -Destination $Destination
-    } elseif ($token) {
-        Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri "$api/assets/$($selectedAssets[$Name])" -OutFile $Destination
-    } else {
-        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$repo/releases/download/$Version/$Name" -OutFile $Destination
+        return
     }
+    $uri = "https://github.com/$repo/releases/download/$Version/$Name"
+    if ($token) { $uri = "$api/assets/$($selectedAssets[$Name])" }
+    # Invoke-WebRequest can wait for ever on a connection that stopped. curl.exe (Windows 10 1803 and later) gives up,
+    # but knows nothing of a proxy set in Windows, so a computer with one keeps Invoke-WebRequest.
+    $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $proxy = [Net.WebRequest]::DefaultWebProxy
+    if ($curl -and (-not $proxy -or $proxy.IsBypassed([Uri]$uri))) {
+        $shown = '--progress-bar'
+        if ([Console]::IsErrorRedirected) { $shown = '--silent' }
+        # As in install.sh: a try under 100 kB/s for 30 s goes on over a new connection, from the bytes that are
+        # here; the last two give up only when nothing arrives, so that a slow line still finishes.
+        foreach ($slowest in 100000, 100000, 100000, 1, 1) {
+            $options = @('-q', '--fail', '--location', $shown, '--continue-at', '-', '--connect-timeout', 30,
+                '--speed-limit', $slowest, '--speed-time', 30, '--output', $Destination)
+            if ($token) {
+                "Authorization: Bearer $token" |
+                    & $curl.Source @options -H '@-' -H 'Accept: application/octet-stream' $uri
+            } else {
+                & $curl.Source @options $uri
+            }
+            if ($LASTEXITCODE -eq 0) { return }
+            # 33: the server cannot go on from there, so start again.
+            if ($LASTEXITCODE -eq 33) { Remove-Item -LiteralPath $Destination -ErrorAction SilentlyContinue }
+            Show-Stage retrying $Name
+            Start-Sleep -Seconds 2
+        }
+        # curl.exe can fail where Windows does not, as on a certificate check behind a proxy that reads the traffic.
+    }
+    if ($token) { Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $uri -OutFile $Destination }
+    else { Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $Destination }
+    $global:LASTEXITCODE = 0  # a curl.exe that failed would be left behind by a successful install
 }
 
 function Expand-VerifiedArchive($Name, $Destination) {
@@ -560,6 +593,44 @@ if ($backend -eq 'cuda' -and -not $only) {
 $package = "$platform-$backend"
 if ($Kitten) { $package += '-kitten' }
 
+# The engines of an install. `name-cpu` is the CPU fallback of a GPU package's `name`.
+function Get-Engines($Root) {
+    @(Get-ChildItem -LiteralPath (Join-Path $Root 'libexec\multimodal') -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'multimodal-server.exe') } |
+        ForEach-Object { $_.Name -replace '-cpu$' } | Sort-Object -Unique)
+}
+
+# Whether a program runs from this folder: nothing may write to the file of a program that runs.
+function Test-Running($Root) {
+    foreach ($program in Get-ChildItem -LiteralPath $Root -Recurse -File -Filter '*.exe' -ErrorAction SilentlyContinue) {
+        try { [IO.File]::Open($program.FullName, 'Open', 'ReadWrite', 'None').Dispose() } catch { return $true }
+    }
+    $false
+}
+
+# The installs before this one go, except one that still runs: each update moves the one it finds to .mm-ID\previous.
+function Remove-EarlierInstalls($Parent) {
+    $count = 0
+    $freed = 0
+    foreach ($folder in Get-ChildItem -LiteralPath $Parent -Directory -Force -ErrorAction SilentlyContinue) {
+        $old = Join-Path $folder.FullName 'previous'
+        if ($folder.Name -cnotmatch '^\.mm-[0-9a-f]{32}\z' -or -not [IO.Directory]::Exists($old)) { continue }
+        $size = (Get-ChildItem -LiteralPath $old -Recurse -File -Force -ErrorAction SilentlyContinue |
+            Measure-Object Length -Sum).Sum / 1GB
+        if (-not (Test-Running $old)) {
+            Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if ([IO.Directory]::Exists($old)) {
+            [Console]::Error.WriteLine(
+                "note: an earlier install may still be in use, so it stays: $old. The next update tries again.")
+        } else {
+            $count++
+            $freed += $size
+        }
+    }
+    if ($count) { [Console]::Error.WriteLine(('note: removed {0} earlier install(s), {1:N1} GB' -f $count, $freed)) }
+}
+
 if (-not $Version) { $Version = $env:MULTIMODAL_VERSION }
 $tagPattern = '^[a-zA-Z0-9][a-zA-Z0-9._+-]*\z'
 if ($Version -and $Version -cnotmatch $tagPattern) {
@@ -569,6 +640,7 @@ $token = $env:GH_TOKEN
 $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $token -and $gh) {
     try { $token = & $gh.Source auth token 2>$null } catch { $token = $null }
+    $global:LASTEXITCODE = 0  # gh without a login exits 1, which a successful install would leave behind
 }
 $headers = @{ Accept = 'application/vnd.github+json' }
 if ($token) { $headers.Authorization = "Bearer $token" }
@@ -580,8 +652,7 @@ if ($only) {
         $built = Build-Package $backend
     } catch {
         [Console]::Error.WriteLine("error: $($_.Exception.Message)")
-        Remove-Variable only, Version -ErrorAction SilentlyContinue
-        throw $stopped
+        Stop-Script 1
     }
     $backend = $built.Backend
     $package = $built.Package
@@ -610,12 +681,13 @@ if ($only) {
         } while ($releases.Count -eq 100)
     } catch {
         [Console]::Error.WriteLine("Could not list GitHub releases for $repo; check the connection and set GH_TOKEN for private access.")
-        exit 3
+        Stop-Script 3
     }
     if (-not $selected) {
         $pin = if ($Version) { " for $Version" }
-        [Console]::Error.WriteLine("No release with a $package package was found${pin}; build from source: docs/build.md")
-        exit 3
+        $instead = if ($Kitten) { 'leave out -Kitten for the full package, or ' }
+        [Console]::Error.WriteLine("No release with a $package package was found${pin}; ${instead}build from source: docs/build.md")
+        Stop-Script 3
     }
     $Version = $selected.tag_name
 }
@@ -656,6 +728,14 @@ try {
     } catch {
         Stop-Install "could not prepare shared libraries in $archive" $_.Exception.Message 3
     }
+    # The program must start before it replaces a working install. --help ends before it looks at the processor, list after.
+    $program = Join-Path $staged 'bin\multimodal.exe'
+    $said = try { Invoke-Program { & $program list 2>&1 } } catch { }
+    $starts = try { Invoke-Program { & $program --help | Out-Null }; $LASTEXITCODE -eq 0 } catch { $false }
+    if ($said -match 'this CPU has no AVX2') { Stop-Install 'this CPU has no AVX2' 'use an AVX2-capable x86-64 machine' 2 }
+    if (-not $starts) {
+        Stop-Install "multimodal $Version does not start on this system" 'pass -Version to install another release' 2
+    }
     if ($backend -eq 'cuda') {
         try {
             $manifest = Join-Path $staged 'libexec\multimodal\runtime\cuda-libraries.txt'
@@ -681,13 +761,13 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $bin 'multimodal.exe') -PathType Leaf)) {
             Stop-Install "install directory already exists at $prefix" 'move the existing directory and rerun the installer'
         }
-        if ($only) {
-            # `name-cpu` is the CPU fallback of a GPU package's `name`.
-            $names = { param($Root) @(Get-ChildItem -LiteralPath (Join-Path $Root 'libexec\multimodal') -Directory |
-                Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'multimodal-server.exe') } |
-                ForEach-Object { $_.Name -replace '-cpu$' } | Sort-Object -Unique) }
-            $kept = & $names $staged
-            $removed = @(& $names $prefix | Where-Object { $kept -notcontains $_ })
+        $installed = @(Get-Engines $prefix)
+        if ($only -or $Kitten) {
+            $kept = Get-Engines $staged
+            $removed = @($installed | Where-Object { $kept -notcontains $_ })
+        } elseif ($installed.Count -and -not @($installed | Where-Object { $_ -cnotlike 'kitten*' }).Count) {
+            [Console]::Error.WriteLine(
+                'note: this replaces the small Kitten package with the full one. To keep the small one, add -Kitten.')
         }
         [IO.Directory]::Move($prefix, $previous)
         $preserveWork = $true
@@ -702,15 +782,20 @@ try {
         }
         throw
     }
+    # The new version is in place: whatever happens here is no failed install.
+    try {
+        Remove-EarlierInstalls $parent
+    } catch {
+        [Console]::Error.WriteLine("note: could not remove an earlier install: $($_.Exception.Message)")
+    }
 } catch {
-    if ($only) { Remove-Variable only, built, Version -ErrorAction SilentlyContinue }
     if ($_.Exception.Message -ceq $stopped) { throw }
     Stop-Install "could not install to $prefix" 'close running multimodal processes, check permissions, and retry'
 } finally {
     if ($lock) { $lock.Dispose() }
     if ($preserveWork) {
         [Console]::Error.WriteLine("hint: restore your previous installation from $previous")
-    } elseif (Test-Path -LiteralPath $work) {
+    } elseif ([IO.Directory]::Exists($work) -and -not [IO.Directory]::Exists($previous)) {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
@@ -733,14 +818,17 @@ if ($only) {
         Measure-Object Length -Sum).Sum
     Write-Output ('source       {0} ({1:N1} GB; a rebuild reuses it, delete it to free the space)' -f
         $built.Source, ($size / 1GB))
-    if ($removed) {
-        Write-Output "replaced     an install that also had $($removed -join ', ')"
-        Write-Output "             for every engine: Remove-Item Env:MULTIMODAL_ONLY, then run the install line"
-    }
+}
+if ($removed) {
+    $again = if ($only) { 'Remove-Item Env:MULTIMODAL_ONLY, then run the install line' } else { 'install without -Kitten' }
+    Write-Output "replaced     an install that also had $($removed -join ', ')"
+    Write-Output "             for every engine: $again"
 }
 $runtime = Join-Path $prefix 'RUNTIME.txt'
 if (Test-Path -LiteralPath $runtime) {
     [Console]::Error.WriteLine((Get-Content -LiteralPath $runtime -Raw))
 }
-# `irm ... | iex` runs in the caller's session: leave nothing behind that would pin the next install.
-if ($only) { Remove-Variable only, built, Version -ErrorAction SilentlyContinue }
+# an older release has no `ui` command; read the help, so that nothing is written to the error stream
+$open = if ((& "$bin\multimodal.exe" --help | Out-String) -match '(?m)^\s+ui\s') { 'ui' } else { 'run' }
+Write-Output "open the page with: multimodal $open"
+}

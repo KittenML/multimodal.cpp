@@ -17,7 +17,6 @@ import sys
 import tempfile
 from urllib.request import urlopen
 import wave
-from zipfile import BadZipFile, ZipFile
 
 from convert_qwen_image_gguf import COMPONENTS as QWEN_IMAGE_SOURCES, convert_pack as convert_qwen_image
 from ready_gguf import (clean_up_downloads_on_termination, fetch_gguf, fetch_ready_pack, ready_pack_available,
@@ -834,107 +833,41 @@ def download_whisper(backend, destination, precision):
         pack.rename(destination)
 
 
-MITHI_FRONTEND_REQUIREMENTS = (
-    "sentencepiece==0.2.1", "numpy==1.26.4", "misaki[en]==0.9.4",
-    "espeakng-loader==0.2.4", "phonemizer-fork==3.3.2", "num2words==0.5.14",
-    "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/"
-    "en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
-)
-
 NATIVE_X64_CPU_PACKS = {
     "vieneu": ("VieNeu-TTS-v3-Turbo-GGUF/cpu/vieneu-cpu.gguf", "vieneu-v3-turbo", VIENEU_REVISION,
                "fp32", "dynamic-int8-acoustic"),
     "kyutai": ("Kyutai-TTS-1.6B-GGUF/kyutai_pack.json", "kyutai", KYUTAI_REVISION,
                "bf16-storage+fp32", "none"),
-    "mithi": ("Mithi-V1-Flash-GGUF/mithi-v1-flash-f32-data.zip", "mithi", MITHI_REVISION, "fp32", "none"),
 }
-# GGUF weights of a ready pack, downloaded next to the files of its zip
-NATIVE_X64_CPU_WEIGHTS = {"mithi": ("Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf", "mithi-v1-flash-cpu.gguf")}  # repo path, name the engine loads
 
 
 def download_native_x64_cpu(model, destination):
-    filename, name, revision, dtype, quant = NATIVE_X64_CPU_PACKS[model]
-    options = None
-    voice = "0a67" if model == "kyutai" else None
-    if model == "mithi":
-        # The spaCy frontend imports curated-transformers, which still requires torch.jit.script.
-        python = env_python(destination.parents[1] / ".setup", "mithi-cpu-runtime",
-                            "torch==2.8.0", *MITHI_FRONTEND_REQUIREMENTS, torch_backend="cpu")  # misaki pulls torch
-        options = {"assets": str(destination / "frontend/assets"), "helper_python": str(python)}
-        voice = "charvi"
+    _, name, revision, dtype, quant = NATIVE_X64_CPU_PACKS[model]
+    # The published files are the pack: the catalog's file list under its folder (VieNeu's cpu/ flattened).
+    source, precision, folder = {"kyutai": ("kyutai", "bf16", "Kyutai-TTS-1.6B-GGUF/"),
+                                 "vieneu": ("vieneu-v3-turbo", "int8", "VieNeu-TTS-v3-Turbo-GGUF/")}[model]
+    catalog = json.loads((ROOT / f"models/catalog/{source}.json").read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory(prefix=f".{model}-", dir=destination.parent) as staging:
-        staging = Path(staging)
-        archive, pack = staging / "model.zip", staging / "pack"
-        if model == "kyutai":  # the published files are the pack: the catalog's file list under its folder
-            catalog = json.loads((ROOT / "models/catalog/kyutai.json").read_text(encoding="utf-8"))
-            files = {name: pack / name.removeprefix("Kyutai-TTS-1.6B-GGUF/") for name in catalog["precisions"]["bf16"]["files"]}
-        elif model == "vieneu":  # the published files are the pack: the catalog's CPU list, cpu/ flattened
-            catalog = json.loads((ROOT / "models/catalog/vieneu-v3-turbo.json").read_text(encoding="utf-8"))
-            files = {name: pack / name.removeprefix("VieNeu-TTS-v3-Turbo-GGUF/").removeprefix("cpu/")
-                     for name in catalog["precisions"]["int8"]["files"]}
-        else:
-            files = {filename: archive}
+        pack = Path(staging) / "pack"
+        files = {file: pack / file.removeprefix(folder).removeprefix("cpu/") for file in catalog["precisions"][precision]["files"]}
         if not fetch_ready_pack(files):
             raise ValueError(f"the pinned {model} CPU pack is missing")
-        if archive.is_file():
-            with ZipFile(archive) as source:
-                source.extractall(pack)
-        if (weights := NATIVE_X64_CPU_WEIGHTS.get(model)) and not fetch_ready_pack({weights[0]: pack / weights[1]}):
-            raise ValueError(f"the pinned {model} CPU weights are missing")
         write_config(pack, destination, "cpu", name=name, revision=revision, dtype=dtype, quant=quant,
-                     default_voice=voice, options=options)
+                     default_voice="0a67" if model == "kyutai" else None)
         pack.rename(destination)
 
 
 def mithi(backend, destination):
-    state = destination.parents[1] / ".setup"
-    # The catalog starts the CPU front end from mithi-cpu-runtime, the environment the x64 pack above also uses.
-    python = env_python(
-        state, "mithi-cpu-runtime" if backend == "cpu" else f"mithi-{backend}", "torch==2.8.0", "transformers==5.4.0", "safetensors==0.7.0",
-        "soundfile==0.13.1", *MITHI_FRONTEND_REQUIREMENTS,
-        torch_backend="cu128" if backend == "cuda" else "cpu")
+    """The published files; tools/mithi_pack_to_gguf.py makes them from the publisher's package."""
+    weights, text = "mithi-v1-flash-f32.gguf", "mithi-v1-flash-text.tar"
     with tempfile.TemporaryDirectory(prefix=".mithi-", dir=destination.parent) as staging:
-        staging = Path(staging)
-        assets, pack = staging / "assets", staging / "pack"
-        fetch_snapshot(state, "mithi", assets)
-        paths = {"cpu": "engine/tools/export_mithi_pack.py", "cuda": "cuda/tools/convert_pack.py",
-                 "rocm": "hip/tools/export_pack.py", "android": "engine/tools/export_mithi_pack.py"}
+        pack = Path(staging) / "pack"
         pack.mkdir()
-        converter = ROOT / "models/mithi" / paths[backend]
-        run(python, converter, "--assets", assets, "--out", pack / "mithi.vcmp" if backend == "cuda" else pack)
-        if backend == "android":
-            prepare_mithi_android(python, assets, pack)
-            pack.rename(destination)
-            return
-        frontend = pack / "frontend"
-        frontend.mkdir()
-        shutil.copyfile(ROOT / "models/mithi/frontend/mithi_fe_helper.py", frontend / "mithi_fe_helper.py")
-        frontend_assets = frontend / "assets"
-        shutil.copytree(assets / "mithi_tts", frontend_assets / "mithi_tts",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.safetensors", "*.pt"))
-        (frontend_assets / "indic_encoder").mkdir()
-        for name in ("kokoro_config.json", "indic_encoder/spiece.model", "indic_encoder/old2new.npy", "LICENSE"):
-            shutil.copyfile(assets / name, frontend_assets / name)
+        if not fetch_ready_pack({f"Mithi-V1-Flash-GGUF/{name}": pack / name for name in (weights, text)}):
+            raise ValueError("the pinned Mithi files are missing")
         write_config(pack, destination, backend, name="mithi", revision=MITHI_REVISION, dtype="fp32",
-                     default_voice="charvi", options={"assets": str(destination / "frontend/assets"),
-                                                        "helper_python": str(python)})
+                     default_voice="charvi", filename=weights, options={"text": str(destination / text)})
         pack.rename(destination)
-
-
-def prepare_mithi_android(python, assets, pack):
-    frontend = pack / "fe_assets"
-    (frontend / "indic_encoder").mkdir(parents=True)
-    shutil.copy2(assets / "mithi_tts/vocab.json", frontend / "vocab.json")
-    for name in ("kokoro_config.json", "indic_encoder/spiece.model", "indic_encoder/old2new.npy"):
-        shutil.copy2(assets / name, frontend / name)
-    tools = ROOT / "models/mithi/phone/tools"
-    tables = pack / "mithi_fe_data"
-    run(python, tools / "export_fe_data.py", "--out", tables)
-    run(python, tools / "export_maya_tables.py", "--assets", assets, "--out", tables)
-    espeak = Path(subprocess.check_output(
-        [python, "-c", "import espeakng_loader; print(espeakng_loader.get_data_path())"], text=True).strip())
-    shutil.copytree(espeak, pack / "espeak-ng-data")
-    shutil.copy2(assets / "LICENSE", pack / "LICENSE")
 
 
 def audiocpp_gguf():
@@ -1488,11 +1421,9 @@ def flux(backend, destination, precision=None, *, convert=False):
         settings["identity"]["model_revision"] = FLUX_PUBLISHER[1]
     if release_ready:
         settings.setdefault("assets", {}).update(text="assets/flux-text-bf16.gguf", vae="assets/flux2-vae.gguf")
-        if backend == "cpu":
-            settings["queue_timeout_ms"] = 600000
-        elif backend == "rocm":
+        if backend in ("cpu", "rocm"):
             # RX 7900 XTX: ~4.8 s per image, so the 10 s default rejected the fourth queued request (HTTP 429) at C4.
-            settings["queue_timeout_ms"] = 60000
+            settings["queue_timeout_ms"] = 600000
         packed_config = sys.platform == "linux" and backend == "cuda" and precision in (None, "q8_0", "q4_k")
         return media_pack(model, release_files, destination, "flux-image-3.json",
                           settings=settings, release_files=release_files, packed_config=packed_config)
@@ -1503,10 +1434,8 @@ def flux(backend, destination, precision=None, *, convert=False):
                           for part in ("diffusion", "text", "vae"))
         if retype_diffusion:
             retype_gguf(destination.parents[1] / ".setup", dit, dit.name, precision)
-        if backend == "cpu":
+        if backend in ("cpu", "rocm"):
             entry["queue_timeout_ms"] = 600000
-        elif backend == "rocm":
-            entry["queue_timeout_ms"] = 60000
         tool = ROOT / "tools/safetensors_to_gguf.py"
         text_gguf, vae_gguf = pack / "assets/flux-text-bf16.gguf", pack / "assets/flux2-vae.gguf"
         run(sys.executable, tool, text_gguf, text / "model.safetensors.index.json",
@@ -1750,16 +1679,19 @@ def qwen_tts_native(model, backend, destination, bf16_talker=False, precision_fl
             if backend == "cuda" and precision_flag == "f16":
                 options["clamp_fp16"] = True
             # Requests spoken together: the precisions that passed with 8 users. F16 and 4-bit files did not.
-            together = backend == "rocm" and precision_flag not in ("f16", "q4_k")  # CUDA: slower than one at a time on slow CPUs
+            # One seat on Windows NVIDIA, written out as the catalog writes it: batching has not been built or tested there.
+            together = backend in ("rocm", "cuda") and precision_flag not in ("f16", "q4_k")
+            seats = 1 if backend == "cuda" and os.name == "nt" else 8
             if together:
-                options["max_batch"] = 8
+                options["max_batch"] = seats
             write_config(pack, destination, backend, name=model.removesuffix("-native"),
                          revision=QWEN_TTS_NATIVE_REVISION, dtype=dtype,
                          quant=quant,
                          plugin=model, filename=talker,
                          default_voice="ryan" if variant == "customvoice" else None,
                          options=options,
-                         limits={"max_inflight": 8} if together else None)
+                         # A long text is spoken sentence by sentence: in one pass it stops at max_tokens or loses sentences.
+                         limits={"max_chunk_chars": 300, **({"max_inflight": seats} if together else {})})
         pack.rename(destination)
 
 
@@ -1891,7 +1823,7 @@ def main():
                 recipe(args.backend, destination, args.precision)
             else:
                 recipe(args.backend, destination)
-    except (OSError, ValueError, BadZipFile, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"get_model: {error}", file=sys.stderr)
         return 1
     print(destination)

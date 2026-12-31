@@ -13,13 +13,24 @@ index a7f36b2..43f740a 100644
  
  namespace engine::io {
  
-@@ -61,9 +62,13 @@ std::string read_text_file(const std::filesystem::path & path) {
+@@ -57,13 +58,24 @@ std::vector<std::filesystem::path> existing_relative_paths(
+ }
+ 
+ std::string read_text_file(const std::filesystem::path & path) {
++#ifdef _WIN32
++    std::vector<char> buffer(1 << 20);  // must outlive the stream
++#endif
+     std::ifstream input(path, std::ios::binary);
      if (!input) {
          throw std::runtime_error("failed to open text file: " + path.string());
      }
 -    std::ostringstream buffer;
 -    buffer << input.rdbuf();
 -    return buffer.str();
++#ifdef _WIN32
++    // Without a buffer set after opening, Microsoft's stream reads 4 KB at a time, whatever read() asks for.
++    input.rdbuf()->pubsetbuf(buffer.data(), static_cast<std::streamsize>(buffer.size()));
++#endif
 +    // In blocks: Apple's C++ library copies `stream << input.rdbuf()` one character at a time.
 +    std::string text;
 +    std::vector<char> block(1 << 16);

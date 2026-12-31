@@ -238,6 +238,7 @@ class TestImageBackend final : public Backend {
         for (int step = 0; step < steps; ++step) {
           if (prompt == "fail " + std::to_string(step)) throw std::runtime_error("the test image failed");
           if (cancelled_) throw std::runtime_error("cancelled");
+          if (step == 0) queue_.progress(0, steps);
           std::this_thread::sleep_for(step_);
           queue_.progress(step + 1, steps, preview ? base64("test preview") : "");
         }
@@ -282,6 +283,7 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
   if (b == "flux-image-3") return make_flux_image_3_backend(name, cfg, err);
   if (b == "flux2-klein") return make_flux2_klein_backend(name, cfg, err);
   if (b == "z-image") return make_z_image_backend(name, cfg, err);
+  if (b == "ideogram4") return make_ideogram4_backend(name, cfg, err);
 #endif
 #ifdef MM_MINIMAX_H3_IMAGE
   if (b == "minimax-h3-image") return make_minimax_h3_backend(name, cfg, err);
@@ -300,7 +302,7 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
          ", real-esrgan"
 #endif
 #ifdef MM_FLUX_IMAGE_3
-         ", flux-image-3, flux2-klein, z-image"
+         ", flux-image-3, flux2-klein, z-image, ideogram4"
 #endif
 #ifdef MM_MINIMAX_H3_IMAGE
          ", minimax-h3-image"

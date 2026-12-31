@@ -6,11 +6,28 @@
 
 namespace kt2n::render {
 
-HostPagePool::HostPagePool(PoolView view) : view_(view) {
+HostPagePool::HostPagePool(PoolView view, int32_t usable) : view_(view) {
   if (view_.n_pages < 0) throw std::invalid_argument("negative page count");
   refs_.assign(size_t(view_.n_pages), 0);
   free_.reserve(size_t(view_.n_pages));
-  for (int32_t p = view_.n_pages - 1; p >= 0; --p) free_.push_back(p);  // pop_back hands out 0, 1, 2, ...
+  extend(usable < 0 ? view_.n_pages : usable);  // pop_back hands out 0, 1, 2, ...
+}
+
+void HostPagePool::extend(int32_t usable) {
+  if (usable > view_.n_pages) throw std::invalid_argument("extend: more pages than the pool has");
+  std::vector<int32_t> fresh;  // in front: pages used before are handed out first
+  for (int32_t p = usable - 1; p >= usable_; --p) fresh.push_back(p);
+  free_.insert(free_.begin(), fresh.begin(), fresh.end());
+  usable_ = std::max(usable_, usable);
+}
+
+bool HostPagePool::shrink(int32_t usable) {
+  if (usable >= usable_) return true;
+  auto past = [&](int32_t p) { return p >= usable; };
+  if (std::count_if(free_.begin(), free_.end(), past) != usable_ - usable) return false;
+  free_.erase(std::remove_if(free_.begin(), free_.end(), past), free_.end());
+  usable_ = usable;
+  return true;
 }
 
 bool HostPagePool::alloc(int32_t n, int32_t* out_pages) {

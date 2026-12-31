@@ -591,6 +591,16 @@ MM_API int32_t mm_batch_policy_set(mm_engine* engine, mm_model_id model, const m
   MM_GUARD_END(err)
 }
 
+MM_API int32_t mm_model_share_device(mm_engine* engine, mm_model_id model, int32_t shared) {
+  MM_GUARD_BEGIN
+  if (!engine) return MM_ERR_INVALID_ARGUMENT;
+  auto m = engine->model(model);
+  if (!m) return MM_ERR_INVALID_HANDLE;
+  m->inst->share_device(shared != 0);
+  return MM_OK;
+  MM_GUARD_END(nullptr)
+}
+
 MM_API int32_t mm_set_step_observer(mm_engine* engine, mm_step_observer fn, void* user) {
   if (!engine) return MM_ERR_INVALID_ARGUMENT;
   if (fn && !(engine->flags & MM_CFG_LAB)) return MM_ERR_UNSUPPORTED;

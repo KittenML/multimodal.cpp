@@ -116,8 +116,9 @@ int64_t ready_frames(const Job& job) {
 
 class Instance final : public vc::ModelInstance {
  public:
-  Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, int batch, ggml_backend_t backend)
-      : sink_(sink), model_(path, threads, backend), batch_(batch), worker_([this] { work(); }) {}
+  Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, int batch, ggml_backend_t backend,
+           bool exact_batches)
+      : sink_(sink), model_(path, threads, backend, exact_batches), batch_(batch), worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -697,8 +698,13 @@ class Plugin final : public vc::ModelPlugin {
     int batch = wanted ? 32 : 4;
     const auto* count = options.get("threads");
     const auto* streams = options.get("batch");
-    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (streams != nullptr))) {
-      return Status::Error(MM_ERR_INVALID_ARGUMENT, "Nemotron supports the options threads and batch", "options");
+    const auto* exact = options.get("exact_batches");
+    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (streams != nullptr) + (exact != nullptr))) {
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "Nemotron supports the options threads, batch and exact_batches",
+                           "options");
+    }
+    if (exact && !exact->is_bool()) {
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "Nemotron exact_batches must be true or false", "exact_batches");
     }
     const auto whole = [](const vc::json::Value* v, int low, int high) {
       return v->is_number() && v->num >= low && v->num <= high && std::floor(v->num) == v->num;
@@ -729,7 +735,7 @@ class Plugin final : public vc::ModelPlugin {
     }
     try {
       *out = std::make_unique<Instance>(ctx.sink, std::filesystem::path(reinterpret_cast<const char8_t*>(ctx.desc->pack)),
-                                        threads, batch, backend);
+                                        threads, batch, backend, exact && exact->b);
       return Status::Ok();
     } catch (const std::bad_alloc&) {
       return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for the Nemotron weights", "backend");

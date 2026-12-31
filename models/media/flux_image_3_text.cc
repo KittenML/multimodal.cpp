@@ -30,7 +30,6 @@
 namespace vc::media {
 namespace {
 
-constexpr int kWidth = 2560;
 constexpr int kAllLayers = 36;
 constexpr int kRopeHalf = 64;
 constexpr int32_t kPad = 151643;
@@ -109,11 +108,16 @@ bool gguf(const std::filesystem::path& checkpoint) { return checkpoint.extension
 struct FluxImage3Text::Model {
   Model(const std::filesystem::path& checkpoint, ggml_backend* device, bool float32, ggml_backend* stream_device,
         bool float32_compute, bool pin_weights, bool q8, bool upsampler, FluxImage3TextShape text_shape)
-      : shape(std::move(text_shape)), tokenizer(gguf(checkpoint) ? checkpoint : checkpoint / "tokenizer.json"),
+      : shape(std::move(text_shape)), tokenizer(shape.tokenizer ? shape.tokenizer : read_tokenizer(checkpoint)),
         // release_pages: after each layer is copied into its own buffer, drop the mapped file pages so they are
         // not counted twice in host memory (they re-fault from the file if read again).
         weights(gguf(checkpoint) ? checkpoint : checkpoint / "model.safetensors.index.json", true),
-        embedding(weights.at(shape.prefix + "embed_tokens.weight")), parameters(context(1 << 20)),
+        embedding([&]() -> const MiniMaxH3Weight& {
+          // Z-Image Turbo's pack, which FLUX.2 may load, has the same Qwen3-4B under names without "model.".
+          if (shape.prefix == "model." && weights.contains("embed_tokens.weight")) shape.prefix.clear();
+          return weights.at(shape.prefix + "embed_tokens.weight");
+        }()),
+        parameters(context(1 << 20)),
         buffer(nullptr, &ggml_backend_buffer_free), uploader(nullptr, &ggml_backend_free), backend(device), stream_device(stream_device),
         scratch(stream_device ? stream_device : device),
         float32_compute(float32_compute) {
@@ -133,6 +137,14 @@ struct FluxImage3Text::Model {
     // their stored type: no widening or requantizing at load, so a mapped CPU stream reads the 4-bit blocks in place.
     prequantized = gguf(checkpoint) && ggml_is_quantized(weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type);
     publisher_rounding = is_cpu_backend(stream_device ? stream_device : device) && !prequantized && !float32 && !q8 && !float32_compute;
+    // FP32 compute (FLUX.3 on a GPU) copies each matmul's weights to FP32, which ggml's GPU backends cannot do for
+    // K-quantized blocks (Q4_K): those matrices multiply at their stored type.
+    if (prequantized && !is_cpu_backend(stream_device ? stream_device : device)) {
+      const auto stored = weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type;
+      if (stored == GGML_TYPE_Q2_K || stored == GGML_TYPE_Q3_K || stored == GGML_TYPE_Q4_K || stored == GGML_TYPE_Q5_K ||
+          stored == GGML_TYPE_Q6_K)
+        this->float32_compute = false;
+    }
     if (prequantized && (float32 || q8))
       throw std::invalid_argument("FLUX text GGUF " + checkpoint.filename().string() + " is already quantized (" +
                                   ggml_type_name(weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type) +
@@ -156,7 +168,7 @@ struct FluxImage3Text::Model {
       else
         uploads.emplace_back(tensor, &source);
     };
-    if (embedding.type != GGML_TYPE_BF16 || embedding.shape[0] != kWidth)
+    if (embedding.type != GGML_TYPE_BF16 || (width != 2560 && width != 4096))  // Qwen3(-VL) 4B or Qwen3-VL 8B
       throw std::runtime_error("unexpected FLUX text embedding dimensions or precision");
     constexpr std::array names{
         "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight",
@@ -256,11 +268,13 @@ struct FluxImage3Text::Model {
 
   bool tapped(size_t layer) const { return std::binary_search(shape.taps.begin(), shape.taps.end(), int(layer) + 1); }
 
-  FluxImage3Prompt encode(std::string_view prompt, const std::function<void()>& check_cancel, size_t max_tokens) const {
+  FluxImage3Prompt encode(std::string_view prompt, const std::function<void()>& check_cancel, size_t max_tokens,
+                          bool generation_prompt) const {
     std::string request = "<|im_start|>user\n";
     request.append(prompt);
-    request.append("<|im_end|>\n").append(shape.generation_prompt);
-    auto ids = tokenizer.tokenize(request);
+    request.append("<|im_end|>\n");
+    if (generation_prompt) request.append(shape.generation_prompt);
+    auto ids = tokenizer->tokenize(request);
     const auto limit = max_tokens ? max_tokens : shape.max_tokens;
     const auto multiple = max_tokens ? max_tokens : shape.pad_multiple;
     const auto real = std::min(ids.size(), limit);
@@ -269,7 +283,7 @@ struct FluxImage3Text::Model {
 
     auto data = context(1 << 20);
     auto operations = context(16 << 20);
-    auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kWidth, count);
+    auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, width, count);
     auto* cosines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
     auto* sines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
     auto* device = stream_device ? stream_device : backend;
@@ -320,9 +334,9 @@ struct FluxImage3Text::Model {
         throw std::runtime_error("FLUX text graph execution failed");
       scratch.ran(graph);
     };
-    std::vector<float> output(count * kWidth * shape.taps.size());
+    std::vector<float> output(count * width * shape.taps.size());
     if (stream_device || mapped_layers) {
-      std::vector<float> layer_output(count * kWidth);
+      std::vector<float> layer_output(count * width);
       for (size_t i = 0, tap = 0; i < layers.size(); ++i) {
         if (check_cancel) check_cancel();
         for (auto member : layer_fields) {
@@ -339,8 +353,8 @@ struct FluxImage3Text::Model {
         if (tapped(i)) {
           ggml_backend_tensor_get(features, layer_output.data(), 0, ggml_nbytes(features));
           for (size_t token = 0; token < count; ++token) {
-            std::copy_n(layer_output.data() + token * kWidth, kWidth,
-                        output.data() + (token * shape.taps.size() + tap) * kWidth);
+            std::copy_n(layer_output.data() + token * width, width,
+                        output.data() + (token * shape.taps.size() + tap) * width);
           }
           ++tap;
         }
@@ -355,12 +369,12 @@ struct FluxImage3Text::Model {
   void fill_inputs(std::span<const int32_t> ids, size_t real, ggml_tensor* input, ggml_tensor* cosines, ggml_tensor* sines,
                    ggml_tensor* mask, ggml_tensor* rope = nullptr) const {
     const auto count = ids.size();
-    std::vector<float> input_rows(count * kWidth), cos_rows(count * kRopeHalf), sin_rows(count * kRopeHalf), triangle(count * count);
+    std::vector<float> input_rows(count * width), cos_rows(count * kRopeHalf), sin_rows(count * kRopeHalf), triangle(count * count);
     const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding.data);
     const auto rotary = [&](float value) { return publisher_rounding ? ggml_bf16_to_fp32(ggml_fp32_to_bf16(value)) : value; };
     for (size_t row = 0; row < count; ++row) {
       if (ids[row] < 0 || ids[row] >= embedding.shape[1]) throw std::invalid_argument("FLUX text token outside the model vocabulary");
-      ggml_bf16_to_fp32_row(table + size_t(ids[row]) * kWidth, input_rows.data() + row * kWidth, kWidth);
+      ggml_bf16_to_fp32_row(table + size_t(ids[row]) * width, input_rows.data() + row * width, width);
       const float position = row < real || !shape.pad_position_one ? float(row) : 1.0f;
       for (int col = 0; col < kRopeHalf; ++col) {
         const float angle = position / std::pow(shape.rope_theta, float(col) / kRopeHalf);
@@ -453,19 +467,20 @@ struct FluxImage3Text::Model {
     ggml_backend_synchronize(stream_device);
     for (const auto& half : halves) scratch.ran(half.graph);
     const size_t count = input->ne[1];
-    std::vector<float> output(count * kWidth * taps.size()), rows(count * kWidth);
+    std::vector<float> output(count * width * taps.size()), rows(count * width);
     for (size_t tap = 0; tap < taps.size(); ++tap) {
       ggml_backend_tensor_get(taps[tap], rows.data(), 0, ggml_nbytes(taps[tap]));
       for (size_t token = 0; token < count; ++token)
-        std::copy_n(rows.data() + token * kWidth, kWidth, output.data() + (token * taps.size() + tap) * kWidth);
+        std::copy_n(rows.data() + token * width, width, output.data() + (token * taps.size() + tap) * width);
     }
     return output;
   }
 
   FluxImage3TextShape shape;
-  QwenImageTokenizer tokenizer;
+  std::shared_ptr<const QwenImageTokenizer> tokenizer;
   MiniMaxH3Weights weights;
   const MiniMaxH3Weight& embedding;
+  const int64_t width = embedding.shape[0];
   Context parameters;
   Buffer buffer;
   std::unique_ptr<RegisteredMemory> registered;  // pinned weights, in place of buffer
@@ -505,7 +520,7 @@ struct FluxImage3Text::Model {
     } release{*this};
     std::string request = "<|im_start|>system\n";
     request.append(system).append("<|im_end|>\n<|im_start|>user\n").append(user).append("<|im_end|>\n<|im_start|>assistant\n");
-    const auto prompt = tokenizer.tokenize(request);
+    const auto prompt = tokenizer->tokenize(request);
     constexpr int32_t kEnd = 151645, kText = 151643;  // <|im_end|>, <|endoftext|>
     const int64_t capacity = int64_t(prompt.size()) + max_new_tokens, head = 128, kv_heads = 8, heads = 32;
     auto cache_meta = context(1 << 16);
@@ -525,7 +540,7 @@ struct FluxImage3Text::Model {
       const int64_t count = int64_t(step.size()), total = past + count;
       auto data = context(1 << 20);
       auto operations = context(64 << 20);
-      auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kWidth, count);
+      auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, width, count);
       auto* cosines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
       auto* sines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
       auto* mask = count > 1 ? ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, total, count) : nullptr;
@@ -570,7 +585,7 @@ struct FluxImage3Text::Model {
         auto* m = norm(x, w.output_norm);
         x = ggml_add(c, x, ggml_mul_mat(c, w.down, ggml_mul(c, ggml_silu(c, ggml_mul_mat(c, w.gate, m)), ggml_mul_mat(c, w.up, m))));
       }
-      auto* last = ggml_view_2d(c, x, kWidth, 1, x->nb[1], (count - 1) * x->nb[1]);
+      auto* last = ggml_view_2d(c, x, width, 1, x->nb[1], (count - 1) * x->nb[1]);
       auto* output = ggml_mul_mat(c, output_head, norm(ggml_cont(c, last), final_norm));
       ggml_set_output(output);
       auto* graph = ggml_new_graph_custom(c, 16384, false);
@@ -579,11 +594,11 @@ struct FluxImage3Text::Model {
       std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace(
           ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free);
       if (!workspace || !ggml_gallocr_alloc_graph(workspace.get(), graph)) throw std::runtime_error("FLUX upsampler graph allocation failed");
-      std::vector<float> rows(size_t(count) * kWidth), cos_rows(size_t(count) * kRopeHalf), sin_rows(size_t(count) * kRopeHalf);
+      std::vector<float> rows(size_t(count) * width), cos_rows(size_t(count) * kRopeHalf), sin_rows(size_t(count) * kRopeHalf);
       const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding.data);
       for (int64_t row = 0; row < count; ++row) {
         if (step[row] < 0 || step[row] >= embedding.shape[1]) throw std::invalid_argument("FLUX upsampler token outside the vocabulary");
-        ggml_bf16_to_fp32_row(table + size_t(step[row]) * kWidth, rows.data() + row * kWidth, kWidth);
+        ggml_bf16_to_fp32_row(table + size_t(step[row]) * width, rows.data() + row * width, width);
         for (int col = 0; col < kRopeHalf; ++col) {
           const float angle = float(past + row) / std::pow(shape.rope_theta, float(col) / kRopeHalf);
           cos_rows[row * kRopeHalf + col] = std::cos(angle);
@@ -611,7 +626,7 @@ struct FluxImage3Text::Model {
       generated.push_back(next);
       step = {next};
     }
-    return tokenizer.decode(generated);
+    return tokenizer->decode(generated);
   }
 };
 
@@ -623,14 +638,18 @@ FluxImage3Text::FluxImage3Text(const std::filesystem::path& checkpoint, ggml_bac
 
 FluxImage3Text::~FluxImage3Text() = default;
 
+std::shared_ptr<const QwenImageTokenizer> FluxImage3Text::read_tokenizer(const std::filesystem::path& checkpoint) {
+  return std::make_shared<QwenImageTokenizer>(gguf(checkpoint) ? checkpoint : checkpoint / "tokenizer.json");
+}
+
 std::string FluxImage3Text::upsample(std::string_view system, std::string_view user, int max_new_tokens,
                                      float presence_penalty, const std::function<void()>& check_cancel) const {
   return model_->generate(system, user, max_new_tokens, presence_penalty, check_cancel);
 }
 
 FluxImage3Prompt FluxImage3Text::encode(std::string_view prompt, const std::function<void()>& check_cancel,
-                                        size_t max_tokens) const {
-  return model_->encode(prompt, check_cancel, max_tokens);
+                                        size_t max_tokens, bool generation_prompt) const {
+  return model_->encode(prompt, check_cancel, max_tokens, generation_prompt);
 }
 
 ggml_backend* FluxImage3Text::copy_queue() const { return model_->uploader.get(); }

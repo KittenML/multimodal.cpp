@@ -68,7 +68,7 @@ diff --git a/src/ggml-cuda/mmq.cuh b/src/ggml-cuda/mmq.cuh
 index 3bf2def..232c355 100644
 --- a/src/ggml-cuda/mmq.cuh
 +++ b/src/ggml-cuda/mmq.cuh
-@@ -1470,8 +1470,18 @@ struct mmq_args {
+@@ -1470,8 +1470,19 @@ struct mmq_args {
      int64_t ntj;
      int J_best; // Tile width in ne11(dense)/ne12(MoE) direction to use for optimal performance.
      ggml_cuda_mm_fusion_args_device fusion = {}; // gate != nullptr selects the fused gate/up/GLU path
@@ -81,13 +81,14 @@ index 3bf2def..232c355 100644
 +// With an F32 left operand it takes cuBLAS in FP32 math, because TF32 changes a column with the shape; FP32 can too, at
 +// some shapes, so the caller keeps the matrix shapes of such a product fixed.
 +static __host__ bool ggml_cuda_exact_columns(const ggml_tensor * dst) {
-+    return dst->op == GGML_OP_MUL_MAT && ggml_prec_get_acc(dst) == GGML_PREC_F32 && ggml_prec_get_src(dst, 1) == GGML_PREC_Q8;
++    return dst->op == GGML_OP_MUL_MAT && ggml_prec_get_src(dst, 1) == GGML_PREC_Q8 &&
++        (ggml_prec_get_acc(dst) == GGML_PREC_F32 || ggml_prec_get_acc(dst) == GGML_PREC_F16);
 +}
 +
  static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const int cc) {
      const size_t nbs_ids = config.J*sizeof(int);
      const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
-@@ -1569,6 +1579,9 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
+@@ -1569,6 +1580,9 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
          // Use a 512-thread budget per CU when the tiles do not fill the device.
          nblocks_stream_k = std::min(nwork, nsm * std::max(1, 512 / config.nthreads));
      }

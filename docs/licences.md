@@ -2,6 +2,8 @@
 
 Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GPL=ON`.
 
+## Model weights
+
 | Model | Weights | Access |
 |---|---|---|
 | Kokoro | [Apache-2.0](https://huggingface.co/hexgrad/Kokoro-82M/tree/f3ff3571791e39611d31c381e3a41a3af07b4987) | Open download |
@@ -9,7 +11,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | VieNeu V3 Turbo | [Apache-2.0](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/tree/61b85e3d937fbbacb387714180e8182823512523) | Open download |
 | Chatterbox Turbo | [MIT](https://huggingface.co/ResembleAI/chatterbox-turbo/tree/749d1c1a46eb10492095d68fbcf55691ccf137cd) | Open download |
 | Kyutai TTS | [CC BY 4.0](https://huggingface.co/kyutai/tts-1.6b-en_fr/tree/f65439609986c392cb12df63938abcc550c3fb15) | Open download. The ready CPU pack's `0a67` voice is CC0 1.0. |
-| Mithi V1 Flash | [Apache-2.0](https://huggingface.co/Oomni/mithi-v1-flash/tree/01716823f690fe90d986d2deeb2d52e589fbf157) | Open download |
+| Mithi V1 Flash | [Apache-2.0](https://huggingface.co/Oomni/mithi-v1-flash/tree/01716823f690fe90d986d2deeb2d52e589fbf157) | Open download. Its text data includes eSpeak NG's, which is GPL-3.0-or-later. |
 | AST AudioSet | [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593/tree/f826b80d28226b62986cc218e5cec390b1096902) | Open download |
 | WeSpeaker ResNet34-LM | [CC BY 4.0](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/tree/f0c48c298fd835726c27956a5d617bad7115627e) | Open download |
 | Cohere Transcribe 2.0 | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/e7a14c47621a0b2f905fe22e42f601ac0e218201) | Open download |
@@ -19,8 +21,8 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Nemotron 3 Diarization | [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba) | Open download |
 | Whisper large-v3-turbo | [MIT](https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9) | Open download |
 | IndicConformer 600M | [MIT](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual/tree/2a77d305038dfc502fd9464e7d028b90381976cb) | Default ONNX pack is gated and requires Hugging Face approval and login. [Public NeMo Hindi CPU pack](models/indicconformer.md) is openly available. |
-| KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download |
-| KittenASR | [Publisher checkpoints](https://huggingface.co/KittenML/models) | No listed weight licence. |
+| KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download. KittenTTS 2: [Stellon Labs Community License](https://huggingface.co/KittenML/kitten-tts-2/blob/main/LICENSE.md), which limits commercial use. |
+| KittenASR | [Publisher checkpoints](https://huggingface.co/KittenML/models) | Small Enhanced: Apache-2.0. The others list no weight licence. |
 | Qwen3-TTS and Qwen3-ASR | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) and [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) | Open downloads |
 | Parakeet TDT 0.6B v3 | [NVIDIA model terms](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Open download |
 | OmniVoice | [CC BY-NC](https://huggingface.co/k2-fsa/OmniVoice) | Non-commercial. Review the tokenizer's separate terms. |
@@ -31,15 +33,35 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Qwen Image 2.1 Turbo | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/fc13ba1986fcb905854dc8de2f52eee395f49b5b/LICENSE) | Non-commercial research and evaluation under the published terms |
 | FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/3b767ff9b5261d71645e2ec49d87d298d955238d/LICENSE.md) | Open download. The publisher's licence applies. |
 | Z-Image Turbo | [Apache-2.0](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo/blob/f332072aa78be7aecdf3ee76d5c247082da564a6/README.md) | Open download |
+| Ideogram 4.6 dev | [Ideogram Non-Commercial Model Agreement](https://github.com/ideogram-oss/ideogram4.6/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) | Gated publisher download. Non-commercial use, or commercial use while annual revenue is under US$1 million. Not offered as a hosted service. [Conditions](#ideogram-46). |
 | Real-ESRGAN | [BSD-3-Clause](https://github.com/xinntao/Real-ESRGAN/blob/a4abfb2979a7bbff3f69f58f58ae324608821e27/LICENSE) | Open download |
 | Wan2.2 TI2V-5B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) | Open download |
 | LTX-2.5 | [LTX-2.x Community License](https://huggingface.co/Lightricks/LTX-2.5) | Open download. The publisher's licence applies. |
 
+## Ideogram 4.6
+
+The Ideogram 4.6 weights, and the GGUF files converted from them, are under the [Ideogram Non-Commercial Model Agreement](https://github.com/ideogram-oss/ideogram4.6/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) (last updated 9 December 2026). It is not an open-source licence.
+
+- Use is allowed for non-commercial purposes, and for commercial use only while the user's annual revenue, with affiliates, is under US$1 million.
+- Do not offer it as a hosted service (API, web access or any other remote means). The agreement forbids a commercial model service, and this project does not offer the model as a hosted service at all.
+- A copy of the weights or of a converted file may be passed on only under terms at least as strict as the agreement, with a copy of the agreement, its `Notice` text file, a prominent statement that the files were modified, and the same warranty disclaimer and liability limits. Do not imply that Ideogram made or endorses a converted file. `tools/convert_ideogram46_gguf.py` writes the agreement and the `Notice` next to the files it makes.
+- Follow Ideogram's [usage policy](https://ideogram.ai/legal/usage-policy), and do not remove or bypass safety measures in the model.
+
+The text encoder is Qwen3-VL (Apache-2.0). The publisher's inference code, which the engine follows, is Apache-2.0.
+
 ## Bundled runtimes
+
+### KittenML engines
 
 The KittenTTS and KittenASR engines are KittenML code (Apache-2.0) in `models/kitten_tts` and `models/kitten_asr`. Their third-party notices are in the [Lite](../models/kitten_tts/lite/NOTICE), [kt2n](../models/kitten_tts/kt2n/NOTICE) and [KittenASR](../models/kitten_asr/kasr/NOTICE) engine folders. KittenASR builds llama.cpp and ggml (MIT) from a pinned upstream commit with KittenML's patch.
 
-Desktop archives bundle LGPL FFmpeg and the [BSD-2-Clause OpenH264 codec](https://github.com/cisco/openh264/blob/v2.7.0/LICENSE). Licence notices and source references are in `share/licenses`. Kokoro and Mithi load eSpeak NG in separate helper programs, and the bundled Sano runner uses it too. Those helpers and Sano are distributed under GPL-3.0-or-later; their source is in this repository. The rest of Multimodal.cpp, including the CLI, the server and the other runners, is Apache-2.0.
+### Desktop archives
+
+- Desktop archives bundle LGPL FFmpeg and the [BSD-2-Clause OpenH264 codec](https://github.com/cisco/openh264/blob/v2.7.0/LICENSE). Licence notices and source references are in `share/licenses`.
+- Kokoro and Mithi load eSpeak NG in separate helper programs, and the bundled Sano runner uses it too. Those helpers and Sano are distributed under GPL-3.0-or-later; their source is in this repository.
+- The rest of Multimodal.cpp, including the CLI, the server and the other runners, is Apache-2.0.
+
+### Components
 
 | Component | Licence |
 |---|---|

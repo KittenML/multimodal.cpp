@@ -490,7 +490,8 @@ Tools tools() {
   Tools result{tool_path("MULTIMODAL_GO_IOS", "ios"), tool_path("MULTIMODAL_PLUMESIGN", "plumesign")};
   if (!fs::is_regular_file(result.go_ios)) {
     throw RunnerError("go-ios was not found at " + path_text(result.go_ios), {},
-                      "reinstall the multimodal package or set MULTIMODAL_GO_IOS to the go-ios `ios` executable");
+                      "install the full multimodal package (the Kitten one has no iPhone tool) or set "
+                      "MULTIMODAL_GO_IOS to the go-ios `ios` executable");
   }
 #if defined(__APPLE__)
   if (env("MULTIMODAL_IPHONE_TOOLS") != "go-ios")

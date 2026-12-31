@@ -1,7 +1,16 @@
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 static int device;
+
+int hipGetDeviceCount(int* count) {
+  const char* list = getenv("HIP_VISIBLE_DEVICES");
+  if (list && strcmp(list, "broken") == 0) return 999;  // hipErrorUnknown
+  *count = list && strcmp(list, "-1") == 0 ? 0 : 2;
+  return *count ? 0 : 100;  // hipErrorNoDevice
+}
 
 int hipSetDevice(int ordinal) {
   if (ordinal != 0 && ordinal != 1) return 1;

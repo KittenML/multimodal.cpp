@@ -77,6 +77,12 @@ struct Config {
   int device = 0;                    // GPU number; ggml builds: -1 = the CPU
   int threads = 0;                   // ggml builds: CPU threads (0 = half of the logical CPUs)
   int max_rows = 64;                 // concurrent rows = K/V slots (<= kMaxRows)
+  // > 0 and < max_rows: only this many K/V slots (and the scratch slot) take GPU memory at create; submit() backs more
+  // as rows need them, while memory is free. Needs CUDA virtual memory management, else every slot is backed.
+  int mapped_rows = 0;
+  // With mapped_rows: > 0 and < voice_store_bytes backs only that much of the voice store at create, and the rest as
+  // voices are placed there.
+  size_t mapped_voice_store_bytes = 0;
   int max_ctx = 4096;                // K/V columns per slot (the reference default 4096)
   int ctx_limit = 4096;              // the reference context limit for the demo-chunked ceiling rule
   // New tokens per prefill call (all rows of an admission); sizes the prefill workspace (36 KiB per token).  A voice
@@ -248,6 +254,9 @@ class Engine {
   // Queue a row; it is admitted (prefill + first token) at the next pump().  Returns 0, or -1 + *err when the
   // request is invalid or the engine is full (back-pressure: the caller retries later).
   virtual int submit(const RowRequest& row, std::string* err) = 0;
+  // Gives back the K/V slots and voice store bytes backed after create (Config::mapped_rows). Driver thread. false:
+  // rows or voices still sit in them.
+  virtual bool trim() { return true; }
   // The row ends with a kCancelled event at the next pump() (no more tokens after it).
   virtual void cancel(uint64_t tag) = 0;
 

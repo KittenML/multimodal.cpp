@@ -2,14 +2,18 @@
 
 ## What you need
 
-- A 64-bit ARM phone (`arm64-v8a`) with Android 10 or later and an ARMv8.2-A CPU with dot-product and FP16 instructions (Cortex-A55, Cortex-A75 or newer).
+- A 64-bit ARM phone (`arm64-v8a`) with Android 10 or later.
+- An ARMv8.2-A CPU with dot-product and FP16 instructions (Cortex-A55, Cortex-A75 or newer).
 - One of these shells:
   - [Termux](https://termux.dev) on the phone.
   - `adb` from Android Platform Tools on a computer, with USB debugging turned on.
 
-An Android emulator on an x86-64 computer can't run these packages: its ARM translation has no dot-product instructions.
+The Android package:
 
-The Android package runs every model on the phone's CPU, so no driver is needed. It includes the same `multimodal` CLI as the desktop packages, plus FFmpeg and eSpeak NG.
+- runs models on the phone's CPU, so no driver is needed, and
+- includes the same `multimodal` CLI as the desktop packages, plus FFmpeg and eSpeak NG.
+
+An Android emulator on an x86-64 computer can't run these packages: its ARM translation has no dot-product instructions.
 
 ## Install with Termux
 
@@ -19,7 +23,9 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 ```
 
-The installer detects Termux and picks the `android-arm64` archive. Models are cached in `~/.cache/multimodal`. See [Install](../install.md) for the install location and how to uninstall.
+- The installer detects Termux and picks the `android-arm64` archive.
+- Models are cached in `~/.cache/multimodal`.
+- See [Install](../install.md) for the install location and how to uninstall.
 
 ## Install with adb
 
@@ -50,7 +56,10 @@ multimodal run kokoro "Hello" -o hello.wav
 multimodal run whisper-turbo speech.wav
 ```
 
-The first run downloads the model. By default the CLI uses the phone's performance cores. To set the thread count, use `--threads N`. When you work over adb, copy the output to your computer with `adb pull /data/local/tmp/hello.wav`. See the [CLI reference](../cli.md).
+- The first run downloads the model.
+- By default the CLI uses the phone's performance cores. To set the thread count, use `--threads N`.
+- Over adb, copy the output to your computer with `adb pull /data/local/tmp/hello.wav`.
+- See the [CLI reference](../cli.md).
 
 To serve the [HTTP API](../server.md), run `multimodal serve` on the phone. Over adb, forward the port to your computer first.
 
@@ -72,7 +81,10 @@ error: minimax-h3-image:bf16 needs conversion
 hint: on a computer with a Multimodal.cpp checkout, run: python3 tools/get_model.py minimax-h3 --backend cpu; then copy the contents of the folder it prints (FOLDER) to /data/local/tmp/multimodal/cache/converted/minimax-h3-image/bf16 (over adb: adb push FOLDER/. /data/local/tmp/multimodal/cache/converted/minimax-h3-image/bf16)
 ```
 
-Run the command on the computer, then copy the folder it prints to the path in the hint. Over adb, use the `adb push` command from the hint. In Termux the path is under `~/.cache/multimodal/converted`. After that, `multimodal list` shows the model as pulled and `run` works as usual. To remove the converted files, use `multimodal rm minimax-h3-image:bf16`.
+1. Run the command from the hint on the computer.
+2. Copy the folder it prints to the path in the hint. Over adb, use the `adb push` command from the hint. In Termux the path is under `~/.cache/multimodal/converted`.
+
+After that, `multimodal list` shows the model as pulled and `run` works as usual. To remove the converted files, use `multimodal rm minimax-h3-image:bf16`.
 
 ## Models
 
@@ -80,17 +92,24 @@ Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash ‡, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
+| Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Speaker diarization | Nemotron 3 Diarization |
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
-| Image | FLUX.2 Klein 4B §, FLUX.3 Klein, MiniMax-H3-Image ‡, Qwen Image 2.1, Qwen Image 2.1 Turbo §, Z-Image Turbo § |
+| Image | FLUX.2 Klein 4B §, FLUX.3 Klein, Ideogram 4.6 dev §, MiniMax-H3-Image ‡, Qwen Image 2.1, Qwen Image 2.1 Turbo §, Z-Image Turbo § |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
-§ Needs a phone with 16 GB of memory; the model page gives the precisions that ran. FLUX.2 Klein 4B needs it at its default `q8_0`; `q4_k` made a 512x512 picture on the 12 GB Galaxy S25.
-
 ‡ Converted on a computer; see [Converted models](#converted-models). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
+
+§ Needs a phone with 16 GB of memory; the model page gives the precisions that ran. FLUX.2 Klein 4B needs it at its default `q8_0`. Smaller settings made a picture on the 12 GB Galaxy S25:
+
+| Model | With | Picture |
+|---|---|---|
+| FLUX.2 Klein 4B | `q4_k` | 512x512 |
+| Z-Image Turbo | `--text-encoder q4_k` | 512x512 |
+| Qwen Image 2.1 Turbo | `q4_k` | 512x512 |
+| Ideogram 4.6 dev | `q4_k` and `--text-encoder q4_k` | 256x256 |
 
 ## Results on phones
 
@@ -102,7 +121,16 @@ Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2
 | Galaxy A36 | Snapdragon 6 Gen 3 | 6 GB | 16 |
 | Galaxy A16 | MediaTek Helio G99 | 4 GB | 14 |
 
-Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription is an 11-second English clip, speech is one sentence, and image and video are 128×128 with 4 steps (video: 9 frames). × means the weights are more than 1.5 times the phone's RAM; — means not run on that phone.
+Seconds for one `multimodal run` on the phone's CPU, after `pull`.
+
+| Task | Input or output |
+|---|---|
+| Transcription | An 11-second English clip |
+| Speech | One sentence |
+| Image and video | 128×128 with 4 steps (video: 9 frames) |
+
+- × means the weights are more than 1.5 times the phone's RAM.
+- — means not run on that phone.
 
 | Model | Task | Galaxy S25 | Pixel 9 | Galaxy S24 | Galaxy A36 | Galaxy A16 |
 |---|---|---|---|---|---|---|
@@ -148,6 +176,8 @@ Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription
 | LTX-2.5 | t2v (q4_k) | × | × | × | × | × |
 | Wan2.2 TI2V-5B | t2v (q4_k) | 683.4 s | — | — | — | — |
 
+### Streaming
+
 `kitten-tts-2-gguf:ternary` streams on a phone, but none of these phones keeps up reliably, so playback pauses. Making 11 seconds of speech with a running `multimodal serve`:
 
 | | Galaxy S25 | Pixel 9 | Galaxy S24 | Galaxy A36 | Galaxy A16 |
@@ -167,7 +197,16 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Chatterbox Turbo | Galaxy S25 | 4 s of speech, 8-bit | Multimodal.cpp<br>audio.cpp | **12.4 s**<br>13.5 s |
 | Qwen3-TTS Base | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **3.47 s**<br>7.66 s |
 | Qwen3-TTS CustomVoice | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **9.84 s**<br>17.6 s |
+| Qwen3-TTS 1.7B Base | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **8.83 s**<br>17.4 s |
+| Qwen3-TTS 1.7B VoiceDesign | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **9.40 s**<br>16.5 s |
 | BreezeTTS 2 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 19.7 s<br>20.3 s |
+| Sano | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **143 ms**<br>291 ms |
+| VieNeu V3 Turbo | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **701 ms**<br>1.26 s |
+| OmniVoice | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 45.7 s<br>**43.4 s** |
+| KittenTTS 2 | Galaxy S25 | mixed (ternary) | Multimodal.cpp<br>audio.cpp | **4.82 s**<br>17.0 s |
+| KittenTTS 2 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **12.6 s**<br>14.1 s |
+| KittenTTS 2 Mini | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **2.69 s**<br>4.44 s |
+| KittenTTS Mini 0.8 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **2.21 s**<br>2.85 s |
 | Whisper large-v3-turbo | Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | **7.16 s**<br>9.98 s |
 | Qwen3-ASR 0.6B | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **4.50 s**<br>5.22 s |
 | Qwen3-ASR 0.6B | Galaxy S25 Ultra | 32-bit | Multimodal.cpp<br>audio.cpp | **3.92 s**<br>4.58 s |
@@ -182,19 +221,28 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Moonshine Streaming Tiny | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **360 ms**<br>399 ms |
 | Moonshine Streaming Small | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **1.10 s**<br>1.54 s |
 | Moonshine Streaming Medium | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **2.16 s**<br>2.89 s |
+| KittenASR Tiny | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **1.01 s**<br>7.33 s |
 | AST AudioSet | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.29 s**<br>2.78 s<br>1.51 s |
 | AST AudioSet | Galaxy S25 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.40 s**<br>1.82 s<br>11.1 s |
 | AST AudioSet | Galaxy S25 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.39 s**<br>20.0 s<br>4.56 s |
 | AST AudioSet | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.27 s**<br>1.96 s<br>1.46 s |
 | WeSpeaker ResNet34-LM | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **206 ms**<br>1.04 s |
 | Nemotron 3 Diarization | Galaxy S25 | 60 s, 32-bit | Multimodal.cpp<br>audio.cpp | **2.29 s**<br>2.67 s |
+| Qwen Image 2.1 | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 990 s<br>**968 s** |
 | FLUX.3 Klein | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **473 s**<br>693 s |
+| Z-Image Turbo | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **729 s**<br>758 s |
 | FLUX.2 Klein | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 523 s<br>**467 s** |
+| Qwen Image 2.1 Turbo | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 681 s<br>**667 s** |
 | Wan2.2 TI2V-5B | Galaxy S25 | tiny test clip, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **47.6 s**<br>152 s |
 
 ## Build into an Android app
 
-On a Linux x86-64 host with CMake 3.28+, Ninja, a JDK, `patchelf`, `zip` and NDK r27c or newer in `ANDROID_NDK`, build the AAR.
+On a Linux x86-64 host you need:
+
+- CMake 3.28+, Ninja, a JDK, `patchelf` and `zip`.
+- NDK r27c or newer in `ANDROID_NDK`.
+
+Build the AAR.
 
 ```sh
 cmake --preset android
@@ -202,4 +250,11 @@ cmake --build --preset android
 bash packaging/android/build_aar.sh
 ```
 
-Add the AAR in `dist` to your app as a file dependency. It targets `arm64-v8a` and API 24 or later. Include the native libraries required by the selected model plugins. Copy the bundled model registry to an app-private file and pass its path to `new Engine(0, null, registryPath)`. Call `Engine.load` with the model ID, pack path and optional JSON model options. The Java API also provides `Model.transcribe` with prompt, timestamps and model-specific controls when the matching transcription plugin is built. The default build includes Kokoro.
+The AAR targets `arm64-v8a` and API 24 or later. The default build includes Kokoro.
+
+1. Add the AAR in `dist` to your app as a file dependency.
+2. Include the native libraries required by the selected model plugins.
+3. Copy the bundled model registry to an app-private file and pass its path to `new Engine(0, null, registryPath)`.
+4. Call `Engine.load` with the model ID, pack path and optional JSON model options.
+
+The Java API also provides `Model.transcribe` with prompt, timestamps and model-specific controls when the matching transcription plugin is built.

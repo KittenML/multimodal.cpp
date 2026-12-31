@@ -4781,28 +4781,37 @@ inline bool parse_multipart_boundary(const std::string &content_type,
   return !boundary.empty() && boundary.size() <= 70;
 }
 
-inline void parse_disposition_params(const std::string &s, Params &params) {
-  std::set<std::string> cache;
-  split(s.data(), s.data() + s.size(), ';', [&](const char *b, const char *e) {
-    std::string kv(b, e);
-    if (cache.find(kv) != cache.end()) { return; }
-    cache.insert(kv);
-
-    std::string key;
+// Changed from upstream, which splits at every ';' and '=', so a file name that
+// holds one arrived cut. A quoted value is read to its closing quote, with \" and
+// \\ as the characters they escape. False: the header is malformed.
+inline bool parse_disposition_params(const std::string &s, Params &params) {
+  size_t i = 0;
+  while (i < s.size()) {
+    const auto at = (std::min)(s.find_first_of(";=", i), s.size());
+    const auto key = trim_copy(s.substr(i, at - i));
+    i = at + 1;
     std::string val;
-    split(b, e, '=', [&](const char *b2, const char *e2) {
-      if (key.empty()) {
-        key.assign(b2, e2);
+    if (at < s.size() && s[at] == '=') {
+      while (i < s.size() && is_space_or_tab(s[i])) { i++; }
+      if (i < s.size() && s[i] == '"') {
+        for (i++; i < s.size() && s[i] != '"'; i++) {
+          if (s[i] == '\\' && i + 1 < s.size() && (s[i + 1] == '"' || s[i + 1] == '\\')) { i++; }
+          val += s[i];
+        }
+        if (i == s.size()) { return false; }
+        for (i++; i < s.size() && is_space_or_tab(s[i]); i++) {}
+        if (i < s.size() && s[i] != ';') { return false; }
+        i++;
       } else {
-        val.assign(b2, e2);
+        const auto end = (std::min)(s.find(';', i), s.size());
+        val = trim_copy(s.substr(i, end - i));
+        if (val.find('"') != std::string::npos) { return false; }
+        i = end + 1;
       }
-    });
-
-    if (!key.empty()) {
-      params.emplace(trim_double_quotes_copy((key)),
-                     trim_double_quotes_copy((val)));
     }
-  });
+    if (!key.empty()) { params.emplace(key, val); }
+  }
+  return true;
 }
 
 #ifdef CPPHTTPLIB_NO_EXCEPTIONS
@@ -4930,8 +4939,11 @@ public:
                 trim_copy(header.substr(header_disposition.size()));
             if (start_with_case_ignore(disposition, form_data)) {
               Params params;
-              parse_disposition_params(disposition.substr(form_data.size()),
-                                       params);
+              if (!parse_disposition_params(disposition.substr(form_data.size()),
+                                            params)) {
+                is_valid_ = false;
+                return false;
+              }
 
               auto it = params.find("name");
               if (it != params.end()) {

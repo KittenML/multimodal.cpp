@@ -1,0 +1,131 @@
+diff --git a/include/edge-dit.h b/include/edge-dit.h
+index 47846d2..0cb23f1 100644
+--- a/include/edge-dit.h
++++ b/include/edge-dit.h
+@@ -334,6 +334,17 @@ ED_API ed_status_t ed_generate_video(
+     ed_video_t * out
+ );
+
++/* Wan only. The clean latent is borrowed until the callback returns, in width, height, frames, channels order. */
++#define ED_WAN_PREVIEW 1
++typedef void (*ed_wan_preview_fn)(void * user, int step, int steps, const float * latent, const int64_t shape[4]);
++ED_API ed_status_t ed_generate_video_with_preview(
++    ed_context_t * ctx,
++    const ed_video_generation_params_t * params,
++    ed_video_t * out,
++    ed_wan_preview_fn preview,
++    void * user
++);
++
+ ED_API void ed_free_image(ed_image_t * image);
+ ED_API void ed_free_image_batch(ed_image_batch_t * batch);
+ ED_API void ed_free_video(ed_video_t * video);
+diff --git a/src/core/runtime/edge_dit_engine.cpp b/src/core/runtime/edge_dit_engine.cpp
+index 873c2ef..859a186 100644
+--- a/src/core/runtime/edge_dit_engine.cpp
++++ b/src/core/runtime/edge_dit_engine.cpp
+@@ -335,10 +335,12 @@ ed_status_t EdgeDitEngine::generate_image(const ed_image_generation_params_t* pa
+ }
+
+ ed_status_t EdgeDitEngine::generate_video(const ed_video_generation_params_t* params,
+-                                           ed_video_t* out) {
++                                           ed_video_t* out, ed_wan_preview_fn preview, void* user) {
+     last_error_.clear();
+     generation_control_.reset_idle();
+     GenerationResetGuard guard{generation_control_};
++    generation_control_.wan_preview = preview;
++    generation_control_.wan_user = user;
+     if (out != nullptr) {
+         out->frames = nullptr;
+         out->frame_count = 0;
+diff --git a/src/core/runtime/edge_dit_engine.hpp b/src/core/runtime/edge_dit_engine.hpp
+index 6cc2fa0..716bd86 100644
+--- a/src/core/runtime/edge_dit_engine.hpp
++++ b/src/core/runtime/edge_dit_engine.hpp
+@@ -28,7 +28,9 @@ public:
+
+     ed_status_t generate_video(
+         const ed_video_generation_params_t* params,
+-        ed_video_t* out
++        ed_video_t* out,
++        ed_wan_preview_fn preview = nullptr,
++        void* user = nullptr
+     );
+
+     bool supports_image_generation() const;
+diff --git a/src/core/runtime/model_runtime.hpp b/src/core/runtime/model_runtime.hpp
+index bd0a7dc..a376175 100644
+--- a/src/core/runtime/model_runtime.hpp
++++ b/src/core/runtime/model_runtime.hpp
+@@ -71,7 +71,12 @@ struct GenerationControl {
+     std::atomic<int> current_step{0};
+     std::atomic<int> total_steps{0};
+
++    ed_wan_preview_fn wan_preview = nullptr;
++    void* wan_user = nullptr;
++
+     void reset_idle() {
++        wan_preview = nullptr;
++        wan_user = nullptr;
+         active.store(false, std::memory_order_relaxed);
+         cancel_requested.store(false, std::memory_order_relaxed);
+         cancelled.store(false, std::memory_order_relaxed);
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 623cf2e..57d5058 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -1314,6 +1314,24 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+         }
+         if (control != nullptr) {
+             control->step_done();
++            if (control->wan_preview != nullptr) {
++                const auto& shape = denoised.shape();
++                // Wan can keep a trailing batch dimension even for a single clip.
++                if (shape.size() != 4 && !(shape.size() == 5 && shape[4] == 1)) {
++                    set_error(error, "Wan preview expects a single clip");
++                    model->free_compute_buffer();
++                    return {};
++                }
++                control->wan_preview(control->wan_user, control->current_step.load(), control->total_steps.load(),
++                                     denoised.data(), shape.data());
++                // The last preview can also end the request, before the VAE decodes the clip.
++                if (control->should_cancel()) {
++                    control->mark_cancelled();
++                    set_error(error, "generation cancelled");
++                    model->free_compute_buffer();
++                    return {};
++                }
++            }
+         }
+     }
+
+diff --git a/src/edge_dit.cpp b/src/edge_dit.cpp
+index d3866dc..e2c6af6 100644
+--- a/src/edge_dit.cpp
++++ b/src/edge_dit.cpp
+@@ -250,6 +250,16 @@ ed_status_t ed_generate_video(
+     ed_context_t* ctx,
+     const ed_video_generation_params_t* params,
+     ed_video_t* out
++) {
++    return ed_generate_video_with_preview(ctx, params, out, nullptr, nullptr);
++}
++
++ed_status_t ed_generate_video_with_preview(
++    ed_context_t* ctx,
++    const ed_video_generation_params_t* params,
++    ed_video_t* out,
++    ed_wan_preview_fn preview,
++    void* user
+ ) {
+     if (out != nullptr) {
+         *out = {};
+@@ -268,7 +278,7 @@ ed_status_t ed_generate_video(
+     }
+
+     ed_video_t tmp = {};
+-    ed_status_t status = ctx->engine->generate_video(params, &tmp);
++    ed_status_t status = ctx->engine->generate_video(params, &tmp, preview, user);
+
+     if (status != ED_STATUS_OK) {
+         ed_free_video(&tmp);

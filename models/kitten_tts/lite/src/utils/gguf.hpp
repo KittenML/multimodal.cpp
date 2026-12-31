@@ -4,13 +4,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "../../../../../core/include/vc/file_range.h"
 #include "../../../../turbo/gguf_read.h"  // header-only GGUF cursor
 #include "file_open.hpp"
 
@@ -96,11 +95,7 @@ inline bool kt_read_gguf(const std::string& path, KtGguf* out) {
 // The bytes of a data file. "<x>.gguf/<name>" names <name> inside <x>.gguf: its tensor (a bundle of files made by
 // tools/kitten_tiny_to_gguf.py) or its string KV. Any other path is read as a file. False when there is none.
 inline bool kt_read_data_file(const std::string& path, std::string& out) {
-    std::ifstream plain(path, std::ios::binary);
-    if (plain) {
-        out.assign(std::istreambuf_iterator<char>(plain), {});
-        return true;
-    }
+    if (vc::FileRange(path).read_all(out)) return true;
     const size_t at = path.rfind(".gguf");
     if (at == std::string::npos || at + 6 >= path.size() || (path[at + 5] != '/' && path[at + 5] != '\\')) return false;
     const std::string file = path.substr(0, at + 5), name = path.substr(at + 6);
@@ -112,9 +107,8 @@ inline bool kt_read_data_file(const std::string& path, std::string& out) {
     }
     const auto tensor = gguf.tensors.find(name);
     if (tensor == gguf.tensors.end()) return false;
-    std::ifstream bundle(file, std::ios::binary);
     out.resize(tensor->second.nbytes);
-    return bool(bundle.seekg((std::streamoff)tensor->second.offset).read(out.data(), (std::streamsize)out.size()));
+    return vc::FileRange(file).read(tensor->second.offset, out.data(), out.size()) == out.size();
 }
 
 // The scales of a quantised tensor: F32 (int8) or F16 (int4) values.

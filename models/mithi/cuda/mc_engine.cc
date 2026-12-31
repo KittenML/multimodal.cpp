@@ -188,8 +188,8 @@ class CudaEngine final : public mithi::Engine {
     o.check_every = co.check_every;
     o.decoder_threads = co.decoder_threads;
     std::string pack = cfg.pack_dir;
-    if (pack.size() < 5 || pack.substr(pack.size() - 5) != ".vcmp") pack += "/mithi.vcmp";
-    if (!model_.load(pack, o, err)) return false;
+    if (cfg.weights.empty() && !pack.ends_with(".vcmp")) pack += "/mithi.vcmp";
+    if (!model_.load(pack, cfg.weights, o, err)) return false;
     writer_ = std::make_unique<Writer>(&model_);
     if (!writer_->init(err)) return false;
     for (int i = 0; i < co.decoder_threads; ++i) decoders_.push_back(std::make_unique<Decoder>(&model_));

@@ -6,6 +6,7 @@
 #include "fast_f16_sums.h"
 #include "ggml_cpu_backend.h"
 #include "minimax_h3_weights.h"
+#include "vc/file_range.h"
 #include "weight_ring.h"
 
 #include <ggml.h>
@@ -37,21 +38,22 @@ constexpr int64_t kChannels = 4096;
 constexpr int64_t kIntermediate = 3 * kChannels;
 
 struct Shard {
-  explicit Shard(const std::filesystem::path& path) : file(path, std::ios::binary), file_size(std::filesystem::file_size(path)) {
+  explicit Shard(const std::filesystem::path& path) : file(path), file_size(std::filesystem::file_size(path)) {
     std::array<unsigned char, 8> length_bytes{};
-    if (!file.read(reinterpret_cast<char*>(length_bytes.data()), length_bytes.size()))
+    if (file.read(0, length_bytes.data(), length_bytes.size()) != length_bytes.size())
       throw std::runtime_error("Qwen Image 2.1 Safetensors size read failed for " + path.string());
     uint64_t length = 0;
     for (size_t i = 0; i < length_bytes.size(); ++i) length |= uint64_t(length_bytes[i]) << (8 * i);
     if (length == 0 || length > file_size - length_bytes.size() || length > 100'000'000)
       throw std::runtime_error("Qwen Image 2.1 Safetensors header length is invalid in " + path.string());
     std::string bytes(length, '\0');
-    if (!file.read(bytes.data(), bytes.size())) throw std::runtime_error("Qwen Image 2.1 Safetensors header read failed");
+    if (file.read(length_bytes.size(), bytes.data(), length) != length)
+      throw std::runtime_error("Qwen Image 2.1 Safetensors header read failed");
     header = Json::parse(bytes);
     data_start = length_bytes.size() + length;
   }
 
-  std::ifstream file;
+  vc::FileRange file;
   uint64_t file_size;
   Json header;
   uint64_t data_start;
@@ -59,7 +61,7 @@ struct Shard {
 
 struct WeightLocation {
   ggml_tensor* tensor;
-  std::ifstream* file;
+  vc::FileRange* file;
   uint64_t offset;
   size_t bytes;
   ggml_type stored;  // the type of the bytes in the file
@@ -90,7 +92,7 @@ void load_to_host(const std::vector<WeightLocation>& locations) {
     if (error.empty()) error = reason;
   };
   const auto load = [&] {
-    std::ifstream file;
+    vc::FileRange file;
     std::filesystem::path open;
     std::vector<char> encoded;
     for (size_t i; (i = next++) < locations.size();) {
@@ -98,20 +100,21 @@ void load_to_host(const std::vector<WeightLocation>& locations) {
       const std::string name = location.tensor->name;
       if (open != location.path) {
         open = location.path;
-        file = std::ifstream(open, std::ios::binary);
+        file = vc::FileRange(open);
       }
-      file.seekg(location.offset);
       auto* data = static_cast<char*>(location.tensor->data);
       const auto type = location.tensor->type;
       if (type == location.stored) {
-        if (!file.read(data, location.bytes)) return fail("Qwen Image 2.1 checkpoint read failed for " + name);
+        if (file.read(location.offset, data, location.bytes) != location.bytes)
+          return fail("Qwen Image 2.1 checkpoint read failed for " + name);
       } else {
         const auto to_float = location.stored == GGML_TYPE_BF16 ? nullptr : ggml_get_type_traits(location.stored)->to_float;
         const size_t block = ggml_type_size(location.stored), chunk = kChunk / block * block;
         encoded.resize(std::min(chunk, location.bytes));
         for (size_t position = 0; position < location.bytes; position += chunk) {
           const size_t count = std::min(chunk, location.bytes - position);
-          if (!file.read(encoded.data(), count)) return fail("Qwen Image 2.1 checkpoint read failed for " + name);
+          if (file.read(location.offset + position, encoded.data(), count) != count)
+            return fail("Qwen Image 2.1 checkpoint read failed for " + name);
           const size_t first = position / block * ggml_blck_size(location.stored), elements = count / block * ggml_blck_size(location.stored);
           if (type == GGML_TYPE_BF16) {  // only chosen for F32 files that hold BF16 values
             if (!exact_bf16(encoded.data(), elements)) return fail("Qwen Image 2.1 F32 weight " + name + " mixes BF16 and other values");
@@ -209,11 +212,11 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   // transformer is either a converted GGUF file or the publisher's Safetensors directory.
   const bool gguf = transformer.extension() == ".gguf";
   std::map<std::string, GgufRecord, std::less<>> records;
-  std::ifstream gguf_file;
+  vc::FileRange gguf_file;
   Json files;
   if (gguf) {
     records = read_gguf_records(transformer);
-    gguf_file.open(transformer, std::ios::binary);
+    gguf_file = vc::FileRange(transformer);
     if (!gguf_file) throw std::runtime_error("could not open Qwen Image 2.1 transformer GGUF");
   } else {
     std::ifstream index_file(transformer / "diffusion_pytorch_model.safetensors.index.json");
@@ -237,8 +240,9 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     for (const auto& [name, record] : records) {
       if (record.type != GGML_TYPE_F32 || record.dimensions != 2) continue;
       const size_t bytes = std::min<size_t>(sample.size(), record.bytes);
-      gguf_file.seekg(record.offset);
-      if (!gguf_file.read(sample.data(), bytes) || !exact_bf16(sample.data(), bytes / sizeof(float))) return false;
+      if (gguf_file.read(record.offset, sample.data(), bytes) != bytes ||
+          !exact_bf16(sample.data(), bytes / sizeof(float)))
+        return false;
     }
     return true;
   };
@@ -471,8 +475,6 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   std::vector<uint16_t> narrowed;
   bool announced_narrow = false;
   for (const auto& location : locations) {
-    auto& file = *location.file;
-    file.seekg(location.offset);
     const size_t unit = ggml_type_size(location.stored), chunk = kChunk / unit * unit;
     // Streamed F32 blocks are stored as BF16: every value must have a zero low half, so the narrowing is exact.
     const bool narrow = location.stored == GGML_TYPE_F32 && location.tensor->type == GGML_TYPE_BF16;
@@ -485,7 +487,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     size_t written = 0;
     for (size_t position = 0; position < location.bytes;) {
       const auto count = std::min(chunk, location.bytes - position);
-      if (!file.read(encoded.data(), count))
+      if (location.file->read(location.offset + position, encoded.data(), count) != count)
         throw std::runtime_error("Qwen Image 2.1 checkpoint read failed for " + std::string(location.tensor->name));
       if (narrow) {
         const size_t elements = count / sizeof(uint32_t);

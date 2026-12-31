@@ -4,7 +4,7 @@
     python3 verify/proofs/run.py            # every proof, then every seeded bug (each must be caught)
     python3 verify/proofs/run.py --list     # names only
 
-Needs CBMC 6 (CI pins the version in .github/workflows/ci.yml). What each proof says and assumes: verify/README.md.
+Needs CBMC 6 (CI pins the version in .github/workflows/builds.yml). What each proof says and assumes: verify/README.md.
 """
 import argparse
 import shutil

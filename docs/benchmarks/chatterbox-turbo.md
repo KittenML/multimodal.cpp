@@ -16,4 +16,6 @@
 | Galaxy S25 | 4 s of speech, 8-bit | Multimodal.cpp<br>audio.cpp | **12.4 s**<br>13.5 s | **2.24 GiB**<br>3.80 GiB | 0<br>0 |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **973 ms**<br>1.71 s | **1.05 GiB**<br>3.11 GiB | – |
 | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **1.01 s**<br>2.44 s | **2.20 GiB**<br>4.46 GiB | – |
+| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 2.73 s<br>**2.16 s** | 3.84 GiB<br>3.91 GiB | 1<br>1 |
 | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **568 ms**<br>981 ms | **1.54 GiB**<br>3.21 GiB | – |
+| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>PyTorch | **1.16 s**<br>3.06 s | **2.92 GiB**<br>6.20 GiB | **2**<br>1 |

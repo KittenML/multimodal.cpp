@@ -14,7 +14,7 @@ cp "$O/native/mithi_decoder_fp32_arch.json" "$O/native/mithi_decoder_fp32.bin" "
 cp "$O/e2e/mithi_small.msw" "$PACK/"
 cp "$A/mithi_tts/vocab.json" "$A/kokoro_config.json" "$PACK/fe_assets/"
 cp "$A/indic_encoder/spiece.model" "$A/indic_encoder/old2new.npy" "$PACK/fe_assets/indic_encoder/"
-cp "$F/us_gold.json" "$F/us_silver.json" "$F/spacy_en.json" "$F/spacy_en.f32" "$F/maya_tables.json" "$PACK/mithi_fe_data/"
+cp "$F/us_gold.json" "$F/us_silver.json" "$F/spacy_en.json" "$F/spacy_en.f32" "$F"/maya_tables_*.json "$PACK/mithi_fe_data/"
 mkdir -p "$PACK/espeak-ng-data"
 cp -r "$S/." "$PACK/espeak-ng-data/"
 "$PY" - "$A" "$PACK" <<'PYEOF'

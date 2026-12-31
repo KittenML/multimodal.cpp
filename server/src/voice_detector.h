@@ -31,6 +31,9 @@ class VoiceDetector {
   // How likely it is that somebody speaks in the next window.
   float probability(State& state, std::span<const float, kWindow> window, float limit = 8) const;
 
+  // Whether there may be anybody speaking at all. It says yes far more readily than speech() below.
+  bool hears(std::span<const float> pcm) const;
+
   // The stretches of a recording with speech, each with a margin. A pause has to last two seconds to end one.
   // `pauses` gets all the stretches without a voice, however short.
   std::vector<AudioPiece> speech(std::span<const float> pcm, std::vector<AudioPiece>* pauses = nullptr,

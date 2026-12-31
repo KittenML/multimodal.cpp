@@ -11,6 +11,9 @@ function(mm_add_test name)
 endfunction()
 
 mm_add_test(mm_json_test SOURCES core/json_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_kt2n_elastic_pool_test SOURCES kt2n_elastic_pool_test.cc ../models/kitten_tts/kt2n/src/render/state.cc
+    ../models/kitten_tts/kt2n/src/engine/policy.cc ../models/kitten_tts/kt2n/src/core/sha256.cc LABELS cpu)
+target_include_directories(mm_kt2n_elastic_pool_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src)
 mm_add_test(mm_registry_test SOURCES core/registry_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_layout_test SOURCES core/abi_layout_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static LABELS cpu)
@@ -18,18 +21,33 @@ mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core 
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_kokoro_spoken_text_test SOURCES core/kokoro_spoken_text_test.cc LABELS cpu)
 mm_add_test(mm_kokoro_prosody_test SOURCES core/kokoro_prosody_test.cc LABELS cpu)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  mm_add_test(mm_kokoro_pool_test SOURCES core/kokoro_pool_test.cc ../models/kokoro/frontend/g2p_helper.cc
+      LIBS mm_core_static ${CMAKE_DL_LIBS} LABELS cpu)
+  target_compile_definitions(mm_kokoro_pool_test PRIVATE MM_PYTHON="${Python3_EXECUTABLE}")
+endif()
 mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_gguf_files_test SOURCES core/gguf_files_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_file_range_test SOURCES core/file_range_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_multimodal_timeout_test SOURCES multimodal_timeout_test.cc LABELS cpu)
 mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
+# the HIP pool is Linux code: it starts its helpers with pipes and poll
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  mm_add_test(mm_mithi_fe_pool_timeout_test SOURCES mithi_fe_pool_timeout_test.cc ../models/mithi/hip/fe_pool.cc LIBS mm_core_iface LABELS cpu)
+  target_include_directories(mm_mithi_fe_pool_timeout_test PRIVATE ../models/mithi/hip ../models/mithi/engine/include)
+endif()
 mm_add_test(mm_indic_in_parts_test SOURCES indic_in_parts_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
 mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
 mm_add_test(mm_perth_gguf_test SOURCES perth_gguf_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static Threads::Threads LABELS cpu)
 mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
+mm_add_test(mm_voice_detector_test SOURCES voice_detector_test.cc LIBS mm_voice LABELS cpu)
+mm_add_test(mm_kitten_asr_prompt_test SOURCES kitten_asr_prompt_test.cc ../models/kitten_asr/native_result.cc
+  LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_kitten_token_windows_test SOURCES kitten_token_windows_test.cc LABELS cpu)
 set(_kitten_frontend ../models/kitten_tts/lite/src/frontend)
 mm_add_test(mm_kitten_text_numbers_test SOURCES kitten_text_numbers_test.cc ${_kitten_frontend}/spoken_numbers.cpp
@@ -40,6 +58,8 @@ set_source_files_properties(${_kitten_frontend}/tts08_text.cpp ${_kitten_fronten
   PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_stream_limits_test SOURCES ggml_tts_stream_limits_test.cc LABELS cpu)
+mm_add_test(mm_ggml_tts_refusals_test SOURCES ggml_tts_refusals_test.cc LABELS cpu)
+mm_add_test(mm_ggml_tts_sampling_test SOURCES ggml_tts_sampling_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_qwen_reference_cache_test SOURCES qwen_reference_cache_test.cc LIBS Threads::Threads LABELS cpu)
 mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_mic_list_test SOURCES mic_list_test.cc LABELS cpu)
@@ -126,6 +146,23 @@ if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
     LIBS ggml::ggml mm_platform LABELS cpu)
   # tools/ggml_alloc_topology.patch; on a ggml without it the test fails.
   mm_add_test(mm_ggml_alloc_topology_test SOURCES ggml_alloc_topology_test.cc LIBS ggml::ggml LABELS cpu)
+  # The speech engines' kernels (tools/ggml_round_bf16.patch), which only the release CUDA ggml has.
+  include(CheckCXXSymbolExists)
+  set(CMAKE_REQUIRED_LIBRARIES ggml::ggml)
+  check_cxx_symbol_exists(ggml_round_bf16 ggml.h MM_GGML_HAS_ROUND_BF16)
+  unset(CMAKE_REQUIRED_LIBRARIES)
+  if(MM_GGML_HAS_ROUND_BF16)
+    mm_add_test(mm_ggml_speech_ops_test SOURCES ggml_speech_ops_test.cc ../models/ggml_tts/shared_ggml/compat.cpp
+      LIBS ggml::ggml LABELS gpu)
+    set_tests_properties(mm_ggml_speech_ops_test PROPERTIES SKIP_RETURN_CODE 77)  # no GPU
+  endif()
+endif()
+
+# A qwentts.cpp checkout with tools/qwen_tts_sampler_draw.patch applied; without the patch the test fails.
+if(MM_QWENTTS_SOURCE)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_ggml_qwen_tts_sampler_test SOURCES qwen_tts_sampler_test.cc LIBS ggml::ggml LABELS cpu)
+  target_include_directories(mm_ggml_qwen_tts_sampler_test PRIVATE "${MM_QWENTTS_SOURCE}/src")
 endif()
 
 if(TARGET mm_model_cohere_asr)
@@ -162,9 +199,20 @@ if(APPLE AND TARGET mm_model_cohere_asr)
     PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(NOT APPLE AND TARGET mm_model_cohere_asr)
+  # Needs ggml with tools/ggml_cuda_flash_f32_sums.patch and an NVIDIA card (skips without one).
+  mm_add_test(mm_ggml_cuda_flash_sums_test SOURCES ggml_cuda_flash_sums_test.cc LIBS ggml::ggml ggml::ggml-base LABELS gpu)
+  set_tests_properties(mm_ggml_cuda_flash_sums_test PROPERTIES SKIP_RETURN_CODE 77)
   # Needs ggml with tools/ggml_cuda_report_failure.patch and its two companions, and a CUDA or ROCm card with nothing else on it.
   mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
   set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
+if(TARGET mm_turbo_engine)
+  # Needs an NVIDIA card and MM_TURBO_GGUF, a Chatterbox Turbo GGUF file (skips without them).
+  mm_add_test(mm_turbo_busy_card_test SOURCES turbo_busy_card_test.cc LIBS mm_turbo_engine LABELS gpu)
+  set_tests_properties(mm_turbo_busy_card_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+  # Needs an NVIDIA card (skips without one).
+  mm_add_test(mm_turbo_fft_plan_test SOURCES turbo_fft_plan_test.cc LIBS mm_turbo_engine LABELS gpu)
+  set_tests_properties(mm_turbo_fft_plan_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)
@@ -197,7 +245,7 @@ if(Python3_Interpreter_FOUND)
     find_package(nlohmann_json 3.10 REQUIRED)
     add_executable(mm_cohere_embedding_probe cohere_embedding_probe.cc ../models/cohere_asr/gguf_pack.cc)
     target_include_directories(mm_cohere_embedding_probe PRIVATE ../models/cohere_asr)
-    target_link_libraries(mm_cohere_embedding_probe PRIVATE ggml::ggml-base nlohmann_json::nlohmann_json)
+    target_link_libraries(mm_cohere_embedding_probe PRIVATE mm_core_iface ggml::ggml-base nlohmann_json::nlohmann_json)
     mm_target(mm_cohere_embedding_probe)
     add_test(NAME mm_cohere_embedding_fixture COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_embedding.py" "$<TARGET_FILE:mm_cohere_embedding_probe>")
@@ -211,6 +259,8 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(mm_nemotron_converter PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_ast_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_convert_ast_gguf.py")
   set_tests_properties(mm_ast_converter PROPERTIES LABELS cpu TIMEOUT 30)
+  add_test(NAME mm_whisper_converter COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_whisper_gguf.py")
+  set_tests_properties(mm_whisper_converter PROPERTIES LABELS cpu TIMEOUT 30 SKIP_RETURN_CODE 77)
   add_test(NAME mm_cohere_text_tables COMMAND Python3::Interpreter -I
     "${PROJECT_SOURCE_DIR}/tools/gen_cohere_text_tables.py" --check)
   set_tests_properties(mm_cohere_text_tables PROPERTIES LABELS cpu SKIP_RETURN_CODE 77)
@@ -224,6 +274,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_ready_gguf_revision_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_ready_gguf_revision.py")
   set_tests_properties(mm_ready_gguf_revision_test PROPERTIES LABELS cpu)
+  add_test(NAME mm_gguf_retype_test COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_gguf_retype.py")
+  set_tests_properties(mm_gguf_retype_test PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_sidecars_to_gguf_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_sidecars_to_gguf.py")
   set_tests_properties(mm_sidecars_to_gguf_test PROPERTIES LABELS cpu)
@@ -257,7 +310,7 @@ if(Python3_Interpreter_FOUND)
   if(UNIX)
     add_test(NAME mm_install_script COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/test_install_sh.py")
-    set_tests_properties(mm_install_script PROPERTIES LABELS cpu TIMEOUT 60)
+    set_tests_properties(mm_install_script PROPERTIES LABELS cpu TIMEOUT 180)
   endif()
   add_test(NAME mm_install_ps1 COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_install_ps1.py")
   set_tests_properties(mm_install_ps1 PROPERTIES LABELS cpu TIMEOUT 600)
@@ -282,8 +335,7 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 120)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
-    # About 110 s under ThreadSanitizer, where a request takes up to 8 of the 10 s it is given: run it alone, and
-    # first under ctest -j (before anything else is running).
+    # About 110 s under ThreadSanitizer. Run it alone and first under ctest -j.
     set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 RUN_SERIAL TRUE COST 300)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
@@ -325,8 +377,10 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
   endif()
   mm_add_test(mm_bundled_dlls_test SOURCES bundled_dlls_test.cc LABELS cpu)
   target_include_directories(mm_bundled_dlls_test PRIVATE "${catalog_source}")
+  mm_add_test(mm_mithi_weights_test SOURCES mithi_weights_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
   mm_add_test(mm_media_fields_test SOURCES media_fields_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
   target_include_directories(mm_media_fields_test PRIVATE "${PROJECT_SOURCE_DIR}/server/src")
+  target_compile_definitions(mm_media_fields_test PRIVATE MM_CATALOG_DIR="${PROJECT_SOURCE_DIR}/models/catalog")
   if(Python3_Interpreter_FOUND)
     add_test(NAME mm_catalog_config_test COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/test_multimodal_catalog.py" --root "${PROJECT_SOURCE_DIR}"
@@ -389,4 +443,20 @@ if(NOT MSVC AND NOT WIN32 AND NOT ANDROID AND NOT IOS)
       set_tests_properties(${_test} PROPERTIES LABELS cpu SKIP_RETURN_CODE 77 TIMEOUT 300)
     endforeach()
   endforeach()
+endif()
+
+# Mithi's native text front end. Its word tables are written from the publisher's packages, so the comparison with the
+# reference's output runs only with them: -DMM_MITHI_FE_DATA=<mithi-v1-flash-text.tar, extracted>/mithi_fe_data
+if(TARGET mithi_fe_cli)
+  set(MM_MITHI_FE_DATA "" CACHE PATH "mithi_fe_data/ of Mithi's text data, for mm_mithi_norm_test")
+  set(_cases "${PROJECT_SOURCE_DIR}/models/mithi/phone/tests/norm_cases.jsonl")
+  if(MM_MITHI_FE_DATA)
+    add_test(NAME mm_mithi_norm_test COMMAND mithi_fe_cli norm --data "${MM_MITHI_FE_DATA}" --inp "${_cases}")
+    set_tests_properties(mm_mithi_norm_test PROPERTIES LABELS cpu)
+  endif()
+  # Tables of an earlier version must fail with the way out.
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/mithi_old_pack/maya_tables_common.json" "{}")
+  add_test(NAME mm_mithi_old_pack_test
+    COMMAND mithi_fe_cli norm --data "${CMAKE_CURRENT_BINARY_DIR}/mithi_old_pack" --inp "${_cases}")
+  set_tests_properties(mm_mithi_old_pack_test PROPERTIES LABELS cpu PASS_REGULAR_EXPRESSION "multimodal rm mithi")
 endif()

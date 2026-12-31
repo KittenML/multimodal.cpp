@@ -4,7 +4,11 @@
 //        per record: every stage vs the reference (norm, each G2P call, ps from the reference norm, ps, ids,
 //        words, tok_word, sp ids/owners, split pieces); prints a JSON summary
 //   mithi_fe_cli text --assets A --data D --helper H --espeak E --lang hi "text"   (products for one text)
+//   mithi_fe_cli norm --data D --inp norm_cases.jsonl     {"lang","text","norm"}: the normaliser against the
+//        reference's output; prints each difference and fails if there is one
+#if !defined(_WIN32)
 #include <signal.h>
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -32,8 +36,10 @@ static std::string u8(const U32& s) { return to_utf8(s); }
 static std::vector<int> vi(const json& j) { std::vector<int> v; for (auto& x : j) v.push_back(x.get<int>()); return v; }
 
 int main(int argc, char** argv) {
+#if !defined(_WIN32)
   signal(SIGPIPE, SIG_IGN);
-  if (argc < 2) { std::fprintf(stderr, "usage: mithi_fe_cli spacy|golden|text ...\n"); return 2; }
+#endif
+  if (argc < 2) { std::fprintf(stderr, "usage: mithi_fe_cli spacy|golden|text|norm ...\n"); return 2; }
   std::string mode = argv[1];
   std::string err;
   if (mode == "spacy") {
@@ -87,6 +93,23 @@ int main(int argc, char** argv) {
     for (auto& kv : feat_bad) s["feat_bad_" + std::to_string(kv.first)] = kv.second;
     std::printf("%s\n", s.dump().c_str());
     return 0;
+  }
+  if (mode == "norm") {
+    MayaNormalizer maya;
+    if (!maya.init(arg(argc, argv, "--data"), &err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    std::ifstream f(arg(argc, argv, "--inp"));
+    std::string line;
+    long n = 0, bad = 0;
+    while (std::getline(f, line)) {
+      const auto r = json::parse(line);
+      ++n;
+      const std::string got = u8(maya.normalise_text(from_utf8(r["text"].get<std::string>()), r["lang"].get<std::string>()));
+      if (got == r["norm"].get<std::string>()) continue;
+      ++bad;
+      std::printf("%s\n", json{{"lang", r["lang"]}, {"text", r["text"]}, {"want", r["norm"]}, {"got", got}}.dump().c_str());
+    }
+    std::fprintf(stderr, "%ld cases, %ld differ\n", n, bad);
+    return bad || !n ? 1 : 0;
   }
   FrontEndConfig cfg{arg(argc, argv, "--assets"), arg(argc, argv, "--data"), arg(argc, argv, "--helper"),
                      arg(argc, argv, "--espeak")};

@@ -5,6 +5,9 @@
 
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
+#if defined(_MSC_VER)
+#include <intrin.h>  // clang-cl: __cpuidex
+#endif
 #define KT2N_SHA256_X86 1
 #define KT2N_SHA_TARGET __attribute__((target("sha,sse4.1")))
 #elif defined(_MSC_VER) && defined(_M_X64)
@@ -117,7 +120,7 @@ bool cpu_has_sha() noexcept {
   static const bool on = [] {
     const char* force = std::getenv("KT2N_SHA256_PORTABLE");  // "1": portable path (comparisons, debugging)
     if (force && force[0] == '1') return false;
-#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(_MSC_VER)  // clang-cl too: __builtin_cpu_supports needs a runtime that lld-link is not given
     int leaf7[4], leaf1[4];
     __cpuidex(leaf7, 7, 0);
     __cpuid(leaf1, 1);

@@ -1,0 +1,111 @@
+diff --git a/include/engine/community_models/kitten_tts2/expression.h b/include/engine/community_models/kitten_tts2/expression.h
+new file mode 100644
+index 0000000..57c90e9
+--- /dev/null
++++ b/include/engine/community_models/kitten_tts2/expression.h
+@@ -0,0 +1,23 @@
++#pragma once
++
++#include <algorithm>
++#include <regex>
++#include <string>
++
++namespace engine::community_models::kitten_tts2 {
++
++// Whether the text uses an expression control of KittenTTS: a known tag, or emphasis of 1 to 80 characters.
++// One is enough for the whole request, so every chunk of a long text gets the same conditioning.
++inline bool has_expression(const std::string & text) {
++    static const std::regex tag(R"(\[(mundane|nervous|tender|angry|excited|stern|sad|contemplative|surprised|joyful)\]|<(pause|sigh|gasp|laugh|giggle|sob|scoff|growl|um|gulp)>)",std::regex::icase);
++    if (std::regex_search(text,tag)) return true;
++    for (size_t open=text.find("(((");open!=std::string::npos;open=text.find("(((",open+1)) {
++        const size_t end=text.find_first_of("()\n",open+3);
++        if (end==std::string::npos) break;
++        const auto characters=std::count_if(text.begin()+open+3,text.begin()+end,[](char c){return (c&0xC0)!=0x80;});
++        if (characters>=1 && characters<=80 && text.compare(end,3,")))")==0) return true;
++    }
++    return false;
++}
++
++}  // namespace engine::community_models::kitten_tts2
+diff --git a/src/community_models/kitten_tts2/session.cpp b/src/community_models/kitten_tts2/session.cpp
+index 38acf01..9f1f2c0 100644
+--- a/src/community_models/kitten_tts2/session.cpp
++++ b/src/community_models/kitten_tts2/session.cpp
+@@ -1,5 +1,6 @@
+ #include "engine/community_models/kitten_tts2/session.h"
+ #include "engine/community_models/kitten_tts2/decoder.h"
++#include "engine/community_models/kitten_tts2/expression.h"
+ #include "engine/community_models/kitten_tts2/speaker.h"
+ #include "engine/community_models/kitten_tts2/reference.h"
+ #include "engine/framework/audio/conversion.h"
+@@ -224,10 +225,11 @@ public:
+         if (size < 32 || size > 1000) throw std::runtime_error("Kitten text_chunk_size must be between 32 and 1000");
+         auto mode = text::parse_text_chunk_mode_override(request.options).value_or(text::TextChunkMode::TagAware);
+         const auto chunks = runtime::chunk_text_request(request, size, mode);
++        const bool expressive = has_expression(request.text_input->text);
+         runtime::AudioBuffer audio{24000, 1, {}};
+         std::mt19937 rng(static_cast<uint32_t>(seed));
+         for (size_t i = 0; i < chunks.size(); ++i) {
+-            auto codes = generate(chunks[i].text_input->text, voice, request.options, rng);
++            auto codes = generate(chunks[i].text_input->text, voice, expressive, request.options, rng);
+             const auto waveform_start = std::chrono::steady_clock::now();
+             auto samples = waveform_->decode(codes, voice.prompt_tokens, voice.mel, voice.embedding,
+                 seed + i);
+@@ -422,7 +424,7 @@ private:
+         }
+         return result;
+     }
+-    std::vector<int32_t> generate(const std::string & text_value, const Voice & voice,
++    std::vector<int32_t> generate(const std::string & text_value, const Voice & voice, bool expressive,
+         const std::unordered_map<std::string,std::string> & options, std::mt19937 & rng) {
+         const auto & t=assets_->tokens;
+         auto encode=[this](const std::string & text){return assets_->tokenizer->tokenize(text).token_ids;};
+@@ -433,8 +435,7 @@ private:
+         for (auto code:voice.reference_codes) prompt.push_back(t.audio_base+code);
+         prompt.push_back(t.ref_speech_end);
+         const int64_t reference_steps=static_cast<int64_t>(prompt.size());
+-        static const std::regex expression(R"(\[(mundane|nervous|tender|angry|excited|stern|sad|contemplative|surprised|joyful)\]|<(pause|sigh|gasp|laugh|giggle|sob|scoff|growl|um|gulp)>|\(\(\()",std::regex::icase);
+-        if (std::regex_search(text_value,expression)) {
++        if (expressive) {
+             auto emotion=encode("{emo: 1}");
+             prompt.insert(prompt.end(),emotion.begin(),emotion.end());
+         }
+diff --git a/tests/unittests/test_kitten_tts2_expression.cpp b/tests/unittests/test_kitten_tts2_expression.cpp
+new file mode 100644
+index 0000000..1d87743
+--- /dev/null
++++ b/tests/unittests/test_kitten_tts2_expression.cpp
+@@ -0,0 +1,33 @@
++// Which requests get the expression conditioning of KittenTTS 2.
++#include "engine/community_models/kitten_tts2/expression.h"
++
++#include <cstdio>
++
++using engine::community_models::kitten_tts2::has_expression;
++
++int main() {
++    const std::string word(80, 'a'), sentence = " We walked along the river until it was dark, and nobody said a word.";
++    std::string late = "The letter never came.";
++    for (int i = 0; i < 40; ++i) late += sentence;  // far more than one chunk of 380 characters
++    int failed = 0;
++    const auto expect = [&](bool expected, const std::string & text) {
++        if (has_expression(text) == expected) return;
++        std::printf("FAIL: %s conditioning for \"%.60s\"\n", expected ? "no" : "a", text.c_str());
++        ++failed;
++    };
++    for (const char * tag : {"mundane", "nervous", "tender", "angry", "excited", "stern", "sad", "contemplative", "surprised", "joyful"})
++        expect(true, "[" + std::string(tag) + "] The letter never came.");
++    for (const char * tag : {"pause", "sigh", "gasp", "laugh", "giggle", "sob", "scoff", "growl", "um", "gulp"})
++        expect(true, "The letter <" + std::string(tag) + "> never came.");
++    expect(true, "[SAD] The letter never came.");
++    expect(true, "I can (((hardly))) believe it.");
++    expect(true, "(((" + word + ")))");
++    // One tag anywhere counts for the whole request, so for every chunk of a long text.
++    expect(true, "[sad] " + late);
++    expect(true, late + " <sigh>");
++    expect(true, late + " f(((a+b)*c)-d) (((really)))");
++    for (const auto & text : {std::string(), late, std::string("[happy] Hello."), std::string("sad <b>joyful</b> [1]"),
++             std::string("f(((a+b)*c)-d)"), std::string("((()))"), std::string("(((open"), "(((" + word + "a)))", std::string("(((two\nlines)))")})
++        expect(false, text);
++    return failed ? 1 : 0;
++}

@@ -6,13 +6,6 @@
 // kernel by the converter. Activations are [channels, frames] (ne0 = channels).
 #include "indic_ggml.h"
 
-#if defined(_WIN32)
-#include <filesystem>
-#include <fstream>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
@@ -23,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <set>
@@ -34,6 +28,7 @@
 #include "ggml.h"
 #include "gguf.h"
 #include "vc/cpu/kernels.h"
+#include "vc/file_range.h"
 #if defined(__AVX2__) && defined(__FMA__)
 #include "vmath_avx2.h"  // kernels/cpu/turbo: exp256
 #endif
@@ -188,24 +183,10 @@ struct GgmlAsr::Impl {
     const int64_t id = gguf_find_tensor(gg, name.c_str());
     if (id < 0) fail("missing tensor " + name);
     if (ggml_nbytes(ggml_get_tensor(meta, name.c_str())) != bytes) fail("size mismatch " + name);
-#if defined(_WIN32)
-    const auto off = gguf_get_data_offset(gg) + gguf_get_tensor_offset(gg, id);
-    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+    vc::FileRange file(std::filesystem::u8path(path));
     if (!file) fail("cannot open");
-    if (!file.seekg(std::streamoff(off)) || !file.read(static_cast<char*>(dst), std::streamsize(bytes)))
+    if (file.read(gguf_get_data_offset(gg) + gguf_get_tensor_offset(gg, id), dst, bytes) != bytes)
       fail("read failed " + name);
-#else
-    const off_t off = (off_t)(gguf_get_data_offset(gg) + gguf_get_tensor_offset(gg, id));
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) fail("cannot open");
-    size_t got = 0;
-    while (got < bytes) {
-      const ssize_t r = ::pread(fd, static_cast<char*>(dst) + got, bytes - got, off + (off_t)got);
-      if (r <= 0) { ::close(fd); fail("read failed " + name); }
-      got += (size_t)r;
-    }
-    ::close(fd);
-#endif
   }
   // Any GGUF weight type widened to F32. This route computes in F32 (F16 with f16_weights), so a bf16, f16, q8_0 or
   // q4_k pack loads, with the values of that precision, instead of being refused.

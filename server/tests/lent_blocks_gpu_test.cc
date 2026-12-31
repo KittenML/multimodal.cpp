@@ -162,6 +162,38 @@ int main() {
   while (lent.lend()) lent.free_places();
   check("lent again after the copies were dropped");
 
+  // A budget (hold): the blocks and their places stay within it, or all are lent when it is below the places alone.
+  lent.free_places();
+  lent.restore(0);
+  const size_t one = lent.block_bytes();
+  for (const size_t blocks : {size_t(0), size_t(6), size_t(kBlocks + 1), size_t(5)}) {
+    lent.hold(blocks * one, true);
+    const bool within = blocks ? lent.held(lent.on_card(), lent.lent()) <= blocks * one : lent.lent() == kBlocks;
+    if (!within) std::printf("over a budget of %zu blocks: %zu lent\n", blocks, lent.lent()), ++failures;
+    if (blocks > kBlocks && lent.lent()) std::puts("not every block came back"), ++failures;
+    check("held to " + std::to_string(blocks) + " blocks");
+  }
+
+  // Blocks without memory yet are not counted as the card's (room()): they are part of what is free.
+  {
+    Model empty;
+    vc::media::LentBlocks::Source from;
+    if (!empty.fill(backend.get(), from)) return std::puts("no room for the weights"), 1;
+    from.release();
+    vc::media::LentBlocks blocks(backend.get(), std::move(from));
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(backend.get()), &free, &total);
+    const size_t room = blocks.room();
+    const bool right = room < free + one * kBlocks / 2;  // another program's memory may move `free` a little
+    std::printf("no block loaded: room %zu, free %zu: %s\n", room, free, right ? "right" : "COUNTED TWICE");
+    failures += !right;
+    blocks.lend();  // loads them, three waiting outside
+    const auto got = run(backend.get(), empty.weights, input, &blocks);
+    const bool same = got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float));
+    std::printf("loaded with some lent, %zu: %s\n", blocks.lent(), same ? "same bytes" : "DIFFERENT");
+    failures += !same || !blocks.lent();
+  }
+
   // A shortage or a load failure while the blocks are divided: the call fails, the next ones work.
   const auto recovers = [&](const char* what, Model& faulty, const std::function<void()>& repair) {
     vc::media::LentBlocks::Source from;

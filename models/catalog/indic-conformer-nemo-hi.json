@@ -14,7 +14,7 @@
   "params": {
     "language": {"type": "enum", "values": ["hi"], "default": "hi", "flag": "--language", "server": "language"},
     "vad": {"type": "bool", "default": false, "server": "vad"},
-    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}
+    "vad_threshold": {"type": "float", "needs": "vad", "min": 0, "max": 1, "server": "vad_threshold"}
   },
   "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",

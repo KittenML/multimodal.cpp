@@ -17,9 +17,13 @@ metadata the hand-written fast paths read, stored as whisper.native.meta_json (s
   python whisper_gguf.py verify-f32 whisper-large-v3-turbo-f16.gguf ggml-model-f32.bin
 verify-f32 checks the load option weight_type "f32" (FP16 tensors streamed as FP32, ftype 0) against a whisper.cpp
 FP32 conversion of the same checkpoint.
-Needs `pip install gguf numpy`.
+  python whisper_gguf.py convert-pt my-turbo.pt whisper-large-v3-turbo-f16.gguf my-turbo.gguf
+The OpenAI checkpoint supplies all the weights. The catalog F16 file supplies tokenizer data and mel filters.
+Needs `pip install gguf numpy` and, for convert-pt only, PyTorch.
 """
 import hashlib
+import json
+from pathlib import Path
 import struct
 import sys
 
@@ -33,7 +37,7 @@ Q8_0 = 8  # ggml block quantisation: 32 values = FP16 scale + 32 int8 (34 bytes)
 
 
 def read_legacy(path):
-    data = memoryview(open(path, "rb").read())
+    data = memoryview(Path(path).read_bytes())
     pos = 0
 
     def take(n):
@@ -74,16 +78,23 @@ def read_legacy(path):
     return hparams, mel, vocab, tensors
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def convert(source, output, native=None):
     import gguf
-    from pathlib import Path
 
     hparams, mel, vocab, tensors = read_legacy(source)
     writer = gguf.GGUFWriter(output, "whisper")
     writer.add_name("whisper-large-v3-turbo")
     for key in HPARAMS:
         writer.add_int32(f"whisper.{key}", hparams[key])
-    writer.add_string("whisper.source_sha256", hashlib.sha256(open(source, "rb").read()).hexdigest())
+    writer.add_string("whisper.source_sha256", file_sha256(source))
     writer.add_tensor("whisper.mel_filters", np.ascontiguousarray(mel))
     writer.add_tensor("whisper.vocab", np.ascontiguousarray(vocab))
     if native:
@@ -100,21 +111,75 @@ def convert(source, output, native=None):
     writer.close()
 
 
-def legacy_stream(path, widen=False):
+def convert_pt(source, template, output):
+    """Replace all model tensors, keeping Turbo's tokenizer, mel filters and tensor layout."""
+
+    import gguf
+    import torch
+
+    if Path(output).exists() or Path(output).is_symlink():
+        raise FileExistsError(f"{output} already exists")
+    reader = gguf.GGUFReader(template)
+    if not all("whisper." + name in reader.fields for name in (*HPARAMS, "native.meta_json")):
+        raise ValueError("use the catalog Whisper large-v3-turbo F16 GGUF as the template")
+    dims = {key: int(reader.fields[f"whisper.{key}"].parts[-1][0]) for key in HPARAMS}
+    if tuple(dims.values()) != (51866, 1500, 1280, 20, 32, 448, 1280, 20, 4, 128, 1):
+        raise ValueError("expected a Whisper large-v3-turbo F16 GGUF template")
+    checkpoint = torch.load(source, map_location="cpu", weights_only=True)
+    if not isinstance(checkpoint, dict) or checkpoint.get("dims") != {k: dims[k] for k in HPARAMS[:-1]}:
+        raise ValueError("checkpoint dimensions do not match Whisper large-v3-turbo")
+    state = checkpoint.get("model_state_dict")
+    assets = {"whisper.vocab", "whisper.mel_filters", "whisper.native.vocab_bin"}
+    names = {t.name for t in reader.tensors}
+    if not isinstance(state, dict) or not assets <= names or set(state) != names - assets:
+        raise ValueError("expected a complete Turbo checkpoint and the catalog F16 GGUF with tokenizer data")
+
+    digest = file_sha256(source)
+    meta = json.loads(bytes(reader.fields["whisper.native.meta_json"].parts[-1]))
+    meta["checkpoint_sha256"] = digest
+    writer = gguf.GGUFWriter(output, "whisper")
+    writer.add_name("whisper-large-v3-turbo")
+    for key, value in dims.items():
+        writer.add_int32(f"whisper.{key}", value)
+    writer.add_string("whisper.source_sha256", digest)
+    writer.add_string("whisper.native.meta_json", json.dumps(meta, sort_keys=True, indent=1))
+    for tensor in reader.tensors:
+        name = tensor.name
+        data = tensor.data
+        if name not in assets:
+            weight = state[name]
+            if not torch.is_tensor(weight) or not weight.is_floating_point() or int(tensor.tensor_type) not in NP_TYPES:
+                raise ValueError(f"incompatible Whisper weight: {name}")
+            if name in ("encoder.conv1.bias", "encoder.conv2.bias") and weight.ndim == 1:
+                weight = weight[:, None]  # whisper.cpp stores each convolution bias as a column
+            if weight.shape != data.shape:
+                raise ValueError(f"incompatible Whisper weight: {name}")
+            dtype = torch.float16 if data.dtype == np.float16 else torch.float32
+            data = weight.detach().to(dtype).contiguous().numpy()
+            if not np.isfinite(data).all():
+                raise ValueError(f"non-finite values after conversion to {data.dtype}: {name}")
+        writer.add_tensor(name, data)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+def legacy_chunks(path, widen=False):
     import gguf
 
     reader = gguf.GGUFReader(path)
     fields = reader.fields
-    out = [struct.pack("<I", MAGIC)]
+    yield struct.pack("<I", MAGIC)
     hparams = [int(fields[f"whisper.{k}"].parts[-1][0]) for k in HPARAMS]
     if widen:
         hparams[-1] = 0
-    out.append(struct.pack("<11i", *hparams))
+    yield struct.pack("<11i", *hparams)
     by_name = {t.name: t for t in reader.tensors}
     mel = by_name["whisper.mel_filters"]
-    out.append(struct.pack("<2i", int(mel.shape[1]), int(mel.shape[0])))
-    out.append(np.asarray(mel.data).tobytes())
-    out.append(np.asarray(by_name["whisper.vocab"].data).tobytes())
+    yield struct.pack("<2i", int(mel.shape[1]), int(mel.shape[0]))
+    yield np.ascontiguousarray(mel.data)
+    yield np.ascontiguousarray(by_name["whisper.vocab"].data)
     for tensor in reader.tensors:
         if tensor.name.startswith("whisper."):
             continue
@@ -124,17 +189,28 @@ def legacy_stream(path, widen=False):
         ttype = int(tensor.tensor_type)
         if widen and ttype == 1:
             data, ttype = data.astype("<f4"), 0
-        out.append(struct.pack(f"<3i{len(ne)}i", len(ne), len(name), ttype, *ne) + name)
-        out.append(data.tobytes())
-    return b"".join(out)
+        yield struct.pack(f"<3i{len(ne)}i", len(ne), len(name), ttype, *ne) + name
+        yield np.ascontiguousarray(data)
+
+
+def legacy_stream(path, widen=False):
+    return b"".join(legacy_chunks(path, widen))
 
 
 def main(argv):
     if len(argv) in (3, 4) and argv[0] == "convert":
         convert(*argv[1:])
+    elif len(argv) == 4 and argv[0] == "convert-pt":
+        try:
+            convert_pt(*argv[1:])
+        except (ValueError, FileNotFoundError, FileExistsError) as error:
+            sys.exit(f"could not convert Whisper checkpoint: {error}")
     elif len(argv) == 3 and argv[0] in ("verify", "verify-f32"):
-        rebuilt = hashlib.sha256(legacy_stream(argv[1], argv[0] == "verify-f32")).hexdigest()
-        source = hashlib.sha256(open(argv[2], "rb").read()).hexdigest()
+        digest = hashlib.sha256()
+        for chunk in legacy_chunks(argv[1], argv[0] == "verify-f32"):
+            digest.update(chunk)
+        rebuilt = digest.hexdigest()
+        source = file_sha256(argv[2])
         print({"rebuilt_sha256": rebuilt, "source_sha256": source, "identical": rebuilt == source})
         return 0 if rebuilt == source else 1
     else:

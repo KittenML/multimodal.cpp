@@ -1,7 +1,28 @@
-# Real-ESRGAN
+# Real-ESRGAN upscaling
 
-Upscales pictures and videos with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD-3-Clause). The release packages include it for x86-64 Linux (CPUs, NVIDIA and AMD GPUs), ARM64 Linux, Windows (CPUs and NVIDIA GPUs),
-macOS (Apple silicon GPUs and CPUs), Android (CPU) and iPhone (GPU and CPU).
+Real-ESRGAN upscales pictures and videos.
+
+It is [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD-3-Clause).
+
+## Models
+
+| Model | Precisions | Scale | For |
+| --- | --- | --- | --- |
+| `real-esrgan-x4plus` (`real-esrgan`) | `f16`, `f32` | 4 | photos |
+| `real-esrnet-x4plus` | `f16`, `f32` | 4 | photos, smoother (no GAN) |
+| `real-esrgan-x2plus` | `f16`, `f32` | 2 | photos |
+| `real-esrgan-x4plus-anime` | `f16`, `f32` | 4 | drawings |
+| `real-esr-animevideov3` | `f16`, `f32` | 4 | animation video, small and fast |
+| `real-esr-general-x4v3` | `f16`, `f32` | 4 | general scenes, small and fast, with adjustable noise removal |
+
+`f16` is the default. Name `f32` with `multimodal run real-esrgan:f32 photo.jpg`.
+
+| Feature | Verified or checked on |
+| --- | --- |
+| Pictures | NVIDIA and AMD GPUs on x86-64 Linux, x86-64 Linux and Windows CPUs, ARM64 Linux CPUs, an Apple M6 Mac, a Galaxy S25 (CPU) |
+| Videos | x86-64 Linux and Windows CPUs, a Galaxy S25 (CPU) |
+
+The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), ARM64 Linux, Windows (CPU), Apple silicon macOS and Android (CPU).
 
 ## Run it
 
@@ -35,19 +56,6 @@ one more finished picture: the result's width × height × 3 bytes, a third more
 pictures. That is 11 MB for a 640×360 picture at 4x and 100 MB for 1920×1080; the largest result, a gigapixel, takes
 3 GB. A video runs on its own.
 
-## Models
-
-| Model | Scale | For |
-|---|---|---|
-| `real-esrgan-x4plus` (`real-esrgan`) | 4 | photos |
-| `real-esrnet-x4plus` | 4 | photos, smoother (no GAN) |
-| `real-esrgan-x2plus` | 2 | photos |
-| `real-esrgan-x4plus-anime` | 4 | drawings |
-| `real-esr-animevideov3` | 4 | animation video, small and fast |
-| `real-esr-general-x4v3` | 4 | general scenes, small and fast, with adjustable noise removal |
-
-Every model comes as `f16` (the default) and `f32`: `multimodal run real-esrgan:f32 photo.jpg`.
-
 ## Settings
 
 Give a setting with `--set name=value`, or as a field of the request.
@@ -68,6 +76,3 @@ Give a setting with `--set name=value`, or as a field of the request.
 Pictures: PNG, JPEG, WebP, BMP and TIFF. The result has the input's format; `-o` with another ending picks a different one. The release packages cannot write WebP (their FFmpeg has no WebP encoder), so give a WebP picture another ending: `-o photo_out.png`. 16-bit pictures stay 16-bit and transparency is kept in PNG and TIFF. Grey pictures stay grey in PNG; a JPEG of one has three channels.
 
 Videos: MP4, MOV, MKV, WebM, AVI, FLV, GIF and MPEG-TS. The result is MP4 with H.264 video and the input's sound. Video, WebP, BMP and TIFF need FFmpeg, which the release packages include.
-
-The iPhone upscales pictures only (`--device iphone`): it takes PNG and JPEG, and this computer's FFmpeg converts the other
-formats on the way there and back.

@@ -190,6 +190,8 @@ fi
 # Softmax and group norm reduce twice through the same shared memory; without a barrier a slow warp reads the second
 # reduction's value. As in ggml-org/llama.cpp#26385: when the ggml pin contains it, only group_norm_temporal_f32 still needs this.
 [[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(edge_ggml_cuda_reduce_race.patch)
+# Flash attention adds V*softmax in FP16 on Turing and later: 13% off at 32k keys (long video) without this.
+[[ $gpu != cuda ]] || ggml_patches+=(edge_ggml_cuda_flash_f32_sums.patch)
 # LTX audio-to-video conditioning applies on top of every backend's patch set.
 patches+=(edge_ltx_audio_conditioning.patch)
 if [[ $gpu == metal ]]; then
@@ -450,6 +452,7 @@ fi
 # Wan runs the publisher's solver, UniPC (Euler stays a choice): tools/edge_wan_unipc.hpp, wired in by the patch.
 cp "$tools/edge_wan_unipc.hpp" "$source_dir/src/dit_models/components/scheduler/wan_unipc.hpp"
 patches+=(edge_wan_unipc.patch)
+patches+=(edge_wan_preview.patch)
 # A transformer that fits the card only while nothing else is on it (Wan2.2 TI2V-5B on 12 GB) is uploaded once for the
 # sampling passes, not streamed in segments on every pass. ED_WAN_KEEP_DIT=0 streams it. Linux only: not built or measured on Windows.
 [[ $gpu != cuda || $windows == 1 ]] || patches+=(edge_wan_sampling_resident.patch)
@@ -482,15 +485,29 @@ if [[ $gpu == metal || $gpu == ios ]]; then
     git -C "$source_dir/third_party/ggml" apply -C2 "$tools/ggml_metal_report_failure.patch"
 fi
 
+git -C "$source_dir" apply "$tools/edge_ltx_preview.patch"
+
 # LTX audio input with the distilled recipe, in the builds that have that recipe.
 if grep -q ED_SAMPLER_EULER_A "$source_dir/src/dit_models/pipelines/ltx2_pipeline.cpp"; then
     git -C "$source_dir" apply -C1 "$tools/edge_ltx_audio_two_pass.patch"
+    git -C "$source_dir" apply "$tools/edge_ltx_distilled_preview.patch"
 fi
 
 # Retake: one-pass source video editing, Linux compact CUDA only (the existing fused WSL gate).
 if [[ $windows != 1 && " ${patches[*]} " == *" edge_ltx_fused_wsl.patch "* ]]; then
     git -C "$source_dir" apply --check "$tools/edge_ltx_retake.patch"
     git -C "$source_dir" apply "$tools/edge_ltx_retake.patch"
+fi
+
+# Tells reading the prompt from the first step.
+git -C "$source_dir" apply "$tools/edge_first_step.patch"
+
+# A cancelled video ends inside a step where the backend can stop (CPU), else before the next graph or weight load.
+git -C "$source_dir" apply "$tools/edge_cancel.patch"
+# Its prompt is then not read to the end. The Linux and Windows CUDA and the ROCm patches above expect that already. The LTX line's
+# neighbours differ from build to build.
+if grep -q 'GGML_ASSERT(!hidden.empty())' "$source_dir/src/dit_models/components/text_encoders/conditioner.hpp"; then
+    git -C "$source_dir" apply --unidiff-zero "$tools/edge_cancel_text.patch"
 fi
 
 build="$source_dir/build"

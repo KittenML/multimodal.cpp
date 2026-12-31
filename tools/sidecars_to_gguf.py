@@ -38,7 +38,6 @@ _GROUPS = {
     "Kyutai-TTS-1.6B-GGUF/kyutai-tts-1.6b-files.gguf":
         ("Kyutai-TTS-1.6B-GGUF", ["kyutai_pack.json", "kyutai-tts-1.6b-tokenizer.model"]),
     "LTX-2.5-GGUF/ltx-2.5-files.gguf": ("LTX-2.5-GGUF", ["ltx-2.5-tokenizer.json"]),
-    "Mithi-V1-Flash-GGUF/mithi-v1-flash-files.gguf": ("Mithi-V1-Flash-GGUF", ["mithi-v1-flash-f32-data.zip"]),
     "Qwen-Image-2.1-GGUF/shared/qwen-image-2.1-files.gguf":
         ("Qwen-Image-2.1-GGUF/shared", ["processor/tokenizer.json", "vae/config.json"]),
     "SanoTTS-GGUF/sano-amy-files.gguf": ("SanoTTS-GGUF", ["amy/config.json", "espeak/espeak-ng-data.tar"]),

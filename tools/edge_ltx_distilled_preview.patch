@@ -1,0 +1,15 @@
+--- a/include/edge-dit.h
++++ b/include/edge-dit.h
+@@ -338,3 +338,4 @@
+ #define ED_LTX_DEV_PREVIEW 1
++#define ED_LTX_PREVIEW 1
+ #define ED_WAN_PREVIEW 1
+ typedef void (*ed_wan_preview_fn)(void * user, int step, int steps, const float * latent, const int64_t shape[4]);
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1686,4 +1686,5 @@
+             };
+             const sd::Tensor<float> denoised = blend(blend(x - prediction * sigma));
++            if (preview && !publish(denoised)) return {};
+             if (sigma_next > 0.f) {
+                 const auto [sigma_down, sigma_up, alpha_scale] = get_ancestral_step_flow(sigma, sigma_next);

@@ -456,6 +456,15 @@ std::vector<int> admission_take(const std::vector<LaneView>& lanes_in, int capac
   return taken;
 }
 
+void hold_new_lanes(std::vector<LaneView>* lanes, const std::vector<bool>& started, bool hold) {
+  for (size_t i = 0; i < lanes->size(); ++i) {
+    if (started[i]) continue;
+    LaneView& l = (*lanes)[i];
+    l.has_job = l.has_job && !hold;
+    hold = !l.has_job;
+  }
+}
+
 std::vector<int> admission_take_capacity(const std::vector<LaneView>& lanes, const std::vector<bool>& continuing,
                                          int capacity, size_t* cursor_cont, size_t* cursor, const Levers& lv) {
   std::vector<LaneView> cont = lanes, fresh = lanes;

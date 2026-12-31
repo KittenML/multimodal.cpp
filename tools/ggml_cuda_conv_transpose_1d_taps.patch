@@ -1,0 +1,53 @@
+Transposed 1D convolution (speech decoders upsample with it): find once per output sample which kernel taps reach it,
+instead of testing each tap with a modulo and a division for every input channel. audio.cpp's copy of ggml did this;
+the sums run in the same order.
+
+diff --git a/src/ggml-cuda/conv-transpose-1d.cu b/src/ggml-cuda/conv-transpose-1d.cu
+index ebf2aa8..d70a3a4 100644
+--- a/src/ggml-cuda/conv-transpose-1d.cu
++++ b/src/ggml-cuda/conv-transpose-1d.cu
+@@ -17,26 +17,29 @@ static  __global__ void conv_transpose_1d_kernel(
+ 
+     float accumulator = 0;
+ 
+-    for (int c = 0; c < src0_ne2; c++) {
+-        int kernel_offset = src0_ne0 * (out_ch + src0_ne1 * c);
+-        int input_offset = src1_ne0 * (c + src1_ne1 * plane);
+-
+-        for (int k = 0; k < src0_ne0; k++) {
+-            int input_numer = out_t + p0 - k*d0;
+-            if (input_numer < 0 || input_numer % s0 != 0) {
+-                continue;
+-            }
++    // The taps that reach this output sample are those with k == out_t (mod stride) and an input sample in range (the op
++    // has no padding and no dilation). Their range is found once: testing every tap with a division, for every input
++    // channel, cost several times the multiply-adds. Ascending k, so the sum rounds as before.
++    int first_k = out_t % s0;
++    int first_t = out_t / s0;  // the input sample that tap first_k reads
++    if (first_t >= src1_ne0) {
++        const int skip = first_t - src1_ne0 + 1;
++        first_k += skip * s0;
++        first_t -= skip;
++    }
++    const int k_limit = min(src0_ne0, out_t + 1);
++    const int n_taps = first_k < k_limit ? 1 + (k_limit - 1 - first_k) / s0 : 0;
+ 
+-            int input_t = input_numer / s0;
+-            if (input_t >= src1_ne0) {
+-                continue;
+-            }
++    for (int c = 0; c < src0_ne2; c++) {
++        const float * kernel = src0 + src0_ne0 * (out_ch + src0_ne1 * c) + first_k;
++        const float * input  = src1 + src1_ne0 * (c + src1_ne1 * plane) + first_t;
+ 
+-            accumulator += src0[kernel_offset + k] * src1[input_offset + input_t];
++        for (int tap = 0; tap < n_taps; tap++) {
++            accumulator += kernel[tap * s0] * input[-tap];
+         }
+     }
+     dst[global_index] = accumulator;
+-    GGML_UNUSED_VARS(src0_ne3, src1_ne2, src1_ne3, dst_ne2, dst_ne3);
++    GGML_UNUSED_VARS(p0, d0, src0_ne3, src1_ne2, src1_ne3, dst_ne2, dst_ne3);
+ }
+ 
+ static void conv_transpose_1d_f32_f32_cuda(

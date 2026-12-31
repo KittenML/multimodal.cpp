@@ -1,5 +1,6 @@
 """Exercise fatal runner diagnostics and per-runner CUDA environment using loopback fixtures."""
 
+import contextlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -26,6 +27,11 @@ REFERENCE_HINT = "use a reference between 5 and 60 seconds"
 
 def fake_runner():
     mode = os.environ["MM_TEST_RUNNER_MODE"]
+    if mode == "scratch":
+        print("[error] cannot write the converted weights to the temporary folder "
+              "(ED_MAPPED_SCRATCH_DIR, default /var/tmp): No space left on device", file=sys.stderr)
+        print(json.dumps({"event": "start_failed", "error": "could not load model components"}), file=sys.stderr)
+        return 1
     if mode == "vram":  # the load runs out of device memory; the reason stands only in the log
         print("cudaMalloc failed: out of memory", file=sys.stderr, flush=True)
         print(json.dumps({"event": "start_failed", "error": "pipeline load failed"}), file=sys.stderr, flush=True)
@@ -34,6 +40,10 @@ def fake_runner():
         description = f"model kokoro: mm_model_load(kokoro) failed (10 internal_error): {PACK_ERROR}"
         print(json.dumps({"event": "start_failed", "error": {"pack": description, "gpu": GPU_ERROR, "driver": DRIVER_ERROR}[mode]}),
               file=sys.stderr, flush=True)
+        return 1
+    if mode in ("checksum", "wrong-model"):
+        error = "kokoro GGUF: SHA-256 mismatch for my.gguf" if mode == "checksum" else "GGUF lacks int32 whisper.n_vocab"
+        print(json.dumps({"event": "start_failed", "error": error}), file=sys.stderr, flush=True)
         return 1
     if mode == "library":
         print("multimodal-server: error while loading shared libraries: libsoxr.so.0: cannot open shared object file",
@@ -77,14 +87,22 @@ def fake_runner():
                 self.reply(503, {"error": {"message": "GGML_CUDA_MMQ_PREC=q8 is required"}})
 
     port = int(sys.argv[sys.argv.index("--port") + 1])
-    HTTPServer(("127.0.0.1", port), Runner).serve_forever()
+    try:
+        server = HTTPServer(("127.0.0.1", port), Runner)
+    except OSError as error:  # as a real runner reports it: the command then starts one on another port
+        failed = {"event": "listen_failed", "error": f"listen on 127.0.0.1:{port}: {error}"}
+        print(json.dumps(failed), file=sys.stderr, flush=True)
+        return 1
+    print('{"event":"ready"}', flush=True)
+    server.serve_forever()
 
 
-def serve_and_check(executable, root, env, status):
+@contextlib.contextmanager
+def router(executable, root, env, *args):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    server = subprocess.Popen([executable, "serve", "--port", str(port), "--device", "cuda:0", "--no-ui"],
+    server = subprocess.Popen([executable, "serve", "--port", str(port), "--device", "cuda:0", "--no-ui", *args],
                               cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 15
@@ -95,19 +113,58 @@ def serve_and_check(executable, root, env, status):
             except OSError:
                 assert time.monotonic() < deadline and server.poll() is None, "the router did not start"
                 time.sleep(0.02)
+        yield port
+    finally:
+        server.terminate()
+        server.wait(15)
+
+
+def speech(port, model):
+    return urllib.request.Request(f"http://127.0.0.1:{port}/v1/audio/speech",
+                                  json.dumps({"model": model, "input": "hello"}).encode(),
+                                  {"Content-Type": "application/json"})
+
+
+# FLUX.2 streams on a full card instead of failing to load, so the router unloads idle models before it starts.
+def serve_and_stream(executable, root, env):
+    for free, fills, steps in (
+            ("24000", False, [("big", {"big"}), ("big-klein", {"big", "big-klein"})]),
+            ("4096", False, [("big", {"big"}), ("big-klein", {"big-klein"}), ("big", {"big", "big-klein"})]),
+            ("24000", True, [("big", {"big"}), ("big-klein", {"big-klein"})])):
+        with router(executable, root, dict(env, MM_TEST_FREE_MIB=free), "--max-memory", "64GB") as port:
+            for model, expected in steps:
+                with contextlib.suppress(urllib.error.HTTPError):  # the runner refuses the text and stays loaded
+                    urllib.request.urlopen(speech(port, model), timeout=15)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models/loaded", timeout=15) as reply:
+                    loaded = {entry["id"].split(":")[0] for entry in json.load(reply)["data"]}
+                assert loaded == expected, (free, model, loaded)
+                if fills:  # another program takes the memory that was free when the server started
+                    (root / "smi" / "nvidia-smi.full").touch()
+    (root / "smi" / "nvidia-smi.full").unlink()
+
+
+# An --offload that lowers the memory goes with the request to a server that was started without it.
+def serve_and_offload(executable, root, env):
+    with router(executable, root, env) as port:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=15).close()  # `run` finds it once it answers
+        for asked, offload in (("8GB", {"device_budget_mib": 7629}), ("none", None)):
+            result = subprocess.run([executable, "run", "big-klein", "hello", "--device", "cuda:0", "--offload", asked],
+                                    cwd=root, env=env, text=True, capture_output=True, timeout=15, check=False)
+            assert ("using    multimodal serve" in result.stderr) == bool(offload), result  # its runner refuses the text
+            if offload:
+                [written] = (root / "cache" / "runners").glob(f"serve-{port}-*-big-klein-f32-*.json")
+                assert json.loads(written.read_text())["models"][0]["options"]["offload"] == offload
+
+
+def serve_and_check(executable, root, env, status):
+    with router(executable, root, env) as port:
         for _ in range(2):
-            request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/audio/speech",
-                                             json.dumps({"model": "big", "input": "hello"}).encode(),
-                                             {"Content-Type": "application/json"})
             try:
-                urllib.request.urlopen(request, timeout=15)
+                urllib.request.urlopen(speech(port, "big"), timeout=15)
                 raise AssertionError("the request did not fail")
             except urllib.error.HTTPError as error:
                 reply = json.load(error)["error"]
                 assert error.code == status and "big:q8_0 needs about " in reply["hint"], (error.code, reply)
-    finally:
-        server.terminate()
-        server.wait(15)
 
 
 def test(executable, backend="cpu"):
@@ -121,15 +178,18 @@ def test(executable, backend="cpu"):
             manifest(catalog, model, "speech", "/v1/audio/speech", ["tts"],
                      {"text": {"main": True, "types": ["txt"]}},
                      {"instructions": {"type": "string", "flag": "--instructions"}}, ["wav"])
+        manifest(catalog, "whisper-turbo", "transcription", "/v1/audio/transcriptions", ["transcribe"],
+                 {"audio": {"main": True, "types": ["wav"]}}, {}, ["text"])
         manifest(catalog, "clone", "speech", "/v1/audio/speech", ["clone"],
                  {"text": {"main": True, "types": ["txt"]}, "ref_audio": {"types": ["wav"], "tasks": ["clone"]}},
                  {}, ["wav", "pcm"], stream=True)
-        # Runner configurations as the catalog has them, on a GPU: the out-of-memory hint names --offload auto for the
-        # first four, where it would add offload, and not for the others.
+        # Runner configurations as the catalog has them, on a GPU: the out-of-memory hint names --offload 8GB for the
+        # runners where it would help, and not for the others.
         offload_runners = {
             "qwen-f32": ("qwen-image-21", {"flash_attention": True}),
             "klein": ("flux2-klein", {}),
             "z-image": ("z-image", {}),
+            "flux3": ("flux-image-3", {}),
             "ltx": ("edge-ltx", {"max_vram_gb": 23.3, "dit_offload": True}),
             "qwen-q8": ("qwen-image-21", {"offload": "auto"}),
             "qwen-turbo-f32": ("qwen-image-21", {"stream_denoise_blocks": True}),
@@ -168,11 +228,12 @@ def test(executable, backend="cpu"):
             tag: {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"] if tag == "f32" else [], "files": [marker],
                   "memory_gb": gib} for tag, gib in (("f32", 8), ("f16", 6), ("q8_0", 2))}
         big.write_text(json.dumps(content))
-        # A card with as much free memory as MM_TEST_FREE_MIB says.
+        # A card with as much free memory as MM_TEST_FREE_MIB says, until the file `full` is there.
         smi = root / "smi" / "nvidia-smi"
         smi.parent.mkdir()
-        smi.write_text('#!/bin/sh\ncase "$1" in --query-gpu=memory.free,memory.total) '
-                       'echo "$MM_TEST_FREE_MIB, 24576" ;; *) exit 1 ;; esac\n')
+        smi.write_text('#!/bin/sh\n[ -e "$0.full" ] && MM_TEST_FREE_MIB=4096\n'
+                       'case "$1" in --query-gpu=uuid,memory.free,memory.total,name) '
+                       'echo "GPU-one, $MM_TEST_FREE_MIB, ${MM_TEST_TOTAL_MIB:-24576}, GPU" ;; *) exit 1 ;; esac\n')
         smi.chmod(0o700)
         (root / "input.wav").write_bytes(wav_bytes())
         runner = root / "multimodal-server"
@@ -185,11 +246,13 @@ def test(executable, backend="cpu"):
         env = dict(os.environ, MULTIMODAL_HOME=str(root / "cache"), MULTIMODAL_RUNNER_DIR=str(root),
                    MULTIMODAL_CATALOG_DIR=str(catalog), PATH=str(root) + os.pathsep + os.environ.get("PATH", ""))
 
-        def cli(mode, *args, **extra):
-            return subprocess.run([executable, "run", "-q", *args], cwd=root, text=True, capture_output=True,
+        def cli(mode, *args, quiet=("-q",), **extra):
+            return subprocess.run([executable, "run", *quiet, *args], cwd=root, text=True, capture_output=True,
                                   env=dict(env, MM_TEST_RUNNER_MODE=mode, **extra), timeout=15, check=False)
 
         for mode, code, error, hint in [
+            ("scratch", 4, "kokoro could not load: not enough disk space for temporary model weights",
+             "free disk space or set ED_MAPPED_SCRATCH_DIR"),
             ("pack", 4, "kokoro could not load: " + PACK_ERROR, "catalog revision with multimodal pull kokoro"),
             ("library", 4, "kokoro could not load: multimodal-server: error while loading shared libraries: libsoxr.so.0",
              "missing runtime library libsoxr.so.0"),
@@ -208,7 +271,18 @@ def test(executable, backend="cpu"):
             assert "check the request" not in result.stderr and "[0x1000]" not in result.stderr, result.stderr
             assert lines[-1].startswith("runner log: "), result.stderr
 
-        # --offload auto is named only where it would add offload, and only when the command did not set --offload.
+        (root / "my.gguf").write_bytes(b"fixture")
+        for mode, model, source, hint in [
+            ("checksum", "kokoro", "hello", ".gguf.sha256"),
+            ("wrong-model", "whisper-turbo", "input.wav", "Whisper Turbo GGUF"),
+            ("library", "kokoro", "hello", "missing runtime library libsoxr.so.0"),
+            ("vram", "kokoro", "hello", "free device memory"),
+        ]:
+            result = cli(mode, model, source, "--device", "cpu", "--set", "weights=my.gguf")
+            assert result.returncode == 4 and hint in result.stderr.splitlines()[1], result
+            assert "multimodal pull" not in result.stderr, result
+
+        # --offload 8GB is named only where it would help, and only when the command did not set --offload.
         def hints(model, *args, device="cuda:0"):
             found = []
             for mode, code, error in (("memory", 5, "error: decode failed: out of memory"),
@@ -221,20 +295,38 @@ def test(executable, backend="cpu"):
             return found
 
         offload_hints = [
-            "hint: free memory, choose a smaller precision, size or length, or add --offload auto",
-            "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto",
+            "hint: free memory, choose a smaller precision, size or length, or add --offload 8GB",
+            "hint: free device memory, for example by unloading idle models, choose a smaller precision, or add --offload 8GB",
         ]
-        for model in ("qwen-f32", "klein", "z-image", "ltx"):
-            assert hints(model) == offload_hints, (model, hints(model))
-            for without in (hints(model, "--offload", "auto"), hints(model, device="cpu")):
-                assert not any("--offload" in line for line in without), (model, without)
-        # Metal Klein manages streaming itself, even when the catalog does not set stream_text.
-        assert hints("klein", device="metal") == [
-            "hint: free memory, or choose a smaller precision, size or length",
-            "hint: free device memory, for example by unloading idle models, or choose a smaller precision",
-        ]
-        for model in list(offload_runners)[4:]:
+        assert hints("ltx") == offload_hints, hints("ltx")
+        for without in (hints("ltx", "--offload", "auto"), hints("ltx", device="cpu")):
+            assert not any("--offload" in line for line in without), without
+        # Klein manages streaming itself on Metal and NVIDIA, even when the catalog does not set stream_text, and FLUX.3,
+        # Z-Image and Qwen Image on NVIDIA (Metal never names --offload). The fake models are not offered on ROCm.
+        for model, device in (("klein", "metal"), ("klein", "cuda:0"), ("flux3", "cuda:0"), ("z-image", "cuda:0"), ("qwen-f32", "cuda:0")):
+            assert hints(model, device=device) == [
+                "hint: free memory, or choose a smaller precision, size or length",
+                "hint: free device memory, for example by unloading idle models, or choose a smaller precision",
+            ]
+        for model in list(offload_runners)[5:]:
             assert not any("--offload" in line for line in hints(model)), (model, hints(model))
+        # A size that a model cannot keep to is refused before anything loads. "auto" is what the others do, said once.
+        for model, value, said in (("speech", "8GB", "error: speech does not support --offload"),
+                                   ("flux3", "8GB", "error: flux3 does not support --offload 8GB on NVIDIA GPUs"),
+                                   ("speech", "auto", "note     speech does not support --offload"),
+                                   ("speech", "none", None), ("flux3", "auto", None), ("flux3", "none", None)):
+            result = cli("memory", model, "hello", "--device", "cuda:0", "--offload", value, quiet=(), MULTIMODAL_TEST_BACKEND="cuda")
+            assert result.returncode == (1 if value == "8GB" else 5), result
+            assert [line for line in result.stderr.splitlines() if "does not support" in line] == [said] * bool(said), result
+        assert "does not support" not in cli("memory", "speech", "hello", "--device", "cpu", "--offload", "auto").stderr
+        # It goes only to a runner that reads it: some model plugins refuse an option they do not know.
+        for model, (backend_name, _) in offload_runners.items():
+            for written in (root / "cache" / "runners").glob(model + "--*.json"):
+                written.unlink()
+            cli("memory", model, "hello", "--device", "cuda:0", "--offload", "auto", MULTIMODAL_TEST_BACKEND="cuda")
+            written = next((root / "cache" / "runners").glob(model + "--*.json"))
+            options = json.loads(written.read_text())["models"][0].get("options", {})
+            assert options.get("offload") == (None if backend_name == "multimodal" else "auto"), (model, options)
         # An out-of-memory error names the largest smaller precision that fits the free memory, if there is one.
         card = {"MULTIMODAL_TEST_BACKEND": "cuda", "PATH": str(smi.parent) + os.pathsep + env["PATH"]}
         for free, named in ((7168, "big:f16"), (6400, "big:q8_0"), (4096, "big:q8_0"), (1024, None)):
@@ -246,6 +338,40 @@ def test(executable, backend="cpu"):
         for mode, status in (("memory", 500), ("vram", 503)):
             serve_and_check(executable, root, dict(env, MM_TEST_RUNNER_MODE=mode, MM_TEST_FREE_MIB="4096", **card),
                             status)
+        # Drama's experts go where the free memory has room: more on the CPU under 11 and 9 GiB, none from 22 GiB. A user's
+        # own setting wins.
+        manifest(catalog, "drama", "speech", "/v1/audio/speech", ["tts"],
+                 {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
+        path = catalog / "drama.json"
+        content = json.loads(path.read_text())
+        content["server_model"] = "drama"
+        content["precisions"]["f32"].update(backends=["cuda"], default_on=["cuda"])
+        content.setdefault("params", {})["cpu_expert_layers"] = {
+            "type": "int", "min": 0, "max": 40, "server": "cpu_expert_layers", "load": True}
+        path.write_text(json.dumps(content))
+        for free, extra, experts in ((8000, [], 40), (10240, [], 32), (11500, [], None), (23000, [], 0),
+                                     (8000, ["--set", "cpu_expert_layers=12"], 12),
+                                     (23000, ["--set", "cpu_expert_layers=4"], 4)):
+            for written in (root / "cache" / "runners").glob("drama--*.json"):
+                written.unlink()
+            cli("memory", "drama", "hello", "--device", "cuda:0", *extra, MM_TEST_FREE_MIB=str(free), **card)
+            written = next((root / "cache" / "runners").glob("drama--*.json"))
+            options = json.loads(written.read_text())["models"][0].get("options", {})
+            assert options.get("cpu_expert_layers") == experts, (free, extra, options)
+        # Only a runner that reads --offload stands in for the low-memory warning.
+        streamed = json.loads(big.read_text())
+        for precision in streamed["precisions"].values():
+            precision["server_config"] = {"backend": "z-image"}
+        (catalog / "big-image.json").write_text(json.dumps(dict(streamed, id="big-image")))
+        for model, warned in (("big", True), ("big-image", False)):
+            result = cli("memory", model, "hello", "--device", "cuda:0", "--offload", "auto", MM_TEST_FREE_MIB="4096", **card)
+            assert (f"warning: {model}:f32 needs about " in result.stderr) == warned, result
+        content = json.loads(big.read_text())
+        for precision in content["precisions"].values():
+            precision["server_config"] = {"backend": "flux2-klein"}
+        (catalog / "big-klein.json").write_text(json.dumps(dict(content, id="big-klein")))
+        serve_and_stream(executable, root, dict(env, MM_TEST_RUNNER_MODE="voice", **card))
+        serve_and_offload(executable, root, dict(env, MM_TEST_RUNNER_MODE="voice", MM_TEST_FREE_MIB="24000", **card))
         design = cli("voice", "omnivoice", "hello", "--instructions", "A warm voice.", "--device", "cpu")
         assert design.returncode == 1 and not design.stdout, design
         assert design.stderr.splitlines()[:2] == [

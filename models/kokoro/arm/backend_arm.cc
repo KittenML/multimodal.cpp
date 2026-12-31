@@ -207,7 +207,7 @@ class ArmInstance final : public vc::ModelInstance {
       j.lang = *language_label(code) && langs_.find(code) != std::string::npos ? std::string(1, code) : std::string();
       if (p.language && *p.language) j.lang = request_language(p.language, j.lang);
       if (j.lang.empty() || langs_.find(j.lang) == std::string::npos)
-        return vc::Status::Error(MM_ERR_UNSUPPORTED, "Kokoro language is not loaded; see g2p_langs", "language");
+        return unavailable_language(langs_);
       j.text.assign(p.text, p.text_len);
     }
     j.seed = (p.flags & MM_REQ_SEED) ? p.seed : 0;

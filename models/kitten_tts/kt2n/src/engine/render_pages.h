@@ -35,6 +35,7 @@ class RenderPageBook {
         unbuild_(std::move(unbuild)) {}
 
   int total() const { return total_; }
+  void grow(int total) { total_ = total; }  // an elastic pool: pages backed or given back
   int cap() const { return cap_; }
   int prefix_pages() const { return prefix_.load(); }
   int reserved() const { return reserved_.load(); }

@@ -1,8 +1,10 @@
 #include "minimax_h3_runtime.h"
 
+#include "../whisper/ggml/context_memory.h"
 #include "fast_f16_sums.h"
 #include "gpu_block.h"
 #include "gpu_scratch.h"
+#include "graph_cancellation.h"
 #include "json_lite.h"
 #include "minimax_h3_conditioner.h"
 #include "minimax_h3_image.h"
@@ -21,6 +23,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <list>
@@ -948,6 +951,7 @@ void diffusion(const Device& backend, const MiniMaxH3Weights& model, const Modul
     layers->keep(resident_denoising_layers, automatic);
   }
   std::vector<int32_t> indices(tokens);
+  if (step_done) step_done(0, int(kSteps));
   for (size_t step = 0; step < kSteps; ++step) {
     const auto sampling = minimax_h3_image_step(layout, step);
     set_tensor<float>(images, patches);
@@ -1241,8 +1245,8 @@ class MiniMaxH3ImageRuntime::Impl {
         prompt_cache_entries_(prompt_cache_entries) {
     if (resident_denoising_layers > kLayerCount) throw std::invalid_argument("MiniMax-H3 has fifty denoising layers");
     auto* device = ggml_backend_get_device(backend_.get());
-    // Measured on NVIDIA GPUs only; the other backends upload a layer and then compute with it.
-    if (is_cuda(device) && WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
+    // Measured on NVIDIA and AMD GPUs; the other backends upload a layer and then compute with it.
+    if ((is_cuda(device) || is_rocm(device)) && WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
     load_layers(pack.value_or(packs_by_default()));
     if (!layers_ || !layers_->packable()) can_pack_ = false;
     auto config = vae_config(model);
@@ -1257,6 +1261,7 @@ class MiniMaxH3ImageRuntime::Impl {
   MiniMaxH3Image generate(std::span<const int32_t> tokens, size_t height, size_t width, uint64_t seed,
                           std::span<const float> noise, std::span<const MiniMaxH3ImageReference> references = {}) {
     check_cancelled(cancelled_);
+    const GraphCancellation cancel_graphs({backend_.get()}, [this] { check_cancelled(cancelled_); });
     constexpr size_t multiple = 2 * kCompression;
     if (tokens.empty() || (references.empty() && tokens.size() > 4096) || height == 0 || width == 0 ||
         height % multiple || width % multiple ||
@@ -1412,6 +1417,7 @@ class MiniMaxH3ImageRuntime::Impl {
  private:
   using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
   static constexpr size_t kOtherStages = size_t(3) << 30, kReferenceStages = size_t(8) << 30;
+  static constexpr size_t kHostRoom = size_t(4) << 30;  // host memory left to the rest of a request beside locked layers
 
   // Cards with up to 24 GB whose blocks are no slower with packed layers. The others would lose time on large images, where the
   // bus is not what they wait for.
@@ -1459,8 +1465,25 @@ class MiniMaxH3ImageRuntime::Impl {
       for (const auto* key : kImageKeys)
         if (rank(layer) < count) stay.insert(kImagePrefix + std::to_string(layer) + "." + key);
     // The refiner's matrices are not packed: a graph multiplies with them, not the block kernels.
-    transformer_.pin(pinned_host_, [&](std::string_view name) { return !stay.contains(name) && name.find(kModulationKey) == std::string_view::npos; },
-                     true, false, [&](std::string_view name) { return layers_ && layers_->packed() && name.starts_with(kImagePrefix); });
+    // An offload on AMD locks no more than is free beside kHostRoom: asked for more than the computer can give, the driver
+    // stalls it instead of refusing.
+    const bool radeon_offload = offload_budget_mib_ >= 0 && is_rocm(ggml_backend_get_device(backend_.get()));
+    size_t limit = SIZE_MAX;
+    if (radeon_offload) {
+      const std::string cgroup = "/sys/fs/cgroup/memory.";
+      std::ifstream meminfo("/proc/meminfo"), most(cgroup + "max"), used(cgroup + "current"), cache(cgroup + "stat");
+      const size_t free = vc::whisper::available_host_bytes(meminfo, most, used, cache);
+      limit = free > kHostRoom ? free - kHostRoom : 0;
+    }
+    try {
+      transformer_.pin(pinned_host_, [&](std::string_view name) { return !stay.contains(name) && name.find(kModulationKey) == std::string_view::npos; },
+                       true, false, [&](std::string_view name) { return layers_ && layers_->packed() && name.starts_with(kImagePrefix); }, limit);
+    } catch (const CannotPageLock& error) {
+      // There the streamed layers then come from the file, more slowly.
+      if (!radeon_offload) throw;
+      transformer_.unpin();
+      std::fprintf(stderr, "note: %s; the streamed layers are read from the file, which is slower\n", error.what());
+    }
   }
 
   // With all denoising layers on the device (--offload none), text layers stay there too, in the memory that those and `other`
@@ -1514,7 +1537,7 @@ class MiniMaxH3ImageRuntime::Impl {
 
   static Backend open_backend(const std::string& name, int threads) {
     if (threads < 0 || threads > 256) throw std::invalid_argument("MiniMax-H3 threads must be between 0 and 256");
-    ggml_backend_load_all();
+    load_backends();
     Backend result(ggml_backend_init_by_name(name.c_str(), nullptr), ggml_backend_free);
     if (!result) throw std::invalid_argument("MiniMax-H3 backend unavailable " + name);
     if (threads && is_cpu_backend(result.get())) set_cpu_threads(result.get(), threads);

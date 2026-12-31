@@ -1,7 +1,9 @@
 #include "buffered_media_queue.h"
+#include "latent_preview.h"
 #include "ltx_weights.h"
 #include "offload_option.h"
 #include "util.h"
+#include "vc/h264.h"
 #include "video_input.h"
 
 #include <edge-dit.h>
@@ -168,6 +170,7 @@ std::string encode_mp4(ed_video_t video, int width, int height, int fps, bool in
   for (std::string_view name : {"libx264", "libopenh264", "mpeg4"}) {
     const auto* encoder = avcodec_find_encoder_by_name(name.data());
     if (!encoder) continue;
+    if (name == "mpeg4" && !open_errors.empty()) break;  // no browser plays it: only for an FFmpeg without H.264
     codec_guard.reset(avcodec_alloc_context3(encoder));
     if (!codec_guard) throw std::bad_alloc();
     auto* candidate = codec_guard.get();
@@ -337,7 +340,7 @@ class EdgeVideoBackend final : public Backend {
     if (!ltx_) defaults_.update({{"flow_shift", 3.0}, {"sampler", "unipc"}});
     else defaults_.update({{"strength", 0.75}});  // how firmly the first and last frame are held
     defaults_.update(cfg.value("defaults", json::object()));
-    const auto options = cfg.value("options", json::object());
+    const auto options = video_offload(cfg.value("options", json::object()));  // offload_option.h
     distilled_ = ltx_ && options.value("distilled", false);
     two_stages_ = distilled_ && assets_.contains("latent_upscaler");
     if (distilled_) defaults_.update({{"steps", 8}, {"guidance_scale", 1.0}});
@@ -391,16 +394,10 @@ class EdgeVideoBackend final : public Backend {
       set_environment_default("ED_ASYNC_OFFLOAD_SLOTS", "3");
       set_environment_default("ED_LTX_CFG_PAIR", "1");
     }
-    // Shared "offload" option (offload_option.h): edge-dit's budgeted placement keeps what fits resident and stages
-    // the rest per graph segment; max_vram_gb 0 = the device's live free memory.
+    // edge-dit's budgeted placement keeps what fits resident and stages the rest per graph segment.
     if (const auto offload = parse_offload(options); offload.mode == Offload::Mode::none) {
       params.auto_allocate = false;
-      params.max_vram_gb = 0;
-      params.dit_offload = params.text_encoder_offload = params.vae_offload = false;
-    } else if (offload.streams()) {
-      params.auto_allocate = true;
-      params.max_vram_gb = float(offload.budget_mib) / 1024.0f;
-      params.dit_offload = params.text_encoder_offload = params.vae_offload = false;
+    } else if (offload.mode == Offload::Mode::budget) {
       // On a CPU there is no device memory to place weights in: staging keeps the peak low.
       const char* device = std::getenv("ED_BACKEND");
       params.stage_weights = params.stage_weights && device && std::string_view(device) == "cpu";
@@ -429,7 +426,10 @@ class EdgeVideoBackend final : public Backend {
     const std::string_view expected = ltx_ ? "ltxav" : "wan2.2-ti2v";
     if (!version || std::string_view(version) != expected || !ed_context_supports_video(context_.get()))
       throw std::invalid_argument("the Edge-dit model pack does not match the configured backend");
-    worker_.start();
+#ifdef ED_CANCEL_CHECK
+    ed_set_cancel_check([](void* worker) { return static_cast<BufferedMediaQueue*>(worker)->cancelled(); }, &worker_);
+#endif
+    worker_.start(ltx_);  // a second thread decodes the next video to edit while the request before it runs
   }
 
   ~EdgeVideoBackend() override { shutdown(); }
@@ -449,7 +449,23 @@ class EdgeVideoBackend final : public Backend {
   }
   json stats() override { return json::object(); }
 
+#ifdef ED_WAN_PREVIEW
+  bool takes_preview() const override {
+    if (!ltx_) return true;
+#ifdef ED_LTX_DEV_PREVIEW
+    if (!distilled_) return true;
+#endif
+#ifdef ED_LTX_PREVIEW
+    if (distilled_) return true;
+#endif
+    return false;
+  }
+#endif
+
   Error start_media(MediaParams&& args, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    if (args.preview && (!args.reference.empty() || !args.end_reference.empty() || !args.audio_reference.empty() ||
+                         !args.video_reference.empty()))
+      return invalid_setting("preview", "previews require text to video without references");
     const bool editing = !args.video_reference.empty();
     if (editing) {
 #ifndef ED_VIDEO_RETAKE
@@ -475,9 +491,10 @@ class EdgeVideoBackend final : public Backend {
     }
     const bool size_known = !editing || args.settings.contains("width");
     if (const auto error = check_settings(settings, editing, size_known)) return error;
-    Retake retake;
-    if (editing)
-      if (const auto error = read_source(args, settings, retake)) return error;
+    if (editing && args.settings.contains("strength"))
+      return invalid_setting("strength", "strength holds reference images; video editing keeps everything outside its time range");
+    if (editing && args.settings.contains("width") != args.settings.contains("height"))
+      return invalid_setting("size", "give both width and height, or neither");
     ReferenceImage reference, end_reference;
     if (!args.reference.empty() && !decode_png(args.reference, reference))
       return invalid_setting("image", "provide a readable PNG reference image up to 4096 pixels on each side");
@@ -506,12 +523,42 @@ class EdgeVideoBackend final : public Backend {
       if (std::ceil(std::llround(needed * audio.rate) * 16000.0 / audio.rate) <= 512)
         return invalid_setting("num_frames", "audio guidance needs a clip longer than 32 ms: more frames or a lower fps");
     }
-    return worker_.submit(args.deadline_ns, std::move(sink),
-                          [this, prompt = std::move(args.prompt), settings = std::move(settings),
-                           reference = std::move(reference), end_reference = std::move(end_reference),
-                           audio = std::move(audio), retake = std::move(retake)]() mutable {
-                            return run(prompt, settings, reference, end_reference, audio, retake);
-                          }, handle);
+    struct Queued {
+      MediaParams args;
+      json settings;
+      Retake retake;
+      bool decoded = false;  // the video to edit, into retake and settings; failed: why that did not work
+      std::exception_ptr failed;
+    };
+    const auto queued = std::make_shared<Queued>();
+    queued->args = std::move(args);
+    queued->settings = std::move(settings);
+    // The video to edit is decoded after it is queued, so that a disconnect, the deadline or a shutdown can end it:
+    // while the request before it runs, or else at the start of its own job.
+    const auto read = [this, queued](const std::function<bool()>& cancelled) {
+      try {
+        if (const auto error = read_source(queued->args, queued->settings, queued->retake, cancelled))
+          throw MediaRejected(error);
+      } catch (...) {
+        queued->failed = std::current_exception();
+      }
+      queued->decoded = true;
+    };
+    BufferedMediaQueue::Prepare ahead;
+    if (editing)
+      ahead = [read](const std::atomic<bool>& cancelled) {
+        if (!cancelled) read([&] { return cancelled.load(); });
+      };
+    return worker_.submit(queued->args.deadline_ns, std::move(sink),
+                          [this, queued, read, editing, reference = std::move(reference),
+                           end_reference = std::move(end_reference), audio = std::move(audio)]() mutable {
+                            if (editing) {
+                              if (!queued->decoded) read([this] { return worker_.cancelled(); });
+                              if (worker_.cancelled()) return json();  // the queue answers for a cancelled request
+                              if (queued->failed) std::rethrow_exception(queued->failed);
+                            }
+                            return run(queued->args.prompt, queued->settings, reference, end_reference, audio, queued->retake, queued->args.preview);
+                          }, handle, std::move(ahead));
   }
 
   void cancel(uint64_t id, int reason) override { worker_.cancel(id, reason); }
@@ -524,11 +571,7 @@ class EdgeVideoBackend final : public Backend {
   }
 
   // Decodes the video to edit and makes the request's size, length and frame rate its own.
-  Error read_source(const MediaParams& args, json& settings, Retake& retake) const {
-    if (args.settings.contains("strength"))
-      return invalid_setting("strength", "strength holds reference images; video editing keeps everything outside its time range");
-    if (args.settings.contains("width") != args.settings.contains("height"))
-      return invalid_setting("size", "give both width and height, or neither");
+  Error read_source(const MediaParams& args, json& settings, Retake& retake, const std::function<bool()>& cancelled) {
     VideoRequest request;
     if (args.settings.contains("width")) {
       request.width = settings.at("width").get<int>();
@@ -536,9 +579,10 @@ class EdgeVideoBackend final : public Backend {
     }
     if (args.settings.contains("num_frames")) request.frames = settings.at("num_frames").get<int>();
     request.max_pixels = max_pixels_;
-    if (args.deadline_ns > 0)  // the server arms its own deadline only once this request is submitted
+    if (args.deadline_ns > 0)
       request.max_decode_seconds = std::min(request.max_decode_seconds, static_cast<double>(args.deadline_ns - now_ns()) / 1e9);
-    if (const auto why = decode_source_video(args.video_reference, request, retake.source); !why.empty())
+    if (const auto why = decode_source_video_isolated(args.video_reference, request, retake.source, cancelled);
+        !why.empty())
       return invalid_setting("video_reference", why);
     const auto& source = retake.source;
     if (args.settings.contains("fps") && settings.at("fps").get<double>() != source.fps)
@@ -584,6 +628,8 @@ class EdgeVideoBackend final : public Backend {
     if (width < 32 || height < 32 || width > 4096 || height > 4096 || width % 32 || height % 32)
       return invalid_setting("width", ltx_ ? "LTX dimensions must be multiples of 32 between 32 and 4096"
                                            : "Wan dimensions must be multiples of 32 between 32 and 4096");
+    if (const auto why = vc::h264_size_error(width, height, two_stages_ && !editing ? 64 : 32); size_known && !why.empty())
+      return invalid_setting("height", why);
     if (frames < 1 || frames > 625 || (frames - 1) % (ltx_ ? 8 : 4))
       return invalid_setting("num_frames", ltx_ ? "LTX takes one frame plus a multiple of eight"
                                                 : "Wan takes one frame plus a multiple of four");
@@ -609,8 +655,50 @@ class EdgeVideoBackend final : public Backend {
     return {};
   }
 
+  ed_status_t generate(ed_video_generation_params_t& params, ed_video_t& video, bool preview) {
+    std::promise<void> finished;
+    auto watch = std::async(std::launch::async, [&, done = finished.get_future()] {
+      for (int last = -1; done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;) {
+        const int steps = ed_context_progress_total_steps(context_.get());
+        const int step = ed_context_progress_current_step(context_.get());  // -1 until the first one starts
+        if (preview && step > 0) break;  // the other steps come with their previews
+        if (steps && step > last && step <= steps) worker_.progress(last = step, steps);
+      }
+    });
+    // Ends the watch before its future is destroyed, which waits for it, also when the engine throws.
+    const auto stop = std::shared_ptr<void>(nullptr, [&](void*) { finished.set_value(); });
+#ifdef ED_WAN_PREVIEW
+    if (preview) {
+      struct Frame {
+        EdgeVideoBackend& backend;
+        std::exception_ptr error;
+      } frame{*this, {}};
+      const auto receive = [](void* opaque, int step, int steps, const float* latent, const int64_t shape[4]) noexcept {
+        auto& state = *static_cast<Frame*>(opaque);
+        if (state.error) return;
+        try {
+          // The channels span the whole clip. Take the same instant in every channel.
+          const auto& factors = state.backend.ltx_ ? kLtxPreview : kWanPreview;
+          if (shape[3] != factors.channels || shape[0] < 1 || shape[1] < 1 || shape[2] < 1)
+            throw std::runtime_error("unexpected video preview dimensions");
+          const size_t frame_size = size_t(shape[0] * shape[1]), frames = size_t(shape[2]);
+          const auto* middle = latent + frames / 2 * frame_size;
+          state.backend.worker_.progress(step, steps, preview_png(middle, frame_size * frames, int(shape[0]), int(shape[1]), factors));
+        } catch (...) {  // Keep exceptions on this side of the C interface.
+          state.error = std::current_exception();
+          ed_context_request_cancel(state.backend.context_.get());
+        }
+      };
+      const auto status = ed_generate_video_with_preview(context_.get(), &params, &video, receive, &frame);
+      if (frame.error) std::rethrow_exception(frame.error);
+      return status;
+    }
+#endif
+    return ed_generate_video(context_.get(), &params, &video);
+  }
+
   json run(const std::string& prompt, const json& settings, ReferenceImage& reference, ReferenceImage& end_reference,
-           const ReferenceAudio& audio, Retake& retake) {
+           const ReferenceAudio& audio, Retake& retake, bool preview) {
     ed_video_generation_params_t params{};
     ed_video_generation_params_init(&params);
     params.prompt = prompt.c_str();
@@ -690,22 +778,12 @@ class EdgeVideoBackend final : public Backend {
     params.frames_ready = [](const ed_video_t* frames, void* start) { (*static_cast<decltype(encode)*>(start))(*frames); };
     params.frames_ready_user_data = &encode;
 #endif
-    // The engine counts its steps and has no callback, so they are read while it works.
-    std::promise<void> finished;
-    auto watch = std::async(std::launch::async, [&, done = finished.get_future()] {
-      for (int last = 0; done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;) {
-        const int step = ed_context_progress_current_step(context_.get());
-        const int steps = ed_context_progress_total_steps(context_.get());
-        if (step > last && step <= steps) worker_.progress(last = step, steps);
-      }
-    });
-    // Ends the watch before its future is destroyed, which waits for it, also when the engine throws.
-    const auto stop = std::shared_ptr<void>(nullptr, [&](void*) { finished.set_value(); });
-    const auto status = ed_generate_video(context_.get(), &params, &video);
+    const auto status = generate(params, video, preview);
     if (status != ED_STATUS_OK) {
       const auto* message = ed_get_last_error(context_.get());
       throw std::runtime_error(message ? message : "Edge-dit video generation failed");
     }
+    if (worker_.cancelled()) return json();
     if (!video.frames || video.frame_count != params.frames || (!ltx_ && video.audio_sample_count))
       throw std::runtime_error("Edge-dit returned unexpected video length or audio");
     if (!audio.pcm.empty()) attach_source_audio(video, audio.pcm, audio.rate, audio.channels, double(params.frames) / params.fps);
