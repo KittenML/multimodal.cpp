@@ -87,4 +87,4 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-`f32` is the default on CPU, NVIDIA and AMD; `q8_0` is the default on a Mac GPU. `f16`, `bf16` and `q8_0` are also offered, as in `multimodal run chatterbox:f16`. On an NVIDIA GPU, a short request uses about 3.9 GB of memory with `f32`, 2.3 GB with `f16` or `bf16` and 1.6 GB with `q8_0`; a long reply uses up to 0.5 GB more.
+`f32` is the default on CPU, NVIDIA and AMD; `q8_0` is the default on a Mac GPU. `f16`, `bf16` and `q8_0` are also offered, as in `multimodal run chatterbox:f16` (`bf16` not on a Mac GPU). On an NVIDIA GPU, a short request uses about 3.9 GB of memory with `f32`, 2.3 GB with `f16` or `bf16` and 1.6 GB with `q8_0`; a long reply uses up to 0.5 GB more.

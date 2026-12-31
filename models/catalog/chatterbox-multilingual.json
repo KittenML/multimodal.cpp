@@ -233,7 +233,8 @@
     "bf16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "files": [
@@ -256,6 +257,10 @@
       "memory_by_backend": {
         "cuda": {
           "memory_gb": 2.7,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 2.4,
           "memory_gb_source": "measured"
         }
       }
