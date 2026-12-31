@@ -185,6 +185,7 @@ GAPS = {
     ("ios-arm64", "qwen-image-2.1-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
 
     ("ios-arm64", "qwen3-tts-base-1.7b", "f32"),  # its 7.72 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
+    ("ios-arm64", "qwen3-tts-custom-1.7b", "f32"),  # its 7.67 GB talker is over IPHONE_MAP_LIMIT
     ("ios-arm64", "qwen3-tts-design-1.7b", "f32"),  # its 7.67 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
 
     ("ios-arm64", "wan2.1-t2v-1.3b", "mixed"),  # NOT RUN: no iPhone route for the wan runner

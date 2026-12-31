@@ -261,6 +261,22 @@ multimodal pull qwen3-tts-base-1.7b
 multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
 ```
 
+## 1.7B CustomVoice
+
+The 1.7B checkpoint has the same voices as the 0.6B CustomVoice and also follows a style instruction.
+
+```sh
+multimodal pull qwen3-tts-custom-1.7b
+multimodal run qwen3-tts-custom-1.7b 'Hello there.' --voice vivian --instructions 'Speak slowly and sadly.' -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-tts-custom-1.7b","input":"Hello there.","voice":"vivian","instructions":"Speak slowly and sadly.","response_format":"wav"}' \
+  -o speech.wav
+```
+
 ## 1.7B VoiceDesign
 
 VoiceDesign makes a new voice from a description. Without one it uses `A calm, warm female voice.` It takes no reference audio.
@@ -285,6 +301,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 | --- | --- |
 | 0.6B models and 1.7B Base | About 3.3 GB |
 | 1.7B VoiceDesign | 3.9 GB |
+| 1.7B CustomVoice | 4.1 GB |
 
 With 8 requests at once on an NVIDIA GPU under Linux:
 
