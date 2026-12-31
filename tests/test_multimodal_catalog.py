@@ -107,6 +107,45 @@ def check_cpu_defaults(model, precisions):
             raise ValueError(f"{model}: {name} needs one CPU default, not {general}; see cpu_default_platforms")
 
 
+def bits(tag):
+    """How wide a precision's weights are, by its name; 0 when the name does not say."""
+    if tag == "ternary":
+        return 2
+    found = re.match(r"(?:int|i?q|nf|nvfp|fp|bf|f)(\d+)", tag)
+    return int(found[1]) if found else 0
+
+
+# An estimate that lists a narrower precision with more memory than a wider one needs a reason here.
+MEMORY_ORDER_NOTES = {
+    ("breeze", "metal", "q4_k", "q8_0"): "q4_k has no Metal figure and shows the NVIDIA one",
+    ("chatterbox-turbo", "rocm", "f16", "f32"): "f16 is not measured on an AMD card",
+    ("minimax-h3-image", "cuda", "q8_0", "bf16"): "bf16 is kept in 13 bits a value on these cards, q8_0 is not; q8_0 "
+                                                  "is not measured, its licence bars the places of our test cards",
+    ("qwen-image-2.1-turbo", "cpu", "bf16", "f32"): "most of the resident peak is mapped weights that can be dropped",
+}
+
+
+def check_memory_order(manifests):
+    """A hint sends people to a precision with less memory, so a guessed figure must not turn the order around."""
+    odd = set()
+    for manifest in manifests.values():
+        rows = {}
+        for tag, precision in manifest.get("precisions", {}).items():
+            peaks = precision.get("memory_by_backend", {})
+            for backend in {*precision.get("backends", []), *peaks}:
+                peak = peaks.get(backend, precision)
+                if bits(tag) and peak.get("memory_gb"):
+                    rows.setdefault(backend, []).append((bits(tag), tag, peak["memory_gb"], peak["memory_gb_source"]))
+        for backend, listed in rows.items():
+            odd.update((manifest["id"], backend, narrow[1], wide[1]) for narrow in listed for wide in listed
+                       if narrow[0] < wide[0] and narrow[2] > wide[2] and "estimate" in (narrow[3], wide[3]))
+    for row in sorted(odd - MEMORY_ORDER_NOTES.keys()):
+        raise ValueError("{}:{}: on {}, an estimate lists it with more memory than {}: measure both, or add the reason to "
+                         "MEMORY_ORDER_NOTES".format(row[0], row[2], row[1], row[3]))
+    for row in sorted(MEMORY_ORDER_NOTES.keys() - odd):
+        raise ValueError(f"MEMORY_ORDER_NOTES: {row} is in order now; remove its line")
+
+
 def check_manifests(manifests, checksums, runners_path):
     names = set()
     if runners_path.is_file():
@@ -376,6 +415,7 @@ def main():
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
+            check_memory_order(manifests)
             check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)
             check_kitten_tags(next(manifest for manifest in manifests.values() if manifest["id"] == "kitten-tts-2-gguf"), root)
         else:
