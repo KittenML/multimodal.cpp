@@ -15,7 +15,68 @@ using nlohmann::json;
     } \
   } while (0)
 
+// A talk that still goes on.
+void live() {
+  const auto word = [](const char* w, double start, double end) {
+    return json{{"word", w}, {"start", start}, {"end", end}};
+  };
+  const auto turn = [](const char* type, double start, double end, const char* who) {
+    return json{{"type", type}, {"start", start}, {"end", end}, {"speaker", who}};
+  };
+  const auto known = [](int ms) { return json{{"type", "transcript.text.progress"}, {"audio_end_ms", ms}}; };
+  const char *ended = "transcript.text.segment", *open = "transcript.text.segment.partial";
+  vc::LiveSpeakers speakers;
+  speakers.add({{"type", ended}, {"id", "0"}, {"start", 0.0}, {"end", 2.0}, {"text", " Shall we? Yes."},
+                {"words", {word(" Shall", 0.0, 0.4), word(" we?", 0.4, 0.8), word(" Yes.", 1.2, 1.9)}}});
+  speakers.turn(turn(open, 0, 1, "speaker_0"));
+  speakers.turn(known(1120));
+  CHECK(speakers.take().empty());  // who speaks at its end is not known yet
+  speakers.turn(turn(ended, 0, 1, "speaker_0"));
+  speakers.turn(turn(open, 1.1, 2.24, "speaker_1"));
+  speakers.turn(known(2240));
+  auto named = speakers.take();
+  CHECK(named.size() == 2 && named[0]["speaker"] == "speaker_0" && named[1]["speaker"] == "speaker_1");
+  CHECK(named[0]["id"] == "0" && named[1]["id"] == "1" && named[1]["type"] == ended && !named[1].contains("words"));
+  CHECK(speakers.take().empty());
+  // A turn that goes on is only counted as it stands last.
+  speakers.turn(turn(open, 1.1, 3.36, "speaker_1"));
+  speakers.turn(turn(ended, 1.1, 2.5, "speaker_1"));
+  speakers.add({{"type", ended}, {"start", 2.6}, {"end", 3.0}, {"text", " No."}, {"words", {word(" No.", 2.6, 3.0)}}});
+  speakers.turn(turn(open, 2.6, 3.36, "speaker_0"));
+  speakers.turn(known(3360));
+  named = speakers.take();
+  CHECK(named.size() == 1 && named[0]["speaker"] == "speaker_0" && named[0]["id"] == "2");
+  // The end does not wait, and the last event has all of them.
+  speakers.add({{"type", ended}, {"start", 5.0}, {"end", 9.0}, {"text", " Bye."}, {"words", json::array()}});
+  const json over{{"type", "transcript.text.done"}, {"text", "all"}, {"segments", json::array()}};
+  speakers.add(over);
+  CHECK(speakers.take().empty());
+  speakers.turn(over);
+  named = speakers.take();
+  CHECK(named.size() == 2 && named[0]["speaker"] == "speaker_0");
+  CHECK(named[1]["segments"].size() == 4 && !named[1]["segments"][0].contains("type") && named[1]["text"] == "all");
+  // Without a single turn there is no name to give.
+  vc::LiveSpeakers alone;
+  alone.add({{"type", ended}, {"start", 0.0}, {"end", 1.0}, {"text", " Hm."}});
+  alone.turn(over);
+  named = alone.take();
+  CHECK(named.size() == 1 && !named[0].contains("speaker"));
+  // When the diarization model breaks off, only what was said before that has a name.
+  vc::LiveSpeakers broken;
+  broken.turn(turn(open, 0, 1.12, "speaker_0"));
+  broken.turn(known(1120));
+  for (const double end : {1.0, 2.0, 1800.0})
+    broken.add({{"type", ended}, {"start", end - 1}, {"end", end}, {"text", " Hm."}});
+  broken.add(over);
+  CHECK(broken.take().size() == 1);
+  broken.lost();
+  named = broken.take();
+  CHECK(named.size() == 3 && !named[0].contains("speaker") && !named[1].contains("speaker"));
+  CHECK(named[2]["segments"][0]["speaker"] == "speaker_0" && !named[2]["segments"][2].contains("speaker"));
+}
+
 int main() {
+  live();
   const std::vector<vc::SpeakerTurn> turns{{0.0, 2.0, "speaker_0"}, {2.4, 5.0, "speaker_1"}};
   const auto word = [](const char* w, double start, double end) {
     return json{{"word", w}, {"start", start}, {"end", end}};

@@ -1115,6 +1115,10 @@ class VcBackend final : public Backend {
                                   {"speaker", fields["speaker"]}});
             break;
           }
+          if (r.asr_stream && fields.is_object() && fields.contains("turns_known")) {
+            r.sink->on_event(json{{"type", "transcript.text.progress"}, {"audio_end_ms", ev.t1_ms}});
+            break;
+          }
           if (r.asr_stream || r.asr.partial_text) {
             if (fields.is_object()) {
               const auto snapshot = fields.find("partial_snapshot");
@@ -1186,10 +1190,13 @@ class VcBackend final : public Backend {
             r.committed_ms = end_ms;
             r.sink->on_event(json{{"type", "transcript.text.snapshot"}, {"text", r.text}, {"audio_end_ms", end_ms}});
           }
-        } else if (seg.contains("speaker")) {
-          // A live stream has no deltas to carry who spoke when: send the segment as OpenAI names it.
+        }
+        if (r.asr_stream && (seg.contains("speaker") || r.asr.segment_timestamps)) {
+          // A live stream has no deltas to carry who spoke when, nor the times: send the segment as OpenAI names it.
           seg["type"] = "transcript.text.segment";
           seg["id"] = std::to_string(r.segments.size() - 1);
+          if (r.words.size() > words_before)
+            seg["words"] = json(r.words.begin() + std::ptrdiff_t(words_before), r.words.end());
           r.sink->on_event(seg);
         }
         break;

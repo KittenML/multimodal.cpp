@@ -17,7 +17,8 @@ let saving = () => {}, downloaded = true, card = false, sent = [], posted, setti
 Object.assign(globalThis, await import("data:text/javascript," + encodeURIComponent(streamSource)), {
   S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : selector === "#held" ? waits : selector === "#mic-help" ? help : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
-  speakerProblem: () => labels, onCard: () => card, precisionOf: () => ({available: true}),
+  speakerProblem: () => labels, onCard: () => card, precisionOf: () => ({available: true}), labelsLive: () => card,
+  labelsWhen: () => card ? "Speaker labels appear beside finished sentences." : "Speaker labels appear when the recording is finished.",
   diarizerKey: (m, id, device) => id + {"": ":q8_0", cpu: ":f32"}[device],
   sentDevice: take => take.device === "cpu" ? {device: "cpu"} : {},
   select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
@@ -262,6 +263,10 @@ assert.doesNotMatch(saveMenu(), /rttm/);
   assert.equal(FILES.txt(take), "one.wav · two.wav: 0.744\none.wav · three.wav: 0.500\n");
   assert.match(paperHeading(take, false, false), /Speaker comparison/);
   assert.doesNotMatch(paperHeading(take, false, false), /1 speaker/);
+  // The diarizer has eight names, and more voices than that share them.
+  const talk = count => ({set: {diarizer: "nemotron-3-diarization"}, voice: "talk", done: true, lines: Array.from({length: count}, (_, i) => ({speaker: `speaker_${i}`, text: "Yes."}))});
+  assert.match(paperHeading(talk(7), false, false), /<small>7 speakers<\/small>/);
+  assert.match(paperHeading(talk(8), false, false), /8 speakers, the most that can be told apart\. Any other voice gets one of these names\./);
   const entry = {id: "wespeaker", params: {}};
   assert.equal(transcriptCommand(take, entry, "Command"),
     "multimodal run asr --in audio=one.wav --in audio=two.wav --in audio=three.wav --set similarity=true -o scores.json");
@@ -713,7 +718,10 @@ const tellsOf = m => { drawRecorder(m, false); return help.textContent; }; // wh
   let opened, draft, closed = 0;
   globalThis.WebSocket = class {
     constructor() { opened = this; this.readyState = 1; this.sent = []; setImmediate(() => this.onopen()); }
-    send(piece) { this.sent.push(piece); }
+    send(piece) {
+      this.sent.push(piece);
+      if (piece === '{"type":"input_audio.done"}') this.onmessage({data: JSON.stringify({type: "transcript.text.done", text: "Hello. Yes. And now.", segments: [{text: "Hello. Yes. And now.", start: 0, end: 3}]})});
+    }
     close() { closed++; this.onclose(); }
   };
   settings = {diarizer: "nemotron-3-diarization"};
@@ -723,12 +731,50 @@ const tellsOf = m => { drawRecorder(m, false); return help.textContent; }; // wh
   const live = record();
   for (let i = 0; i < 5; i++) { await new Promise(resolve => setImmediate(resolve)); finishModule(); }
   assert.equal(JSON.parse(opened.sent[0]).session.diarizer, undefined); // a live session cannot take it
-  opened.onmessage({data: JSON.stringify({type: "transcript.text.delta", delta: "Hello"})});
+  opened.onmessage({data: JSON.stringify({type: "transcript.text.delta", delta: "Hello. Yes."})});
+  opened.onmessage({data: JSON.stringify({type: "transcript.text.segment", text: "Hello.", start: 0, end: 1})}); // no line of its own
   draft = S.takes[0].text;
   S.transcription.job.stop.abort();
   await live;
-  assert.deepEqual([draft, closed, sent.length, posted.get("diarizer")], ["Hello", 1, 1, "nemotron-3-diarization:q8_0"]);
+  assert.deepEqual([draft, closed, sent.length, posted.get("diarizer")], ["Hello. Yes.", 1, 1, "nemotron-3-diarization:q8_0"]);
   assert.equal(FILES.txt(S.takes[0]), "speaker_0: Hello.\nspeaker_1: Yes.\n");
+
+  // On a graphics card a finished sentence gets its speaker during the talk. The words after it have none yet.
+  card = true;
+  const whole = answer, notes = [];
+  globalThis.note = text => notes.push(text);
+  for (const [unavailable, full] of [[false], [true], [true, true]]) {
+    reset();
+    answer = full ? () => { throw {message: "could not load"}; } : whole;
+    assert.equal(tellsOf(S.manifests.asr), "Click the mic to see words as you speak. Speaker labels appear beside finished sentences.");
+    const named = record(), says = (type, more) => opened.onmessage({data: JSON.stringify({type: `transcript.text.${type}`, ...more})});
+    for (let i = 0; i < 5; i++) { await new Promise(resolve => setImmediate(resolve)); finishModule(); }
+    assert.equal(JSON.parse(opened.sent[0]).session.diarizer, "nemotron-3-diarization:q8_0");
+    if (unavailable) opened.onmessage({data: JSON.stringify({type: "speakers.unavailable", error: {message: "not enough free memory for x beside y"}})});
+    const why = unavailable ? "Not enough memory to show speakers live, so they appear when the recording is finished. " : "";
+    assert.equal(tellsOf(S.manifests.asr), why + "Click Stop to finish.");
+    assert.equal(tellsOf({...S.manifests.asr, features: {live_microphone: "partial"}}), why + "Words appear after each pause. Click Stop to finish.");
+    says("delta", {delta: " Hello."});
+    says("delta", {delta: " Yes. And"});
+    const before = S.takes[0].text;
+    says("segment", {text: "Hello.", start: 0, end: 1, ...!unavailable && {speaker: "speaker_0"}});
+    const [first, name] = [S.takes[0].text, unavailable ? "" : "speaker_0: "];
+    says("segment", {text: " Yes. ", start: 1, end: 2, ...!unavailable && {speaker: "speaker_1"}});
+    says("delta", {delta: " now"});
+    assert.deepEqual([before, first, S.takes[0].text], ["Hello. Yes. And", `${name}Hello.\nYes. And`, `${name}Hello.\n${name.replace("0", "1")}Yes.\nAnd now`]);
+    if (!unavailable) for (let i = 2; i < 8; i++) {
+      assert.equal(tellsOf(S.manifests.asr), "Click Stop to finish.");
+      says("segment", {text: "Yes.", start: i, end: i + 1, speaker: `speaker_${i}`});
+    }
+    assert.equal(tellsOf(S.manifests.asr), (why || "8 speakers, the most that can be told apart. Any other voice gets one of these names. ") + "Click Stop to finish.");
+    S.transcription.job.stop.abort();
+    await named;
+    // The whole recording has the last word. If there is still no memory for its speakers, the words stay.
+    assert.deepEqual([sent.length, posted.get("diarizer"), S.takes[0].failed], [1, "nemotron-3-diarization:q8_0", undefined]);
+    assert.equal(FILES.txt(S.takes[0]), full ? "Hello. Yes. And now.\n" : "speaker_0: Hello.\nspeaker_1: Yes.\n");
+    assert.deepEqual(notes, full ? ["Speaker labels are unavailable on this device."] : []);
+  }
+  card = false;
   settings = {};
   answer = () => ({text: "words"});
 }

@@ -183,6 +183,9 @@ def main():
     live = list(events(args.url, audio, {"model": MODEL}))
     assert any(e["type"] == "transcript.text.segment.partial" for e in live), "no turn was shown while it was open"
     assert not any(e["type"] == "transcript.text.delta" for e in live)
+    # Each step says how far the turns are known. The words of a speech model beside this one wait for that.
+    known = [e["audio_end_ms"] for e in live if e["type"] == "transcript.text.progress"]
+    assert known == sorted(known) and known[-1] >= 100000, known[-3:]
     check("live stream", [turn(e) for e in live if e["type"] == "transcript.text.segment"], LIVE)
     try:  # the pre-encoded vectors are for whole recordings
         list(events(args.url, audio, {"model": MODEL, "control": {"frame_embeddings": True}}))

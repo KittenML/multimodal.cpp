@@ -1717,7 +1717,8 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
                                                 std::optional<std::string_view> negative_prompt, float guidance_scale,
                                                 std::span<const float> sigmas, const QwenImage21Prompt& prepared,
                                                 const std::function<void(int)>& step_done,
-                                                const std::function<void(std::span<const float>)>& preview) const {
+                                                const std::function<void(std::span<const float>)>& preview,
+                                                QwenImage21RepeatedInputs* repeated) const {
   const auto& limits = model_->limits;
   if (prompt.empty() || width < 32 || height < 32 || width > limits.side || height > limits.side ||
       width % 32 || height % 32 || steps < 1 || steps > 100)
@@ -1777,10 +1778,14 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     phases += std::string(" ") + name + '=' + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - mark).count());
     mark = now;
   };
+  // Take the previous picture's inputs. Return them only on success so a retry can run the full encoder.
+  QwenImage21RepeatedInputs inputs;
+  if (repeated) std::swap(inputs, *repeated);
+  const bool reuse = !inputs.positive.empty();
   std::vector<VisionEmbedding> vision;
-  std::vector<float> all_latents;
+  auto& all_latents = inputs.reference_latents;
   if (!references.empty()) all_latents.reserve(image_tokens * 64);
-  for (size_t index = 0; index < references.size(); ++index) {
+  for (size_t index = 0; !reuse && index < references.size(); ++index) {
     check_cancel();
     const auto extent = extents[index];
     const auto rgba = qwen_image_21_resize_rgba(references[index], extent);
@@ -1794,15 +1799,18 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     all_latents.insert(all_latents.end(), noise.begin(), noise.end());
     noise = all_latents;
   }
-  const auto condition = [&](const QwenImageTokens& tokens, const std::vector<float>& ready) {
+  const auto condition = [&](const QwenImageTokens& tokens, const std::vector<float>& ready, std::vector<float>& previous) {
     check_cancel();
-    auto embeddings = ready.empty() ? model_->text.encode(tokens, vision, check_cancel) : ready;
+    std::vector<float> embeddings;
+    if (reuse) embeddings = std::move(previous);
+    else if (!ready.empty()) embeddings = ready;
+    else embeddings = model_->text.encode(tokens, vision, check_cancel);
     std::vector<uint8_t> slots(tokens.ids.size() - tokens.system_tokens);
-    if (!references.empty()) {
-      for (size_t i = 0; i < references.size(); ++i) {
-        const auto start = tokens.reference_offsets[i] - tokens.system_tokens;
-        std::fill_n(slots.begin() + start, reference_slots[i], uint8_t{1});
-      }
+    for (size_t i = 0; i < references.size(); ++i) {
+      const auto start = tokens.reference_offsets[i] - tokens.system_tokens;
+      std::fill_n(slots.begin() + start, reference_slots[i], uint8_t{1});
+    }
+    if (!reuse && !references.empty()) {
       // The DiT inserts VAE latents at the image slots and only projects the remaining text rows.
       size_t text_rows = 0;
       for (size_t row = 0; row < slots.size(); ++row) {
@@ -1816,11 +1824,18 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     slots.insert(slots.end(), size_t(grid_width) * grid_height / 4, 1);
     return DenoiseCondition{std::move(embeddings), qwen_image_21_sequence(slots, shapes)};
   };
-  const auto positive = condition(prompt_tokens, prepared.positive);
+  auto positive = condition(prompt_tokens, prepared.positive, inputs.positive);
   std::optional<DenoiseCondition> negative;
-  if (negative_tokens) negative = condition(*negative_tokens, prepared.negative);
+  if (negative_tokens) negative = condition(*negative_tokens, prepared.negative, inputs.negative);
   phase("text");
   if (model_->held_vae && model_->memory) model_->memory->release();  // the text encoder's buffers give their place to the VAE
+  // The encoders leave memory that stays through the denoiser and that the decode takes back. A picture that skips them
+  // holds as much: else another program that fills the card during the denoiser takes it, and the decode finds no room.
+  // With the VAE held, every picture releases that memory above, so there is nothing to hold.
+  if (repeated && model_->memory && !model_->hold_vae) {
+    if (reuse) model_->memory->hold(inputs.phase_bytes);
+    else inputs.phase_bytes = model_->memory->kept_bytes();
+  }
   const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas, shift_sigmas);
   if (step_done) step_done(0);
   auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule,
@@ -1831,6 +1846,15 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   phase("vae_decode");
   std::fprintf(stderr, "qwen-image phases ms:%s\n", phases.c_str());
   model_->text.lock_text();
+  if (repeated) {
+    repeated->phase_bytes = inputs.phase_bytes;
+    repeated->positive = std::move(positive.embeddings);
+    if (negative) repeated->negative = std::move(negative->embeddings);
+    if (!references.empty()) {
+      all_latents.resize(all_latents.size() - samples);  // discard this seed's noise
+      repeated->reference_latents = std::move(all_latents);
+    }
+  }
   return {std::move(rgba), std::move(latents)};
 }
 

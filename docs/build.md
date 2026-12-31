@@ -182,6 +182,7 @@ multimodal run kokoro "Hello" -o hello.wav
 | `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux, macOS, Windows and Android packages on the CPU, the Linux x86-64 and Windows CUDA packages also on NVIDIA, and the iPhone framework with Metal) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
+| `wan` | Wan2.1 T2V 1.3B. Select it with `--only wan2.1`. The `wan` selector is the Wan2.2 alias. |
 
 ### Choose runners
 

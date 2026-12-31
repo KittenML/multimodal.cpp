@@ -50,6 +50,10 @@ struct GenerationResult {
 
 // The session.config of live transcription: a recording's parameters, under the names that the WebSocket takes.
 json live_session(const Model& model, const json& params);
+// Why a live transcription with `model` on this kind of device has no speaker labels until its end, or "".
+std::string no_live_speakers(const Model& model, const std::string& backend);
+// The session.config of the diarization model that hears a live transcription beside the speech model.
+json speakers_session(const std::string& server_model);
 // Speaker turns, which `params` can ask for, are written as subtitles unless the output says otherwise.
 std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream,
                           const json& params = json::object());

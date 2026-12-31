@@ -69,7 +69,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-The defaults are `temperature` 0.75, `top_k` 80, `top_p` 0.69, `min_p` 0 (off), `repetition_penalty` 2.4 and `max_new_tokens` 2000, about two minutes of speech. The limit applies to each part of a long text.
+The defaults are `temperature` 0.75, `top_k` 80, `top_p` 0.69, `min_p` 0 (off), `repetition_penalty` 2.4 and `max_new_tokens` 2000, about two minutes of speech. The limit applies to each part of a long text; speech that reaches it before it ends is an error.
 
 ### Streaming
 
