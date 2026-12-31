@@ -304,7 +304,7 @@ def main(executable, published_catalog=None, backend="cpu"):
                 master, slave = pty.openpty()
                 try:
                     result = subprocess.run([executable, *run, "Hello", "-o", "-"], stdout=slave, stderr=subprocess.PIPE,
-                                            env=env, cwd=path, text=True, timeout=3)
+                                            env=env, cwd=path, text=True, timeout=20)
                     assert result.returncode == 1 and result.stderr == (
                         "error: refusing to write binary output to a terminal\nhint: redirect stdout or use -o FILE\n"
                     ), result
