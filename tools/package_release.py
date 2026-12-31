@@ -145,6 +145,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] in ("cuda", "rocm"):
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches += [ROOT / "tools" / f"ggml_cuda_report_failure{part}.patch" for part in ("", "_chunks", "_cublas")]
+        if variables["backend"] == "cuda":
+            # Likewise when Windows hands out scratch memory that a full card does not have.
+            patches.append(ROOT / "tools" / "ggml_cuda_report_failure_pool.patch")
     else:
         # A refused compute buffer leaves no layout behind. ggml_cuda_report_failure.patch does this for CUDA and ROCm.
         patches.append(ROOT / "tools" / "ggml_failed_buffer_layout.patch")

@@ -193,9 +193,10 @@ if(NOT APPLE AND TARGET mm_model_cohere_asr)
   # Needs ggml with tools/ggml_cuda_flash_f32_sums.patch and an NVIDIA card (skips without one).
   mm_add_test(mm_ggml_cuda_flash_sums_test SOURCES ggml_cuda_flash_sums_test.cc LIBS ggml::ggml ggml::ggml-base LABELS gpu)
   set_tests_properties(mm_ggml_cuda_flash_sums_test PROPERTIES SKIP_RETURN_CODE 77)
-  # Needs ggml with tools/ggml_cuda_report_failure.patch and its two companions, and a CUDA or ROCm card with nothing else on it.
+  # Needs ggml with tools/ggml_cuda_report_failure.patch and its companions, and a CUDA or ROCm card with nothing else on it.
   mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
   set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+  set_target_properties(mm_ggml_cuda_failure_test PROPERTIES ENABLE_EXPORTS ON)  # its cuMemSetAccess stands before the driver's
 endif()
 if(TARGET mm_turbo_engine)
   # Needs an NVIDIA card and MM_TURBO_GGUF, a Chatterbox Turbo GGUF file (skips without them).

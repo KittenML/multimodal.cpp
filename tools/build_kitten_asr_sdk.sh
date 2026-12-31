@@ -94,6 +94,7 @@ fi
 if [[ $backend == cuda || $backend == rocm ]]; then
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
   git -C "$llama" apply --directory=ggml "$root"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
+  if [[ $backend == cuda ]]; then git -C "$llama" apply --directory=ggml "$root/ggml_cuda_report_failure_pool.patch"; fi
 fi
 
 mkdir -p "$destination"
