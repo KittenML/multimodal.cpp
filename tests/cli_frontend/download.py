@@ -33,6 +33,8 @@ def main(executable, retries):
     extra = "Z-Image-Turbo-GGUF/LICENSE.md"
     extra_payload = (root / "models/kitten_tts/kt2n/licenses/Apache-2.0.txt").read_bytes()
     assert hashlib.sha256(extra_payload).hexdigest() == release["sha256"][extra]
+    second = "VieNeu-TTS-v3-Turbo-GGUF/LICENSE"  # the same text, pinned under another name
+    assert release["sha256"][second] == release["sha256"][extra]
 
     seen = []
     mode = "resume"
@@ -150,7 +152,7 @@ def main(executable, retries):
             if mode == "hold" and not release_held.is_set():
                 held.set()
                 release_held.wait(20)
-            if self.path.endswith("/" + extra) and mode == "public":  # it can be pinned at its own revision
+            if self.path.endswith(("/" + extra, "/" + second)) and mode == "public":  # it can be pinned at its own revision
                 status, body = 200, extra_payload
             elif self.path != resolve or mode == "missing":
                 status = 404
@@ -226,12 +228,14 @@ def main(executable, retries):
         manifest["precisions"] = {"q8_0": dict(small, files=["layout-map.json"], aliases=[])}
         encoders = {"full": {"file": "layout-map.json", "memory_gb": 1}, "small": {"file": asset, "memory_gb": 1}}
         (catalog / "fixture-encoder.json").write_text(json.dumps(dict(manifest, text_encoders=encoders)), encoding="utf-8")
-        # A file that only the setting paragraphs=true needs.
+        # A file that only the setting paragraphs=true needs, and one for notes=true.
         manifest["id"] = "fixture-extra"
         manifest["precisions"] = {"q8_0": dict(small, files=[asset], aliases=[])}
-        params = dict(manifest.get("params", {}), paragraphs=dict(type="bool", default=False))
+        params = dict(manifest.get("params", {}), paragraphs=dict(type="bool", default=False),
+                      notes=dict(type="bool", default=False))
         (catalog / "fixture-extra.json").write_text(
-            json.dumps(dict(manifest, params=params, extra_files={extra: {"paragraphs": True}})), encoding="utf-8")
+            json.dumps(dict(manifest, params=params, extra_files={extra: {"paragraphs": True}, second: {"notes": True}})),
+            encoding="utf-8")
         gated_model = json.loads(
             (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
         )
@@ -288,8 +292,13 @@ def main(executable, retries):
                 run("run", "fixture-extra", "Hello", "--set", "paragraphs=true", code=4)
             assert (files / extra).read_bytes() == extra_payload
             assert len([path for path, _, _ in seen[since:] if path.endswith(extra)]) == 1, seen[since:]
+            # Another setting gets its own file and leaves the first.
+            for setting in ("notes=true", "paragraphs=true"):
+                run("run", "fixture-extra", "Hello", "--set", setting, code=4)
+                assert (files / extra).exists() and (files / second).exists(), setting
+            assert len([path for path, _, _ in seen[since:] if path.endswith((extra, second))]) == 2, seen[since:]
             run("rm", "fixture-extra")
-            assert not (files / asset).exists() and not (files / extra).exists()
+            assert not (files / asset).exists() and not (files / extra).exists() and not (files / second).exists()
             # Ahead of time, two at once: each file is downloaded once.
             since = len(seen)
             pulls = [subprocess.Popen([executable, "pull", "fixture-extra", "--extras"], env=fresh,
@@ -297,7 +306,7 @@ def main(executable, retries):
             for pull in pulls:
                 _, error = pull.communicate(timeout=30)
                 assert pull.returncode == 0, error
-            assert asked(since) == sorted([asset, "LICENSE.md"]) and len(seen) == since + 2, seen[since:]
+            assert asked(since) == sorted([asset, "LICENSE", "LICENSE.md"]) and len(seen) == since + 3, seen[since:]
             run("rm", "fixture-extra")
 
             # The same over HTTP: the listing says what is missing, and a download can ask for it.
@@ -325,17 +334,18 @@ def main(executable, retries):
                     return json.load(reply)
 
             try:
-                missing = [{"param": "paragraphs", "value": True, "missing_bytes": len(extra_payload)}]
+                missing = [{"param": name, "value": True, "missing_bytes": len(extra_payload)}
+                           for name in ("notes", "paragraphs")]  # the files in their order
                 assert listed()["extras"] == missing, listed()
-                for body, wanted in (({"model": "fixture-extra"}, missing),
-                                     ({"model": "fixture-extra", "extras": True}, [dict(missing[0], missing_bytes=0)])):
+                here = [dict(entry, missing_bytes=0) for entry in missing]
+                for body, wanted in (({"model": "fixture-extra"}, missing), ({"model": "fixture-extra", "extras": True}, here)):
                     since = len(seen)
                     post(body)
                     deadline = time.monotonic() + 20
                     while not listed()["pulled"] or listed()["extras"] != wanted:
                         assert time.monotonic() < deadline, listed()
                         time.sleep(0.05)
-                    assert asked(since) == ([asset] if "extras" not in body else ["LICENSE.md"]), seen[since:]
+                    assert asked(since) == ([asset] if "extras" not in body else ["LICENSE", "LICENSE.md"]), seen[since:]
             finally:
                 served.terminate()
                 served.wait(timeout=10)

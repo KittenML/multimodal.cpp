@@ -996,8 +996,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   // Converted models run from the copied pack; their release entries (e.g. an archive the converter unpacks) are not
   // needed and would need the network.
   auto pull = published ? pull_files(model_files, precision.files, download) : PullResult{};
-  if (!extras.empty()) {
-    const auto more = pull_files(model_files, extras, extra_options(*model, download));
+  for (const auto& file : extras) {
+    const auto more = pull_files(model_files, {file}, extra_options(*model, file, download));
     pull.downloaded |= more.downloaded;
     pull.bytes += more.bytes;
   }
