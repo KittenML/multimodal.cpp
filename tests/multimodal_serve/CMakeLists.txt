@@ -38,14 +38,14 @@ if(MM_SANITIZE STREQUAL "thread")
 endif()
 
 if(NOT WIN32)  # the graphics cards are a stand-in nvidia-smi, a script
-  foreach(case limits_devices live_speakers live_speakers_memory devices devices_seats devices_card devices_cpu devices_hidden devices_hidden_empty devices_hidden_high devices_listed devices_asked devices_asked_listed devices_asked_uuid devices_asked_two default_budget_cards default_budget_card devices_late bare_name run_short_card run_playground page_old_card page_no_gpu page_setup_card page_video_change virtual_mac memory_larger memory_larger_streams memory_larger_measured low_memory_larger low_memory_larger_measured gone_folder threads threads_served threads_fixed offload offload_served offload_size offload_limited offload_offered offload_fixed page_offload terminal_output)
+  foreach(case limits_devices live_speakers live_speakers_memory devices devices_seats devices_card devices_cpu devices_hidden devices_hidden_empty devices_hidden_high devices_listed devices_asked devices_asked_listed devices_asked_uuid devices_asked_two default_budget_cards default_budget_card devices_late bare_name run_short_card run_playground page_old_card page_no_gpu page_setup_card page_setup_small page_video_change virtual_mac memory_larger memory_larger_streams memory_larger_measured low_memory_larger low_memory_larger_measured gone_folder threads threads_served threads_fixed offload offload_served offload_size offload_limited offload_offered offload_fixed page_offload terminal_output)
     add_test(NAME mm_serve_${case}
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
         "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
     set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
   endforeach()
-  set_tests_properties(mm_serve_page_offload mm_serve_page_old_card mm_serve_page_no_gpu mm_serve_page_setup_card mm_serve_page_video_change mm_serve_virtual_mac PROPERTIES TIMEOUT 90)  # they start a browser too
+  set_tests_properties(mm_serve_page_offload mm_serve_page_old_card mm_serve_page_no_gpu mm_serve_page_setup_card mm_serve_page_setup_small mm_serve_page_video_change mm_serve_virtual_mac PROPERTIES TIMEOUT 90)  # they start a browser too
 endif()
 foreach(case playground stuck recording_seats cpu_recording_seats cpu_seats
              memory_turns memory_batch memory_one_by_one memory_session memory_gone memory_limit memory_beside

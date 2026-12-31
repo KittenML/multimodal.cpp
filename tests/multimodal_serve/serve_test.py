@@ -417,11 +417,12 @@ class Router:
                 path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
-            for model in (VOICE, "whisper", *(name for name in real if name.startswith("kitten-tts"))):
+            for model in (VOICE, "whisper", *(name for name in real if name in SETUP_MODELS)):
                 path = self.catalog / f"{model}.json"
                 manifest = json.loads(path.read_text(encoding="utf-8"))
                 for precision in manifest["precisions"].values():
                     precision["files"] = [Mirror.asset]
+                    precision.setdefault("memory_gb", 1)  # the setup screen needs a figure to say that a model fits
                 path.write_text(json.dumps(manifest))
         if self_checked:  # the image model's engine does not check its file itself
             path = self.catalog / "flux.json"
@@ -6839,15 +6840,21 @@ def page_no_gpu(router):
         until("""location.hash = "create", !!document.querySelector('#go[data-act="pull-go"]')""")
 
 
-SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8")
+SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8", "parakeet", "z-image-turbo", "wan2.1-t2v-1.3b")
 
 
-def page_setup(router):
-    """A new install gets one screen: what this computer has and one speech model for it. Nothing is downloaded without
-    a press, a skipped screen stays away but for the hardware list, and a downloaded model is chosen on Speech."""
+def page_setup(router, small=False):
+    """A new install gets one screen: what this computer has and one model for each task, with a verdict. Nothing is
+    downloaded without a press, one press gets all that fit, each download has its own Cancel, a skipped screen stays
+    away but for the hardware list, and a downloaded model is chosen on its screen."""
     system = expect_ok(router.request("/v1/system"))
     card, invites = system["device"]["id"] != "cpu", "waitlist" in system
-    name = "KittenTTS 2 GGUF" if card else "KittenTTS Mini 0.8"
+    named = lambda model: json.loads((REAL_CATALOG / f"{model}.json").read_text(encoding="utf-8"))["name"]
+    name = named("kitten-tts-2-gguf" if card else "kitten-tts-mini-0.8")
+    models = [named(model) for model in ("parakeet", "z-image-turbo", "wan2.1-t2v-1.3b")]
+    # On the processor alone the picture and video models are very slow, and on the small card the video one has no room.
+    fitting = ["speech", "transcription", "image", "video"] if card and not small else \
+        ["speech", "transcription", "image"] if card else ["speech", "transcription"]
     browser = shutil.which("google-chrome") or shutil.which("chromium")
     if not browser:
         return print("no browser here: the page was not opened")
@@ -6863,10 +6870,24 @@ def page_setup(router):
         hidden = "document.querySelector('#setup').hidden"
         pulls = "performance.getEntriesByType('resource').filter(e => e.name.endsWith('/v1/models/pull')).length"
         fits = "document.documentElement.scrollWidth <= innerWidth && document.querySelector('main').scrollWidth <= innerWidth"
+        of = lambda kind: f"document.querySelector('#setup [data-kind={kind}]')?.textContent"
+        running = "[...document.querySelectorAll('#setup [data-kind]')].filter(c => c.querySelector('progress')).map(c => c.dataset.kind).join()"
         until.send("Emulation.setDeviceMetricsOverride", {"width": 360, "height": 740, "deviceScaleFactor": 1, "mobile": True})
         assert until(shown) == name
+        headings = until("[...document.querySelectorAll('#setup [data-kind] h2')].map(h => h.textContent).join('|')")
+        assert headings == "|".join([name, *(models[:2] if small else models)]), headings
         facts = until("document.querySelector('#setup dl').textContent")
         assert "Multimodal.cpp can use" in facts and "Free disk space" in facts and ("None is used" in facts) != card, facts
+        for kind in fitting:
+            said = until(of(kind))
+            assert "Precision: q8_0" in said and "Download size: " in said and "License: " in said and "fit: uses about" in said.lower(), said
+        for kind in ("image", "video"):
+            said = until(of(kind))
+            assert ("one picture can take several minutes" if kind == "image" else "a one-second clip can take more than half an hour") in said or card, said
+        if small:
+            said = until(of("video"))
+            assert "Video models might not run on this computer. Needs about 3.2 GB of memory" in said, said
+            assert until("!document.querySelector('#setup-download-video')")
         assert until(fits) and until(f"String({pulls})") == "0"
         click("#setup-skip")
         until(hidden + " && !!document.querySelector('#go')")
@@ -6889,12 +6910,30 @@ def page_setup(router):
 
         reload("localStorage.clear()")  # as new again
         until(shown)
-        click("#setup-download")
-        until("!!document.querySelector('#setup-cancel') && /^\\d+%$/.test(document.querySelector('#setup [data-percent]')?.textContent)")
-        click("#setup-cancel")
-        click("#setup-download")
-        until("!!document.querySelector('#setup-cancel')")
+        # One press starts every one that fits, and each shows how far it is and can be stopped.
+        click("#setup-all")
+        until(f"{running} === {json.dumps(','.join(fitting))}")
+        assert until(f"String({pulls})") == str(len(fitting)) and until(fits)
+        until("/^\\d+%$/.test(document.querySelector('#setup [data-percent]')?.textContent)")
+        click("#setup-cancel-speech")
+        until("!!document.querySelector('#setup-download-speech') && !!document.querySelector('#setup-cancel-transcription')")
+        if len(fitting) > 2:
+            click("#setup-cancel-all")
+        else:
+            click("#setup-cancel-transcription")
+        until(f"{running} === ''")
+        click("#setup-all")
+        until(f"{running} === {json.dumps(','.join(fitting))}")
         router.mirror.flow.set()
+        # The stand-ins share one file, so the other tasks can turn out to be downloaded too.
+        until(f"{json.dumps(fitting)}.every(kind => document.querySelector('#setup-use-' + kind))")
+        assert until("!document.querySelector('#setup-all')") and until(fits)
+        if "image" in fitting:
+            click("#setup-use-image")
+            until(f"location.hash === '#images' && {hidden} && document.querySelector('#bar').textContent.includes({json.dumps(models[1])})")
+            until("(location.hash = 'create', true)")
+        else:
+            click("#setup-skip")  # Continue
         note = until(hidden + " && !document.querySelector('#chosen').hidden && document.querySelector('#chosen').textContent")
         assert f"We chose {name} for this computer." in note and ("Multimodal.cpp Cloud" in note) == invites, note
         assert until("document.querySelector('#c-model').textContent").strip() == name and until(fits)
@@ -7076,9 +7115,12 @@ def main():
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_offload": (page_offload, [], {"gpus": True, "streams": True, "card_mib": 8192, "sized": True, "missing": {"flux"}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
-        **{case: (page_setup, [], {"real": SETUP_MODELS, "missing": {VOICE, "whisper", "flux", "ltx", *SETUP_MODELS},
-                                   "mirror": True, **more})
-           for case, more in (("page_setup", {}), ("page_setup_card", {"gpus": True, "no_invites": True}))},
+        **{case: (page, [], {"real": SETUP_MODELS, "missing": {VOICE, "whisper", "flux", "ltx", *SETUP_MODELS},
+                             "mirror": True, **more})
+           for case, page, more in (("page_setup", page_setup, {}),
+                                    ("page_setup_card", page_setup, {"gpus": True, "no_invites": True}),
+                                    ("page_setup_small", lambda router: page_setup(router, small=True),
+                                     {"gpus": True, "card_mib": 2048, "no_invites": True}))},
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),

@@ -18,7 +18,7 @@ multimodal ui
 
 ## Screens
 
-The **Playground** has five screens: **Speech**, **Transcribe**, **Images**, **Video** and **Upscale**. A new install has no models. Each screen offers one to download, and **Models** lists the rest.
+The **Playground** has five screens: **Speech**, **Transcribe**, **Images**, **Video** and **Upscale**. A new install has no models: the first screen suggests one for each task and says what will not run here. **Models** lists the rest.
 
 | Control | What it does |
 | --- | --- |

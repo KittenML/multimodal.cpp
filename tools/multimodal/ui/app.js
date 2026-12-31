@@ -2453,28 +2453,58 @@ function theme(flip) {
 }
 function drawPulls() { drawTabs(); drawRows(); drawDock(); drawSetup(); }
 
-// The first run: a new install gets one screen that says what this computer has and offers one speech model for it.
+// The first run: a new install gets one screen that says what this computer has and suggests one model for each task.
 // Nothing is downloaded without a click, and after Skip the screen does not come back.
-// One fixed rule, from what the server already says: KittenTTS 2 where its usual precision runs on a graphics card
-// and fits there, a small KittenTTS 0.8 otherwise.
-function setupModel() {
-  for (const [id, onlyCard] of [["kitten-tts-2-gguf", true], ["kitten-tts-mini-0.8", false]]) {
-    const m = S.models.get(id), p = m && precisionAt(id, m.default_precision);
-    if (p?.available && !p.needs_conversion && !(onlyCard && (placeOf(m, p) === "cpu" || short(m, p)))) return m;
+// One fixed list per task, the same everywhere. A pick is a model, a precision ("" is the model's usual one here) and
+// whether it is only for a graphics card. A permissive licence goes first where the quality is close.
+const PICKS = {
+  speech: [["kitten-tts-2-gguf", "", true], ["kitten-tts-mini-0.8"]],
+  transcription: [["whisper-turbo", "", true], ["parakeet"], ["whisper-turbo"], ["moonshine-streaming-tiny"]],
+  image: [["z-image-turbo"], ["z-image-turbo", "q8_0"], ["z-image-turbo", "q4_k"], ["flux-2-klein-4b"], ["flux-2-klein-4b", "q8_0"], ["flux-2-klein-4b", "q4_k"], ["flux-3-image-klein"], ["flux-3-image-klein", "q4_k"]],
+  video: [["wan2.2-ti2v-5b"], ["wan2.1-t2v-1.3b"], ["wan2.1-t2v-1.3b", "q4_k"], ["wan2.2-ti2v-5b", "q4_k"]],
+};
+const memoryNeed = p => p.minimum_memory_gb ?? p.memory_gb;
+// "fits", "tight" (a part of the model waits outside the graphics memory), "slow" (pictures or video where they take
+// minutes) or "no". The figures are the catalog's; disk space is not a matter of fit.
+function setupFit(kind, m, p) {
+  if (!p.available || p.needs_conversion || !memoryNeed(p) || short(m, p, true)) return "no";
+  const at = placeOf(m, p);
+  if (kind === "image" && at === "cpu" || kind === "video" && (at === "cpu" || at === "metal")) return "slow";
+  if (!short(m, {...p, minimum_memory_gb: undefined}, true)) return "fits";
+  return at === "metal" && !(S.computer.ram_gb > 16) ? "no" : "tight"; // reading from the files was tried with 16 GB
+}
+// The model suggested for a task, or why none will do. Nothing for a task whose suggestions this server does not have.
+function suggestion(kind) {
+  const found = [];
+  for (const [id, tag, cardOnly] of PICKS[kind]) {
+    const m = S.models.get(id), p = m && precisionAt(id, tag || m.default_precision);
+    if (p && !(cardOnly && placeOf(m, p) === "cpu")) found.push({kind, m, p, fit: setupFit(kind, m, p)});
   }
+  const first = fit => found.find(one => one.fit === fit);
+  const least = () => found.filter(one => one.p.available && memoryNeed(one.p)).sort((a, b) => memoryNeed(a.p) - memoryNeed(b.p))[0];
+  return first("fits") ?? first("tight") ?? first("slow") ?? (found.length ? {...least() ?? found[0], fit: "no"} : undefined);
+}
+const suggestions = () => Object.keys(PICKS).map(suggestion).filter(Boolean);
+// The speech model that is suggested here, if one will run.
+function setupModel() {
+  const one = suggestion("speech");
+  return one && one.fit !== "no" ? one.m : undefined;
 }
 const LICENSES = {
   "Apache-2.0": t("Free to use, also for business."),
+  MIT: t("Free to use, also for business."),
+  "CC-BY-4.0": t("Free to use, also for business, if you credit the publisher."),
+  "FLUX Kommunity License": t("Free for personal use and research. Business use of what it makes is free below US$5 million in yearly revenue, with conditions."),
   "Stellon Labs Community License": t("Free for personal use and research. Business use is free below US$1 million in yearly revenue and total funding, and you must register with the publisher."),
 };
 let setup = ""; // "first" while the screen of a new install is up, "asked" when it was opened from the hardware menu
-let wanted = ""; // the model whose download was started there
 const anyHere = () => [...S.models.values()].some(m => m.pulled);
 // Without a press it opens only on a new install: no model downloaded, and the screen not skipped before.
 async function openSetup(asked) {
-  const m = setupModel();
-  if (!S.computer || !asked && (!m || anyHere() || store.get("setup") || S.page !== "create")) return;
-  if (m) await manifest(m.id).catch(() => {});
+  if (!S.computer || !asked && (anyHere() || store.get("setup") || S.page !== "create")) return;
+  const picks = suggestions();
+  if (!asked && !picks.some(one => one.fit !== "no")) return;
+  await Promise.all(picks.map(one => manifest(one.m.id).catch(() => {})));
   setup = asked ? "asked" : "first";
   drawSetup();
   if (asked) $("#setup-title").focus();
@@ -2503,48 +2533,78 @@ function computerFacts() {
 }
 const diskFacts = () => [[t("Models on disk"), S.computer.models_gb], [t("Free disk space"), S.computer.disk_free_gb]].map(([name, n]) => [name, n !== undefined && esc(size(n * 1e9))]);
 const factRows = rows => rows.filter(([, fact]) => fact).map(([name, fact]) => `<dt>${name}</dt><dd>${fact}</dd>`).join("");
-function setupChoice(m) {
-  const p = precisionOf(m.id), key = jobOf(m.id, p), job = S.pulls[key], link = S.manifests[m.id]?.license_url, warn = short(m, p);
+const setupButton = (act, text, look = "chip", task = "") => `<button type="button" class="${look}" id="setup-${act}${task && "-" + task}" data-setup="${act}"${task && ` data-task="${task}"`}>${text}</button>`;
+// Why a suggestion may disappoint here, or how much of the memory it takes.
+function verdict({kind, m, p, fit}) {
+  const at = placeOf(m, p), c = S.computer;
+  if (fit === "no") return `${{speech: t("Text to speech models might not run on this computer."), transcription: t("Speech to text models might not run on this computer."),
+    image: t("Image models might not run on this computer."), video: t("Video models might not run on this computer.")}[kind]} ${p.missing_runner ? t("This installation has no engine for it.") : short(m, p, true) || (p.available ? "" : t("Not for this device"))}`;
+  if (fit === "slow") return at === "metal" ? t("Very slow on a Mac: a short clip takes many minutes.")
+    : `${c.device.id === "cpu" ? "" : t("This graphics card has too little memory for it, so it would run on the processor.") + " "}${kind === "image"
+      ? t("Very slow without a graphics card: one picture can take several minutes.") : t("Very slow without a graphics card: a one-second clip can take more than half an hour.")}`;
+  if (fit === "tight") return at === "metal" ? t("Fits, but part of the model is read from its file as it works, so it is slower.")
+    : t("Fits, but part of the model waits in main memory, so it is slower.");
+  const card = at === "cpu" || at === "metal" ? 0 : (c.devices?.find(d => d.id === at) ?? c.device).memory_gb;
+  const need = gbFigure(p.memory_gb ?? p.minimum_memory_gb) + " GB", have = gbFigure(card || (at === "metal" ? c.device.memory_gb : c.ram_gb)) + " GB";
+  return `${p.memory_measured ? t("Fits") : t("Should fit")}: ${card ? t("uses about {0} of {1} of graphics memory.", need, have) : t("uses about {0} of {1} of memory.", need, have)}`;
+}
+// The download of a suggestion is still to be started, or is running.
+const toGet = one => !has(one.m.id, one.p.id) && !active(S.pulls[jobOf(one.m.id, one.p)]);
+const forAll = one => ["fits", "tight"].includes(one.fit) && toGet(one);
+const toFetch = one => one.p.missing_bytes || one.p.download_bytes || 0;
+function setupChoice(one) {
+  const {kind, m, p, fit} = one, key = jobOf(m.id, p), job = S.pulls[key], link = S.manifests[m.id]?.license_url;
+  const task = `<p class="eyebrow">${TITLE[kind][0]}</p>`;
+  if (fit === "no") return `<div class="card" data-kind="${kind}">${task}<p class="warn">${esc(verdict(one))}</p></div>`;
   const license = link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
   const action = active(job) ? `<p><b>${esc(t("Downloading {0}…", m.name))}</b></p><progress data-pull-of="${esc(key)}" value="${share(job)}" aria-label="${t("Download")}"></progress><p><span data-pull-of="${esc(key)}" data-percent>${percent(job)}</span> · <span data-pull-of="${esc(key)}">${got(job)}</span></p>
-      <p class="dim">${t("You can continue while it downloads.")}</p><div class="chips">${setupButton("skip", t("Continue"), "get")}<button type="button" class="chip" id="setup-cancel" data-cancel="${esc(key)}">${t("Cancel")}</button></div>`
-    : has(m.id, p.id) ? `<p>${t("Downloaded")}</p><div class="chips">${setupButton("use", t("Use it"), "get")}</div>`
-    : `${job?.state === "failed" ? problem(pullProblem(job)) : ""}${warn ? `<p class="warn">${esc(warn)}</p>` : ""}<div class="chips">${setupButton("download", esc(load(p)), "get")}</div>`;
-  return `<div class="card"><p class="eyebrow">${t("Speech model for this computer")}</p><h2>${esc(m.name)}</h2>
-    <p>${t("License")}: ${license}</p>${LICENSES[m.license] ? `<p class="dim">${LICENSES[m.license]}</p>` : ""}${action}</div>`;
+      <div class="chips"><button type="button" class="chip" id="setup-cancel-${kind}" data-cancel="${esc(key)}">${t("Cancel")}</button></div>`
+    : has(m.id, p.id) ? `<p>${t("Downloaded")}</p><div class="chips">${setupButton("use", t("Use it"), "get", kind)}</div>`
+    : `${job?.state === "failed" ? problem(pullProblem(job)) : ""}${short(m, p) ? `<p class="warn">${esc(short(m, p))}</p>` : ""}<div class="chips">${setupButton("download", esc(load(p)), "get", kind)}</div>`;
+  return `<div class="card" data-kind="${kind}">${task}<h2>${esc(m.name)}</h2>
+    <p class="dim">${[`${t("Precision")}: ${esc(p.id)}`, p.download_bytes && t("Download size: {0}", size(p.download_bytes))].filter(Boolean).join(" · ")}</p>
+    <p>${t("License")}: ${license}</p>${LICENSES[m.license] ? `<p class="dim">${LICENSES[m.license]}</p>` : ""}<p class="${fit === "fits" ? "fit" : "warn"}">${esc(verdict(one))}</p>${action}</div>`;
 }
-const setupButton = (act, text, look = "chip") => `<button type="button" class="${look}" id="setup-${act}" data-setup="${act}">${text}</button>`;
+// One button for every suggestion that fits and is not too slow, against the free disk space.
+function setupAll(picks) {
+  const get = picks.filter(forAll), running = picks.map(one => S.pulls[jobOf(one.m.id, one.p)]).filter(active);
+  const cancel = running.length > 1 ? `<div class="chips">${setupButton("cancel-all", t("Cancel all downloads"))}</div>` : "";
+  if (get.length < 2) return cancel;
+  const total = get.reduce((sum, one) => sum + toFetch(one), 0), free = S.computer.disk_free_gb * 1e9;
+  const full = total + running.reduce((sum, job) => sum + Math.max(0, (job.total ?? 0) - job.done), 0) > free;
+  const room = Number.isFinite(free) ? `<p${full ? ' class="warn"' : ""}>${esc(full ? t("The download needs {0} of disk space, and {1} are free.", size(total), size(free)) : t("Together {0}. Free disk space: {1}.", size(total), size(free)))}</p>` : "";
+  return `${room}<div class="chips"><button type="button" class="get" id="setup-all" data-setup="all"${full ? " disabled" : ""}>${esc(t("Download all that fit ({0})", size(total)))}</button></div>${cancel}`;
+}
 function drawSetup() {
-  if (S.models.get(wanted)?.pulled) { // it came: on to Speech, where it is chosen
-    wanted = "";
-    if (setup && setup !== "settings") { endSetup(); location.hash = "create"; return drawChosen(); }
-  }
   const el = $("#setup");
   el.hidden = !setup;
   document.body.classList.toggle("setting-up", !!setup);
   if (PAGES[S.page]) $("#where").textContent = setup === "settings" ? t("Settings") : S.page in TALK ? t("Playground") : PAGES[S.page][0];
   if (!setup) return;
   if (setup === "settings") return S.computer && swap(el, screenHTML());
-  const m = setupModel(), busy = m && active(S.pulls[jobOf(m.id)]);
+  const picks = suggestions(), started = picks.some(one => has(one.m.id, one.p.id) || active(S.pulls[jobOf(one.m.id, one.p)]));
   swap(el, `<div class="page"><div class="head"><div><h1 id="setup-title" tabindex="-1">${t(setup === "first" ? "Set up this computer" : "This computer")}</h1><p class="about">${t("Nothing downloads until you press Download.")}</p></div></div>
     <dl class="card">${factRows([...computerFacts().slice(0, 2), ...diskFacts(), ...computerFacts().slice(2)])}</dl>
-    ${m ? setupChoice(m) : ""}
-    <div class="chips">${setupButton("other", t("Choose another"))}${busy ? "" : setup === "first" ? setupButton("skip", t("Skip")) : setupButton("close", t("Close"))}</div></div>`);
+    <div class="tasks">${picks.map(setupChoice).join("")}</div>${setupAll(picks)}
+    <div class="chips">${setupButton("other", t("Choose another"))}${setup !== "first" ? setupButton("close", t("Close")) : started ? setupButton("skip", t("Continue"), "get") : setupButton("skip", t("Skip"))}</div></div>`);
 }
-async function useModel(id) {
-  if (await choose(id) === false) return;
-  store.set("setup-model", id); // the note on Speech is about this one
+async function useModel(kind) {
+  const {m} = suggestion(kind);
+  if (await choose(m.id) === false) return;
+  if (kind === "speech") store.set("setup-model", m.id); // the note on Speech is about this one
   endSetup();
-  location.hash = "create";
+  location.hash = pageOf(kind);
   drawBox();
   drawChosen();
 }
-async function downloadSetup() {
-  const id = setupModel().id;
-  if (await choose(id) === false) return;
-  store.set("setup-model", id);
-  wanted = id;
-  pull(jobOf(id));
+// Each download is its own job of the server, with its own progress and Cancel.
+async function downloadSetup(picks) {
+  for (const {kind, m, p} of picks) {
+    S.picked[m.id] = p.id;
+    if (await choose(m.id) === false) continue;
+    if (kind === "speech") store.set("setup-model", m.id);
+    await pull(jobOf(m.id, p));
+  }
 }
 // Once it is here, a small note on Speech says who chose it, until it is closed.
 function drawChosen() {
@@ -2654,12 +2714,14 @@ function useSetup(act, button) {
   if (act === "models") { closeSetup(); return location.hash = "models"; }
   if (act === "clear" || act === "clear-no") { clearing = act === "clear"; drawSetup(); return $(clearing ? "#setup-clear-no" : "#setup-clear")?.focus(); }
   if (act === "clear-yes") return clearHistory();
-  if (act === "download") return downloadSetup();
-  if (act === "use") return useModel(setupModel().id);
+  if (act === "download") return downloadSetup([suggestion(button.dataset.task)]);
+  if (act === "all") return downloadSetup(suggestions().filter(forAll));
+  if (act === "cancel-all") return Promise.all(suggestions().map(one => jobOf(one.m.id, one.p)).filter(key => active(S.pulls[key])).map(key => pull(key, true)));
+  if (act === "use") return useModel(button.dataset.task);
   if (act === "dismiss") { store.set("setup-model", ""); drawChosen(); return box.focus(); }
   if (act === "close") return closeSetup();
   endSetup();
-  if (act === "other") browseModels("speech");
+  if (act === "other") browseModels("all");
   else location.hash = "create"; // skipped, or on while it downloads: the Playground
 }
 const TITLE = {speech: [t("Text to speech"), t("Choose a model and a voice to read your script."), t("Script")],
