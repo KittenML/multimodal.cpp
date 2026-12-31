@@ -18,6 +18,20 @@ index 7c457da..dc9358e 100644
  };
  
  class Drama3Generator {
+diff --git a/include/engine/community_models/fish_drama3/prompt.h b/include/engine/community_models/fish_drama3/prompt.h
+index 6b79b45..d444d78 100644
+--- a/include/engine/community_models/fish_drama3/prompt.h
++++ b/include/engine/community_models/fish_drama3/prompt.h
+@@ -14,6 +14,9 @@ struct Drama3Take {
+ 
+ void validate_drama3_text(const std::string & text, const char * location);
+ void validate_drama3_codes(const codecs::FishDacCodes & codes, int64_t codebook_size);
++// Long text is split, so a take can start inside a speaker's turn. It gets the turn's tag, or the prompt builder would
++// give it speaker 0. `speaker` is the last tag of the takes before and is updated; start with it empty.
++void carry_speaker_tag(std::string & take, std::string & speaker);
+ // Explicit references/history are required. Automatic history keeps the first and
+ // latest turns, dropping the latest then the first only when max_rows requires it.
+ std::vector<Drama3Frame> build_drama3_prompt(const Drama3Assets & assets,
 diff --git a/include/engine/framework/text/chunking.h b/include/engine/framework/text/chunking.h
 index f55d173..96443d5 100644
 --- a/include/engine/framework/text/chunking.h
@@ -145,8 +159,27 @@ index cba4b15..71ccf26 100644
          current = next;
          component_started = ProfileClock::now();
          auto embedding = backbone_->token_embedding({current[0]});
+diff --git a/src/community_models/fish_drama3/prompt.cpp b/src/community_models/fish_drama3/prompt.cpp
+index b6407d4..c2bc565 100644
+--- a/src/community_models/fish_drama3/prompt.cpp
++++ b/src/community_models/fish_drama3/prompt.cpp
+@@ -65,6 +65,14 @@ void validate_drama3_text(const std::string & text, const char * location) {
+     }
+ }
+ 
++void carry_speaker_tag(std::string & take, std::string & speaker) {
++    if (!speaker.empty() && !std::regex_search(take.substr(leading_space_bytes(take)), speaker_pattern,
++            std::regex_constants::match_continuous)) {
++        take = speaker + " " + take;
++    }
++    for (std::sregex_iterator tag(take.begin(), take.end(), speaker_pattern), end; tag != end; ++tag) speaker = tag->str();
++}
++
+ void validate_drama3_codes(const codecs::FishDacCodes & codes, int64_t size) {
+     if (codes.codebooks != 10 || codes.frames <= 0 ||
+         codes.codes.size() != static_cast<size_t>(codes.frames * codes.codebooks)) {
 diff --git a/src/community_models/fish_drama3/session.cpp b/src/community_models/fish_drama3/session.cpp
-index 5a5c17f..c1a3162 100644
+index 5a5c17f..8777371 100644
 --- a/src/community_models/fish_drama3/session.cpp
 +++ b/src/community_models/fish_drama3/session.cpp
 @@ -10,6 +10,7 @@
@@ -175,7 +208,7 @@ index 5a5c17f..c1a3162 100644
      } catch (const std::runtime_error & error) {
          throw runtime::InvalidRequestError(error.what());
      } catch (const std::logic_error & error) {
-@@ -210,7 +216,11 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
+@@ -210,13 +216,18 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
      const auto skip_empty = runtime::find_option(effective.options, {"skip_empty_chunks"});
      const bool skip_empty_chunks = skip_empty && runtime::parse_bool_option(*skip_empty, "skip_empty_chunks");
      const int64_t chunk_size = runtime::parse_positive_i64_option(effective.options, {"text_chunk_size"}, 128);
@@ -188,11 +221,21 @@ index 5a5c17f..c1a3162 100644
      const auto chunks = runtime::chunk_text_request(effective, chunk_size, mode);
      runtime::TaskResult result;
      runtime::AudioBuffer merged;
-@@ -229,7 +239,17 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
+     std::vector<Drama3Take> generated_takes;
+     const auto started = std::chrono::steady_clock::now();
+     bool limited = false;
++    std::string speaker;
+     for (size_t index = 0; index < chunks.size(); ++index) {
+         auto chunk_sampling = sampling;
+         chunk_sampling.seed += static_cast<uint32_t>(index);
+@@ -228,8 +239,19 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
+                 stream_event_sink()(event);
              };
          }
-         const auto & text = chunks[index].text_input->text;
+-        const auto & text = chunks[index].text_input->text;
 -        auto generated = generator_->generate(text, references, history, chunk_sampling, streaming, callback, index > 0, generated_takes, skip_empty_chunks);
++        auto text = chunks[index].text_input->text;
++        carry_speaker_tag(text, speaker);
 +        Drama3Generation generated;
 +        // Drama 3 can fall silent and not end a take. Such a take is dropped and drawn again. The last draw has no such
 +        // limit, so no take ends sooner than max_tokens allows. Streamed audio is already sent and cannot be redrawn.
@@ -417,10 +460,18 @@ index 5b85fb4..62ada50 100644
  
  }  // namespace engine::text
 diff --git a/tests/fish_drama3/sampler_test.cpp b/tests/fish_drama3/sampler_test.cpp
-index 223afaf..0d2da22 100644
+index 223afaf..711e240 100644
 --- a/tests/fish_drama3/sampler_test.cpp
 +++ b/tests/fish_drama3/sampler_test.cpp
-@@ -101,6 +101,42 @@ void test_device_top_p_boundary(engine::core::BackendType backend_type) {
+@@ -1,6 +1,7 @@
+ #include "../../src/community_models/fish_drama3/generator.cpp"
+ 
+ #include <ggml-alloc.h>
++#include "engine/framework/text/chunking.h"
+ #include <iostream>
+ 
+ namespace {
+@@ -101,6 +102,61 @@ void test_device_top_p_boundary(engine::core::BackendType backend_type) {
      }
      engine::core::release_backend_graph_resources(execution.backend(), graph, true);
  }
@@ -449,6 +500,25 @@ index 223afaf..0d2da22 100644
 +    std::cout << "pause_limit=true\n";
 +}
 +
++// A take that starts inside a turn keeps the turn's speaker.
++void test_speaker_tags() {
++    const auto takes = engine::text::split_text_chunks(
++        "Did you finish the report that was asked for? <|speaker:1|> Almost, but one table is still missing. "
++        "Nobody sent me the numbers from the warehouse. <|speaker:0|> That is strange, she promised them.",
++        128, engine::text::TextChunkMode::Sentence);
++    std::string speaker, got;
++    for (auto take : takes) {
++        engine::models::fish_drama3::carry_speaker_tag(take, speaker);
++        got += take + "\n";
++    }
++    if (got != "Did you finish the report that was asked for?\n"
++               "<|speaker:1|> Almost, but one table is still missing.\n"
++               "<|speaker:1|> Nobody sent me the numbers from the warehouse.\n"
++               "<|speaker:0|> That is strange, she promised them.\n")
++        throw std::runtime_error("speaker tags:\n" + got);
++    std::cout << "speaker_tags=true\n";
++}
++
 +// The length past which a take is drawn again: 18 s (388 frames) for a short text, longer for a long one.
 +void test_overlong_frames() {
 +    using namespace engine::models::fish_drama3;
@@ -463,12 +533,13 @@ index 223afaf..0d2da22 100644
  }
  
  int main(int argc, char ** argv) {
-@@ -115,6 +151,8 @@ int main(int argc, char ** argv) {
+@@ -115,6 +171,9 @@ int main(int argc, char ** argv) {
          test_device_top_p_boundary(backend == "cuda" ? engine::core::BackendType::Cuda
              : backend == "vulkan" ? engine::core::BackendType::Vulkan : engine::core::BackendType::Cpu);
          std::cout << "device_top_p_boundary_matches=true backend=" << backend << '\n';
 +        test_pause_limit();
 +        test_overlong_frames();
++        test_speaker_tags();
          std::mt19937 source(1729);
          std::normal_distribution<float> normal(0, 3);
          size_t draws = 0;
