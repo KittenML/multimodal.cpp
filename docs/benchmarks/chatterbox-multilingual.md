@@ -6,17 +6,13 @@
 
 ## All results
 
-Mac CPU used six inference workers for both engines, with eight for audio.cpp at 8-bit.
-
-| Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
-|---|---|---|---|---|---|
-| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **762 ms**<br>1.13 s<br>3.74 s | 4.13 GiB<br>5.30 GiB<br>**3.93 GiB** | **4**<br>3<br>1 |
-| NVIDIA RTX 4090 | 16-bit, FP16 | Multimodal.cpp<br>audio.cpp | **570 ms**<br>1.02 s | **2.36 GiB**<br>3.95 GiB | **5**<br>3 |
-| NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **525 ms**<br>957 ms | **1.72 GiB**<br>3.38 GiB | **6**<br>3 |
-| AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.31 s**<br>2.59 s<br>4.76 s | **3.97 GiB**<br>5.14 GiB<br>5.65 GiB | **2**<br>1<br>1 |
-| AMD Radeon RX 7900 XTX | 16-bit, FP16 | Multimodal.cpp<br>audio.cpp | **1.07 s**<br>2.20 s | **2.23 GiB**<br>3.73 GiB | **3**<br>2 |
-| AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **988 ms**<br>2.16 s | **1.56 GiB**<br>3.25 GiB | **3**<br>1 |
-| Apple M6 Mac CPU | 16-bit, FP16 | Multimodal.cpp<br>audio.cpp | **8.59 s**<br>11.6 s | – | – |
-| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **6.30 s**<br>9.08 s | – | – |
-| Apple M6 Mac GPU | 16-bit, FP16 | Multimodal.cpp<br>audio.cpp | **2.08 s**<br>3.16 s | – | – |
-| Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **1.64 s**<br>2.79 s | – | – |
+| Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
+|---|---|---|---|---|---|---|
+| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **744 ms**<br>1.11 s<br>3.85 s | **3.66 GiB**<br>5.07 GiB<br>3.93 GiB | **4**<br>3<br>1 | **3.5 s**<br>7.3 s<br>28.1 s |
+| NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | **559 ms**<br>970 ms | **2.15 GiB**<br>3.69 GiB | **6**<br>3 | **3.1 s**<br>12.5 s |
+| NVIDIA RTX 4090 | 16-bit, FP16 | Multimodal.cpp<br>audio.cpp | **570 ms**<br>943 ms | **2.12 GiB**<br>3.76 GiB | **5**<br>3 | **3.1 s**<br>5.2 s |
+| NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **510 ms**<br>931 ms | **1.49 GiB**<br>3.51 GiB | **6**<br>2 | **2.8 s**<br>4.2 s |
+| EPYC 9R14 CPU, 16 cores | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **9.15 s**<br>20.4 s<br>13.4 s | **3.30 GiB**<br>5.28 GiB<br>6.79 GiB | 0<br>0<br>0 | **10.4 s**<br>44.4 s<br>27.7 s |
+| EPYC 9R14 CPU, 16 cores | 16-bit, BF16 | Multimodal.cpp | 7.15 s | 1.76 GiB | 0 | 7.3 s |
+| EPYC 9R14 CPU, 16 cores | 16-bit, FP16 | Multimodal.cpp<br>audio.cpp | **7.01 s**<br>18.6 s | **1.74 GiB**<br>4.37 GiB | 0<br>0 | **7.3 s**<br>20.8 s |
+| EPYC 9R14 CPU, 16 cores | 8-bit | Multimodal.cpp<br>audio.cpp | **5.96 s**<br>15.6 s | **1.08 GiB**<br>3.62 GiB | 0<br>0 | **5.4 s**<br>15.6 s |

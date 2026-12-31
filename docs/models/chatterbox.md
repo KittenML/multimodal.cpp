@@ -4,6 +4,8 @@
 
 [Chatterbox benchmarks](../benchmarks/chatterbox.md) · [Chatterbox Multilingual benchmarks](../benchmarks/chatterbox-multilingual.md)
 
+Support is partial: no voice conversion, no Chinese and no token-level streaming yet.
+
 ## Run it
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
