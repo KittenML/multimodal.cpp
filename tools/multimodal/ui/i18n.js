@@ -1038,6 +1038,13 @@ const translations = {
   "Speech stopped.": ["Se detuvo la generación de voz.", "已停止生成语音。", "توقف إنشاء الصوت."],
   "{0} of audio generated": ["{0} de audio generado", "已生成 {0} 音频", "مدة الصوت المُنشأ {0}"],
   "{0} queued": ["En cola ({0})", "排队中（{0}）", "في قائمة الانتظار ({0})"],
+  "Removing the background, {0}": ["Quitando el fondo, {0}", "正在去除背景，{0}", "جارٍ إزالة الخلفية، {0}"],
+  "Change the settings": ["Cambiar los ajustes", "修改设置", "تغيير الإعدادات"],
+  "Mask only": ["Solo la máscara", "仅蒙版", "القناع فقط"],
+  "Add a picture and see it without its background": ["Añade una imagen y mírala sin su fondo", "添加图片，查看去除背景后的效果", "أضف صورة وشاهدها دون خلفيتها"],
+  "Add a picture and get it without its background.": ["Añade una imagen y obtenla sin su fondo.", "添加图片，获得去除背景的版本。", "أضف صورة واحصل عليها دون خلفيتها."],
+  "Add a picture and press Generate.": ["Añade una imagen y pulsa «Generar».", "添加图片，然后点击“生成”。", "أضف صورة، ثم اضغط على «إنشاء»."],
+  "Replace photo.jpg with your file.": ["Sustituye photo.jpg por tu archivo.", "将 photo.jpg 替换为你的文件。", "ضع اسم ملفك مكان photo.jpg."],
 };
 
 function getLanguage() {

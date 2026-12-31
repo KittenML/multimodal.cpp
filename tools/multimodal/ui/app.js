@@ -1,7 +1,7 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, precisionChosen, record, recordingNow, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
-import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesAsked, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
+import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, cutsOut, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesAsked, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, builtIn, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, strangers, wavHeader} from "./cast.js";
 import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
@@ -215,13 +215,12 @@ const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/mode
 // Sounds and voices, not words, and a picture model that takes no words: never a screen's default or suggestion.
 const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm", "birefnet-lite"];
 let refreshing = null;
-const NO_SCREEN = ["birefnet-lite"];  // the page cannot run these yet, so it leaves them out
 const refresh = () => refreshing ??= (async () => {
   try {
     const computer = S.computer ? null : api("/v1/system").then(reply => reply.json()).catch(() => null);
     const {data} = await (await api("/v1/models")).json();
     await restored; // fetch in parallel, but install the saved take snapshot before exposing controls
-    const initial = new Map(data.filter(m => !NO_SCREEN.includes(m.id)).map(m => [m.id, m])), listings = new Map([["", initial]]);
+    const initial = new Map(data.map(m => [m.id, m])), listings = new Map([["", initial]]);
     // Keep the previous catalog and its overrides together until every listing is ready.
     const models = new Map(initial), runOn = {...S.runOn};
     for (const [id, device] of Object.entries(runOn)) if (!initial.get(id)?.devices.includes(device)) delete runOn[id];
@@ -1466,11 +1465,14 @@ function drawTakes() {
   $("#earlier").hidden = shown.length === all.length;
   drawEmpty();
 }
+// The model on the Images screen takes no words: the text box is away, and its pictures are what was asked for.
+const bare = () => S.kind === "image" && cutsOut(S.manifests[S.model]);
+const asked = () => bare() ? !!S.image.refs.image?.length : !!box.value.trim();
 function drawEmpty() {
   $("#empty").hidden = S.takes.some(t => t.kind === S.kind);
   $("#results").hidden = S.kind in PICTURES && !$("#empty").hidden;
   showTools();
-  $("#empty h2").textContent = PICTURES[S.kind] ?? (S.kind === "speech" ? t("Type something and hear it") : t("Drop a recording and read it"));
+  $("#empty h2").textContent = bare() ? t("Add a picture and see it without its background") : PICTURES[S.kind] ?? (S.kind === "speech" ? t("Type something and hear it") : t("Drop a recording and read it"));
   $("#empty p").textContent = inCloud(S.model) ? t("It runs in KittenML Cloud.") : t("Everything runs on this computer.");
 }
 function giveBack(kind, text) { // the words of something that failed or was cancelled, if nothing new was typed
@@ -1758,7 +1760,7 @@ function drawDock() {
       : !remote && active(job) ? `<div class="load end">${pulling(key, job)}<button type="button" class="chip" id="go" data-cancel="${esc(key)}">${t("Cancel")}</button></div>`
       : setup ? `<button type="button" class="get end" id="go" data-how-model="${esc(m.id)}" aria-haspopup="dialog" aria-controls="how-model" aria-describedby="media-setup" title="${esc(t("How to run {0}", m.name))}">${icon("info")}${t("Generate")}</button>`
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="get end" id="go" data-act="${S.kind === "speech" ? "speak" : "create"}">${icon("send")}${verb}${matchMedia("(pointer:fine)").matches ? ` <kbd aria-hidden="true">${t("Enter")}</kbd>` : ""}</button>` : ""
-      : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}<span>${load(p)}${media ? `<span id="after-download"${box.value.trim() ? "" : " hidden"}> ${t("and generate")}</span>` : ""}</span></button>` : "")
+      : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}<span>${load(p)}${media ? `<span id="after-download"${asked() ? "" : " hidden"}> ${t("and generate")}</span>` : ""}</span></button>` : "")
     + (setup ? `<span id="media-setup">${esc(m.name)} · ${esc(reason)} ${t("Generate opens setup.")}</span>` : ""));
   if (S.kind === "transcription") drawRecorder(m, active(job));
   if (changingDevice(m.id)) {
@@ -1838,11 +1840,21 @@ async function useKey(key) {
   drawBox();
   drawEmpty();
 }
+// The heading and the saved examples follow a model that takes no words, and come back with one that does.
+function drawWords() {
+  if (box.hidden === bare()) return;
+  box.hidden = bare();
+  const [, about, input] = TITLE[S.kind];
+  $(".head .about").textContent = bare() ? t("Add a picture and get it without its background.") : about;
+  $("#left h2").textContent = bare() ? t("Picture") : input;
+  drawEmpty();
+  if (!current()) drawStage();
+}
 function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); swap($("#voices"), ""); swap($("#transcripts"), history()); return showTools(); }
   const m = S.manifests[S.model], all = m ? voices(m) : [];
   if (S.kind in PICTURES) {
-    if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); }
+    if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); drawWords(); }
     const ask = m && source(m) ? t("For example: {0}", t("A red sailboat drifts on a calm lake in front of green mountains. Suddenly a dense wall of thick white fog pours across the water from the left. It swallows the mountains, the shore and the sky, until the whole picture is white and the sailboat has disappeared in the fog.")) : ASK[S.kind];
     if (box.placeholder !== ask) { box.placeholder = ask; grow(); }  // room for the whole example
     return;
@@ -2223,6 +2235,7 @@ function howExample(m) {
     const extra = clone ? " --in ref_audio=voice.wav" + (transcript ? " --in ref_text=voice.txt" : "") : design ? ` --instructions ${quote("A calm, warm voice.")}` : "";
     return [tip, `${quote(words)}${extra} -o speech.wav`, transcript ? t("Use your recording for voice.wav and its exact transcript for voice.txt.") : clone ? t("Replace voice.wav with the reference recording.") : ""];
   }
+  if (cutsOut(m)) return [t("Add a picture and press Generate."), "photo.jpg -o cutout.png", t("Replace photo.jpg with your file.")];
   const video = m.kind === "video", edit = m.tasks.includes("i2i"), animate = m.tasks.includes("i2v");
   const tip = video ? t("Describe a scene and how it moves, then press Generate.") + (animate ? " " + t("Add an image to animate it.") : "")
     : t("Describe the picture you want and press Generate.") + (edit ? " " + t("To edit a picture, add it with your prompt.") : "");
@@ -2607,6 +2620,7 @@ function switchDraft(kind) {
 function show(kind) { // every kind shares one layout
   if (S.kind !== kind) hush();
   S.kind = kind;
+  box.hidden = false; // until the model of the screen is known to take no words
   for (const el of $$("[data-for]")) el.hidden = !el.dataset.for.split(" ").includes(kind);
   switchDraft(kind);
   box.placeholder = ASK[kind] ?? "";
@@ -2855,7 +2869,7 @@ document.addEventListener("click", async event => {
     S.problem = null;
     const key = jobOf(S.model);
     S.after = {key, kind: S.kind};
-    if (S.kind in PICTURES) S.after = box.value.trim() && $("#after-download:not([hidden])") ? {key, kind: S.kind, sameDraft: sameDraftAfterDownload()} : null;
+    if (S.kind in PICTURES) S.after = asked() && $("#after-download:not([hidden])") ? {key, kind: S.kind, sameDraft: sameDraftAfterDownload()} : null;
     if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate);
     pull(key);
   }
@@ -3092,6 +3106,13 @@ document.addEventListener("keydown", event => {
   else if (event.target.id === "voice-new-name" && event.key === "Enter" && !event.isComposing) { event.preventDefault(); $("#voice-rename").click(); }
   else if (event.target.id === "voice-new-name" && event.key === "Escape") { event.preventDefault(); $("[data-voices=keep]").click(); } // the sheet stays open
   else if (slider && by) { const take = current(); event.preventDefault(); if (take?.done) play(take, Math.max(0, Math.min(take.seconds - .05, position(take) + by))); }
+  // Without a text box, Enter starts from the page, the files and the settings.
+  else if (bare() && S.page === pageOf(S.kind) && event.key === "Enter" && !event.isComposing && !event.repeat && asked()
+    && (event.target === document.body || event.target.matches("#refs input, #fields input")) && matchMedia("(pointer:fine)").matches) {
+    event.preventDefault();
+    const go = $("#go");
+    if (!changingDevice(S.model) && (go?.dataset.act === "create" || go?.dataset.howModel)) go.click();
+  }
   // Enter sends and Shift+Enter starts a line. A phone keyboard has no Shift+Enter, so there Enter starts a line.
   // Enter can also open setup instructions. Downloads still require the button itself.
   else if (event.target === box && event.key === "Enter" && !event.shiftKey && !event.isComposing && matchMedia("(pointer:fine)").matches) {

@@ -18,7 +18,7 @@ Object.assign(globalThis, {
   grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, isLoading: () => false, onDevice: (m, p) => p, problem: error => error.message, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, needs, paintPreview, pickModel, pickSize, pictureCommand, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, needs, paintPreview, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -311,6 +311,45 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
   assert.equal(finalSeen, true);
   assert.equal(kept, beforeKeep + 1);
   assert.equal(S.takes.at(-1).done, true);
+}
+
+// Background removal takes no words: every added picture is a result of its own, and its file goes as it is.
+{
+  const cut = manifest("birefnet-lite"), sent = [], before = {...globalThis};
+  // It is never the model that a screen starts with or suggests.
+  assert.ok(JSON.parse(app.match(/const WORDLESS = (\[[^\]]*\])/)[1]).includes(cut.id));
+  Object.assign(globalThis, {inCloud: () => false, sentDevice: () => ({device: "cuda:0"}), params: m => S.values[m.id]?.mask_only ? {mask_only: true} : {}, placed: (m, set) => ({name: m.name, set}), keyOf: id => id,
+    quote: text => /^[\w.:-]+$/.test(text) ? text : `'${text}'`, curl: () => "curl", location: {origin: "http://127.0.0.1:8080"}, tool: name => name + " ",
+    $: query => query === "#stage canvas" || query === "img" ? null : element, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name]?.default ?? "", createImageBitmap: async () => ({width: 300, height: 200}), manifest: async () => cut, keep: async () => {}, select() {},
+    api: async (path, {body}) => { sent.push([path, body]); return {}; }, eventsOf: async function* () { yield {b64_json: "AA=="}; }});
+  S.manifests[cut.id] = cut;
+  S.models.set(cut.id, cut);
+  Object.assign(S, {kind: "image", takes: [], values: {}, before: {}, runOn: {}, image: {model: cut.id, refs: {}, on: null}});
+  drawRefs(cut);
+  assert.match(element.innerHTML, /data-ref="image"[^>]* accept="image\/\*" multiple/);
+  assert.equal(drawShapes(cut), "");
+  await addRefs([new File(["one"], "my dog.jpg", {type: "image/jpeg"}), new File(["two"], "cat.png", {type: "image/png"})]);
+  assert.equal(S.image.problem, null);
+  element.value = "words left from another model";
+  await create();
+  await new Promise(done => setTimeout(done, 20));
+  assert.deepEqual(S.takes.map(take => [take.text, take.done, take.set]), [["my dog.jpg", true, {}], ["cat.png", true, {}]]);
+  assert.deepEqual(sent.map(([path]) => path), ["/v1/images/edits", "/v1/images/edits"]);
+  const form = sent[0][1];
+  assert.deepEqual([...form.keys()], ["model", "device", "stream", "image"]);
+  assert.deepEqual([form.get("image").name, await form.get("image").text()], ["my dog.jpg", "one"]);
+  assert.equal(element.value, "words left from another model");
+  S.values[cut.id] = {mask_only: true};
+  await create(); // the pictures stay attached
+  await new Promise(done => setTimeout(done, 20));
+  assert.equal(sent.at(-1)[1].get("mask_only"), "true");
+  const [mask, whole] = [S.takes.at(-1), S.takes[0]];
+  assert.equal(pictureCommand(mask, cut, "Command"), "multimodal run birefnet-lite cat.png --device cuda:0 --set mask_only=true -o cat-mask.png");
+  assert.equal(pictureCommand(whole, cut, "Command"), "multimodal run birefnet-lite 'my dog.jpg' --device cuda:0 -o 'my dog-cutout.png'");
+  assert.equal(pictureCommand(mask, cut, "API"), "curl http://127.0.0.1:8080/v1/images/edits -F model=birefnet-lite -F device=cuda:0 -F mask_only=true -F 'image=@cat.png'");
+  assert.deepEqual([pictureTools(whole), pictureTools(mask)], ["edit video save ", "edit save "]);
+  assert.doesNotMatch(pictureFacts(whole), /seed/);
+  Object.assign(globalThis, Object.fromEntries(["value", "params", "sentDevice", "placed", "keyOf", "quote", "tool", "select", "api", "eventsOf", "inCloud"].map(name => [name, before[name]])));
 }
 
 globalThis.$ = query => query === "#stage canvas" || query === "img" ? null : element;
@@ -701,9 +740,6 @@ for (const [answer, said] of [
 // Every setting of every picture and video model, stored with another value: without a file only those listed here are sent.
 // A new one either works without a file and belongs in this list, or waits for its file in needs(). With their file all are sent.
 {
-  const unlisted = JSON.parse(app.match(/const NO_SCREEN = (\[[^\]]*\])/)[1]);
-  const wordless = JSON.parse(app.match(/const WORDLESS = (\[[^\]]*\])/)[1]);
-  for (const id of unlisted) assert.ok(wordless.includes(id), id);
   const alone = new Set(["width", "height", "frames", "fps", "steps", "seed", "embed_settings", "guidance", "guidance_scale", "negative", "negative_prompt", "cfg_normalization", "cfg_truncation",
     "flow_shift", "sampler", "mu", "std", "alpha", "max_sequence_length", "publisher_precision", "min_generation_area", "pack_weights", "audio"]);
   const read = new Function("PICTURES", "needs", "usesSetting", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
@@ -711,15 +747,13 @@ for (const [answer, said] of [
   const usual = {inCloud: globalThis.inCloud, value: globalThis.value, values: S.values, refs: {image: S.image.refs, video: S.video.refs}};
   globalThis.inCloud = () => false;
   globalThis.value = (m, name) => S.values[m.id]?.[name] ?? "";
-  const media = readdirSync(new URL("../../models/catalog/", import.meta.url)).filter(name => name.endsWith(".json")).map(name => manifest(name.slice(0, -5))).filter(m => ["image", "video"].includes(m.kind) && !unlisted.includes(m.id));
+  const media = readdirSync(new URL("../../models/catalog/", import.meta.url)).filter(name => name.endsWith(".json")).map(name => manifest(name.slice(0, -5))).filter(m => ["image", "video"].includes(m.kind));
   assert.ok(media.length >= 9);
-  // A model the page cannot run yet is left out of its models, and is never a screen's default.
-  assert.match(app, /data\.filter\(m => !NO_SCREEN\.includes\(m\.id\)\)/);
   for (const m of media) {
     const all = Object.entries(m.params).filter(([, p]) => !fixed(p) && p.type !== "array").map(([name]) => name);
     S.values = {[m.id]: Object.fromEntries(all.map(name => [name, other(m.params[name])]))};
     const sent = refs => { S[m.kind].refs = refs; return Object.keys(read({image: "", video: ""}, needs, (m, name) => !fixed(m.params[name]), m, S, value, () => false, () => false, () => null, () => null)); };
-    assert.deepEqual(sent({}).filter(name => !alone.has(name)), [], `${m.id} without a file`);
+    if (!m.features?.background_removal) assert.deepEqual(sent({}).filter(name => !alone.has(name)), [], `${m.id} without a file`); // it never runs without one
     const files = Object.fromEntries(Object.keys(m.inputs).filter(role => !["prompt", "video"].includes(role)).map(role => [role, [{name: role}]]));
     assert.deepEqual(new Set(sent(files)), new Set(all), `${m.id} with its files`);
   }
