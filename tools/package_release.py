@@ -135,6 +135,10 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_abort.patch")
         # Real-ESRGAN's convolutions, as internal ops.
         patches.append(ROOT / "tools" / "ggml_metal_sr_ops.patch")
+        # FLUX.3 can widen BF16 text weights in the tensor matmul that consumes them.
+        patches.append(ROOT / "tools" / "ggml_metal_bf16_linear.patch")
+        # Short Q4_K and Q8_0 projections in the denoiser can use smaller tensor tiles.
+        patches.append(ROOT / "tools" / "ggml_metal_half_tile.patch")
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
