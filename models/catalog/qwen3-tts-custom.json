@@ -66,8 +66,9 @@
         "default_voice": "ryan",
         "$cpu_platform": {
           "other": {"dtype": "fp32"},
-          "linux-x86_64": {"dtype": "fp32+fp32-codec"},
-          "darwin-arm64": {"dtype": "fp32+fp32-codec"}
+          "linux-x86_64": {"dtype": "fp32+fp32-codec", "options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "darwin-arm64": {"dtype": "fp32+fp32-codec"},
+          "linux-arm64": {"dtype": "fp32", "options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
         }
       }
     },
@@ -99,15 +100,9 @@
         "$cpu_platform": {
           "other": {"dtype": "bf16+fp32-codec"},
           "darwin-arm64": {"dtype": "bf16+fp32-codec"},
-          "linux-x86_64": {
-            "quant": "code-predictor-q8_0",
-            "options": {"cp_quant": "q8_0"}
-          },
-          "windows": {
-            "dtype": "bf16+fp32-codec",
-            "quant": "code-predictor-q8_0",
-            "options": {"cp_quant": "q8_0"}
-          }
+          "linux-x86_64": {"quant": "code-predictor-q8_0", "options": {"cp_quant": "q8_0", "cpu_threads": "$cpu_limit:half-within-quota"}},
+          "windows": {"dtype": "bf16+fp32-codec", "quant": "code-predictor-q8_0", "options": {"cp_quant": "q8_0"}},
+          "linux-arm64": {"dtype": "bf16+fp32-codec", "options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
         }
       }
     },
@@ -122,6 +117,10 @@
       "memory_by_backend": {"cpu": {"memory_gb": 3.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.4}},
       "memory_gb_source": "estimate",
       "server_config": {
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
+        },
         "name": "qwen3-tts-custom",
         "backend": "multimodal",
         "pack": "$file:Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-f16.gguf",
@@ -160,7 +159,9 @@
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "default_voice": "ryan",
         "$cpu_platform": {
-          "darwin-arm64": {"dtype": "fp32", "quant": "q8_0-talker"}
+          "darwin-arm64": {"dtype": "fp32", "quant": "q8_0-talker"},
+          "linux-x86_64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
         }
       }
     },
@@ -178,6 +179,10 @@
         "rocm": {"memory_gb": 1.23, "memory_gb_source": "measured"}
       },
       "server_config": {
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
+        },
         "name": "qwen3-tts-custom",
         "backend": "multimodal",
         "pack": "$file:Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q4_k_m.gguf",

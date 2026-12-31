@@ -447,6 +447,24 @@ int main(int argc, char** argv) {
                 "Nemotron 16-bit should batch on measured cards only");
       }
     }
+    // A container's CPU quota holds for the engines that would start a thread for every processor, core or half of
+    // them. Without a quota the count is the engine's own (32 CPUs on 16 cores here).
+    for (const auto& [id, tag, key, unlimited] :
+         {std::tuple{"mithi", "f32", "threads", 32}, {"nemotron-3.5-asr-streaming", "f32", "threads", 16},
+          {"qwen3-tts-custom", "q8_0", "cpu_threads", 16}}) {
+      const auto& model = find(catalog, id);
+      for (const auto* platform : {"linux-x86_64", "linux-arm64"}) {
+        for (const unsigned quota : {0u, 7u}) {
+          mm::set_target_platform(platform, 32, quota, 16);
+          auto entry = mm::runner_config(model, model.precisions.at(tag), "cpu", path).at("models").at(0);
+          mm::set_target_platform("", 0);
+          require(entry.at("options").at(key) == (quota ? 7 : unlimited),
+                  std::string(id) + " should follow the container's CPU limit");
+          mm::set_threads(entry, 3);
+          require(entry.at("options").at(key) == 3, "--threads should win over the CPU limit");
+        }
+      }
+    }
     // Drama on a Linux x86-64 CPU: one thread per physical core, at most 4, and two under a small CPU quota.
     {
       const auto& drama = find(catalog, "drama");

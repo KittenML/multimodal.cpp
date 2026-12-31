@@ -132,7 +132,12 @@ class EngineImpl final : public Engine {
         model_ = Model::load(cfg.pack_dir, cfg.weights, err);
         if (!model_) return false;
         cpus_ = cfg.cpus.empty() ? process_cpus() : cfg.cpus;
-        alloc_ = std::make_unique<CoreAllocator>(cpus_);
+        std::vector<int> compute = cpus_;
+        if (cfg.threads > 0 && cfg.threads < (int)compute.size()) compute.resize(cfg.threads);
+        // Under a limit the CPUs we would pin to are only the first of those we see, and others on this computer may
+        // be pinned to the same ones, so the system places the threads.
+        pin_ = compute.size() == cpus_.size();
+        alloc_ = std::make_unique<CoreAllocator>(compute);
         slots_ = cfg.slots > 0 ? cfg.slots : alloc_->logical();
         if (cfg.rule.rfind("fixed:", 0) == 0) fixed_ = std::max(1, std::atoi(cfg.rule.c_str() + 6));
         if (model_->voice_index(cfg.default_voice) < 0) { *err = "unknown default voice " + cfg.default_voice; return false; }
@@ -290,6 +295,7 @@ class EngineImpl final : public Engine {
         const double t0 = now_s();
         if (j.cancelled) return finish(j, 499, "request_cancelled", "cancelled", Result{});
         Settings s = model_->defaults();
+        s.pin = pin_;
         if (j.req.writer_temp) s.writer_temp = *j.req.writer_temp;
         if (j.req.top_p) s.top_p = *j.req.top_p;
         const uint64_t seed = j.req.seed ? *j.req.seed : s.seed;
@@ -302,7 +308,7 @@ class EngineImpl final : public Engine {
         if (pieces.empty()) return finish(j, 400, "invalid_input", "no speakable text", Result{});
         const double t_fe = now_s();
         if (j.cancelled) return finish(j, 499, "request_cancelled", "cancelled", Result{});
-        // 2. CPUs for this request (rule v7), team pinned one thread per CPU
+        // 2. CPUs for this request (rule v7), team pinned one thread per CPU (not under a limit)
         int n;
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -310,8 +316,8 @@ class EngineImpl final : public Engine {
         }
         double waited = 0;
         std::vector<int> cpus = alloc_->claim(want_cpus(n), &waited);
-        if (cpus.empty()) cpus = {alloc_->all()[slot % alloc_->logical()]};   // allocator timeout: never unpinned
-        bind_team(cpus);
+        if (cpus.empty()) cpus = {alloc_->all()[slot % alloc_->logical()]};   // allocator timeout: never an empty team
+        bind_team(cpus, pin_);
         const int threads = (int)cpus.size();   // synth_piece re-pins the team before its parallel stages
         Result res;
         PieceTiming tm;
@@ -372,6 +378,7 @@ class EngineImpl final : public Engine {
     std::unique_ptr<FrontEndPool> fe_;
     std::unique_ptr<CoreAllocator> alloc_;
     std::vector<int> cpus_;
+    bool pin_ = true;
     std::vector<std::unique_ptr<InferenceModel>> decoders_;
     std::vector<std::thread> threads_;
     int slots_ = 1, fixed_ = 0;

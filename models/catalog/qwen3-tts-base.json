@@ -58,7 +58,9 @@
         "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$cpu_platform": {
-          "other": {"dtype": "fp32"}
+          "other": {"dtype": "fp32"},
+          "linux-x86_64": {"dtype": "fp32", "options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"dtype": "fp32", "options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
         }
       }
     },
@@ -74,6 +76,10 @@
         "rocm": {"memory_gb": 3.69, "minimum_gb": 2.33, "memory_gb_source": "measured"}
       },
       "server_config": {
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
+        },
         "name": "qwen3-tts-base",
         "backend": "multimodal",
         "pack": "$file:Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-bf16.gguf",
@@ -96,6 +102,10 @@
       "memory_gb": 0,
       "memory_by_backend": {"cpu": {"memory_gb": 3.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 3.4}},
       "server_config": {
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
+        },
         "name": "qwen3-tts-base",
         "backend": "multimodal",
         "pack": "$file:Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-f16.gguf",
@@ -129,8 +139,9 @@
         "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$cpu_platform": {
-          "linux-x86_64": {"dtype": "fp32", "quant": "q8_0-talker"},
-          "darwin-arm64": {"dtype": "fp32", "quant": "q8_0-talker"}
+          "linux-x86_64": {"dtype": "fp32", "quant": "q8_0-talker", "options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "darwin-arm64": {"dtype": "fp32", "quant": "q8_0-talker"},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
         }
       }
     },
@@ -145,6 +156,10 @@
         "rocm": {"memory_gb": 1.55, "memory_gb_source": "measured"}
       },
       "server_config": {
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
+        },
         "name": "qwen3-tts-base",
         "backend": "multimodal",
         "pack": "$file:Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-talker-q4_k_m.gguf",

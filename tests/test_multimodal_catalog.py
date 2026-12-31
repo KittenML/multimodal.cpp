@@ -296,6 +296,8 @@ def check_runner_configs(root, binary, manifests, checksums):
                 check=True, stdout=subprocess.PIPE, text=True,
             )
             actual = json.loads(result.stdout)
+            for entry in actual["models"]:  # the catalog's CPU-limit count, which no pack writer had
+                entry.get("options", {}).pop("cpu_threads", None)
             if actual != expected:
                 raise ValueError(f"{model_id}:{tag} on {backend}: generated server.json differs\n"
                                  f"legacy: {json.dumps(expected, sort_keys=True)}\n"

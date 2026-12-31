@@ -448,6 +448,8 @@ unsigned cpu_limit(std::string_view limit) {
   // runners start with when two CPUs can run them (a 2-core machine, or a quota that rounds down to one CPU).
   if (limit.starts_with("quota:"))
     return std::min(std::max(cpu_limit("cores"), cpu_limit("2")), cpu_limit(limit.substr(6)));
+  // Half of the CPUs, the number some engines start by themselves, within a container's CPU quota.
+  if (limit == "half-within-quota") return std::min(128u, within_quota(std::max(1u, available_cpus() / 2)));
   unsigned cpus = available_cpus();
   // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
   constexpr unsigned max_threads = 128;
@@ -1145,6 +1147,7 @@ void set_threads(json& model_config, int threads) {
   auto& options = model_config["options"];
   options["threads"] = threads;
   if (options.contains("text_threads")) options["text_threads"] = threads;
+  if (options.contains("cpu_threads")) options["cpu_threads"] = threads;  // Qwen3-TTS reads this one first
 }
 
 json load_options(const Model& model, const json& request) {

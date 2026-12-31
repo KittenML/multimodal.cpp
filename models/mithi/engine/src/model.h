@@ -49,6 +49,7 @@ struct Settings {
     int max_phonemes = 400;
     double gap_s = 0.15;
     uint64_t seed = 0;
+    bool pin = true;   // hold each thread of the request's team on one of its CPUs
 };
 
 struct PieceTiming { double bert = 0, read = 0, writer = 0, textenc = 0, source = 0, decoder = 0; int n_dec = 0; };
@@ -60,7 +61,8 @@ struct PieceTrace {   // optional parity outputs
 
 // Pins the calling thread's OpenMP team: omp_set_num_threads(cpus.size()), team thread t -> cpus[t]. Every parallel
 // region of a request then uses exactly this team size, so libgomp reuses these pinned pool threads.
-void bind_team(const std::vector<int>& cpus);
+// pin = false sizes the team only and leaves the placing to the system.
+void bind_team(const std::vector<int>& cpus, bool pin);
 
 struct Cancelled {};   // thrown by Model::synth_piece when its cancel flag is set
 

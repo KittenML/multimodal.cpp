@@ -51,7 +51,9 @@
         "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$cpu_platform": {
-          "other": {"dtype": "fp32"}
+          "other": {"dtype": "fp32"},
+          "linux-x86_64": {"dtype": "fp32", "options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"dtype": "fp32", "options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
         }
       }
     },
@@ -66,6 +68,10 @@
         "rocm": {"memory_gb": 5.4, "memory_gb_source": "measured"}
       },
       "server_config": {
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
+        },
         "name": "qwen3-tts-design-1.7b",
         "backend": "multimodal",
         "pack": "$file:Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-bf16.gguf",
@@ -89,6 +95,10 @@
         "cpu": {"memory_gb": 5.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
       },
       "server_config": {
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
+        },
         "name": "qwen3-tts-design-1.7b",
         "backend": "multimodal",
         "pack": "$file:Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-f16.gguf",
@@ -118,8 +128,9 @@
         "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$cpu_platform": {
-          "linux-x86_64": {"dtype": "fp32", "quant": "q8_0-talker"},
-          "darwin-arm64": {"dtype": "fp32", "quant": "q8_0-talker"}
+          "linux-x86_64": {"dtype": "fp32", "quant": "q8_0-talker", "options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "darwin-arm64": {"dtype": "fp32", "quant": "q8_0-talker"},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
         }
       }
     },
@@ -134,6 +145,10 @@
         "rocm": {"memory_gb": 2.3, "memory_gb_source": "measured"}
       },
       "server_config": {
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}},
+          "linux-arm64": {"options": {"cpu_threads": "$cpu_limit:half-within-quota"}}
+        },
         "name": "qwen3-tts-design-1.7b",
         "backend": "multimodal",
         "pack": "$file:Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-q4_k_m.gguf",

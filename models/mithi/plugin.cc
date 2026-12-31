@@ -298,6 +298,7 @@ class MithiPlugin final : public vc::ModelPlugin {
 #endif
         c.helpers = o.value("helpers", 2);
         c.cpus = parse_cpus(o.value("cpus", std::string()));
+        c.threads = o.value("threads", 0);   // --threads, or the catalog's container limit
         c.helper_cpus = parse_cpus(o.value("helper_cpus", std::string()));
         c.slots = o.value("slots", 0);
         c.rule = o.value("rule", std::string("v7"));
