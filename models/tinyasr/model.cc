@@ -359,6 +359,7 @@ struct Graph {
   ggml_cgraph* g;
   const Weights& w;
   bool cpu;
+  bool edges_on_card;  // CUDA and ROCm: a copy to the card costs more than the kernels that replace it
   std::vector<std::pair<ggml_tensor*, std::vector<float>>> in;
   std::vector<std::pair<ggml_tensor*, std::vector<float>*>> out;
   std::array<ConvOp, 3> conv_ops{};  // read while the graph runs, like norms
@@ -607,7 +608,7 @@ struct Graph {
     ggml_tensor* causal = ggml_add(c, depthwise(pad, weight(name + ".causal.w"), 0), weight(name + ".causal.b"));
     // chunkwise part: centred kernel inside this chunk, zero outside, edge scaled
     ggml_tensor* chunk = ggml_add(c, depthwise(gated, weight(name + ".chunk.w"), static_cast<int>(lp)), weight(name + ".chunk.b"));
-    if (!cpu && t >= 2 * k) {
+    if (edges_on_card && t >= 2 * k) {
       // x (1 + scale) on the first and last k frames, from the weight on the card: a d x t matrix per layer would be
       // built on the host and copied over on every run. Both edges come from one tensor, [d, k, left or right].
       ggml_tensor* edge = weight(name + ".scale");
@@ -1159,7 +1160,9 @@ Encoded Encoder::run(const float* feats, int t, int lang, EncoderState* st, bool
   std::unique_ptr<ggml_context, void (*)(ggml_context*)> ctx(ggml_init(params), ggml_free);
   ggml_cgraph* graph = ggml_new_graph_custom(ctx.get(), kNodes, false);
   const bool cpu = on_cpu();
-  Graph g{ctx.get(), graph, w_, cpu, {}, {}};
+  // Not Metal: it shares memory with the CPU, and there these kernels cost more than building the factor.
+  const std::string_view api = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_)));
+  Graph g{ctx.get(), graph, w_, cpu, api == "CUDA" || api == "ROCm", {}, {}};
   ggml_context* c = ctx.get();
 
   ggml_tensor* x = g.input(std::vector<float>(feats, feats + static_cast<size_t>(t) * kBins), kBins, t);
