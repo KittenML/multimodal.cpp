@@ -3914,8 +3914,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
       if (const int port = other_server) {  // the history is there only if it has a page
         httplib::Client other("127.0.0.1", port);
-        other.set_connection_timeout(1s);
-        other.set_read_timeout(1s);
+        other.set_connection_timeout(200ms);
+        other.set_read_timeout(200ms);
         const auto page = other.Get("/");
         if (page && page->status == 200 && page->body.find("<title>Multimodal.cpp</title>") != std::string::npos)
           info["other_server"] = port;
