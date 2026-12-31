@@ -213,10 +213,16 @@ class RunnerPool {
     std::optional<RunnerHandle> runner;
     Clock::time_point last_used;
     double memory_gb = 0;
-    std::list<std::condition_variable> waiters;  // one each: with hundreds waiting, waking all of them costs more than the answer
+    struct Waiter {
+      bool talk;
+      std::condition_variable turn;
+      explicit Waiter(bool talk) : talk(talk) {}
+    };
+    std::list<Waiter> waiters;  // one each: with hundreds waiting, waking all of them costs more than the answer
     bool busy = false;
     std::set<Lease*> requests;      // admitted to the runner; busy also covers an unload
     int seats = 1;                  // requests the runner takes at once
+    int talks = 0;                  // live transcriptions it takes beside those; 0: each takes a seat
     bool held = false;              // takes no more requests: another model waits for its memory
     Clock::time_point turn_ends;    // until then it is not held
     Clock::time_point short_since;  // since when requests for it wait for memory; zero when none does
@@ -238,11 +244,13 @@ class RunnerPool {
     Lease& operator=(const Lease&) = delete;
     RunnerPool& owner_;
     Slot* slot = nullptr;
-    std::optional<std::list<std::condition_variable>::iterator> waiter;
+    std::optional<std::list<Slot::Waiter>::iterator> waiter;
     bool selecting = false;
     bool live = false;  // nobody knows when it ends: a WebSocket session, or a request that outlasted one in line
     bool alone = false;  // a video to upscale: no other request goes to its runner until it ends
+    bool talk = false;  // a live transcription
     bool waits = true;  // for memory that others use; one that does not is refused at once
+    std::function<void()> waiting;  // called once, without the lock, when it has to wait for others
     Clock::time_point arrived;
     double memory_gb = 0;  // what it stands in line for
     Clock::time_point began;  // when it got that memory
@@ -276,6 +284,7 @@ class RunnerPool {
     if (!lease) lease = std::make_shared<Lease>(*this);
     lease->live = live;
     lease->alone = alone;
+    lease->talk = live && model.kind == "transcription";
     lease->arrived = Clock::now();
     const std::string id = model.id + ":" + precision.tag;
     std::lock_guard lock(mutex_);
@@ -297,9 +306,9 @@ class RunnerPool {
     }
     slot.id = id;
     slot.device = device.name;
-    if (!open(slot, alone) || !slot.waiters.empty()) {
+    if (!open(slot, lease->talk, alone) || !next(slot, lease->talk, slot.waiters.end())) {
       if (waiting_ >= queue_limit_) overloaded();
-      lease->waiter = slot.waiters.emplace(slot.waiters.end());
+      lease->waiter = slot.waiters.emplace(slot.waiters.end(), lease->talk);
       ++waiting_;
 #ifdef MM_TEST_QUEUE_LIMIT
       if (std::getenv("MULTIMODAL_TEST_QUEUE_LIMIT")) std::fputs("test: model request queued\n", stderr);
@@ -321,8 +330,9 @@ class RunnerPool {
     check_open();
     const bool waited = stuck || lease.waiter;
     if (lease.waiter) {
-      while (!closing_ && (!open(slot, lease.alone) || *lease.waiter != slot.waiters.begin()) && connected())
-        (*lease.waiter)->wait_for(lock, disconnect_poll_interval);
+      const auto ready = [&] { return open(slot, lease.talk, lease.alone) && next(slot, lease.talk, *lease.waiter); };
+      if (!ready()) tell_waiting(lease, lock);
+      while (!closing_ && !ready() && connected()) (*lease.waiter)->turn.wait_for(lock, disconnect_poll_interval);
       check_open();
       if (!connected()) throw client_gone();
       remove_waiter(lease);
@@ -438,8 +448,13 @@ class RunnerPool {
         // not ended yet. On an NVIDIA or AMD card that finishes its step first, in a minute at most.
         entry["queue_timeout_ms"] = 600'000;
         slot.seats = model.kind == "image" || device.backend != "cpu" || cpu_seats ? entry.value("max_inflight", 1) : 1;
+        // A model that hears each stretch of speech by itself has nothing to do for a talk in between, so other requests
+        // and talks take turns with it.
+        slot.talks = entry.value("live_max_inflight", 0);
+        entry.erase("live_max_inflight");
         // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
-        if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
+        if (model.kind == "transcription" && (slot.talks || entry.contains("max_inflight")))
+          entry["max_inflight"] = 16 * (slot.seats + 1) + slot.talks;
         if (options_.threads) set_threads(entry, options_.threads);
         const auto wanted = slot.offload.empty() ? offload : offload_value(slot.offload);
         set_offload(entry, wanted, device);
@@ -647,13 +662,30 @@ class RunnerPool {
   }
 
  private:
-  // Whether the runner can take one more request now.
-  static bool open(const Slot& slot, bool alone) {
-    return !slot.held && (!slot.busy || (slot.runner && !slot.loading && !slot.unloading && !slot.spent &&
-                                         slot.requests.size() < size_t(alone ? 1 : slot.seats) &&
-                                         std::none_of(slot.requests.begin(), slot.requests.end(),
-                                                      [](const Lease* other) { return other->alone; }) &&
-                                         runner_alive(*slot.runner)));
+  // Whether the runner can take one more request now, or one more live transcription. A request that is
+  // alone takes an empty runner, and nothing joins it.
+  static bool open(const Slot& slot, bool talk, bool alone) {
+    if (slot.held || !slot.busy) return !slot.held;
+    if (!slot.runner || slot.loading || slot.unloading || slot.spent || !runner_alive(*slot.runner)) return false;
+    if ((alone && !slot.requests.empty()) ||
+        std::any_of(slot.requests.begin(), slot.requests.end(), [](const Lease* other) { return other->alone; }))
+      return false;
+    if (!slot.talks) return slot.requests.size() < size_t(slot.seats);
+    const auto same = std::count_if(slot.requests.begin(), slot.requests.end(), [&](const Lease* one) { return one->talk == talk; });
+    return same < (talk ? slot.talks : slot.seats);
+  }
+
+  // Whether nobody before this place in the line waits for the same.
+  static bool next(const Slot& slot, bool talk, std::list<Slot::Waiter>::const_iterator place) {
+    return std::none_of(slot.waiters.begin(), place, [&](const Slot::Waiter& one) { return !slot.talks || one.talk == talk; });
+  }
+
+  // Lets a request know that it has to wait. Without the lock: its client may be slow to take the news.
+  static void tell_waiting(Lease& lease, std::unique_lock<std::mutex>& lock) {
+    if (!lease.waiting) return;
+    lock.unlock();
+    std::exchange(lease.waiting, {})();
+    lock.lock();
   }
 
   static bool idle(const Slot& slot) {
@@ -780,6 +812,10 @@ class RunnerPool {
         if (!lease.waits)
           throw ServeError{503, "not enough free memory for " + key + " beside " + users(),
                            "free some memory, or raise --max-memory", "memory_busy"};
+        if (lease.waiting) {
+          tell_waiting(lease, lock);
+          continue;  // others may have made room
+        }
         if (!counted) {
           if (!waited && waiting_ >= queue_limit_) overloaded();
           ++waiting_;
@@ -885,7 +921,10 @@ class RunnerPool {
   void wake() {
     changed_.notify_all();
     for (auto& [_, slot] : slots_)
-      if (!slot.waiters.empty()) slot.waiters.front().notify_one();
+      for (const bool talk : {false, true}) {
+        const auto first = std::find_if(slot.waiters.begin(), slot.waiters.end(), [&](const auto& one) { return one.talk == talk; });
+        if (first != slot.waiters.end()) first->turn.notify_one();
+      }
   }
 
   void remove_waiter(Lease& lease) {
@@ -3067,8 +3106,9 @@ struct SelectedRequest {
 };
 
 struct WebsocketSelector {
-    // The model named by the first message, on the device that it names.
-    std::function<std::optional<SelectedRequest>(const std::string&, const std::string&, httplib::Response&)> model;
+    // The model named by the first message, on the device that it names. The function is called if it is busy.
+    std::function<std::optional<SelectedRequest>(const std::string&, const std::string&, const std::function<void()>&,
+                                                 httplib::Response&)> model;
     // The diarization model that names the speakers of a session with that model. A status of 500 or more says why
     // there is none for now.
     std::function<std::optional<SelectedRequest>(const std::string&, const SelectedRequest&, const std::string&,
@@ -3409,7 +3449,13 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
         diarizer = *named;
         options->erase(named);
     }
-    auto selection = select.model(model, device, error);
+    // Without this a client could not tell a model that is busy from one that hears nothing.
+    const auto waiting = [&] {
+        json event{{"type", "session.waiting"}, {"message", "The model is busy. The session goes on when it is free."}};
+        if (realtime) event["event_id"] = "event_" + id + "_waiting";
+        write_websocket_frame(client, 1, event.dump());
+    };
+    auto selection = select.model(model, device, waiting, error);
     if (!selection) return websocket_error(client, error);
     request.headers.erase("Sec-WebSocket-Extensions");
     request.headers.erase("Sec-WebSocket-Protocol");
@@ -4318,10 +4364,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
               return asked.empty() ? device_value(request.get_param_value("device")) : asked;
             };
             const auto model = [&, request, session, on](const std::string& id, const std::string& asked,
-                                                         httplib::Response& error) {
+                                                         const std::function<void()>& waiting, httplib::Response& error) {
               std::optional<SelectedRequest> upstream;
               respond(error, [&] {
                 auto pending = select(request, id, on(request, asked), session);
+                pending.lease->waiting = waiting;
                 upstream = acquire(pending);
               });
               return upstream;
@@ -4463,6 +4510,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         else if (page || page.error() == httplib::Error::Connection)
           other_server = 0;  // another program can take the port of one that has ended
       }
+      info["version"] = MM_VERSION;
+      info["repository"] = "https://github.com/KittenML/multimodal.cpp";  // for the links under Settings, About
+      // What loaded models may take together (--max-memory); one that needs more runs alone.
+      if (info.contains("ram_gb")) info["max_memory_gb"] = std::round(max_memory * gib_in_gb * 100) / 100;
       if (!waitlist.empty()) info["waitlist"] = waitlist;
       if (!cloud.empty()) info["cloud"] = cloud;
       json_response(res, 200, info);
