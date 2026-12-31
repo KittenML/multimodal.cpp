@@ -175,7 +175,8 @@ class Router:
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
-                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False):
+                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False,
+                 turbo=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -358,6 +359,13 @@ class Router:
                                       seed={"type": "int", "min": -1, "server": "seed"},
                                       **{name: {"type": "bool", "server": name} for name in ("retake_video", "retake_audio", "retake_keep_source")})
             manifest["precisions"]["card"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"], "default_on": ["cuda"]}
+            path.write_text(json.dumps(manifest))
+        if turbo:  # the speech model runs as Turbo does: by a ggml plugin on the processor, and natively on a GPU
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            manifest["server_model"] = "chatterbox-turbo"
+            config = manifest["precisions"]["q8_0"].setdefault("server_config", {})
+            config.update(plugin="chatterbox-turbo-ggml", **{"$backend": {"cuda": {"plugin": None}}})
             path.write_text(json.dumps(manifest))
         for model in (VOICE, "flux") if mac else (VOICE,) if virtual_mac else ():  # they run on Metal and on the processor
             path = self.catalog / f"{model}.json"
@@ -1029,6 +1037,24 @@ def threads(router, served):
     if served:
         assert draw(threads=served)["port"] == port and held() == [None], held()
     print("A request chose the CPU threads of its model")
+
+
+def threads_fixed(router):
+    """Turbo's native CUDA runner has no thread count: a request that names one there loads nothing again, and the model
+    list says that there is none. Its ggml plugin, on the processor, takes one."""
+    say = lambda **more: expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi", **more}))
+    listed = lambda query="": next(p for m in expect_ok(router.request("/v1/models" + query))["data"] if m["id"] == VOICE
+                                   for p in m["precisions"] if p["id"] == "q8_0").get("threads")
+    held = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
+    assert (listed(), listed("?device=cpu")) == (False, None), (listed(), listed("?device=cpu"))
+    starts = lambda: len((router.state / "start-chatterbox-turbo").read_text().split())
+    say()
+    say(threads=1)
+    [after] = held()
+    assert starts() == 1 and "threads" not in after, (starts(), after)
+    say(threads=1, device="cpu")
+    assert starts() == 2 and sorted(model.get("threads", 0) for model in held()) == [0, 1], (starts(), held())
+    print("A thread count that the engine does not take loaded nothing again")
 
 
 def offload_unchanged(router, values, own):
@@ -6787,6 +6813,7 @@ def main():
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "threads": (lambda router: threads(router, None), [], {"gpus": True, "streams": True}),
         "threads_served": (lambda router: threads(router, 1), ["--threads", "1"], {"gpus": True, "streams": True}),
+        "threads_fixed": (threads_fixed, [], {"gpus": True, "turbo": True}),
         "offload": (lambda router: offload(router, None), [], {"gpus": True, "streams": True}),
         "offload_served": (lambda router: offload(router, "auto"), ["--offload", "auto"], {"gpus": True, "streams": True}),
         "offload_limited": (offload_limited, ["--max-memory", "6GB"], {"gpus": True, "streams": True}),

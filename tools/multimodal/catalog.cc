@@ -1149,9 +1149,13 @@ std::string param_name(const Model& model, std::string_view name) {
   return std::string(name);
 }
 
-void set_threads(json& model_config, int threads) {
+bool takes_threads(const json& model_config) {
   // Only Turbo's ggml plugin takes a thread count. The native CUDA runner rejects unknown options.
-  if (model_config.value("name", "") == "chatterbox-turbo" && !model_config.contains("plugin")) return;
+  return model_config.value("name", "") != "chatterbox-turbo" || model_config.contains("plugin");
+}
+
+void set_threads(json& model_config, int threads) {
+  if (!takes_threads(model_config)) return;
   auto& options = model_config["options"];
   options["threads"] = threads;
   if (options.contains("text_threads")) options["text_threads"] = threads;

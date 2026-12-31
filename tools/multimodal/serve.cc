@@ -4051,6 +4051,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
     }
   };
+  // A request's thread count makes another copy of a model only where its engine has one. Turbo's native runner has none.
+  const auto counts_threads = [&](const Model& model, const Precision& precision, const Device& device) {
+    return model.server_model != "chatterbox-turbo" ||
+           takes_threads(runner_config(model, precision, device.backend, files_dir, gpu_kind(device)).at("models").at(0));
+  };
   // With ?device= the models are listed as that device sees them.
   server.Get("/v1/models", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto asked = device_value(req.get_param_value("device"));
@@ -4084,6 +4089,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         if (const auto size = offloading ? "" : lowered(saving_offload(*model, precision, named), *model, precision, named); !size.empty())
           entry["offload"] = size;
         if (named.name != device.name) entry["device"] = named.name;
+        if (available && !counts_threads(*model, precision, named)) entry["threads"] = false;
 #ifdef __linux__
         // Only the NVIDIA build of the video engine for Linux can change a part of a video.
         if (available && named.backend == "cuda" && std::ranges::find(model->tasks, "retake") != model->tasks.end()) entry["changes_video"] = true;

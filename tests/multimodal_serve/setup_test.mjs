@@ -35,9 +35,10 @@ assert.equal(at(9000, 8e7), undefined); // it starts again
 console.log("PASS the speed of a download");
 
 // Processor threads under Settings: a count that the server has goes with what this browser starts.
-const counted = (stored, computer) => runInNewContext(cut("const threadCount = ", "\nfunction deviceName") + "[threadCount(), JSON.stringify(threadField())]", {
-  S: {computer}, store: {get: () => stored},
+const counted = (stored, computer, precision = {}) => runInNewContext(cut("const threadCount = ", "\nfunction deviceName") + "[threadCount(), JSON.stringify(threadField('m'))]", {
+  S: {computer}, store: {get: () => stored}, precisionOf: () => precision,
 });
+assert.equal(counted("8", {max_threads: 16}, {threads: false})[1], "{}"); // an engine without a count: nothing is named
 assert.deepEqual([...counted("8", {max_threads: 16})], [8, '{"threads":8}']);
 assert.equal(counted("", {max_threads: 16})[0], 0); // Automatic
 assert.equal(counted(null, {max_threads: 16})[0], 0);

@@ -146,7 +146,8 @@ const offloadField = (id, offload = saves(id, precisionOf(id))) => offload ? {of
 // CPU threads, chosen under Settings for this browser, as `--threads`. None for a server that does not say how many it has,
 // which is one that others reach, nor for a count that it does not have. The server's own count needs no saying.
 const threadCount = () => { const n = Number(store.get("threads")), c = S.computer; return Number.isInteger(n) && n >= 1 && n <= c?.max_threads && n !== c.threads ? n : 0; };
-const threadField = (threads = threadCount()) => threads ? {threads} : {};
+// A precision whose engine has no count, as Turbo's on an NVIDIA card, says so in the model list: none is named for it.
+const threadField = id => threadCount() && precisionOf(id)?.threads !== false ? {threads: threadCount()} : {};
 function deviceName(id) {
   if (id === "cpu") return t("Processor");
   const all = S.computer?.devices ?? [], d = all.find(x => x.id === id) ?? (S.computer?.device.id === id ? S.computer.device : null), same = all.filter(x => x.id !== "cpu" && x.name === d?.name); // a Mac's chip is both
@@ -985,7 +986,7 @@ export {threadCount}; // for voices.js
 // Where a job goes is settled when the user starts it: a caller that waits for something first says it in `there`.
 export const placed = (m, set, there = inCloud(m.id)) => there
   ? {cloud: true, name: m.name + " (Cloud)", set: cloudSet(m, set)}
-  : {name: m.name, set, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id), ...threadField()};
+  : {name: m.name, set, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id), ...threadField(m.id)};
 async function speechInputs(m, reference, words) {
   const role = refRole(m);
   if (!reference || !role) return undefined;
@@ -2264,7 +2265,7 @@ async function showHow(id, remote) {
   const commands = [`multimodal show ${quote(id)}`];
   if (p.available || other || p.missing_runner) {
     if (!installed) commands.push(`multimodal pull ${quote(key)}${encoder} --device ${quote(device)}`);
-    commands.push(`multimodal run ${quote(key)} ${example}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}${threadCount() ? ` --threads ${threadCount()}` : ""}`);
+    commands.push(`multimodal run ${quote(key)} ${example}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}${threadCount() && p.threads !== false ? ` --threads ${threadCount()}` : ""}`);
   }
   const missing = !other && p.missing_runner;
   const state = other ? t("Choose {0} under Run on, in Settings.", deviceName(other))
