@@ -1,13 +1,13 @@
 const {invoke} = window.__TAURI__.core;
 const $ = id => document.getElementById(id);
-let now, choosing = false, changing = 0;
+let now, choosing = false, changing = 0, last = Promise.resolve();
 
 const NAMES = {Control: "Ctrl", Super: /Mac/.test(navigator.platform) ? "Command" : "Windows", Alt: /Mac/.test(navigator.platform) ? "Option" : "Alt"};
 const said = key => key.split("+").map(part => NAMES[part] ?? part.replace(/^(Key|Digit)/, "").replace(/^Arrow/, "")).join(" + ");
 
 async function draw() {
   now = await invoke("dictation");
-  if (choosing) return;
+  if (choosing || changing) return;
   $("how").textContent = now.wayland
     ? `Under Wayland an app cannot take a key or type into another app. In your desktop's keyboard settings, give a key the command “${now.wayland} --dictate”. Press it once and speak, press it again to stop. The text is copied: paste it with Ctrl+V. Closing the sign cancels.`
     : `Hold ${said(now.key)} and speak when the sign says “Listening”. Let go, and the words are typed into the ${now.mac ? "app" : "window"} you began in. If another one is in front by then, they are copied instead. Escape cancels.`;
@@ -52,8 +52,12 @@ function drawModels() {
   select.disabled = !models.length;
 }
 
-/// It ends when the old key has been let go. Until then no key is meant for this window.
-const change = (on, key) => { changing++; return invoke("dictation_set", {on, key}).finally(() => changing--); };
+/// It ends when the old key has been let go. Until then no key is meant for this window, and the next change waits.
+const change = (on, key) => {
+  const go = () => invoke("dictation_set", {on, key});
+  changing++;
+  return last = last.then(go, go).finally(() => changing--);
+};
 for (const type of ["keydown", "keyup"]) addEventListener(type, event => changing && event.preventDefault());
 const set = async key => { choosing = false; await change($("on").checked, key); $("change").textContent = "Change"; draw(); };
 $("on").onchange = () => set(now.key);

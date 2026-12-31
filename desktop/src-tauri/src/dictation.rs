@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::error::Error;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -60,10 +60,8 @@ fn give_back(manager: &GlobalHotKeyManager, keys: &[HotKey]) {
 
 pub struct Dictation {
     orders: mpsc::Sender<Order>,
-    /// The key that it has now.
-    key: Arc<Mutex<Option<HotKey>>>,
-    /// That key is down.
-    held: Arc<AtomicBool>,
+    /// The key that it has now, and whether it is down.
+    key: Arc<Mutex<Option<(HotKey, bool)>>>,
     /// One change of the key at a time.
     change: Mutex<()>,
     /// Why it cannot be used, for its window.
@@ -112,21 +110,18 @@ impl Dictation {
                 }
             }
         });
-        let key = Arc::new(Mutex::new(None::<HotKey>));
-        let held = Arc::new(AtomicBool::new(false));
-        let (own, down, pressed) = (key.clone(), held.clone(), orders.clone());
+        let key = Arc::new(Mutex::new(None::<(HotKey, bool)>));
+        let (own, pressed) = (key.clone(), orders.clone());
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-            let own = own.lock().unwrap().is_some_and(|key| key.id() == event.id);
-            if own {
-                down.store(event.state == HotKeyState::Pressed, Ordering::Relaxed);
-            }
+            let mut own = own.lock().unwrap();
+            let own = own.as_mut().filter(|(key, _)| key.id() == event.id).map(|(_, down)| *down = event.state == HotKeyState::Pressed);
             let _ = pressed.send(match event.state {
-                _ if !own => Order::Cancel, // Escape
+                _ if own.is_none() => Order::Cancel, // Escape
                 HotKeyState::Pressed => Order::Press,
                 HotKeyState::Released => Order::Release,
             });
         }));
-        Dictation { orders, key, held, change: Mutex::default(), problem: Mutex::default(), sign: Mutex::default(), clipboard: Mutex::default() }
+        Dictation { orders, key, change: Mutex::default(), problem: Mutex::default(), sign: Mutex::default(), clipboard: Mutex::default() }
     }
 
     pub fn toggle(&self) {
@@ -165,6 +160,7 @@ impl Dictation {
 
     fn take(&self, app: &AppHandle, key: &str) -> Result<(), String> {
         let key: HotKey = key.parse().map_err(|_| "This key cannot be used. Choose another.")?;
+        *self.key.lock().unwrap() = Some((key, false)); // it can be pressed as soon as it is taken
         let taken = keys(app, move |keys| {
             let new = GlobalHotKeyManager::new()?;
             new.register(key)?;
@@ -172,9 +168,9 @@ impl Dictation {
             Ok::<_, global_hotkey::Error>(())
         });
         if let Some(Err(_)) = taken {
+            *self.key.lock().unwrap() = None;
             return Err("Another program already uses this key. Choose another, then turn dictation on.".into());
         }
-        *self.key.lock().unwrap() = Some(key);
         Ok(())
     }
 
@@ -182,13 +178,17 @@ impl Dictation {
     fn free(&self, app: &AppHandle) {
         let _ = self.orders.send(Order::Cancel);
         // A key that is given back while it is down goes on in the window in front: Space there turns the switch on again.
-        while self.held.load(Ordering::Relaxed) {
+        let key = loop {
+            let mut key = self.key.lock().unwrap();
+            if !key.is_some_and(|(_, down)| down) {
+                break key.take();
+            }
+            drop(key);
             std::thread::sleep(Duration::from_millis(10));
-        }
-        let key = self.key.lock().unwrap().take();
+        };
         keys(app, move |keys| {
             // On X11 its end comes a moment later, and the key is wanted at once: by the window, or again.
-            if let (Some(old), Some(key)) = (keys.take(), key) {
+            if let (Some(old), Some((key, _))) = (keys.take(), key) {
                 give_back(&old, &[key]);
             }
         });
