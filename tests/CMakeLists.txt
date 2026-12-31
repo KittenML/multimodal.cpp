@@ -184,6 +184,9 @@ if(TARGET mm_turbo_engine)
   # Needs an NVIDIA card and MM_TURBO_GGUF, a Chatterbox Turbo GGUF file (skips without them).
   mm_add_test(mm_turbo_busy_card_test SOURCES turbo_busy_card_test.cc LIBS mm_turbo_engine LABELS gpu)
   set_tests_properties(mm_turbo_busy_card_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+  # Needs an NVIDIA card (skips without one).
+  mm_add_test(mm_turbo_fft_plan_test SOURCES turbo_fft_plan_test.cc LIBS mm_turbo_engine LABELS gpu)
+  set_tests_properties(mm_turbo_fft_plan_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)

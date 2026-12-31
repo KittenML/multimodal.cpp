@@ -27,6 +27,11 @@ class Perth {
   std::unique_ptr<Impl> p_;
 };
 
+// The two cuFFT plans of the watermark on the stream st, ready to run: kFftFrames real transforms of length nfft to
+// nfft / 2 + 1 bins, and back. Made once per load, never while sounds are made.
+constexpr int kFftFrames = 64;
+void fft_plans(int nfft, cudaStream_t st, int* forward, int* inverse);
+
 // libsoxr one-shot resample with python-soxr's "soxr_hq" settings, then librosa's fix_length to
 // ceil(n * out / in) samples.
 std::vector<float> soxr_resample(const std::vector<float>& x, double in_rate, double out_rate);

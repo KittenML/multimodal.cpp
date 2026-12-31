@@ -7,7 +7,6 @@
 #include <soxr.h>
 
 #include <cmath>
-#include <map>
 #include <nlohmann/json.hpp>
 
 #include "ops.h"
@@ -138,6 +137,18 @@ std::vector<float> soxr_resample(const std::vector<float>& x, double in_rate, do
   return y;
 }
 
+void fft_plans(int nfft, cudaStream_t st, int* forward, int* inverse) {
+  int n[1] = {nfft};
+  const int bins = nfft / 2 + 1;
+  TB_CUFFT(cufftPlanMany(forward, 1, n, nullptr, 1, nfft, nullptr, 1, bins, CUFFT_R2C, kFftFrames));
+  TB_CUFFT(cufftPlanMany(inverse, 1, n, nullptr, 1, bins, nullptr, 1, nfft, CUFFT_C2R, kFftFrames));
+  TB_CUFFT(cufftSetStream(*forward, st));
+  TB_CUFFT(cufftSetStream(*inverse, st));
+  // A plan writes the address of its sine table to the card on the default stream and does not wait, nor does st. A
+  // transform that ran first followed an address that was not there yet, and the illegal access ended the whole engine.
+  TB_CUDA(cudaStreamSynchronize(nullptr));
+}
+
 struct Perth::Impl {
   const Pack& pk;
   Gpu g;
@@ -145,7 +156,7 @@ struct Perth::Impl {
   int sr = 32000, nfft = 2048, hop = 320, NB = 1025, SB = 128, hidden = 256;
   float min_mag = 1e-9f, min_db = -180.f, range = 195.f;
   std::vector<PConv> layers;
-  std::map<int, cufftHandle> fwd, inv;  // by frame bucket
+  cufftHandle fwd = 0, inv = 0;  // kFftFrames transforms each; a sound runs them block by block
   DBuf dx, dfr, dmag, dph, dmask, dcol, dres, dta, dtb, dy;
   DBuf dspec;  // complex as float pairs
 
@@ -188,19 +199,7 @@ struct Perth::Impl {
       layers.push_back(c);
     }
     TB_CHECK(layers.front().s.cin == SB && layers.back().s.cout == SB, "perth encoder sub-band width mismatch");
-  }
-  cufftHandle plan(std::map<int, cufftHandle>& m, int bucket, bool forward) {
-    auto it = m.find(bucket);
-    if (it != m.end()) return it->second;
-    cufftHandle h;
-    int n[1] = {nfft};
-    if (forward)
-      TB_CUFFT(cufftPlanMany(&h, 1, n, nullptr, 1, nfft, nullptr, 1, NB, CUFFT_R2C, bucket));
-    else
-      TB_CUFFT(cufftPlanMany(&h, 1, n, nullptr, 1, NB, nullptr, 1, nfft, CUFFT_C2R, bucket));
-    TB_CUFFT(cufftSetStream(h, g.st));
-    m[bucket] = h;
-    return h;
+    fft_plans(nfft, g.st, &fwd, &inv);
   }
 
   void apply(std::vector<float>& wav, int in_sr) {
@@ -209,7 +208,7 @@ struct Perth::Impl {
     const int L = (int)x.size();
     TB_CHECK(L > nfft, "perth: signal too short");
     const int F = 1 + L / hop;
-    const int Fb = ((F + 63) / 64) * 64;  // plan bucket (extra frames are zeros, never read back)
+    const int Fb = (F + kFftFrames - 1) / kFftFrames * kFftFrames;  // whole blocks (zeros at the end, never read)
     cudaStream_t st = g.st;
     float* d_x = dx.get(L);
     TB_CUDA(cudaMemcpyAsync(d_x, x.data(), (size_t)L * 4, cudaMemcpyHostToDevice, st));
@@ -217,7 +216,8 @@ struct Perth::Impl {
     TB_CUDA(cudaMemsetAsync(fr + (size_t)F * nfft, 0, (size_t)(Fb - F) * nfft * 4, st));
     k_frames<<<nb((size_t)F * nfft), 256, 0, st>>>(d_x, fr, L, F, nfft, hop);
     cufftComplex* spec = reinterpret_cast<cufftComplex*>(dspec.get((size_t)Fb * NB * 2));
-    TB_CUFFT(cufftExecR2C(plan(fwd, Fb, true), fr, spec));
+    for (int f = 0; f < Fb; f += kFftFrames)
+      TB_CUFFT(cufftExecR2C(fwd, fr + (size_t)f * nfft, spec + (size_t)f * NB));
     float* mag = dmag.get((size_t)NB * F);
     float* ph = dph.get((size_t)F * NB);
     k_magphase<<<nb((size_t)F * NB), 256, 0, st>>>(spec, mag, ph, F, NB, min_mag, min_db, range);
@@ -237,7 +237,8 @@ struct Perth::Impl {
     }
     const float* res = in;  // [SB, F]
     k_rebuild<<<nb((size_t)F * NB), 256, 0, st>>>(mag, res, mask, ph, spec, F, NB, SB, min_db, range);
-    TB_CUFFT(cufftExecC2R(plan(inv, Fb, false), spec, fr));
+    for (int f = 0; f < Fb; f += kFftFrames)
+      TB_CUFFT(cufftExecC2R(inv, spec + (size_t)f * NB, fr + (size_t)f * nfft));
     const int N = hop * (F - 1);
     float* y = dy.get(N);
     k_ola<<<nb(N), 256, 0, st>>>(fr, y, F, nfft, hop);
@@ -256,8 +257,8 @@ Perth::Perth(const Pack& pack, int stream_priority) : p_(new Impl(pack)) {
 }
 Perth::~Perth() {
   if (p_) {
-    for (auto& kv : p_->fwd) cufftDestroy(kv.second);
-    for (auto& kv : p_->inv) cufftDestroy(kv.second);
+    if (p_->fwd) cufftDestroy(p_->fwd);
+    if (p_->inv) cufftDestroy(p_->inv);
   }
 }
 void Perth::apply(std::vector<float>& wav, int sample_rate) {
