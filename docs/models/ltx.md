@@ -58,7 +58,7 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') \
 | Guidance (`ltx-2.5` only) | `--set guidance=3` | `guidance_scale` |
 | Negative prompt (`ltx-2.5` only) | `--set negative=blurry` | `negative_prompt` |
 
-The default is 49 frames (2 seconds) at 768x448, with 20 steps for `ltx-2.5`. On CPUs and Apple silicon, `ltx-2.5` makes a short test clip instead (9 frames, 6 steps). A clip is at most 625 frames, and less at larger sizes: 465 frames at 768x448, 73 at 1080p (49 on a 24 GB card).
+The default is 49 frames (2 seconds) at 768x448, with 20 steps for `ltx-2.5`. On CPUs and Apple silicon, `ltx-2.5` makes a short test clip instead (9 frames, 6 steps). A clip is at most 625 frames, and less at larger sizes: 465 frames at 768x448, 73 at 1080p (49 on a 24 GB card). The largest pictures are 4096x2304, 3072x3072 and 2304x4096.
 
 For a rough preview of a text-to-video clip while it is made, select **Show rough preview frame while generating** on the Video page, or send `"stream":true,"preview":true` and read the events.
 

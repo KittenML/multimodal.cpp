@@ -29,6 +29,19 @@ for (const area of [768 * 448, 1536 * 896]) for (const shape of [1, 4 / 3, 3 / 4
   assert.ok(width % 64 === 0 && height % 64 === 0, `${width} x ${height} for ${shape}`);
 }
 
+// Nor is one larger than a picture of an H.264 video, 36,864 blocks of 16x16 pixels, and a kept one loses height.
+for (const m of [distilled, wan]) {
+  Object.assign(S, {kind: "video", video: {model: m.id, refs: {}}, values: {[m.id]: {width: 4096, height: 4096}}});
+  drawShapes(m);
+  assert.deepEqual(S.values[m.id], {width: 4096, height: 2304, ...S.values[m.id].frames && {frames: S.values[m.id].frames}});
+  for (const shape of [1, 4 / 3, 3 / 4, 16 / 9, 9 / 16]) {
+    pickSize(m, {shape});
+    const {width, height} = S.values[m.id];
+    assert.ok(width * height <= 36864 * 256 && width * height > 36864 * 256 * .9, `${width} x ${height} for ${shape}`);
+    S.values[m.id] = {width: 4096, height: 2304};
+  }
+}
+
 // A model picked with a tall first frame attached stays tall; without one it keeps its own shape.
 for (const [refs, tall] of [[{image: [{url: "blob:frame"}]}, true], [{}, false]]) {
   S.values = {[distilled.id]: {width: 448, height: 768}, [wan.id]: {width: 768, height: 448}};

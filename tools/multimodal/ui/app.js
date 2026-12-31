@@ -1,7 +1,7 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
-import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
+import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, wavHeader} from "./cast.js";
 import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
@@ -1821,12 +1821,12 @@ function drawLineMode(m) {
   button.hidden = S.kind !== "speech" || !m || inCloud(m.id) || !ready(m.id) || !box.value.trim().includes("\n");
   button.disabled = !!S.speech.job;
 }
-// A setting that cannot act now is greyed out, with one line that says what it needs.
+// A setting that cannot act now is greyed out, with one line that says what it needs. A height that the width limits says so there.
 function showNeeds(m) {
   if (!(m.kind in PICTURES)) return;
   for (const el of $$("#fields [data-param]")) {
-    const {param} = el.dataset, text = needs(m, param), row = el.closest("label"), was = document.getElementById("needs-" + param);
-    el.disabled = !!text && !(param === "negative_prompt" && m.id.startsWith("qwen-image")); // there Guidance waits for these words
+    const {param} = el.dataset, waits = needs(m, param), text = waits || param === "height" && heightLimit(m) || "", row = el.closest("label"), was = document.getElementById("needs-" + param);
+    el.disabled = !!waits && !(param === "negative_prompt" && m.id.startsWith("qwen-image")); // there Guidance waits for these words
     if (text === (was?.textContent ?? "")) continue;
     was?.remove();
     if (!text) { el.removeAttribute("aria-describedby"); continue; }
@@ -2708,6 +2708,7 @@ document.addEventListener("change", ({target: el}) => {
     shapes.innerHTML = drawShapes(S.manifests[S.model]);
     renew($("#voices"), shapes);
     layBoxes(S.manifests[S.model]);
+    if ($("#f-height")) $("#f-height").value = value(S.manifests[S.model], "height"); // a wide video may have lowered it
   }
   else if (el.dataset.precision) {
     const id = el.dataset.precision;

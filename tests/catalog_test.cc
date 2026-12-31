@@ -111,6 +111,18 @@ int main(int argc, char** argv) {
             "LTX accepted a width outside its step");
     require(mm::validate_request(ltx, {{"size", "512x320"}, {"frames", 25}}, no_inputs, task).empty(),
             "LTX rejected valid dimensions and frame count");
+    for (const auto* model : catalog.all()) {  // H.264 holds 36,864 blocks of 16x16 pixels, in any shape
+      if (model->kind != "video") continue;
+      const auto of_size = [&](const json& size) { return mm::validate_request(*model, size, no_inputs, "t2v"); };
+      for (const char* size : {"4096x2304", "2304x4096", "3072x3072"})
+        require(of_size({{"size", size}}).empty(), model->id + " refused " + size + ": " + of_size({{"size", size}}));
+      for (const json& size : {json{{"size", "4096x4096"}}, json{{"width", 4096}, {"height", 4096}}})
+        require(of_size(size) == "4096x4096 is too large for an H.264 video: at this width the largest size is 4096x2304",
+                model->id + " took a picture that H.264 cannot hold: " + of_size(size));
+      require(mm::video_size_error(*model, {{"size", "8192x8192"}}).empty(), model->id + " named a size that it does not take");
+      require(of_size({{"size", "2560x4096"}}).ends_with(" 2560x3648") || of_size({{"size", "2560x4096"}}).ends_with(" 2560x3680"),
+              model->id + ": " + of_size({{"size", "2560x4096"}}));
+    }
     require(!mm::validate_request(ltx, {}, no_inputs, "flf2v").empty(),
             "LTX accepted first/last frame generation without references");
     require(mm::validate_request(ltx, {}, {{"image", "frame.png"}, {"end_image", "last.png"}}, "flf2v").empty(),

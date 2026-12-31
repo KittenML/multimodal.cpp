@@ -1985,6 +1985,8 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     }
     // OpenAI's "auto" size leaves the choice to the model, as omitting it does.
     if (const auto size = body.find("size"); image && size != body.end() && *size == "auto") body.erase(size);
+    if (const auto error = video_size_error(model, body, backend); !error.empty())
+        invalid_proxy_input(error, "see accepted params at GET /v1/models/" + model.id);
     std::string content;
     try {
         content = body.dump();

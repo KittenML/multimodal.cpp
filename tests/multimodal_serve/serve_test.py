@@ -771,6 +771,20 @@ def video_preview_routing(router):
     print("Video preview routing passed")
 
 
+def video_size(router):
+    """A picture that an H.264 video cannot hold is refused before the model loads, on every way in."""
+    square = {"width": 4096, "height": 4096}
+    ways = (CLIPS, square), ("/v1/videos", {"size": "4096x4096"}), ("/v1/generate", {"task": "t2v", "params": square})
+    for model in PREVIEW_VIDEOS:
+        for path, body in ways:
+            error = expect_error(router.request(path, {"model": model, "prompt": "a kite", **body}), 400)
+            assert error["message"].endswith("the largest size is 4096x2304"), (path, error)
+    assert not list(router.state.glob("start-*")), "a model was loaded"
+    tall = expect_ok(router.request(CLIPS, {"model": PREVIEW_VIDEOS[0], "prompt": "a kite", "width": 2304, "height": 4096}))
+    assert tall["request"]["height"] == 4096, tall
+    print("A video too large for H.264 is refused before the model loads")
+
+
 def generic_text_encoder(router):
     # The page offers each text encoder with its size, and says of each whether it is here.
     flux = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == "flux")
@@ -4132,6 +4146,17 @@ def page_media_settings(router):
         for side in ("width", "height"):
             fill(side, "640")
         until("document.querySelector('#frames').max === '389'")  # one frame and steps of 4; steps of 8 would end at 385
+        note = "An H.264 video of this width can be up to {} high."
+        waits(height="")
+        for width, height, fits in ((4096, 4096, 2304), (3072, 4096, 3072), (2304, 4096, 4096)):
+            fill("width", str(width))
+            fill("height", str(height))
+            until(f"document.querySelector('#f-height').value === '{fits}' && !document.querySelector('#f-height').disabled")
+            until(f"(document.querySelector('#needs-height')?.textContent ?? '') === '{note.format(fits) if fits < 4096 else ''}'")
+            params = ask()
+            assert (params["width"], params["height"]) == (width, fits), params
+        fill("width", "4096")  # the height that was there gives way
+        until("document.querySelector('#f-height').value === '2304' && document.querySelector('#size').value === '4096 x 2304'")
 
 
 def page_boxes(router):
@@ -5608,6 +5633,7 @@ def main():
         "page_media_settings": (page_media_settings, [], {"shipped_media": True}),
         "page_boxes": (page_boxes, [], {"shipped_media": True}),
         "page_draw": (page_draw, [], {"shipped_media": True}),
+        "video_size": (video_size, [], {"shipped_media": True}),
         "page_steps": (page_steps, [], {"shipped_media": True}),
         "page_typing": (page_typing, [], {"shipped_media": True}),
         "page_same_request": (page_same_request, [], {"shipped_media": True}),

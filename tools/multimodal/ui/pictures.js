@@ -9,6 +9,7 @@ export const PICTURES = {image: t("Describe a picture and see it"), video: t("De
 const SHAPES = [["Square", 1, t("Square")], ["Landscape", 4 / 3, t("Landscape")], ["Portrait", 3 / 4, t("Portrait")], ["Wide", 16 / 9, t("Wide")], ["Tall", 9 / 16, t("Tall")]];
 const STEP = 32; // the page's sides are multiples of 32, or of a model's larger step
 const PIXELS = 160e6; // the most a video may have in all its frames
+const PICTURE = 36864 * 256; // and in one of them, or it cannot be saved as H.264
 const queue = [];
 // Keep only request settings and references to the already prepared Blobs in this tab.
 const failed = new WeakMap(), retrying = new WeakMap(), revealRetry = new WeakSet();
@@ -67,8 +68,12 @@ const sidesOf = m => ["width", "height"].map(side => onDevice(m, m.params[side])
 function sizeFor(m, ratio, area = areaOf(m) || 1024 * 1024) { // no area: a model with no size of its own
   const [width, height] = sidesOf(m), w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
   const side = (v, p) => { const step = Math.max(STEP, p.step ?? STEP); return Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / step) * step)); };
-  return [side(w, width), side(h, height)];
+  const wide = side(w, width);
+  return [wide, Math.min(side(h, height), tallest(m, wide))];
 }
+// Beside a wide picture it is the height that gives way.
+const tallest = (m, w) => { const {max, step = 1} = onDevice(m, m.params.height); return m.kind === "video" ? Math.min(max, Math.floor(PICTURE / Math.min(w, m.params.width.max) / step) * step) : max; };
+export const heightLimit = m => { const most = m.kind === "video" ? tallest(m, value(m, "width")) : Infinity; return most < onDevice(m, m.params.height).max ? t("An H.264 video of this width can be up to {0} high.", most) : ""; };
 // A clip is one frame plus a multiple of the model's step.
 const longest = (m, w, h) => { const {max, step = 1} = m.params.frames; return Math.min(max, step * Math.floor((PIXELS / (w * h) - 1) / step) + 1); };
 export const lengthOf = (m, frames) => t("{0} seconds", (frames / (value(m, "fps") || m.params.fps.default)).toFixed(1));
@@ -100,6 +105,7 @@ export function drawShapes(m) {
     return `<h2>${t("Video to change")}</h2><div class="pair">${[t("From second"), t("To second")].map((name, i) => `<label>${name}<input type="number" id="f-${PART[i]}" data-param="${PART[i]}" step="any" min="0" max="${film.seconds ?? m.params[PART[i]].max}" value="${now[i]}"${i ? ` placeholder="${t("End")}"` : ""}></label>`).join("")}</div>
       <p class="dim">${t("Only this part changes. Describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.")}</p>`;
   }
+  if (value(m, "height") > tallest(m, value(m, "width"))) set(m, {width: value(m, "width"), height: tallest(m, value(m, "width"))});
   const {frames} = m.params, [width, height] = sidesOf(m), w = value(m, "width"), h = value(m, "height"), now = frames && Math.min(Math.max(value(m, "frames"), 1 + (frames.step ?? 1)), longest(m, w, h));
   if (frames && now !== Number(value(m, "frames"))) set(m, {frames: now});
   const areas = [1, 2.25, 4].map(k => k * width.default * height.default).filter(area => area <= width.max * height.max);

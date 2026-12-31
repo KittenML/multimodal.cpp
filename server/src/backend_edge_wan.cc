@@ -3,6 +3,7 @@
 #include "ltx_weights.h"
 #include "offload_option.h"
 #include "util.h"
+#include "vc/h264.h"
 #include "video_input.h"
 
 #include <edge-dit.h>
@@ -169,6 +170,7 @@ std::string encode_mp4(ed_video_t video, int width, int height, int fps, bool in
   for (std::string_view name : {"libx264", "libopenh264", "mpeg4"}) {
     const auto* encoder = avcodec_find_encoder_by_name(name.data());
     if (!encoder) continue;
+    if (name == "mpeg4" && !open_errors.empty()) break;  // no browser plays it: only for an FFmpeg without H.264
     codec_guard.reset(avcodec_alloc_context3(encoder));
     if (!codec_guard) throw std::bad_alloc();
     auto* candidate = codec_guard.get();
@@ -623,6 +625,8 @@ class EdgeVideoBackend final : public Backend {
     if (width < 32 || height < 32 || width > 4096 || height > 4096 || width % 32 || height % 32)
       return invalid_setting("width", ltx_ ? "LTX dimensions must be multiples of 32 between 32 and 4096"
                                            : "Wan dimensions must be multiples of 32 between 32 and 4096");
+    if (const auto why = vc::h264_size_error(width, height, two_stages_ && !editing ? 64 : 32); size_known && !why.empty())
+      return invalid_setting("height", why);
     if (frames < 1 || frames > 625 || (frames - 1) % (ltx_ ? 8 : 4))
       return invalid_setting("num_frames", ltx_ ? "LTX takes one frame plus a multiple of eight"
                                                 : "Wan takes one frame plus a multiple of four");

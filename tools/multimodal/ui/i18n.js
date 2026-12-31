@@ -25,6 +25,7 @@ const translations = {
   "Allow microphone access for this page, then try again.": ["Permite que esta página use el micrófono y vuelve a intentarlo.", "请允许此页面使用麦克风，然后重试。", "اسمح لهذه الصفحة باستخدام الميكروفون، ثم حاول مرة أخرى."],
   "Alpha": ["Alfa", "Alpha", "ألفا"],
   "American": ["Inglés de EE. UU.", "美式英语", "الإنجليزية الأمريكية"],
+  "An H.264 video of this width can be up to {0} high.": ["Un vídeo H.264 con este ancho puede tener hasta {0} de alto.", "此宽度的 H.264 视频，高度最多为 {0}。", "يمكن أن يصل ارتفاع فيديو H.264 بهذا العرض إلى {0}."],
   "Apple cpu sgemm": ["SGEMM en CPU de Apple", "Apple CPU SGEMM", "SGEMM على معالج Apple"],
   "At this size it can last {0} seconds. Make it shorter or smaller, then add it again.": ["Con este tamaño puede durar {0} segundos. Hazlo más corto o más pequeño y vuelve a añadirlo.", "此尺寸的视频最长 {0} 秒。请缩短或缩小视频，然后重新添加。", "بهذا الحجم يمكن أن تبلغ مدته {0} ثانية. اجعله أقصر أو أصغر، ثم أضِفه مرة أخرى."],
   "Attention": ["Atención", "注意力机制", "آلية الانتباه"],

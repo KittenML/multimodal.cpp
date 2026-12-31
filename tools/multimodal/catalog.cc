@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "android.h"
+#include "vc/h264.h"
 #include "vc/voice_alias.h"
 
 #include <algorithm>
@@ -1188,6 +1189,26 @@ void use_listed_voice(const Model& model, json& params, const Precision* precisi
   if (found != voices.end()) *voice = *found;
 }
 
+std::string video_size_error(const Model& model, const json& params, std::string_view backend) {
+  if (model.kind != "video" || !model.params.contains("width") || !model.params.contains("height")) return {};
+  const auto side = [&](const char* name) -> std::int64_t {
+    const auto& param = model.params.at(name);
+    const auto given = params.find(name);
+    const auto value = given == params.end() || given->is_null() ? param_default(param, backend) : *given;
+    return value.is_number_integer() ? value.get<std::int64_t>() : 0;
+  };
+  auto width = side("width"), height = side("height");
+  if (const auto size = params.find("size"); size != params.end() && size->is_string()) {
+    const auto& text = size->get_ref<const std::string&>();
+    const auto separator = std::min(text.find('x'), text.size() - 1);
+    width = dimension(std::string_view(text).substr(0, separator)).value_or(0);
+    height = dimension(std::string_view(text).substr(separator + 1)).value_or(0);
+  }
+  const auto& [most_across, most_down] = std::pair(model.params.at("width").max, model.params.at("height").max);
+  if (width > most_across.value_or(width) || height > most_down.value_or(height)) return {};  // refused for its range
+  return vc::h264_size_error(width, height, static_cast<std::int64_t>(model.params.at("height").step.value_or(16)));
+}
+
 std::string validate_request(const Model& model, const json& params, const json& inputs,
                              std::string_view task, const Precision* precision, std::string_view backend) {
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
@@ -1206,6 +1227,7 @@ std::string validate_request(const Model& model, const json& params, const json&
     }
     if (auto error = refused(model, found->second, value, precision, backend); !error.empty()) return error;
   }
+  if (auto error = params.is_object() ? video_size_error(model, params, backend) : std::string(); !error.empty()) return error;
   for (const auto& [role, value] : inputs.items()) {
     const auto accepted = model.inputs.find(role);
     if (accepted == model.inputs.end())

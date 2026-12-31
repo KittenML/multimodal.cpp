@@ -171,6 +171,8 @@ std::string param_name(const Model&, std::string_view name);
 void set_threads(json& model_config, int threads);
 // Of a request's settings those that the catalog marks with "load": options for the runner that it starts.
 json load_options(const Model&, const json& request);
+// Why the picture of a video is too large to save, or nothing. `params` may leave out a side.
+std::string video_size_error(const Model&, const json& params, std::string_view backend = {});
 std::string validate_request(const Model&, const json& params, const json& inputs,
                              std::string_view task, const Precision* precision = nullptr, std::string_view backend = {});
 void use_listed_voice(const Model&, json& params, const Precision* precision = nullptr);
