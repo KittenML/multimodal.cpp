@@ -31,10 +31,19 @@ bool host_gemm(const ggml_tensor* weight, const ggml_tensor* input) {
   return cpu_gemm_reads(weight) && gemm_shapes(weight, input);
 }
 
+// A 16-bit weight on a CPU that has no CPU GEMM (Arm). GGML would round the activations to the weight's type, so the
+// graph widens the weight to F32 for the product, which keeps the arithmetic of F32 weights.
+bool widens_on_cpu(const ggml_tensor* weight) {
+  const auto* source = weight->view_src ? weight->view_src : weight;
+  return cpu_gemm_kernel() == CpuGemm::none && (weight->type == GGML_TYPE_F16 || weight->type == GGML_TYPE_BF16) &&
+         source->buffer && ggml_backend_buffer_is_host(source->buffer);
+}
+
 // Weight projection: the cache-blocked CPU GEMM for weights resident in host memory, GGML elsewhere.
 ggml_tensor* linear(ggml_context* context, ggml_tensor* weight, ggml_tensor* input) {
   if (cpu_gemm_packed_input(input) || host_gemm(weight, input)) return cpu_gemm(context, cpu_gemm_kernel(), weight, input);
   if (cpu_gemm_packed_weight(weight)) throw std::logic_error("GGML cannot read a weight packed for the CPU GEMM");
+  if (widens_on_cpu(weight)) weight = ggml_cast(context, weight, GGML_TYPE_F32);
   return ggml_mul_mat(context, weight, input);
 }
 
@@ -285,7 +294,8 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    bool transpose_values,
                                    bool flash,
                                    bool round_inputs,
-                                   ggml_tensor* rotary_table) {
+                                   ggml_tensor* rotary_table,
+                                   size_t max_score_bytes) {
   const int64_t tokens = hidden->ne[1];
   auto* features = projection_input(context, {weights.query, weights.key, weights.value}, modulated_norm(context, hidden, scale),
                                     round_inputs);
@@ -353,6 +363,27 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                                 key->nb[1], key->nb[2], 0), prefix->keys);
     capture[1] = ggml_cpy(context, ggml_view_3d(context, values_by_token, prefix->values->ne[0], kHeadWidth, kHeads,
                                                 values_by_token->nb[1], values_by_token->nb[2], 0), prefix->values);
+  }
+  const int64_t queries = query->ne[1];
+  int64_t turn = queries;
+  if (max_score_bytes && !transpose_values) {
+    const auto fitting = static_cast<int64_t>(max_score_bytes / (size_t(key->ne[1]) * kHeads * sizeof(float)));
+    turn = std::min(std::max<int64_t>(fitting / 16 * 16, 16), queries);
+  }
+  if (turn < queries) {
+    ggml_tensor* attended = nullptr;
+    for (int64_t first = 0; first < queries; first += turn) {
+      const int64_t count = std::min(turn, queries - first);
+      auto* some = ggml_cont(context, ggml_view_3d(context, query, kHeadWidth, count, kHeads, query->nb[1], query->nb[2],
+                                                   first * query->nb[1]));
+      auto* part = mask ? ggml_view_2d(context, mask, mask->ne[0], count, mask->nb[1], first * mask->nb[1]) : nullptr;
+      auto* shares = ggml_soft_max_ext(context, ggml_mul_mat(context, key, some), part, attention_scale, 0.0f);
+      auto* rows = ggml_mul_mat(context, values_by_token, shares);
+      attended = attended ? ggml_concat(context, attended, rows, 1) : rows;
+    }
+    auto* all = ggml_cont(context, ggml_permute(context, attended, 0, 2, 1, 3));
+    auto* projected = linear(context, weights.output, ggml_reshape_2d(context, all, kHeadWidth * kHeads, tokens));
+    return gated_residual(context, hidden, projected, gate);
   }
   auto* scores = ggml_mul_mat(context, key, query);
   auto* attention = ggml_soft_max_ext(context, scores, mask, attention_scale, 0.0f);

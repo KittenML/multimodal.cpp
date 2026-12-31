@@ -11,6 +11,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 namespace mm_ast {
 
 class Model {
@@ -29,7 +33,7 @@ class Model {
   // batching gains 0 % on the CPU and about 5 % on a 4090, and each batched clip costs memory. exact_attention computes
   // softmax attention in F32; otherwise ggml's flash attention runs, which keeps keys and values in F16 on CUDA. An
   // Apple CPU always computes the softmax attention, which is much faster there.
-  std::vector<float> run(const std::vector<float>& patches, bool exact_attention);
+  std::vector<float> run(const std::vector<float>& patches, bool exact_attention, bool apple_cpu_sgemm = true);
 
  private:
   struct Layer;
@@ -41,6 +45,9 @@ class Model {
   ggml_context* weights_context_ = nullptr;
   ggml_gallocr_t allocator_ = nullptr;
   bool fp32_attention_ = false;  // exact attention runs as one FP32 CUDA kernel instead of matrix products
+#if defined(__APPLE__) && defined(__aarch64__) && TARGET_OS_OSX
+  std::unique_ptr<float[]> apple_f16_sgemm_scratch_;
+#endif
   std::unique_ptr<Mapping> mapping_;
   std::unique_ptr<Weights> w_;
   std::vector<std::string> labels_;

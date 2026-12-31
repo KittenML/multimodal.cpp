@@ -12,7 +12,8 @@
   "license_url": "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo/blob/f332072aa78be7aecdf3ee76d5c247082da564a6/README.md",
   "gated": false,
   "tasks": [
-    "t2i"
+    "t2i",
+    "i2i"
   ],
   "inputs": {
     "prompt": {
@@ -21,6 +22,29 @@
       ],
       "main": true,
       "server": "prompt"
+    },
+    "image": {
+      "types": [
+        "png",
+        "jpg",
+        "jpeg"
+      ],
+      "tasks": [
+        "i2i"
+      ],
+      "required": true,
+      "server": "image"
+    },
+    "mask": {
+      "types": [
+        "png",
+        "jpg",
+        "jpeg"
+      ],
+      "tasks": [
+        "i2i"
+      ],
+      "server": "mask"
     }
   },
   "params": {
@@ -51,6 +75,12 @@
       ],
       "flag": "--size"
     },
+    "strength": {
+      "type": "float",
+      "server": "strength",
+      "min": 0,
+      "max": 1
+    },
     "steps": {
       "type": "int",
       "server": "steps",
@@ -58,6 +88,11 @@
       "min": 1,
       "max": 100,
       "flag": "--steps"
+    },
+    "embed_settings": {
+      "type": "bool",
+      "server": "embed_settings",
+      "default": true
     },
     "seed": {
       "type": "int",
@@ -116,20 +151,26 @@
     "stream": false
   },
   "route": "/v1/images/generations",
+  "text_encoders": {
+    "bf16": {"file": "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf", "memory_gb": 7.5},
+    "q8_0": {"file": "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q8_0.gguf", "memory_gb": 4.3},
+    "q4_k": {"file": "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf", "memory_gb": 2.6}
+  },
   "precisions": {
     "bf16": {
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [
         "cpu",
         "cuda",
         "rocm"
       ],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64", "windows"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -137,6 +178,11 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
+      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {"memory_gb": 21.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 21.6},
+        "darwin-arm64": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak), 512x512 on an Apple M6 Mac"}
+      },
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -164,6 +210,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -182,11 +229,13 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm",
+        "metal"
       ],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"]},
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f32.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -194,6 +243,10 @@
       ],
       "memory_gb": 36,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {"metal": {"memory_gb": 3.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {"memory_gb": 33.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 33.1}
+      },
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -221,11 +274,17 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
             }
           }
         }
@@ -235,11 +294,12 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64", "windows"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-f16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
@@ -247,6 +307,11 @@
       ],
       "memory_gb": 20.0,
       "memory_gb_source": "measured",
+      "memory_by_backend": {"metal": {"memory_gb": 2.2, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak)"}},
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {"memory_gb": 21.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 21.6},
+        "darwin-arm64": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "process footprint (lifetime peak), 512x512 on an Apple M6 Mac"}
+      },
       "server_config": {
         "name": "z-image-turbo",
         "backend": "z-image",
@@ -274,6 +339,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -293,17 +359,22 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
-      "default_on": [],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
+      "default_on": [
+        "metal"
+      ],
+      "cpu_default_platforms": ["darwin-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64", "windows"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q8_0.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
       "memory_gb": 14.6,
+      "memory_by_backend": {"cpu": {"memory_gb": 16.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 16.2}},
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -332,6 +403,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -351,17 +423,20 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64", "linux-arm64"], "rocm": ["linux-x86_64", "linux-arm64"]},
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"],
+      "cpu_default_platforms": ["linux-arm64", "android-arm64"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "linux-arm64", "windows"], "rocm": ["linux-x86_64", "linux-arm64"]},
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
       "memory_gb": 11.7,
+      "memory_by_backend": {"cpu": {"memory_gb": 13.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 13.4}},
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -390,6 +465,7 @@
           }
         },
         "$backend": {
+          "metal": {"options": {"device": "MTL0"}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -407,6 +483,8 @@
     }
   },
   "features": {
-    "text_to_image": "now"
+    "text_to_image": "now",
+    "image_to_image": "now",
+    "inpainting": "now"
   }
 }

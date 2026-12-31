@@ -52,6 +52,7 @@ class Model {
 
   ggml_backend_t backend_ = nullptr;
   ggml_backend_buffer_t weights_buffer_ = nullptr;
+  ggml_backend_buffer_t half_buffer_ = nullptr;  // Arm CPU but iOS: the BF16 weights, held as F16
   ggml_context* weights_context_ = nullptr;
   ggml_gallocr_t allocator_ = nullptr;
   std::unique_ptr<mm_cohere_asr::PackFile> pack_;  // outlives the weights buffer, which may be its mapping

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <utility>
@@ -73,6 +74,15 @@ class LiveCut {
     return {};
   }
   size_t taken() const { return taken_; }
+
+  // The next piece starts with `again`, the last samples of this one. Speech there would be heard twice, and written
+  // twice, so each tenth with more than a fiftieth of the piece's mean energy becomes silence.
+  void silence_speech(std::span<float> again) const {
+    constexpr size_t kTenth = 1600;
+    const double quiet = 0.02 * std::accumulate(levels_.begin(), levels_.end(), 0.0) / double(levels_.size());
+    for (size_t t = 1; t <= std::min(again.size() / kTenth, levels_.size()); ++t)
+      if (levels_[levels_.size() - t] > quiet) std::ranges::fill(again.subspan(again.size() - t * kTenth, kTenth), 0.f);
+  }
 
  private:
   double energy_ = 0;

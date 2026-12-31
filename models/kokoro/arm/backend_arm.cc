@@ -7,7 +7,7 @@
 // Input: text goes through the C++ G2P helper (kokoro-g2p, frontend/kokoro_g2p.cc: one process per instance, eSpeak-ng
 // dlopen'd there) when the pack is the GGUF pack or g2p_cmd is set; the helper path defaults to kokoro-g2p next to the
 // executable and can be set with the g2p_cmd option (space-separated) or MM_KOKORO_G2P_CMD (an app passes the path of
-// its packaged helper). Long text is chunked (<= 510 phonemes) and the chunks' audio concatenated. A request's text is
+// its packaged helper). Long text is chunked (<= 510 phonemes). A request's text is
 // read as a misaki phoneme string when the model was loaded with {"input":"phonemes"} or the request's control_json is
 // {"input":"phonemes"}. ids and style row as kokoro 0.9.4 KModel (backend.h phonemes_to_ids).
 //
@@ -16,10 +16,9 @@
 //   conv ("direct" | "winograd"), wino_block (int rows; per-thread blocked Winograd), wino_max_cin (int),
 //   neon_tile (0|1|2), dyn ("auto" | int; dynamic tile split), pin_fastest (int), memory_mode ("latency"|"low"|"extreme"),
 //   default_voice (default af_heart), verify_sha256 (default false on phones: hashing 330 MB costs ~1 s per load).
-// One worker thread per loaded model runs requests in order (the engine's OpenMP team does the parallel work); output
-// = one AUDIO event (PCM s16le, WAV or F32 at 24 kHz) then DONE. Same seed + same input -> same bytes; a request's
-// bytes never depend on other requests (MM_CAP_BATCH_INVARIANT). Cancel: queued requests end at once; a running one
-// ends after its forward pass (one Kokoro forward is ~1-3 s on a phone; no step boundary inside it yet).
+// One worker thread per model runs requests in order. PCM and F32 streams emit one AUDIO event per phoneme chunk.
+// Buffered requests and WAV output still join the chunks and emit one AUDIO event, then DONE. Requests use the same
+// seeded synthesis in both modes. Queued requests cancel at once and a streaming forward can finish its current chunk.
 #include <algorithm>
 #include <cctype>
 #include <condition_variable>
@@ -36,6 +35,7 @@
 
 #include "../backend.h"
 #include "../frontend/g2p_helper.h"
+#include "../prosody_only.h"
 #include "vc/registry.h"
 #include "mm_kokoro.h"
 
@@ -98,7 +98,7 @@ struct Job {
   int voice = 1;
   uint64_t seed = 0;
   float speed = 1.0f;
-  int32_t format = MM_FORMAT_PCM;
+  int32_t format = MM_FORMAT_PCM, output = MM_OUTPUT_COMPLETE;
 };
 
 class ArmInstance final : public vc::ModelInstance {
@@ -147,7 +147,7 @@ class ArmInstance final : public vc::ModelInstance {
 
   void info(mm_model_info* out) const override {
     out->task = MM_TASK_TTS;
-    out->caps = MM_CAP_TTS | MM_CAP_SEEDED_DETERMINISM | MM_CAP_BATCH_INVARIANT;
+    out->caps = MM_CAP_TTS | MM_CAP_STREAM_AUDIO_OUT | MM_CAP_SEEDED_DETERMINISM | MM_CAP_BATCH_INVARIANT;
     out->sample_rate = kSampleRate;
     out->precision_tier = MM_TIER_X;
     std::snprintf(out->name, sizeof out->name, "kokoro");
@@ -213,6 +213,7 @@ class ArmInstance final : public vc::ModelInstance {
     j.seed = (p.flags & MM_REQ_SEED) ? p.seed : 0;
     j.speed = float(sp);
     j.format = p.format;
+    j.output = p.output;
     {
       std::lock_guard<std::mutex> lk(mu_);
       if (stopping_) return vc::Status::Error(MM_ERR_SERVICE_UNAVAILABLE, "model is shutting down");
@@ -262,6 +263,33 @@ class ArmInstance final : public vc::ModelInstance {
     sink_->publish(id, std::move(ev));
   }
 
+  bool is_cancelled() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return running_cancelled_ != 0;
+  }
+
+  static vc::EventRecord audio_event(int32_t format, const float* audio, size_t n,
+                                     int64_t sample_begin, int32_t chunk_index, bool final) {
+    vc::EventRecord ev;
+    ev.kind = MM_EVENT_AUDIO;
+    ev.sample_begin = sample_begin;
+    ev.samples = int32_t(n);
+    ev.chunk_index = chunk_index;
+    ev.is_final = final;
+    ev.sample_rate = kSampleRate;
+    if (format == MM_FORMAT_F32) {
+      ev.data.resize(n * sizeof(float));
+      if (n) std::memcpy(ev.data.data(), audio, n * sizeof(float));
+    } else {
+      to_pcm16(audio, n, &ev.data);
+      if (format == MM_FORMAT_WAV) {
+        const auto header = wav_header(uint32_t(ev.data.size()));
+        ev.data.insert(ev.data.begin(), header.begin(), header.end());
+      }
+    }
+    return ev;
+  }
+
   void run() {
     while (true) {
       Job j;
@@ -275,7 +303,7 @@ class ArmInstance final : public vc::ModelInstance {
         running_ = j.h.id;
         running_cancelled_ = 0;
       }
-      // Text: phonemize (helper process), then one forward per <=510-phoneme chunk, concatenated in order.
+      // Use the same phoneme chunks and RNG sequence for streamed and buffered requests.
       std::vector<std::string> chunks;
       vc::Status gs = j.text.empty() ? vc::Status::Ok() : g2p_->phonemize(j.text, j.lang, &chunks);
       if (!gs.ok()) {
@@ -283,7 +311,20 @@ class ArmInstance final : public vc::ModelInstance {
           std::lock_guard<std::mutex> lk(mu_);
           running_ = 0;
         }
-        done(j.h.id, MM_ERR_SPEECH_GENERATION_FAILED, gs.message.c_str());
+        const int32_t status = gs.code == MM_ERR_INVALID_INPUT ? MM_ERR_INVALID_INPUT : MM_ERR_SPEECH_GENERATION_FAILED;
+        done(j.h.id, status, gs.message.c_str());
+        continue;
+      }
+      if (!j.text.empty() && reject_prosody_only(chunks, j.text)) {
+        int cancelled;
+        {
+          std::lock_guard<std::mutex> lk(mu_);
+          cancelled = running_cancelled_;
+          running_ = 0;
+          ++completed_;
+        }
+        done(j.h.id, cancelled ? (cancelled == 2 ? MM_ERR_DEADLINE_EXCEEDED : MM_ERR_CANCELLED) : MM_ERR_INVALID_INPUT,
+             cancelled ? "cancelled" : "the input has no speakable text");
         continue;
       }
       std::vector<std::pair<std::vector<int>, int>> parts;  // (ids, style row)
@@ -298,20 +339,41 @@ class ArmInstance final : public vc::ModelInstance {
       size_t n = 0;
       std::vector<float> joined;
       int rc = 0;
-      for (const auto& [pids, row] : parts) {
+      const bool streaming = j.output == MM_OUTPUT_STREAM && j.format != MM_FORMAT_WAV;
+      int64_t sample_begin = 0;
+      for (size_t i = 0; i < parts.size(); ++i) {
+        if (streaming && is_cancelled()) break;
+        const auto& [pids, row] = parts[i];
         std::vector<int32_t> ids(pids.begin(), pids.end());
         const float* style = pack_.voices[size_t(j.voice - 1)].data() + size_t(row) * kStyleDim;
         float* a = nullptr;
         size_t an = 0;
         rc = vck_synthesize(m_, ids.data(), ids.size(), style, j.speed, rng, &a, &an);
-        if (rc) break;
+        if (rc) {
+          vck_free(a);
+          break;
+        }
+        if (streaming) {
+          if (is_cancelled()) {
+            vck_free(a);
+            break;
+          }
+          auto ev = audio_event(j.format, a, an, sample_begin, int32_t(i), i + 1 == parts.size());
+          vck_free(a);
+          sample_begin += int64_t(an);
+          // The publisher queues audio for asynchronous delivery. Serialize queueing with cancel().
+          std::lock_guard<std::mutex> lk(mu_);
+          if (running_cancelled_) break;
+          sink_->publish(j.h.id, std::move(ev));
+          continue;
+        }
         if (parts.size() == 1) { audio = a; n = an; break; }
         joined.insert(joined.end(), a, a + an);
         vck_free(a);
       }
       vck_rng_free(rng);
       if (!rc && parts.empty()) rc = -1;
-      if (!rc && parts.size() > 1) {  // hand the joined chunks over in an engine buffer (freed with vck_free below)
+      if (!rc && !streaming && parts.size() > 1) {
         audio = static_cast<float*>(std::malloc(joined.size() * sizeof(float) + 1));
         if (!joined.empty()) std::memcpy(audio, joined.data(), joined.size() * sizeof(float));
         n = joined.size();
@@ -330,32 +392,15 @@ class ArmInstance final : public vc::ModelInstance {
       }
       auto release = [&] { if (owned_malloc) std::free(audio); else vck_free(audio); };
       if (cancelled) {
-        release();
+        if (!streaming) release();
         done(j.h.id, cancelled == 2 ? MM_ERR_DEADLINE_EXCEEDED : MM_ERR_CANCELLED, "cancelled");
         continue;
       }
-      vc::EventRecord ev;
-      ev.kind = MM_EVENT_AUDIO;
-      ev.sample_begin = 0;
-      ev.samples = int32_t(n);
-      ev.chunk_index = 0;
-      ev.is_final = 1;
-      ev.sample_rate = kSampleRate;
-      if (j.format == MM_FORMAT_F32) {
-        ev.data.resize(n * sizeof(float));
-        if (n) std::memcpy(ev.data.data(), audio, n * sizeof(float));
-      } else {
-        std::vector<uint8_t> pcm;
-        to_pcm16(audio, n, &pcm);
-        if (j.format == MM_FORMAT_WAV) {
-          ev.data = wav_header(uint32_t(pcm.size()));
-          ev.data.insert(ev.data.end(), pcm.begin(), pcm.end());
-        } else {
-          ev.data = std::move(pcm);
-        }
+      if (!streaming) {
+        auto ev = audio_event(j.format, audio, n, 0, 0, true);
+        release();
+        sink_->publish(j.h.id, std::move(ev));
       }
-      release();
-      sink_->publish(j.h.id, std::move(ev));
       done(j.h.id, MM_OK, "");
     }
   }

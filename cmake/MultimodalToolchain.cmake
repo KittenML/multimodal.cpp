@@ -42,7 +42,7 @@ elseif(MM_GPU STREQUAL "HIP")
   enable_language(HIP)
 endif()
 
-# CPU ISA flags for Multimodal.cpp CPU kernels (kernels/cpu, subbackends). x86: AVX2 = x86-64-v3 (AVX2, FMA, F16C,
+# CPU ISA flags for Multimodal.cpp CPU kernels (kernels/cpu, models/kitten_tts/tts08). x86: AVX2 = x86-64-v3 (AVX2, FMA, F16C,
 # BMI2): the Zen 2 lane CPU and every Haswell+ host. ARM: Armv8.0 baseline; dotprod / i8mm kernels are compiled
 # per function with target attributes and picked at run time (vc/platform.h), so one library serves every phone.
 set(MM_CPU_FLAGS "")
@@ -60,7 +60,13 @@ endif()
 
 # mm_target(<target>): Multimodal.cpp code defaults: warnings, no FP contraction on the host, ISA flags.
 function(mm_target target)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
+    # clang-cl ignores -ffp-contract=off and reads -Wall as every warning. Its floating-point model is precise by default.
+    # Windows aligns stacks to 16 bytes only and Clang keeps 32- and 64-byte registers there: without -mstackrealign a
+    # value that lies across a 4 KB page slows the thread's kernel for as long as the thread lives.
+    target_compile_options(${target} PRIVATE
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/W4;/utf-8;/clang:-ffp-contract=off;/clang:-mstackrealign>")
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${target} PRIVATE
       $<$<COMPILE_LANGUAGE:C,CXX>:-Wall -Wextra -Wno-unused-parameter -ffp-contract=off>)
     if(MM_WERROR)

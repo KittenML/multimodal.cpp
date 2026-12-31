@@ -143,16 +143,18 @@ float VoiceDetector::probability(State& state, std::span<const float, kWindow> w
 }
 
 SpeechFinder::Change SpeechFinder::next(std::span<const float, VoiceDetector::kWindow> window) {
-  // The publisher's limits: speech starts above 0.5, ends below 0.35, and lasts for a quarter of a second or more.
-  constexpr float kStart = 0.5f, kEnd = 0.35f;
+  return next_probability(detector_->probability(state_, window));
+}
+
+SpeechFinder::Change SpeechFinder::next_probability(float likely) {
+  // Speech lasts for a quarter of a second or more; the default limits remain 0.5 and 0.35.
   constexpr size_t kShortest = 4000;
-  const float likely = detector_->probability(state_, window);
-  const size_t at = std::exchange(at_, at_ + window.size());
-  voice_ = likely >= kStart;
+  const size_t at = std::exchange(at_, at_ + VoiceDetector::kWindow);
+  voice_ = likely >= limits_.start;
   if (voice_) {
     if (!std::exchange(heard_, true)) begin_ = at;
     quiet_.reset();
-  } else if (heard_ && likely < kEnd) {
+  } else if (heard_ && likely < limits_.end) {
     if (!quiet_) quiet_ = at;
     if (at - *quiet_ >= pause_) {
       heard_ = false;
@@ -164,9 +166,10 @@ SpeechFinder::Change SpeechFinder::next(std::span<const float, VoiceDetector::kW
   return Change::kBegan;
 }
 
-std::vector<AudioPiece> VoiceDetector::speech(std::span<const float> pcm, std::vector<AudioPiece>* pauses) const {
+std::vector<AudioPiece> VoiceDetector::speech(std::span<const float> pcm, std::vector<AudioPiece>* pauses,
+                                              std::optional<float> threshold) const {
   std::vector<AudioPiece> found;
-  SpeechFinder finder(*this, 32000);
+  SpeechFinder finder(*this, 32000, threshold);
   std::array<float, kWindow> window;
   const auto add = [&] { found.push_back({finder.begin(), std::min(finder.end(), pcm.size())}); };
   for (size_t at = 0; at < pcm.size(); at += kWindow) {

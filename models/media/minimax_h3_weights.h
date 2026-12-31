@@ -4,6 +4,7 @@
 #include <ggml-backend.h>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -12,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -40,6 +42,13 @@ std::map<std::string, GgufRecord, std::less<>> read_gguf_records(const std::file
 
 // Opens the publisher's existing sharded or unsharded safetensors, or a converted GGUF file (path ending in
 // .gguf), without a second weight copy.
+enum class Packing : uint8_t { done, unread, too_large };
+
+// A BF16 value of 8192 or more, or one that is not a number, has no packed form (packed_weights.h).
+struct CannotPack : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 class MiniMaxH3Weights {
  public:
   // With pinned_host, the tensors that `pinned` selects (all of them without it) are read into page-locked memory; the
@@ -72,8 +81,18 @@ class MiniMaxH3Weights {
   // huge_pages false: the kernel stalls to make room for them where memory holds many file pages (17 s for 13 GiB on a
   // Linux server with defrag=madvise, 1 s without).
   // narrow: the copy of an F32 tensor holds BF16 (half the bytes); throws unless every value is exactly BF16.
+  // pack: which of the selected tensors are copied in the form of packed(); throws CannotPack for a value without that form.
   void pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
-           bool narrow = false);
+           bool narrow = false, const std::function<bool(std::string_view)>& pack = {});
+  // The tensors of the last pin() come from the file again, and their page-locked memory is free.
+  void unpin();
+  // Type, shape and size of a tensor for the block kernels (gpu_block.h): a BF16 matrix has 13 bits for each value there
+  // (packed_weights.h). `data` stays that of the source. Every other tensor stays as it is.
+  static MiniMaxH3Weight packed(const MiniMaxH3Weight& source);
+  // Copies parts of the packed form of these mapped tensors, `source` + n being its byte n. Any thread may call it. `result`
+  // says when one of the parts could not be read or packed.
+  std::function<void(uint8_t* to, const uint8_t* source, size_t bytes)> packer(std::span<const MiniMaxH3Weight* const> sources,
+                                                                              std::atomic<Packing>& result) const;
   // Whether the tensor's bytes are those of the mapped file, not a page-locked copy.
   bool mapped(const MiniMaxH3Weight& source) const;
   bool release_after_upload() const noexcept { return release_pages_; }

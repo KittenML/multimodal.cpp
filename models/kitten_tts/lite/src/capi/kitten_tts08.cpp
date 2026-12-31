@@ -783,7 +783,7 @@ const char* kt08_build_info(void) {
 #endif
 #elif defined(KT_X86_ISA_DISPATCH_BUILD) && defined(__x86_64__)
         s += " x86_64 avx2";
-        if (kt_x86_avx512_vnni_hw()) s += " int8-level=avx512-vnni (tiny models, run-time dispatch)";
+        if (kt_x86_level() == KT_X86_AVX512_VNNI) s += " gemm-level=avx512-vnni (run-time dispatch)";
 #elif defined(__AVX2__)
         s += " x86_64 avx2";
 #elif defined(__x86_64__) || defined(_M_X64)

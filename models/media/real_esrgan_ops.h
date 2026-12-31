@@ -41,7 +41,10 @@ struct CpuEmit {
 };
 
 // Activation tensors on the CPU: [16, width, height, channels / 16], FP32.
-// Weights: Winograd F(4x4, 3x3) transformed, [16, inputs, outputs / 16, 36], FP32.
+// Weights are kept as the network has them, [16 outputs, 9 taps, inputs, outputs / 16], FP16 or FP32. cpu_weights makes
+// their Winograd F(4x4, 3x3) transform, [16, inputs, outputs / 16, 36] FP32, just before the convolution that reads it,
+// so that only one convolution's (under 2 MB) is in memory and not every one's (268 MB for x4plus).
+void cpu_weights(ggml_tensor* dst, int ith, int nth, void* userdata);  // src: the kept weights
 void cpu_conv(ggml_tensor* dst, int ith, int nth, void* userdata);    // src: weight, bias, prelu?, add?, sources
 void cpu_input(ggml_tensor* dst, int ith, int nth, void* userdata);   // src: FP32 [channels, width, height]
 void cpu_emit(ggml_tensor* dst, int ith, int nth, void* userdata);    // src: last, input?  dst: [3, w, h] I8, I16 or F32

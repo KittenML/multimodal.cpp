@@ -41,6 +41,12 @@ struct RunnerError : std::runtime_error {
     LoadFailure load_failure;
 };
 
+// The hint for a runner that ran out of device memory. The CLI adds "--offload auto" when the model takes that option.
+inline constexpr const char* device_memory_hint =
+    "free device memory, for example by unloading idle models, or choose a smaller precision";
+inline constexpr const char* device_memory_offload_hint =
+    "free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto";
+
 // A runner in another process space (the iPhone runner app), reached through a local port.
 struct RemoteRunner {
     virtual ~RemoteRunner() = default;
@@ -123,10 +129,17 @@ struct ToolResult {
 // `wanted` is asked meanwhile: once it says no, the helper is stopped.
 ToolResult run_tool(const std::vector<std::string>& args, std::chrono::seconds timeout,
                     const std::map<std::string, std::string>& environment = {}, const std::function<bool()>& wanted = {});
+// Uses the selected runner's normal bundled-runtime environment. A timeout can add up to the process stop grace
+// (currently 3 seconds on Windows and POSIX). Forced process cleanup can wait indefinitely, so this is not a hard bound.
+ToolResult probe_runner(const std::string& runner, const RunOptions& options, std::chrono::seconds timeout);
 // Runs a helper on the user's terminal. `input` goes to its stdin first; later lines typed by the user follow.
 int run_tool_interactive(const std::vector<std::string>& args, const std::string& input,
                          const std::map<std::string, std::string>& environment = {});
 
+// How long a runner works on one request before it gives up (each image of several has its own), and so how long the
+// commands wait for it. Four hours: one video on a CPU takes more than one. MULTIMODAL_REQUEST_TIMEOUT, in seconds,
+// sets another limit.
+std::chrono::seconds request_timeout();
 RunnerHandle start_runner(const std::string& runner, const std::filesystem::path& config,
                           const RunOptions& options);
 bool runner_alive(const RunnerHandle& runner);
@@ -157,6 +170,10 @@ std::filesystem::path runner_binary(const std::string& runner, const std::string
 // Whether that runner is here: some packages lack some (packaging/runners.json). True for a phone (the app on it has its
 // own) and with no runners folder at all (a build of the CLI alone), where nothing is known.
 bool runner_installed(const std::string& runner, const std::string& backend, const std::string& phone = {});
+// Whether this CPU has the instructions that runner was built for. Packaging marks the Arm64 Linux runners built for
+// Armv8.2; on a CPU without its dot-product and FP16 instructions, such as a Raspberry Pi 4, they stop with an illegal
+// instruction. Always true for every other runner.
+bool cpu_can_run(const std::string& runner, const std::string& backend);
 std::filesystem::path runner_ffmpeg_path();
 // ffmpeg arguments that encode s16le mono PCM at `rate` from stdin as `format` (mp3, opus, aac, flac) to `output`
 // ("pipe:1" for stdout); the same codec settings as the runner's own encoder.

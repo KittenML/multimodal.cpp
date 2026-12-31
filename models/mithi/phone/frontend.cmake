@@ -1,6 +1,6 @@
 # models/mithi/phone/frontend.cmake: the native Mithi text front end.
 # Included by models/mithi/phone/CMakeLists.txt (standalone x86 / Android NDK build) and by phone/backend.cmake
-# (Multimodal.cpp tree). Third-party sources come from third_party/fetch.sh (pinned tags, SHA-256 recorded) in MFE_TP.
+# (Multimodal.cpp tree). Third-party sources come from third_party/fetch.sh (pinned tags and SHA-256) in MFE_TP.
 #   mithi_fe          static library, no GPL: Maya normaliser, misaki-C++ (spaCy en_core_web_sm port), Mithi glue,
 #                     IndicBERT SentencePiece; talks to the GPL helper over pipes
 #   multimodal-gpl-g2p  executable, GPL-3.0: espeak-ng 1.52.0 + phonemizer semantics (out of process, implementation)

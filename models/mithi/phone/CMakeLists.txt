@@ -1,13 +1,13 @@
 # Mithi phone lane (Multimodal.cpp): stage benches for Android arm64 (and host Linux for parity checks).
 #   mm_dec_bench  - Multimodal.cpp decoder stage on the tts08 CPU engine (NEON fp32 kernels), engine sources unchanged
 #   ort_dec_bench - competitor: ONNX Runtime (prebuilt official package) on the exported ONNX decoder stage
-# Configure: cmake -S models/mithi/phone -B build -DTTS08_DIR=<repo>/subbackends/tts08 [-DORT_DIR=<aar dir>]
+# Configure: cmake -S models/mithi/phone -B build -DTTS08_DIR=<repo>/models/kitten_tts/tts08 [-DORT_DIR=<aar dir>]
 #            plus the NDK toolchain file for Android (scripts/build_phone.sh).
 cmake_minimum_required(VERSION 3.18)
 project(mithi_phone CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(TTS08_DIR "" CACHE PATH "subbackends/tts08")
+set(TTS08_DIR "" CACHE PATH "models/kitten_tts/tts08")
 set(ORT_DIR "" CACHE PATH "unpacked onnxruntime-android AAR (headers/, jni/arm64-v8a/) or an ORT release dir (include/, lib/)")
 
 # The tts08 engine with its own flags (-O3 -ffast-math -fno-finite-math-only, NEON on arm64): its C library target

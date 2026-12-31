@@ -475,10 +475,10 @@ index ee90916..7cf96f3 100644
          return (void *)ggml_backend_cpu_get_features;
      }
 diff --git a/src/ggml-cpu/repack.cpp b/src/ggml-cpu/repack.cpp
-index f515c57..0b964e3 100644
+index f515c57..b72b914 100644
 --- a/src/ggml-cpu/repack.cpp
 +++ b/src/ggml-cpu/repack.cpp
-@@ -8,6 +8,7 @@
+@@ -8,12 +8,14 @@
  #include "ggml-cpu-impl.h"
  #include "simd-mappings.h"
  #include "traits.h"
@@ -486,7 +486,14 @@ index f515c57..0b964e3 100644
  
  #include "arch-fallback.h"
  
-@@ -46,6 +47,47 @@ static inline int nearest_int(float fval) {
+ #include <cmath>
+ #include <cstring>
+ #include <cassert>
++#include <utility>
+ #include <cstdio>  // for GGML_ASSERT
+ 
+ #include "repack.h"
+@@ -46,6 +48,47 @@ static inline int nearest_int(float fval) {
  //                         operations durin unpacking)
  //
  
@@ -534,7 +541,7 @@ index f515c57..0b964e3 100644
  extern "C" {
  
  #if defined __riscv_zvfh
-@@ -751,6 +793,30 @@ static void ggml_gemm_q5_K_NxM_q8_K_generic_impl(int                        n,
+@@ -751,6 +794,30 @@ static void ggml_gemm_q5_K_NxM_q8_K_generic_impl(int                        n,
  
  extern "C" {
  
@@ -565,7 +572,7 @@ index f515c57..0b964e3 100644
  void ggml_gemv_q4_0_4x4_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nr, int nc) {
      const int qk = QK8_0;
      const int nb = n / qk;
-@@ -3538,6 +3604,39 @@ static block_q2_Kx16 make_block_q2_Kx16(const block_q2_K * in, unsigned int blck
+@@ -3538,6 +3605,39 @@ static block_q2_Kx16 make_block_q2_Kx16(const block_q2_K * in, unsigned int blck
      return out;
  }
  
@@ -605,7 +612,7 @@ index f515c57..0b964e3 100644
  static int repack_q4_0_to_q4_0_4_bl(struct ggml_tensor * t, int interleave_block, const void * GGML_RESTRICT data, size_t data_size) {
      GGML_ASSERT(t->type == GGML_TYPE_Q4_0);
      GGML_ASSERT(interleave_block == 4 || interleave_block == 8);
-@@ -4246,6 +4345,18 @@ template <> int repack<block_q1_0, 8, 4>(struct ggml_tensor * t, const void * da
+@@ -4246,6 +4346,18 @@ template <> int repack<block_q1_0, 8, 4>(struct ggml_tensor * t, const void * da
      return repack_q1_0_to_q1_0_4_bl(t, 8, data, data_size);
  }
  
@@ -624,7 +631,7 @@ index f515c57..0b964e3 100644
  template <> int repack<block_q4_0, 4, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
      return repack_q4_0_to_q4_0_4_bl(t, 4, data, data_size);
  }
-@@ -4349,6 +4460,18 @@ template <> void gemv<block_q1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t
+@@ -4349,6 +4461,18 @@ template <> void gemv<block_q1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t
      ggml_gemv_q1_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
  }
  
@@ -643,7 +650,7 @@ index f515c57..0b964e3 100644
  template <> void gemv<block_q4_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
      ggml_gemv_q4_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
  }
-@@ -4454,6 +4577,18 @@ template <> void gemm<block_q1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t
+@@ -4454,6 +4578,18 @@ template <> void gemm<block_q1_0, 8, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t
      ggml_gemm_q1_0_4x8_q8_0(n, s, bs, vx, vy, nr, nc);
  }
  
@@ -662,7 +669,7 @@ index f515c57..0b964e3 100644
  template <> void gemm<block_q4_0, 4, 4, GGML_TYPE_Q8_0>(int n, float * s, size_t bs, const void * vx, const void * vy, int nr, int nc) {
      ggml_gemm_q4_0_4x4_q8_0(n, s, bs, vx, vy, nr, nc);
  }
-@@ -4925,6 +5060,137 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4925,6 +5061,188 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
      }
  };
  
@@ -674,12 +681,62 @@ index f515c57..0b964e3 100644
 +// panel, so it has no horizontal sums, and it reads the activations in place, whatever their row stride.
 +#if defined(__AVX2__) && !defined(__AVX512F__)
 +static constexpr int F32_VECTORS = 2, F32_ROWS = 6;   // 12 sums + 2 weights + 1 activation of 16 registers
++#elif defined(__aarch64__)
++static constexpr int F32_VECTORS = 2, F32_ROWS = 8;   // 16 sums + 2 weights + 8 x 4 activations of 32
 +#else
 +static constexpr int F32_VECTORS = 2, F32_ROWS = 12;  // 24 + 2 + 1 of 32
 +#endif
 +static constexpr int F32_PANEL = F32_VECTORS * GGML_F32_EPR;
 +static constexpr int64_t F32_DEPTH = 512, F32_BLOCK = 128;  // columns x weight rows of one pass: 256 KiB, half an L2 cache
 +
++#if defined(__aarch64__)
++// Copying one activation to a whole vector takes a slot of the units that multiply, on Arm's cores one for every two
++// products. So activations are loaded four at a time and each product picks its lane. R... are the rows: with loops over
++// them, GCC keeps a copy of the sums on the stack, and those stores take the same units.
++// Functions, because Clang's intrinsics are macros that cannot hold an R.
++static inline float32x4_t f32_load(const float * p) { return vld1q_f32(p); }
++static inline float32x4_t f32_copies(float x) { return vdupq_n_f32(x); }
++static inline void f32_store(float * p, float32x4_t v) { vst1q_f32(p, v); }
++template <int LANE> static inline float32x4_t f32_add_product(float32x4_t sum, float32x4_t w, float32x4_t a) {
++    return vfmaq_laneq_f32(sum, w, a, LANE);
++}
++
++template <int LANE, int ROWS, int... R>
++static inline void gemm_f32_column(float32x4_t (&lo)[ROWS], float32x4_t (&hi)[ROWS], const float32x4_t (&a)[ROWS], const float * w,
++                                   std::integer_sequence<int, R...>) {
++    const float32x4_t w0 = f32_load(w), w1 = f32_load(w + 4);
++    ((lo[R] = f32_add_product<LANE>(lo[R], w0, a[R]), hi[R] = f32_add_product<LANE>(hi[R], w1, a[R])), ...);
++}
++
++template <int ROWS, int... R>
++static inline void gemm_f32_kernel(int64_t depth, const float * w, const float * x, size_t xs, float * y, size_t ys, bool add,
++                                   std::integer_sequence<int, R...> each) {
++    float32x4_t lo[ROWS], hi[ROWS], a[ROWS];
++    if (add) {
++        ((lo[R] = f32_load(y + R * ys), hi[R] = f32_load(y + R * ys + 4)), ...);
++    } else {
++        ((lo[R] = hi[R] = f32_copies(0.0f)), ...);
++    }
++    int64_t k = 0;
++    for (; k + 4 <= depth; k += 4, w += 4 * F32_PANEL) {
++        ((a[R] = f32_load(x + R * xs + k)), ...);
++        gemm_f32_column<0>(lo, hi, a, w, each);
++        gemm_f32_column<1>(lo, hi, a, w + F32_PANEL, each);
++        gemm_f32_column<2>(lo, hi, a, w + 2 * F32_PANEL, each);
++        gemm_f32_column<3>(lo, hi, a, w + 3 * F32_PANEL, each);
++    }
++    for (; k < depth; k++, w += F32_PANEL) {
++        ((a[R] = f32_copies(x[R * xs + k])), ...);
++        gemm_f32_column<0>(lo, hi, a, w, each);
++    }
++    ((f32_store(y + R * ys, lo[R]), f32_store(y + R * ys + 4, hi[R])), ...);
++}
++
++template <int ROWS>
++static void gemm_f32_kernel(int64_t depth, const float * w, const float * x, size_t xs, float * y, size_t ys, bool add) {
++    gemm_f32_kernel<ROWS>(depth, w, x, xs, y, ys, add, std::make_integer_sequence<int, ROWS>());
++}
++#else
 +template <int ROWS>
 +static void gemm_f32_kernel(int64_t depth, const float * w, const float * x, size_t xs, float * y, size_t ys, bool add) {
 +    GGML_F32_VEC sum[ROWS][F32_VECTORS];
@@ -707,6 +764,7 @@ index f515c57..0b964e3 100644
 +        }
 +    }
 +}
++#endif
 +
 +template <int ROWS>
 +static void gemm_f32_rows(int rows, int64_t depth, const float * w, const float * x, size_t xs, float * y, size_t ys, bool add) {
@@ -800,7 +858,7 @@ index f515c57..0b964e3 100644
  }  // namespace ggml::cpu::repack
  
  static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
-@@ -4932,6 +5198,11 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
+@@ -4932,6 +5250,11 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
      static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;
      static const ggml::cpu::repack::tensor_traits<block_q1_0, 8, 4, GGML_TYPE_Q8_0> q1_0_4x8_q8_0;
  
@@ -812,7 +870,7 @@ index f515c57..0b964e3 100644
      // instance for Q4
      static const ggml::cpu::repack::tensor_traits<block_q4_0, 4, 4, GGML_TYPE_Q8_0> q4_0_4x4_q8_0;
      static const ggml::cpu::repack::tensor_traits<block_q4_0, 8, 4, GGML_TYPE_Q8_0> q4_0_4x8_q8_0;
-@@ -4976,7 +5247,17 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
+@@ -4976,7 +5299,17 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
      static const ggml::cpu::repack::tensor_traits<block_q2_K, 1, 16, GGML_TYPE_Q8_K> q2_K_16x1_q8_K;
  #endif
  
@@ -831,7 +889,7 @@ index f515c57..0b964e3 100644
          if (ggml_cpu_has_avx2() || (ggml_cpu_has_sve() && ggml_cpu_has_matmul_int8() && ggml_cpu_get_sve_cnt() == QK8_0)) {
              if (cur->ne[1] % 8 == 0) {
                  return &q4_0_8x8_q8_0;
-@@ -5276,3 +5557,76 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
+@@ -5276,3 +5609,76 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
  
      return &ggml_backend_cpu_buffer_type_repack;
  }

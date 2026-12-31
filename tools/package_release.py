@@ -11,15 +11,19 @@ import re
 import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import zipfile
 
 from check_glibc_floor import check_glibc_floor
-from check_windows_dlls import check_windows_dlls
+from check_windows_dlls import check_windows_dlls, windows_dll_references
 from iphone_tools import stage_iphone
 from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes, sha256_stream
+from package_windows_ffmpeg import bundle_video_ffmpeg_from_bin
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,28 +88,57 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / name for name in (
         "ggml_cpu_type_traits.patch", "ggml_arm_f16_f32.patch", "ggml_arm_sme_optional.patch",
-        "ggml_cpu_repack.patch")]
+        "ggml_cpu_repack.patch", "ggml_arm_tiled_float.patch", "ggml_cpu_f16_activations.patch",
+        "ggml_cpu_attention_tiles.patch", "ggml_amx_buffer_free.patch", "ggml_arm_sve_fa_tile.patch",
+        "ggml_cpu_attention_avx512.patch", "ggml_failed_buffer_growth.patch")]
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
-            "image_ggml_hip_wmma.patch")]
+            "image_ggml_hip_wmma.patch", "ggml_cuda_sr_ops.patch")]
     if variables["backend"] == "cuda":
         patches += [ROOT / "tools" / name for name in (
             "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",
-            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_sr_ops.patch")]
+            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_graph_part.patch", "ggml_cuda_mul_mat_f.patch", "ggml_cuda_sr_ops.patch")]
         if sys.platform.startswith("linux"):
-            # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it, and only
-            # Linux ships that model.
+            # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it. Not
+            # applied on Windows yet, where that model's exact attention runs as separate matrix multiplies.
             patches.append(ROOT / "tools" / "ggml_cuda_attention_fp32.patch")
+    if variables["platform"] == "linux-x64":
+        # GCC 11/12 may eliminate stores needed by the AMX tile configuration.
+        patches.append(ROOT / "tools" / "ggml_linux_amx_tile_config.patch")
+        # ggml's AMX path for F16 weights is slower than its regular CPU matmul.
+        patches.append(ROOT / "tools" / "ggml_amx_f16_dispatch.patch")
     if variables["backend"] == "metal":
+        # Compile the Metal kernels a graph uses, not all of them at every start whose kernels macOS has not cached.
+        patches.append(ROOT / "tools" / "ggml_metal_on_demand.patch")
         # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
         patches.append(ROOT / "tools" / "ggml_metal_report_failure.patch")
+        # Copies that keep the shape, or fill a packed destination, skip four 64-bit divisions per thread.
+        patches.append(ROOT / "tools" / "ggml_metal_cpy.patch")
+        # Apple M6, Whisper's encoder only (it opts in): its flash attention keeps the scores in registers.
+        patches.append(ROOT / "tools" / "ggml_metal_fa_sg.patch")
+        # Likewise: the adds, GELU and F16 copy after its matmuls happen in the matmul's own store.
+        patches.append(ROOT / "tools" / "ggml_metal_mul_mat_tail.patch")
+        # Real-ESRGAN's convolutions, as internal ops.
+        patches.append(ROOT / "tools" / "ggml_metal_sr_ops.patch")
+    if sys.platform == "win32":
+        # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
+        patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
     # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
     patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
+    # A memory plan is reused only for a graph wired like the one it was made for.
+    patches.append(ROOT / "tools" / "ggml_alloc_topology.patch")
+    if variables["backend"] == "cuda":
+        patches.append(ROOT / "tools" / "ggml_cuda_q8_mmq_admission.patch")
+    if variables["backend"] in ("cuda", "rocm"):
+        # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+        patches += [ROOT / "tools" / f"ggml_cuda_report_failure{part}.patch" for part in ("", "_chunks", "_cublas")]
     flags = [expand(flag, variables) for flag in profile]
+    system_compiler = False
     if not shutil.which("g++-14", path=env.get("PATH")):
         # Debian 12 and Raspberry Pi OS 12 have no GCC 14, which the Arm recipe asks for: their own compiler builds ggml.
-        flags = [flag for flag in flags if not flag.endswith(("_COMPILER=gcc-14", "_COMPILER=g++-14"))]
+        kept = [flag for flag in flags if not flag.endswith(("_COMPILER=gcc-14", "_COMPILER=g++-14"))]
+        system_compiler, flags = kept != flags, kept
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (
         "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NVCC_PREPEND_FLAGS", "HIPFLAGS",
@@ -122,6 +155,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
 
     cache.mkdir(parents=True, exist_ok=True)
     print("  ggml           building shared SDK", flush=True)
+    if system_compiler:
+        print("  ggml           no g++-14: using the system compiler; GCC older than 14 leaves out the SME CPU variants",
+              flush=True)
     with tempfile.TemporaryDirectory(prefix="ggml-", dir=cache) as working:
         source = Path(working) / "src"
         build = Path(working) / "bld"
@@ -207,6 +243,14 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
         for dependency in sorted((ROOT / "tools").glob("*")):
             if dependency.suffix == ".patch" or (dependency.name.startswith("build_") and dependency.is_file()):
                 fingerprint.update(dependency.read_bytes())
+        # Scripts and patches under models/ that the SDK steps read: a change to one must rebuild the SDK.
+        steps = json.dumps(sdk_recipe)
+        inputs = {ROOT / name for name in re.findall(r"models/[\w./-]+\.sh", steps)}
+        if "build_ggml_tts_sdk.sh" in steps:
+            inputs.update((ROOT / "models" / "ggml_tts").glob("*.patch"))
+        for source in sorted(path for path in inputs if path.is_file()):
+            fingerprint.update(source.relative_to(ROOT).as_posix().encode())
+            fingerprint.update(source.read_bytes())
         if engine := KITTEN_ENGINES.get(sdk_owner):  # SDKs built from the engines in models/
             for source in sorted(path for path in (ROOT / engine).rglob("*") if path.is_file()):
                 fingerprint.update(source.relative_to(ROOT).as_posix().encode())
@@ -260,6 +304,8 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
     if os.name == "nt" and name == "kokoro":
         run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
              "--component", "MultimodalHostRuntime"], env, log)
+    if recipe.get("needs_armv8_2"):  # the CLI refuses this runner on a CPU without them (runner.cc)
+        (stage / "libexec" / "multimodal" / name / "needs-armv8.2").touch()
     print(f"  {name:<14} installed", flush=True)
     if env.get("GITHUB_ACTIONS") == "true" and os.name != "nt":
         scratch = [build, build.with_name(build.name + "-dep")]
@@ -291,6 +337,8 @@ def build_cli(args, recipes, build_dir, stage, env):
             for flag in recipes["kokoro"]["configure"]
             if flag.startswith(("-DCMAKE_TOOLCHAIN_FILE=", "-DCMAKE_OSX_ARCHITECTURES=", "-DMM_CPU_ISA="))
         ]
+    if args.backend == "cuda":  # the CLI gives a GPU older than the runners' code the CPU
+        flags.append(f"-DCMAKE_CUDA_ARCHITECTURES={env['CUDAARCHS']}")
     run(["cmake", "--preset", preset, "-B", build, "-DMM_MODELS=stub", "-DMM_BUILD_TESTS=OFF",
          "-DMM_BUILD_SERVER=OFF", "-DMM_BUILD_CLI=ON", f"-DMM_MULTIMODAL_DEFAULT_BACKEND={args.backend}",
          f"-DMM_PACKAGE_VERSION={args.version}", *flags], env, log)
@@ -349,16 +397,23 @@ def only_runners(runners, only, key):
     """The runners named by --only, each with its CPU fallback. A name is a runner; otherwise it is a catalog model, an
     alias or name:precision, and stands for the runners this package uses for it."""
     wanted = {name.strip() for name in only.split(",")} - {""}
-    choices = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
     models, names = package_models(runners, key)
+
+    def meant(name):
+        model, _, precision = name.partition(":")
+        model, implied = names.get(model, (model, ""))
+        return model, precision or implied
+
+    packaged = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
+    # A runner that can run no model here would make a package of no use.
+    usable = {runner for held in models.values() for runner in held.values()}
+    choices = [name for name in packaged if name in usable]
     chosen, unknown, held_there = set(), [], []
     for name in sorted(wanted):
         if name in choices:
             chosen.add(name)
             continue
-        model, _, precision = name.partition(":")
-        model, implied = names.get(model, (model, ""))
-        precision = precision or implied
+        model, precision = meant(name)
         held = models.get(model, {})
         found = {held[tag] for tag in held if tag == precision or not precision}
         if not found:
@@ -367,7 +422,10 @@ def only_runners(runners, only, key):
                 held_there.append(f"\n{model} has these precisions there: {', '.join(held)}")
         chosen |= found
     if not wanted or unknown:
-        raise ValueError(f"unknown runner or model {', '.join(unknown) or '(none)'} for {key}\n"
+        known = wanted and all(name in packaged or name.partition(":")[0] in names for name in unknown)
+        problem = f"{', '.join(unknown)} cannot run from a {key} package" if known else (
+            f"unknown runner or model {', '.join(unknown) or '(none)'} for {key}")
+        raise ValueError(f"{problem}\n"
                          f"hint: choose from {', '.join(choices)}\nor a model: {', '.join(models)}{''.join(held_there)}")
     return [runner for runner in runners if runner[0].removesuffix("-cpu") in chosen]
 
@@ -425,11 +483,61 @@ def bundle_windows_ggml(runtime, runners):
         (common / "runners.txt").write_text("\n".join(names) + "\n", encoding="ascii")
 
 
+# Windows looks in System32 before PATH, and an older Microsoft C++ runtime there crashes our programs, so each runner
+# keeps this runtime beside its executable.
+MICROSOFT_RUNTIME = ("concrt140", "msvcp140", "vcomp140", "vcruntime140")
+# Keep the C++ and VC runtime families together. The concurrency and OpenMP add-ons
+# are standalone libraries and only their referenced copies are necessary.
+OPTIONAL_MICROSOFT_RUNTIME = {"concrt140.dll", "vcomp140.dll"}
+# VieNeu's CUDA runner loads these by name, and from its own folder only.
+WINDOWS_DLLS_BESIDE_RUNNER = {"sea_g2p_rs.dll", "soxr.dll"}
+
+
+def prune_windows_runtime(runtime, runners, cuda_files):
+    """Remove unused copies of the standalone concurrency and OpenMP runtimes."""
+    savings = 0
+    references = {}
+    for name, _, backend in runners:
+        folder = runtime.parent / name
+        redist = {path.name.lower(): path for path in folder.glob("*.dll")
+                  if path.name.lower() in OPTIONAL_MICROSOFT_RUNTIME}
+        if not redist:
+            continue
+        files = [path for path in folder.rglob("*") if path.is_file() and path.suffix.lower() in (".dll", ".exe")
+                 and path not in redist.values()]
+        if backend == "cuda":
+            files.extend(cuda_files)
+        candidates = frozenset(redist)
+        needed = set()
+        # Complete dependency discovery before allowing any staged file to be removed.
+        # Every remaining CRT DLL is scanned too, including forwarded exports.
+        try:
+            while files:
+                path = files.pop()
+                key = (path, candidates)
+                if key not in references:
+                    references[key] = windows_dll_references(path, candidates)
+                added = candidates.intersection(references[key]) - needed
+                needed.update(added)
+                files.extend(redist[library] for library in added)
+        except (OSError, ValueError, StopIteration, struct.error) as error:
+            print(f"  {name:<14} retained its full Microsoft runtime ({error})", flush=True)
+            continue
+        for library in sorted(candidates - needed):
+            path = redist[library]
+            savings += path.stat().st_size
+            path.unlink()
+    return savings
+
+
 def bundle_duplicate_windows_dlls(runtime, runners):
     groups = {}
     for name, _, _ in runners:
         for dll in sorted((runtime.parent / name).glob("*.dll")):
-            groups.setdefault((dll.name.casefold(), dll.stat().st_size), []).append(dll)
+            library = dll.name.casefold()
+            if library.startswith(MICROSOFT_RUNTIME) or library in WINDOWS_DLLS_BESIDE_RUNNER:
+                continue
+            groups.setdefault((library, dll.stat().st_size), []).append(dll)
     manifests = {}
     group_number = 0
     for files in groups.values():
@@ -451,16 +559,36 @@ def bundle_duplicate_windows_dlls(runtime, runners):
             for dll in copies:
                 manifests.setdefault(dll.parent, []).append(target.relative_to(runtime / "dlls").as_posix())
     for directory, libraries in manifests.items():
-        (directory / "shared-dlls.txt").write_text("\n".join(sorted(libraries)) + "\n", encoding="ascii")
+        path = directory / "shared-dlls.txt"
+        existing = path.read_text(encoding="ascii").splitlines() if path.is_file() else []
+        path.write_text("\n".join(sorted(set(existing).union(libraries))) + "\n", encoding="ascii")
+
+
+def bundle_windows_shared_dlls(stage, runtime, runners):
+    # Reuse the bin copy before moving matching video runner DLLs into runtime/dlls.
+    bundle_video_ffmpeg_from_bin(stage, runners)
+    bundle_duplicate_windows_dlls(runtime, runners)
 
 
 def check_arm_baseline(library):
-    """A Raspberry Pi 5 has no SVE, i8mm or BF16: a library that needs one stops there."""
-    with subprocess.Popen(["objdump", "-d", "--no-show-raw-insn", library], stdout=subprocess.PIPE, text=True) as objdump:
-        found = next((line for line in objdump.stdout if re.search(r"\bz\d+\.[bhsd]\b|\t(ptrue|[su]+mmla|usdot|bfdot|bfmmla|bfmlal[bt]|bfcvt(n2?)?)\b", line)), None)
+    """A Raspberry Pi 5 has no SVE, i8mm or BF16: a library that needs one stops there.
+
+    BFDOT passes only inside the BF16 kernels of tools/ggml_arm_bf16_runtime.patch, which ask the CPU before they
+    run it. A library without symbol names fails this check instead of slipping through."""
+    forbidden = re.compile(r"\bz\d+\.[bhsd]\b|\t(ptrue|[su]+mmla|usdot|bfdot|bfmmla|bfmlal[bt]|bfcvt(n2?)?)\b")
+    symbol, found = "", None
+    with subprocess.Popen(["objdump", "-d", "-C", "--no-show-raw-insn", library], stdout=subprocess.PIPE, text=True) as objdump:
+        for line in objdump.stdout:
+            if line.endswith(">:\n"):
+                symbol = line
+                continue
+            match = forbidden.search(line)
+            if match and not (match.group(1) == "bfdot" and re.search(r"ggml_vec_dot_bf16|ggml_arm_bf16x8", symbol)):
+                found = line
+                break
     if found:
         raise ValueError(f"{library.name} holds SVE, i8mm or BF16 instructions: {' '.join(found.split())}\n"
-                         "hint: set MM_GGML_TTS_ARM_ARCH in the runner's recipe")
+                         "hint: lower the Arm architecture in the runner's recipe")
     if objdump.returncode:
         raise ValueError(f"objdump could not read {library.name}")
 
@@ -483,14 +611,24 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
     for name, recipe, backend in runners:
         server = stage / "libexec" / "multimodal" / name / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")
         runner_env = dict(clean_env)
-        paths = [runner_env["PATH"]]
-        if windows_cuda and backend == "cuda":
-            paths.insert(0, str(runtime))
-        if os.name == "nt" and recipe.get("shared_ggml"):
-            paths.insert(0, str(runtime / "ggml" / backend))
+        paths = []
+        uses_bin_dlls = False
         shared = server.parent / "shared-dlls.txt"
         if shared.is_file():
-            paths[:0] = [str((runtime / "dlls" / entry).parent) for entry in shared.read_text().splitlines()]
+            for entry in shared.read_text(encoding="ascii").splitlines():
+                if re.fullmatch(r"bin/[A-Za-z0-9_][A-Za-z0-9._+-]*(?i:\.dll)", entry):
+                    uses_bin_dlls = True
+                elif re.fullmatch(r"[1-9][0-9]*/[A-Za-z0-9_][A-Za-z0-9._+-]*(?i:\.dll)", entry):
+                    paths.append(str((runtime / "dlls" / entry).parent))
+                else:
+                    raise ValueError(f"{name} has an invalid shared DLL path: {entry}")
+        if os.name == "nt" and recipe.get("shared_ggml"):
+            paths.append(str(runtime / "ggml" / backend))
+        if windows_cuda or paths:
+            paths.append(str(runtime))
+        if uses_bin_dlls:
+            paths.append(str(stage / "bin"))
+        paths.append(runner_env["PATH"])
         runner_env["PATH"] = os.pathsep.join(paths)
         library = server.parent / "libaudiocpp.so"
         if platform.machine() == "aarch64" and library.is_file():
@@ -498,6 +636,8 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
         run([server, "--help"], runner_env, build_dir / f"{name}.log", runner_help=True)
         if name.startswith("gguf-asr") and backend == "cpu":
             library = next(server.parent.rglob("speech.dll" if os.name == "nt" else "libspeech.*"))
+            if platform.machine() == "aarch64":
+                check_arm_baseline(library)
             run([sys.executable, ROOT / "tools" / "check_speech_weight_types.py", library, *recipe["models"]],
                 runner_env, build_dir / f"{name}.log")
         print(f"  {name:<14} passed installed --help", flush=True)
@@ -537,9 +677,27 @@ def split_cuda_runtime(stage, companion, paths):
     (stage / licences).replace(companion / licences)
 
 
-def archive_release(output, name, stage, windows, backend, jobs):
+def archive_release(output, name, stage, windows, backend, jobs, quick=False):
     if windows:
-        return [Path(shutil.make_archive(str(output / name), "zip", stage))]
+        path = output / f"{name}.zip"
+        started = time.monotonic()
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            for member in sorted(stage.rglob("*")):
+                archive.write(member, member.relative_to(stage).as_posix())
+            largest = sorted(
+                (entry for entry in archive.infolist() if not entry.is_dir()),
+                key=lambda entry: entry.compress_size, reverse=True,
+            )[:12]
+        print(f"  zip level 9   {path.name} took {time.monotonic() - started:.2f} s", flush=True)
+        for entry in largest:
+            print(f"    {entry.compress_size:>12,} B compressed / {entry.file_size:>12,} B {entry.filename}",
+                  flush=True)
+        return [path]
+    if quick:  # for a package installed right where it was built: one archive, compressed lightly
+        gzip = output / f"{name}.tar.gz"
+        with tarfile.open(gzip, "w:gz", compresslevel=1) as archive:
+            archive.add(stage, arcname=".")
+        return [gzip]
     gzip = Path(shutil.make_archive(str(output / name), "gztar", stage))
     if not shutil.which("xz"):
         return [gzip, Path(shutil.make_archive(str(output / name), "xztar", stage))]
@@ -741,6 +899,24 @@ def package(args):
         host = "Linux x86-64 cross-compilation" if android else f"native {args.platform} build"
         raise ValueError(f"{key} requires a {host} host")
 
+    runners = [(name, recipe, args.backend) for name, recipe in profiles[key].items()]
+    fallback = manifest["cpu_fallbacks"].get(key)
+    if fallback:
+        for name, recipe in profiles[fallback].items():
+            runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
+    if args.kitten:
+        runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
+    if args.only is not None:
+        # install.sh builds for this computer and names its AMD GPUs; a release is built for every GPU.
+        runners = only_runners(runners, args.only, key)
+        if key == "windows-x64-cuda" and not any(backend == "cuda" for _, _, backend in runners):
+            # Match the installer's CPU selection, including the CLI default and archive name.
+            args = argparse.Namespace(**(vars(args) | {"backend": "cpu"}))
+            key, fallback = "windows-x64-cpu", None
+    if args.check_only:  # what install.sh asks before it installs anything: nothing is written
+        print(", ".join(dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)))
+        return
+
     cache_home = ROOT / ".mmhome"
     cache = cache_home / "packaging" / key
     cache.mkdir(parents=True, exist_ok=True)
@@ -782,15 +958,6 @@ def package(args):
     if args.vck_only:
         build_vck_sdk(args.backend, variables["arch"], build_dir, out, env, jobs)
         return
-    runners = [(name, recipe, args.backend) for name, recipe in profiles[key].items()]
-    fallback = manifest["cpu_fallbacks"].get(key)
-    if fallback:
-        for name, recipe in profiles[fallback].items():
-            runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
-    if args.kitten:
-        runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
-    if args.only is not None:
-        runners = only_runners(runners, args.only, key)
     to_build = runners
     if args.assemble:
         to_build = []
@@ -906,8 +1073,10 @@ def package(args):
         runtime = stage / "libexec" / "multimodal" / "runtime"
         windows_cuda = os.name == "nt" and args.backend == "cuda"
         if os.name == "nt":
+            savings = prune_windows_runtime(runtime, runners, cuda_files)
+            print(f"  windows        removed {savings:,} staged bytes of unreferenced Microsoft runtime DLLs", flush=True)
             bundle_windows_ggml(runtime, runners)
-            bundle_duplicate_windows_dlls(runtime, runners)
+            bundle_windows_shared_dlls(stage, runtime, runners)
         if args.backend == "cuda":
             gpu_runners = [name for name, _, backend in runners if backend == "cuda"]
             (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")
@@ -926,8 +1095,13 @@ def package(args):
         silero = stage / "share" / "licenses" / "silero-vad"
         silero.mkdir(parents=True)
         shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
-        # Header libraries compiled into the CLI and the runners.
-        for name, notice in (("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
+        # Header libraries compiled into the CLI and the runners, and code translated from umap-learn and hdbscan
+        # (and, in Metal's attention kernel, adapted from PyTorch and MLX).
+        for name, notice in (("umap-learn", ROOT / "packaging" / "licenses" / "umap-learn.txt"),
+                             ("hdbscan", ROOT / "packaging" / "licenses" / "hdbscan.txt"),
+                             ("pytorch", ROOT / "packaging" / "licenses" / "pytorch.txt"),
+                             ("mlx", ROOT / "packaging" / "licenses" / "mlx.txt"),
+                             ("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
                              ("cpp-httplib", ROOT / "models" / "sano" / "hip" / "third_party" / "httplib" / "LICENSE")):
             (stage / "share" / "licenses" / name).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(notice, stage / "share" / "licenses" / name / "LICENSE")
@@ -940,6 +1114,20 @@ def package(args):
             commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             (sano / "source.txt").write_text(
                 f"Corresponding source: https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n",
+                encoding="utf-8",
+            )
+        if android and any(name.removesuffix("-cpu") == "mithi" for name, _, _ in runners):
+            # The phone's native text front end ports spaCy's tokenizer and tagger, and its helper is GPL eSpeak NG.
+            mithi = stage / "share" / "licenses" / "mithi"
+            mithi.mkdir(parents=True)
+            shutil.copy2(ROOT / "models" / "kitten_tts" / "lite" / "licenses" / "spaCy.txt", mithi)
+            shutil.copy2(ROOT / "packaging" / "licenses" / "nlohmann-json.txt", mithi)
+            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            (mithi / "source.txt").write_text(
+                "multimodal-gpl-g2p is GPL-3.0-or-later. Corresponding source, with its build scripts "
+                "(models/mithi/phone: gpl_g2p, frontend.cmake, third_party/fetch.sh):\n"
+                f"https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n"
+                "https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz\n",
                 encoding="utf-8",
             )
         notes = runtime_notes(args.backend, args.platform, arch.get(args.backend, ""))
@@ -959,7 +1147,8 @@ def package(args):
                 split_cuda_runtime(stage, companion, cuda_files)
                 archives.append((basename + "-runtime", companion))
             pending = [file for name, root in archives
-                       for file in archive_release(temporary, name, root, os.name == "nt", args.backend, jobs)]
+                       for file in archive_release(temporary, name, root, os.name == "nt", args.backend, jobs,
+                                                   args.quick_archive)]
             entries = []
             for archive in pending:
                 with archive.open("rb") as stream:
@@ -985,6 +1174,10 @@ if __name__ == "__main__":
     smaller.add_argument("--only", metavar="NAME,NAME",
                          help="package only these runners or the runners of these models (a name, alias or "
                               "name:precision), with their CPU fallbacks and catalog entries (see docs/build.md)")
+    parser.add_argument("--check-only", action="store_true",
+                        help="print the runners the package would hold, or why it cannot be built, and stop")
+    parser.add_argument("--quick-archive", action="store_true",
+                        help="write only a lightly compressed tar.gz, for a package installed where it is built")
     parser.add_argument("--glibc-floor", metavar="VERSION",
                         help="fail if a Linux file needs a newer glibc, or a library the package does not bundle")
     parser.add_argument("--vck-sdk", type=Path, help="reuse the shared Linux GPU kernel SDK")

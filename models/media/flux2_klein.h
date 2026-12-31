@@ -13,8 +13,8 @@
 
 struct ggml_backend;
 
-// FLUX.2 [klein] 4B (distilled): text to image and editing with any number of reference images, following the
-// publisher's diffusers Flux2KleinPipeline.
+// FLUX.2 [klein] 4B (distilled): text to image, editing with any number of reference images and inpainting, following
+// the publisher's diffusers Flux2KleinPipeline and Flux2KleinInpaintPipeline.
 namespace vc::media {
 
 struct Flux2KleinOptions {
@@ -37,6 +37,10 @@ struct Flux2KleinRequest {
   int max_sequence_length = 512;
   std::span<const QwenImage21Reference> references;  // RGBA of any size
   std::span<const float> noise;                      // tests: replaces the seeded noise, [tokens][128]
+  // Inpainting: the first reference is the picture to repaint, the others are shown to the model. The mask is grey
+  // (255: repaint), the size of the first reference (repaint_marks).
+  const QwenImage21Reference* mask = nullptr;
+  double strength = 0.8;  // of the schedule, with a mask
 };
 
 struct Flux2KleinOutput {
@@ -47,8 +51,18 @@ struct Flux2KleinOutput {
 
 // The publisher's schedule: `custom` (or linspace(1, 1 / steps, steps)) shifted for the image size, then 0.
 std::vector<float> flux2_klein_sigmas(std::span<const float> custom, int steps, int64_t image_tokens);
-// The publisher's reference preprocessing: Lanczos down to 1 MP when larger, then a centre crop to multiples of 16.
-QwenImage21Reference flux2_klein_reference(const QwenImage21Reference& image);
+// The publisher's preprocessing of a picture: Lanczos down to 1 MP when larger, then sides that are multiples of 16, by
+// a centre crop for a reference, and by stretching for the picture that an inpainting repaints.
+QwenImage21Reference flux2_klein_reference(const QwenImage21Reference& image, bool stretch = false);
+// What an inpainting works on at width x height; `mask` is grey (255: repaint) and has the picture's size. At the size of
+// `reference` (the picture preprocessed by stretching) that is the publisher's: the whole picture and mask stretched, and
+// `picture` stays empty because the reference is it. At another size both are cropped around their centre to its shape.
+struct Flux2KleinRepaint {
+  QwenImage21Reference picture;
+  std::vector<uint8_t> mask;  // one byte a pixel, 0 or 255
+};
+Flux2KleinRepaint flux2_klein_repaint(const QwenImage21Reference& picture, QwenImage21Extent reference,
+                                      const QwenImage21Reference& mask, int width, int height);
 // Whether a reference of this size is taken: sides of at least 64, an aspect ratio of at most 8.
 bool flux2_klein_reference_size_ok(int width, int height);
 constexpr const char* kFlux2KleinReferenceRule = "a FLUX.2 reference needs sides of at least 64 and an aspect ratio of at most 8";

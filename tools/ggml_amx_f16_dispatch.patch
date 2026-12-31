@@ -1,0 +1,18 @@
+# Not upstream. The AMX buffer's matmul for F16 weights is not an AMX kernel: it is a plain AVX-512 loop (mmq.cpp, "f16 only
+# has avx512 kernels for now") that replaces the CPU backend's cache-blocked llamafile sgemm. Leave F16 weights to the
+# regular path: same F32 activations. Whisper F16 on a Sapphire Rapids class Xeon ran about 11% faster.
+diff --git a/src/ggml-cpu/amx/amx.cpp b/src/ggml-cpu/amx/amx.cpp
+--- a/src/ggml-cpu/amx/amx.cpp
++++ b/src/ggml-cpu/amx/amx.cpp
+@@ -193,8 +193,9 @@
+     }
+ 
+     ggml::cpu::tensor_traits * get_tensor_traits(const struct ggml_tensor * op) override {
+-        if (op->op == GGML_OP_MUL_MAT && op->src[0]->buffer &&
+-            op->src[0]->buffer->buft == ggml_backend_amx_buffer_type()) {
++        // F16 weights are stored without repacking. Use the regular F16 x F32 CPU kernels.
++        if (op->op == GGML_OP_MUL_MAT && op->src[0]->type != GGML_TYPE_F16 &&
++            op->src[0]->buffer && op->src[0]->buffer->buft == ggml_backend_amx_buffer_type()) {
+             return (ggml::cpu::tensor_traits *) op->src[0]->extra;
+         }
+ 

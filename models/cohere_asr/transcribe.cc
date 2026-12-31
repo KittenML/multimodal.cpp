@@ -26,12 +26,42 @@
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <sys/sysctl.h>
+#endif
+#endif
+
 namespace mm_cohere_asr {
 namespace {
 
 using Tensor = ggml_tensor;
 using Json = nlohmann::json;
 using SetAbortCallback = void (*)(ggml_backend_t, ggml_abort_callback, void*);
+
+// Only the 12-core Apple M6 was measured. The scheduler still chooses where the workers run.
+bool use_m6_cpu_thread_defaults(unsigned available) {
+#if defined(__APPLE__) && defined(__aarch64__) && TARGET_OS_OSX
+  if (available != 12) return false;
+  char brand[sizeof("Apple M6")]{};
+  size_t size = sizeof(brand);
+  if (sysctlbyname("machdep.cpu.brand_string", brand, &size, nullptr, 0) != 0 ||
+      size != sizeof(brand) || std::string_view(brand, sizeof(brand) - 1) != "Apple M6") {
+    return false;
+  }
+  const auto matches = [](const char* name, int expected) {
+    int cores = 0;
+    size_t size = sizeof(cores);
+    return sysctlbyname(name, &cores, &size, nullptr, 0) == 0 && size == sizeof(cores) && cores == expected;
+  };
+  return matches("hw.nperflevels", 3) && matches("hw.perflevel0.logicalcpu", 2) &&
+         matches("hw.perflevel1.logicalcpu", 4) && matches("hw.perflevel2.logicalcpu", 6);
+#else
+  (void) available;
+  return false;
+#endif
+}
 
 constexpr int kGraphSize = 16384;
 constexpr int kMaxDecoderLayers = 8;
@@ -490,7 +520,8 @@ struct GroupGraphs {
 
 class Transcriber::Model {
  public:
-  Model(const std::filesystem::path& path, int threads, Backend accelerator, std::string_view checkpoint);
+  Model(const std::filesystem::path& path, std::optional<int> threads, Backend accelerator,
+        std::string_view checkpoint);
   std::vector<std::string> run_chunks(std::span<const std::span<const float>> chunks, std::string_view language,
                                       std::string_view mode, const std::function<bool()>& cancelled,
                                       const Transcriber::ChunkText& text, bool partial,
@@ -622,9 +653,12 @@ class Transcriber::Model {
   std::unique_ptr<WordTimer> timer_;
 };
 
-Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backend accelerator,
+Transcriber::Model::Model(const std::filesystem::path& path, std::optional<int> threads, Backend accelerator,
                           std::string_view checkpoint)
-    : accelerator_(std::move(accelerator)), threads_(std::clamp(threads, 1, 64)) {
+    : accelerator_(std::move(accelerator)) {
+  const auto available = std::thread::hardware_concurrency();
+  threads_ = threads ? std::clamp(*threads, 1, 64) : static_cast<int>(std::clamp(available, 1u, 8u));
+  const bool tune_threads = !threads && !accelerator_ && use_m6_cpu_thread_defaults(available);
   if (!backend_) throw std::runtime_error("cannot initialize Cohere CPU backend. Install a matching ggml CPU module.");
   auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_.get()));
   const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
@@ -632,34 +666,37 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   set_abort_callback_ = reinterpret_cast<SetAbortCallback>(
       ggml_backend_reg_get_proc_address(registry, "ggml_backend_set_abort_callback"));
   if (!set_threads || !set_abort_callback_) throw std::runtime_error("incompatible Cohere ggml CPU backend");
-  set_threads(backend_.get(), threads_);
-  if (!accelerator_) {
-    const auto get_features = reinterpret_cast<ggml_backend_get_features_t>(
-        ggml_backend_reg_get_proc_address(registry, "ggml_backend_get_features"));
-    const auto* feature = get_features ? get_features(registry) : nullptr;
-    // Query the loaded backend because its OpenMP setting can differ from the runner's.
-    bool use_pool = feature != nullptr;
-    for (; feature && feature->name; ++feature) {
-      if (std::string_view(feature->name) == "OPENMP") {
-        use_pool = false;
-        break;
+  const auto configure_threads = [&] {
+    set_threads(backend_.get(), threads_);
+    if (!accelerator_) {
+      const auto get_features = reinterpret_cast<ggml_backend_get_features_t>(
+          ggml_backend_reg_get_proc_address(registry, "ggml_backend_get_features"));
+      const auto* feature = get_features ? get_features(registry) : nullptr;
+      // Query the loaded backend because its OpenMP setting can differ from the runner's.
+      bool use_pool = feature != nullptr;
+      for (; feature && feature->name; ++feature) {
+        if (std::string_view(feature->name) == "OPENMP") {
+          use_pool = false;
+          break;
+        }
+      }
+      if (use_pool) {
+        const auto new_pool = reinterpret_cast<ggml_threadpool_t (*)(ggml_threadpool_params*)>(
+            ggml_backend_reg_get_proc_address(registry, "ggml_threadpool_new"));
+        const auto free_pool = reinterpret_cast<void (*)(ggml_threadpool_t)>(
+            ggml_backend_reg_get_proc_address(registry, "ggml_threadpool_free"));
+        const auto set_pool = reinterpret_cast<void (*)(ggml_backend_t, ggml_threadpool_t)>(
+            ggml_backend_reg_get_proc_address(registry, "ggml_backend_cpu_set_threadpool"));
+        if (new_pool && free_pool && set_pool) {
+          // The request worker runs graphs serially. Reuse its workers across the encoder and decoder steps.
+          auto params = ggml_threadpool_params_default(threads_);
+          cpu_pool_ = decltype(cpu_pool_)(new_pool(&params), free_pool);
+          if (cpu_pool_) set_pool(backend_.get(), cpu_pool_.get());
+        }
       }
     }
-    if (use_pool) {
-      const auto new_pool = reinterpret_cast<ggml_threadpool_t (*)(ggml_threadpool_params*)>(
-          ggml_backend_reg_get_proc_address(registry, "ggml_threadpool_new"));
-      const auto free_pool = reinterpret_cast<void (*)(ggml_threadpool_t)>(
-          ggml_backend_reg_get_proc_address(registry, "ggml_threadpool_free"));
-      const auto set_pool = reinterpret_cast<void (*)(ggml_backend_t, ggml_threadpool_t)>(
-          ggml_backend_reg_get_proc_address(registry, "ggml_backend_cpu_set_threadpool"));
-      if (new_pool && free_pool && set_pool) {
-        // The request worker runs graphs serially. Reuse its workers across the encoder and decoder steps.
-        auto params = ggml_threadpool_params_default(threads_);
-        cpu_pool_ = decltype(cpu_pool_)(new_pool(&params), free_pool);
-        if (cpu_pool_) set_pool(backend_.get(), cpu_pool_.get());
-      }
-    }
-  }
+  };
+  if (!tune_threads) configure_threads();
   if (accelerator_) {
     const auto registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(accelerator_.get()));
     const std::string_view name = ggml_backend_reg_name(registry);
@@ -758,12 +795,21 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     throw std::runtime_error("invalid Cohere generation tokens");
   }
   bool quantized = false;
+  bool only_bf16_or_q8_0 = true;
+  bool only_bf16_or_q4_k = true;
   for (int64_t i = 0; i <= last; ++i) {
     const auto type = gguf_get_tensor_type(pack.get(), i);
+    only_bf16_or_q8_0 &= type == GGML_TYPE_BF16 || type == GGML_TYPE_Q8_0;
+    only_bf16_or_q4_k &= type == GGML_TYPE_BF16 || type == GGML_TYPE_Q4_K;
     quantized = quantized || ggml_is_quantized(type);
     if (type != GGML_TYPE_BF16 && !ggml_is_quantized(type)) {
       throw std::runtime_error("Cohere GGUF requires BF16 or ggml block-quantized tensors");
     }
+  }
+  if (tune_threads) {
+    if (only_bf16_or_q8_0) threads_ = 6;
+    else if (only_bf16_or_q4_k) threads_ = 12;
+    configure_threads();
   }
   auto* context = weights_.get();
   for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor)) {
@@ -2244,7 +2290,7 @@ std::vector<int32_t> Transcriber::Model::beam_search(int beams, const std::vecto
   return finished.front().tokens;
 }
 
-Transcriber::Transcriber(const std::filesystem::path& path, int threads, Backend accelerator,
+Transcriber::Transcriber(const std::filesystem::path& path, std::optional<int> threads, Backend accelerator,
                          std::string_view checkpoint)
     : model_(std::make_unique<Model>(path, threads, std::move(accelerator), checkpoint)) {}
 Transcriber::~Transcriber() = default;

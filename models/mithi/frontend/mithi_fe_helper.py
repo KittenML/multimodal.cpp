@@ -20,10 +20,24 @@ usage: mithi_fe_helper.py --assets assets/mithi
 """
 import argparse
 import json
+import locale
 import os
 import sys
 import types
 import unicodedata
+
+
+def windows_utf8_paths():
+    """Open the libraries' files under a folder such as C:\\Users\\jörg: this python.exe reads narrow paths in the ANSI
+    code page. A UTF-8 C locale covers sentencepiece. espeak-ng calls the ANSI Windows API, which only a relative ASCII
+    path gets through, and phonemizer makes every data path absolute on the way."""
+    import espeakng_loader
+    from phonemizer.backend.espeak.api import EspeakAPI
+
+    locale.setlocale(locale.LC_CTYPE, ".UTF8")
+    os.chdir(os.path.dirname(espeakng_loader.get_data_path()))
+    init = EspeakAPI.__init__
+    EspeakAPI.__init__ = lambda self, library, data_path: init(self, library, "espeak-ng-data")
 
 
 def load_frontend(assets):
@@ -103,6 +117,9 @@ def main():
     ap.add_argument("--assets", required=True)
     ap.add_argument("--warm", default="en", help="comma list of languages whose G2P is loaded at start")
     a = ap.parse_args()
+    if sys.platform == "win32":
+        a.assets = os.path.abspath(a.assets)
+        windows_utf8_paths()
     fe = FrontEnd(a.assets)
     for lg in filter(None, a.warm.split(",")):
         fe.run("Hello there." if lg == "en" else "नमस्ते", lg, 400)

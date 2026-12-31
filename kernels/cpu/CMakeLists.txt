@@ -8,7 +8,10 @@ set(_vc_cpu_root "${PROJECT_SOURCE_DIR}")
 set(_vc_cpu_opts -O3 -ffp-contract=off -fno-math-errno -Wall -Wextra -Wno-unused-parameter)
 
 function(_vc_cpu_lib_flags target)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
+    # clang-cl ignores both flags spelled that way (and contracts by default); CMake's /O2 already gives it -O3.
+    target_compile_options(${target} PRIVATE /clang:-ffp-contract=off /clang:-fno-math-errno)
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${target} PRIVATE ${_vc_cpu_opts})
     if(MM_SANITIZE_FLAGS)
       target_compile_options(${target} PRIVATE ${MM_SANITIZE_FLAGS} -fno-omit-frame-pointer)
@@ -53,12 +56,16 @@ if(MM_BUILD_TESTS)
   add_executable(mm_cpu_tests "${_vc_cpu_root}/tests/cpu/test_kernels.cpp")
   target_link_libraries(mm_cpu_tests PRIVATE mm_cpu)
   _vc_cpu_lib_flags(mm_cpu_tests)
-  add_test(NAME mm_cpu_tests COMMAND mm_cpu_tests)
-  set_tests_properties(mm_cpu_tests PROPERTIES LABELS cpu TIMEOUT 600)
-  if(MSVC OR MM_SANITIZE)
-    # Preserve the exhaustive scalar FMA and thread-count cases under MSVC and the sanitizers.
-    set_tests_properties(mm_cpu_tests PROPERTIES TIMEOUT 3600)
-  endif()
+  # One test per part, so that ctest -j runs them side by side. Together they run everything `mm_cpu_tests` runs.
+  foreach(part conv0 conv1 conv2 conv3 gemm rest)  # longest first
+    add_test(NAME mm_cpu_tests_${part} COMMAND mm_cpu_tests ${part})
+    # COST: ctest -j starts the longest tests first.
+    set_tests_properties(mm_cpu_tests_${part} PROPERTIES LABELS cpu TIMEOUT 600 COST 100)
+    if(MSVC OR MM_SANITIZE)
+      # Preserve the exhaustive scalar FMA and thread-count cases under MSVC and the sanitizers.
+      set_tests_properties(mm_cpu_tests_${part} PROPERTIES TIMEOUT 3600)
+    endif()
+  endforeach()
   add_executable(mm_cpu_bench "${_vc_cpu_root}/tools/bench/cpu/mm_bench.cpp")
   target_link_libraries(mm_cpu_bench PRIVATE mm_cpu)
   _vc_cpu_lib_flags(mm_cpu_bench)

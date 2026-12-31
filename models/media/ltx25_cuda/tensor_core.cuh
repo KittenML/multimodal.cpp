@@ -12,7 +12,7 @@ constexpr float kMagicF = 12582912.0f;
 // Shared memory serves 128 bytes per clock from 32 four-byte banks. ldmatrix reads the same 16-byte column of 8 rows;
 // with 64-byte rows those would all fall into 2 of the 8 sixteen-byte bank groups. XOR the column with the row so 8
 // rows use 8 different groups.
-__device__ __forceinline__ int swz(int row, int c16) { return row * 64 + ((c16 ^ ((row >> 1) & 3)) << 4); }
+__host__ __device__ __forceinline__ int swz(int row, int c16) { return row * 64 + ((c16 ^ ((row >> 1) & 3)) << 4); }
 // One GEMM stage of one operand: 128 rows (or tokens) x 64 bytes of K in swz order, and the scale of each 32-byte
 // block.
 struct alignas(16) XStage {

@@ -1,4 +1,4 @@
-# AST AudioSet
+# AST AudioSet sound classification
 
 AST names the sounds in a recording, such as speech, music, a dog bark or rain, from the 527 AudioSet classes.
 
@@ -62,7 +62,9 @@ multimodal run ast-audioset --in audio=speech.wav --in audio=speech.wav
 multimodal run ast-audioset:f16 speech.wav
 ```
 
-It runs on Linux x86-64, on a CPU or with CUDA, and on Apple silicon Macs, on the CPU or with Metal; `bf16` on a Mac needs Metal, and `q8_0` on a Linux CPU is not offered (use another precision there, or CUDA or ROCm). All four precisions run on Android phones, on the CPU. On an iPhone it runs with Metal: add `--device iphone`. All four precisions also run on AMD GPUs with ROCm. On CUDA and ROCm, attention keeps its keys and values in 16-bit by default. For 32-bit attention, pass `--set attention=exact`, or `"attention":"exact"` in `control`, or set the load option `attention` in the model's server `options`; it is slower. CUDA matrix multiplies still use TF32, a reduced-precision 32-bit mode, unless the server runs with `NVIDIA_TF32_OVERRIDE=0`. Metal multiplies matrices in 16-bit.
+On an Apple silicon Mac CPU, F16 uses Accelerate for large matrix products. Pass `--set apple_cpu_sgemm=false` to use the standard F16 path. In the API, set `"apple_cpu_sgemm":false` in `control` for one request, or in the model's `options` to set the server default.
+
+It runs on Linux x86-64, on a CPU or with CUDA, on Linux ARM64 CPUs; on Windows, on a CPU (`f32`, `f16` and `bf16`) or with CUDA (all four precisions); and on Apple silicon Macs, on the CPU or with Metal; `q8_0` on an x86-64 Linux CPU is not offered (use another precision there, or CUDA or ROCm). All four precisions run on Android phones, on the CPU. On an iPhone it runs with Metal: add `--device iphone`. All four precisions also run on AMD GPUs with ROCm. On CUDA and ROCm, attention keeps its keys and values in 16-bit by default. For 32-bit attention, pass `--set attention=exact`, or `"attention":"exact"` in `control`, or set the load option `attention` in the model's server `options`; it is slower. CUDA matrix multiplies still use TF32, a reduced-precision 32-bit mode, unless the server runs with `NVIDIA_TF32_OVERRIDE=0`. Metal multiplies matrices in 16-bit.
 
 The weights are [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593). [Licences](../licences.md)
 

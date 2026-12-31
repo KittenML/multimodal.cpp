@@ -51,6 +51,7 @@
         "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
       ],
       "memory_gb": 22,
+      "memory_by_backend": {"cpu": {"memory_gb": 10.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 10.2}},
       "memory_gb_source": "estimate",
       "server_config": {
         "name": "wan2.2-ti2v-5b",
@@ -95,6 +96,7 @@
       "memory_gb": 23,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
+        "cpu": {"memory_gb": 14.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 14.6},
         "cuda": {
           "memory_gb": 21.693359375,
           "memory_gb_source": "measured"
@@ -151,6 +153,7 @@
         "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 10.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 10.8}},
       "server_config": {
         "name": "wan2.2-ti2v-5b",
         "backend": "edge-wan",
@@ -198,6 +201,7 @@
         "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f32.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 23.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 23.2}},
       "server_config": {
         "name": "wan2.2-ti2v-5b",
         "backend": "edge-wan",
@@ -245,6 +249,7 @@
         "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 5.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.9}},
       "server_config": {
         "name": "wan2.2-ti2v-5b",
         "backend": "edge-wan",
@@ -293,6 +298,7 @@
         "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-pig-fp32-f16.gguf"
       ],
       "memory_gb": 8,
+      "memory_by_backend": {"cpu": {"memory_gb": 7.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 7.3}},
       "memory_gb_source": "estimate",
       "server_config": {
         "name": "wan2.2-ti2v-5b",

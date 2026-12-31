@@ -10,11 +10,16 @@ function around(text) {
   return first < 0 ? [text, "", ""] : [bits.slice(0, first).join(""), bits.slice(first, last).join("").trim(), bits.slice(last).join("")];
 }
 
+function voicePrefix(text, voices) {
+  const colon = text.slice(0, 61).search(/[:：]/);
+  return {colon, voice: voices.get(plain(text.slice(0, Math.max(colon, 0))))};
+}
+
 export function cast(text, voices) {
   const parts = [];
   let named = 0;
   for (const line of text.split("\n")) {
-    const [before, words, after] = around(line), colon = words.slice(0, 61).search(/[:：]/), voice = voices.get(plain(words.slice(0, Math.max(colon, 0))));
+    const [before, words, after] = around(line), {colon, voice} = voicePrefix(words, voices);
     if (voice) { named++; parts.push({voice, text: before + words.slice(colon + 1) + after}); }
     else if (parts.length) parts.at(-1).text += "\n" + line;
     else parts.push({voice: "", text: line});
@@ -31,6 +36,90 @@ export function cast(text, voices) {
   }
   if (pause && lines.length) lines.at(-1).text += ` [pause:${+pause.toFixed(3)}s]`;
   return lines;
+}
+
+// Editable recordings use authored lines. A named voice also reads the following unnamed lines.
+export function editableLines(text, voices) {
+  const source = text.split(/\r?\n/).map(line => {
+    const [before, words, after] = around(line), {colon, voice} = voicePrefix(words, voices);
+    return {line, voice, rest: voice ? before + words.slice(colon + 1) + after : line};
+  });
+  const named = source.filter(part => part.voice).length >= 2, lines = [];
+  let speaker = "", pause = 0;
+  for (const part of source) {
+    const [before, words, after] = around(named ? part.rest : part.line);
+    if (named && part.voice) speaker = part.voice;
+    pause += seconds(before);
+    if (!words) continue;
+    lines.push({id: lines.length + 1, text: words, voice: speaker, pause: Math.min(pause, 60)});
+    pause = seconds(after);
+  }
+  return {lines, tail: Math.min(pause, 60)};
+}
+
+const wavHeaderBytes = 44;
+export function wavHeader(bytes, rate) {
+  const view = new DataView(new ArrayBuffer(wavHeaderBytes)), text = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"); view.setUint32(4, 36 + bytes, true); text(8, "WAVEfmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true); view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, bytes, true);
+  return view.buffer;
+}
+
+export function clipPCM(pcm, rate) {
+  const loud = sample => Math.abs(sample) > 100, first = pcm.findIndex(loud), last = pcm.findLastIndex(loud);
+  // Keep the natural start of the first sound. The explicit gaps in the take provide the rest of the silence.
+  return new Blob([first < 0 ? pcm : pcm.subarray(Math.max(0, first - Math.round(rate * .05)), last + 1)]);
+}
+
+function linePCM(sound, line) {
+  const start = wavHeaderBytes + line.start * 2, end = start + line.frames * 2;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < wavHeaderBytes || end <= start || end > (sound?.size ?? 0))
+    throw Error("This line's audio is missing from the recording.");
+  return sound.slice(start, end);
+}
+
+export function lineWav(sound, line, rate) {
+  const clip = linePCM(sound, line);
+  return new Blob([wavHeader(clip.size, rate), clip], {type: "audio/wav"});
+}
+
+export function assembleLines(rate, lines, tail, source, replacements) {
+  const parts = [], placed = [];
+  let frames = 0;
+  for (const line of lines) {
+    const clip = replacements?.get(line.id) ?? linePCM(source, line);
+    if (clip.size === 0 || clip.size % 2) throw Error("The model returned no complete sound for this line.");
+    const pause = Math.round(rate * line.pause) + (placed.length ? Math.round(rate * .4) : 0);
+    if (pause) parts.push(new Int16Array(pause));
+    frames += pause;
+    placed.push({...line, start: frames, frames: clip.size / 2});
+    frames += clip.size / 2;
+    parts.push(clip);
+  }
+  if (placed.length && tail) {
+    const pause = Math.round(rate * tail);
+    parts.push(new Int16Array(pause));
+    frames += pause;
+  }
+  if (frames * 2 + 36 > 0xffffffff) throw Error("This recording is too large for one WAV file.");
+  return {sound: new Blob([wavHeader(frames * 2, rate), ...parts], {type: "audio/wav"}), lines: placed, frames};
+}
+
+export async function editLine(rate, lines, tail, source, id, action, make, text) {
+  const rows = [...lines], at = rows.findIndex(line => line.id === id);
+  if (at < 0) return null;
+  if (action === "redo") {
+    if (text !== undefined) rows[at] = {...rows[at], text};
+    return assembleLines(rate, rows, tail, source, new Map([[id, await make(rows[at])]]));
+  }
+  if (action === "remove") rows.splice(at, 1);
+  else {
+    const to = at + (action === "up" ? -1 : action === "down" ? 1 : 0);
+    if (to === at || to < 0 || to >= rows.length) return null;
+    [rows[at], rows[to]] = [rows[to], rows[at]];
+  }
+  return assembleLines(rate, rows, tail, source);
 }
 
 // Models leave from 0 to 0.9 seconds of silence around a line. This puts 0.45 seconds between any two lines, and the pause

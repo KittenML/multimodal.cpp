@@ -1,5 +1,7 @@
 #include "host.h"
 
+#include "speech_input.h"
+
 #include "vc/words.h"
 
 #include <algorithm>
@@ -10,6 +12,14 @@
 #include <utility>
 
 namespace vc {
+
+std::optional<bool> edge_ltx_retake_capability() {
+#ifdef MM_EDGE_WAN
+  return edge_ltx_retake_compiled();
+#else
+  return std::nullopt;
+#endif
+}
 
 int64_t now_ns() {
   using namespace std::chrono;
@@ -134,11 +144,9 @@ Error TtsParams::parse(const json& b, TtsParams* p, size_t max_input_chars) {
   auto it = b.find("model");
   if (it == b.end() || !it->is_string() || it->get<std::string>().empty()) return bad("model", "model is required");
   p->model = it->get<std::string>();
-  it = b.find("input");
-  if (it == b.end() || !it->is_string()) return bad("input", "input is required and must be a string");
-  p->input = it->get<std::string>();
-  if (p->input.find_first_not_of(" \t\r\n") == std::string::npos)
-    return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_input", "input must not be blank", "input");
+  if (const auto invalid = validate_speech_input(b))
+    return Error::make(MM_ERR_INVALID_REQUEST, 400, invalid->code, invalid->message, "input");
+  p->input = b.at("input").get<std::string>();
   if (utf8_chars(p->input) > max_input_chars)
     return Error::make(MM_ERR_INVALID_REQUEST, 413, "request_too_large",
                        "input is longer than " + std::to_string(max_input_chars) + " characters", "input");
@@ -265,8 +273,29 @@ struct Host::Ticket {
   State state = kQueued;
   uint64_t handle = 0;
   bool cancel_req = false, silent = false, session = false;
+  bool alone = false;  // takes no seat beside another request
   int cancel_reason = 0;
 };
+
+static bool has_seat(const Host::Model& m, const Host::Ticket& t) {
+  return m.inflight < m.max_inflight && !m.alone && (!t.alone || m.inflight == 0);
+}
+
+// Gives the free seats to the first in line. The caller holds m.mu, and starts what it gets after releasing it.
+static std::vector<std::shared_ptr<Host::Ticket>> seat_waiting(Host::Model& m) {
+  std::vector<std::shared_ptr<Host::Ticket>> next;
+  const int64_t seat_now = now_ns();
+  while (!m.queue.empty() && has_seat(m, *m.queue.front())) {
+    auto n = m.queue.front();
+    m.queue.pop_front();
+    n->seat_ns = seat_now;
+    n->state = Host::Ticket::kStarting;
+    m.inflight += 1;
+    m.alone = n->alone;
+    next.push_back(n);
+  }
+  return next;
+}
 
 // Wraps the caller's sink: releases the admission slot before the caller sees on_done.
 struct TicketSink final : Sink {
@@ -370,7 +399,7 @@ std::shared_ptr<Host::Ticket> Host::find(uint64_t id) {
 }
 
 Error Host::admit(const std::string& model, std::function<Error(std::shared_ptr<Sink>, uint64_t*)> start,
-                  std::shared_ptr<Sink> sink, int64_t deadline_ns, uint64_t* id, bool session) {
+                  std::shared_ptr<Sink> sink, int64_t deadline_ns, uint64_t* id, bool session, bool alone) {
   auto mit = models_.find(model);
   if (mit == models_.end())
     return Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + model + " is not served here", "model");
@@ -385,6 +414,7 @@ Error Host::admit(const std::string& model, std::function<Error(std::shared_ptr<
   t->start = std::move(start);
   t->user = std::move(sink);
   t->session = session;
+  t->alone = alone;
   t->enq_ns = now_ns();
   t->queue_deadline_ns = t->enq_ns + m->queue_timeout_ns;
   t->user->on_admitted(t->id);
@@ -392,8 +422,9 @@ Error Host::admit(const std::string& model, std::function<Error(std::shared_ptr<
   bool run_now = false;
   {
     std::lock_guard<std::mutex> lk(m->mu);
-    if (m->inflight < m->max_inflight && m->queue.empty()) {
+    if (has_seat(*m, *t) && m->queue.empty()) {
       m->inflight += 1;
+      m->alone = t->alone;
       t->state = Ticket::kStarting;
       t->seat_ns = t->enq_ns;
       run_now = true;
@@ -467,21 +498,14 @@ void Host::finish_ticket(Ticket* t) {
     if (t->state == Ticket::kDone) return;
     if (t->state == Ticket::kStarting || t->state == Ticket::kRunning) {
       m->inflight -= 1;
+      if (t->alone) m->alone = false;
       if (t->seat_ns > 0 && !t->silent && !t->session) {  // seat-hold time of a request that ran
         const double svc = double(now_ns() - t->seat_ns);
         m->service_ewma_ns = m->service_ewma_ns <= 0 ? svc : 0.9 * m->service_ewma_ns + 0.1 * svc;
       }
     }
     t->state = Ticket::kDone;
-    const int64_t seat_now = now_ns();
-    while (m->inflight < m->max_inflight && !m->queue.empty()) {
-      auto n = m->queue.front();
-      m->queue.pop_front();
-      n->seat_ns = seat_now;
-      n->state = Ticket::kStarting;
-      m->inflight += 1;
-      next.push_back(n);
-    }
+    next = seat_waiting(*m);
   }
   {
     std::lock_guard<std::mutex> lk(tickets_mu_);
@@ -500,6 +524,7 @@ void Host::cancel(uint64_t id, int reason) {
   Model* m = t->m;
   bool was_queued = false, running = false;
   uint64_t handle = 0;
+  std::vector<std::shared_ptr<Ticket>> next;
   {
     std::lock_guard<std::mutex> lk(m->mu);
     switch (t->state) {
@@ -508,6 +533,7 @@ void Host::cancel(uint64_t id, int reason) {
         if (it != m->queue.end()) m->queue.erase(it);
         t->state = Ticket::kDone;
         was_queued = true;
+        next = seat_waiting(*m);  // a video that leaves the head of the line frees a seat for a picture
         break;
       }
       case Ticket::kStarting:
@@ -529,6 +555,7 @@ void Host::cancel(uint64_t id, int reason) {
     }
     m->c.cancelled.fetch_add(1);
     t->user->on_done(MM_ERR_CANCELLED, Error::make(MM_ERR_CANCELLED, 499, "request_cancelled", "cancelled").to_json());
+    for (auto& n : next) start_ticket(n);
     std::lock_guard<std::mutex> lk(idle_mu_);
     idle_cv_.notify_all();
   } else if (running) {
@@ -584,10 +611,16 @@ Error Host::submit_media(MediaParams&& p, std::string_view task, std::shared_ptr
   if (it != models_.end() && it->second->backend->kind() != task)
     return Error::make(MM_ERR_INVALID_REQUEST, 400, "model_not_supported", "model does not support this media task", "model");
   Backend* backend = it == models_.end() ? nullptr : it->second->backend.get();
+  if (backend && p.preview && !backend->takes_preview())
+    return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_media_request", "this model does not support previews", "preview");
+  if (backend && !p.mask.empty() && !backend->takes_mask())  // it would otherwise go unused without a word
+    return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_media_request", "this model takes no mask", "mask");
   auto shared = std::make_shared<MediaParams>(std::move(p));
+  // A video to upscale takes minutes on the model's one worker: a picture admitted beside it would only wait behind it,
+  // past its queue timeout, and keep its seat when cancelled.
   return admit(shared->model, [backend, shared](std::shared_ptr<Sink> s, uint64_t* h) {
     return backend->start_media(std::move(*shared), std::move(s), h);
-  }, std::move(sink), shared->deadline_ns, id, false);
+  }, std::move(sink), shared->deadline_ns, id, false, !shared->video.empty());
 }
 #endif
 
@@ -644,7 +677,7 @@ void Host::reaper_loop() {
     if (stop_) break;
     const int64_t now = now_ns();
     for (auto& [name, m] : models_) {
-      std::vector<std::shared_ptr<Ticket>> expired;
+      std::vector<std::shared_ptr<Ticket>> expired, next;
       {
         std::lock_guard<std::mutex> mlk(m->mu);
         for (auto it = m->queue.begin(); it != m->queue.end();) {
@@ -656,6 +689,7 @@ void Host::reaper_loop() {
             ++it;
           }
         }
+        next = seat_waiting(*m);
       }
       for (auto& t : expired) {
         {
@@ -667,6 +701,7 @@ void Host::reaper_loop() {
                               "the request waited longer than the queue timeout for a free slot; retry later");
         t->user->on_done(MM_ERR_OVERLOADED, e.to_json());
       }
+      for (auto& n : next) start_ticket(n);
     }
   }
 }

@@ -1,0 +1,22 @@
+--- a/src/families/qwen3-asr/encoder.cpp
++++ b/src/families/qwen3-asr/encoder.cpp
+@@ -4,2 +4,5 @@
+ #include <cmath>
++#include <memory>
++#include <new>
++#include <string_view>
+ #include <string>
+@@ -187,2 +190,8 @@
+     const std::vector<EncoderWindow> all = windows((int64_t) features.size() / mels_);
++    std::unique_ptr<struct ggml_gallocr, decltype(&ggml_gallocr_free)> temporary(nullptr, &ggml_gallocr_free);
++    if (all.size() > 1 && std::string_view(ggml_backend_name(backend_)).substr(0, 4) == "CUDA") {
++        temporary.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)));
++        if (!temporary) throw std::bad_alloc();
++    }
++    auto * allocator = temporary ? temporary.get() : allocr_;
+     for (size_t i = 0; i < all.size(); i += windows_per_graph_) {
+@@ -192,3 +201,3 @@
+         g.output(embeds);
+-        g.compute(backend_, allocr_);
++        g.compute(backend_, allocator);
+         const std::vector<float> part = Graph::read(embeds);

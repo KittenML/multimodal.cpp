@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -42,6 +43,9 @@ struct Mapping {
   size_t size = 0;
   std::thread reader;  // not std::jthread: Apple's and the NDK's libc++ lack it
   std::atomic<bool> stop{false};
+  // [first, last) byte offsets of the pages given back after their weights were converted, ascending. touch leaves
+  // them out: reading one would bring the file's copy back into memory beside the converted one.
+  std::vector<std::pair<size_t, size_t>> released;
 
   // Faults every page in, roughly in file order: the threads take 8 MiB blocks in turn.
   // shortcut: a spinning disk would rather have one reader; add a setting if anyone keeps models on one.
@@ -51,7 +55,9 @@ struct Mapping {
       volatile uint8_t sink = 0;
       for (size_t block = first; block < size; block += threads * kBlock) {
         for (size_t at = block; at < std::min(size, block + kBlock) && !stop.load(std::memory_order_relaxed); at += 4096) {
-          sink = data[at];
+          const auto after = std::upper_bound(released.begin(), released.end(), at,
+                                              [](size_t offset, const auto& range) { return offset < range.first; });
+          if (after == released.begin() || at >= std::prev(after)->second) sink = data[at];
         }
       }
       (void)sink;
@@ -184,15 +190,15 @@ int power_of_two(int value) {
   return p;
 }
 
-}  // namespace
-
-struct Model::Impl {
-  ggml_backend_t backend;
+// What load() reads from the pack and no computation changes: every lane has the same.
+struct Weights {
   bool gpu = false;
-  std::unique_ptr<Mapping> mapping;
-  Context weights_context{nullptr, ggml_free};
-  ggml_backend_buffer_t weights = nullptr;
-  std::unique_ptr<Buffer> derived;
+  std::shared_ptr<ggml_context> weights_context;
+  std::shared_ptr<ggml_backend_buffer> weights;
+  std::shared_ptr<ggml_backend_buffer> halved;  // Arm CPU: the BF16 weights, held as F16
+  std::shared_ptr<Buffer> derived;
+  std::shared_ptr<Mapping> mapping;  // after the buffers that point into it, so that clearing frees them first
+  ggml_backend_set_n_threads_t set_threads = nullptr;  // CPU only
 
   Stack enc{}, dec{};
   int rope_dims = 0, max_positions = 0, bos = 0, eos = 0;
@@ -208,6 +214,12 @@ struct Model::Impl {
   ggml_tensor *position, *project = nullptr, *decoder_norm, *head;
   std::vector<EncoderLayer> encoder;
   std::vector<DecoderLayer> decoder;
+};
+
+}  // namespace
+
+struct Model::Impl : Weights {
+  ggml_backend_t backend;
 
   // Decoding state: self- and cross-attention keys and values of every slot, [head, length, heads * slots].
   int slot_limit = 1;
@@ -221,9 +233,7 @@ struct Model::Impl {
     encode_graph.drop();
     step_graph.drop();
     caches.reset();
-    derived.reset();
-    if (weights) ggml_backend_buffer_free(weights);
-    weights_context.reset();
+    static_cast<Weights&>(*this) = {};  // the last lane frees them
     ggml_backend_free(backend);
   }
 
@@ -239,7 +249,7 @@ struct Model::Impl {
 };
 
 void Model::Impl::load(const std::filesystem::path& path, int threads, const std::function<void()>& warm_up) {
-  mapping = std::make_unique<Mapping>(path);
+  mapping = std::make_shared<Mapping>(path);
   struct Gguf {
     gguf_context* p = nullptr;
     ~Gguf() { if (p) gguf_free(p); }
@@ -247,7 +257,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
   ggml_context* meta = nullptr;
   const auto utf8 = path.u8string();
   gguf.p = gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {true, &meta});
-  weights_context.reset(meta);
+  weights_context.reset(meta, ggml_free);
   if (!gguf.p) fail("not a GGUF file");
   if (gguf_get_alignment(gguf.p) != 32) fail("bad alignment");
 
@@ -407,7 +417,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
   }
 
   const auto derive = [&] {
-    derived = std::make_unique<Buffer>(gain_of.size());
+    derived = std::make_shared<Buffer>(gain_of.size());
     std::vector<ggml_tensor*> made;
     for (size_t i = 0; i < gain_of.size(); ++i) made.push_back(ggml_new_tensor_1d(derived->context, GGML_TYPE_F32, E));
     derived->allocate(backend);
@@ -421,12 +431,50 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
   gpu = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
   if (!gpu) {
     auto* base = const_cast<uint8_t*>(mapping->data);
-    weights = ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping->size - data, largest);
+    weights.reset(ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping->size - data, largest),
+                  ggml_backend_buffer_free);
     if (!weights) fail("cannot wrap the mapped weights");
+    std::vector<std::pair<ggml_tensor*, size_t>> bf16;
     for (const auto& [t, at] : placed) {
-      if (t != table && ggml_backend_tensor_alloc(weights, t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
+      if (t == table) continue;
+#if defined(__aarch64__) || defined(_M_ARM64)
+      // ggml has a NEON kernel for F16 x F32 products but no Arm kernel for BF16 at any chip level: those matmuls ran
+      // on a scalar loop, 7 to 10 times slower. F16 holds every BF16 value of magnitude from 6.1e-5 to 65504 exactly.
+      // This covers every Arm CPU, an iPhone's included, where it has not been measured.
+      if (t->type == GGML_TYPE_BF16) {
+        t->type = GGML_TYPE_F16;
+        bf16.emplace_back(t, at);
+        continue;
+      }
+#endif
+      if (ggml_backend_tensor_alloc(weights.get(), t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
     }
-    const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
+    if (!bf16.empty()) {
+      // the tensors left without data: these
+      halved.reset(ggml_backend_alloc_ctx_tensors(meta, backend), ggml_backend_buffer_free);
+      if (!halved) throw std::bad_alloc();
+      ggml_backend_buffer_set_usage(halved.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+      std::vector<float> wide;
+      for (const auto& [t, at] : bf16) {
+        const auto n = ggml_nelements(t);
+        wide.resize(n);
+        ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t*>(base + at), wide.data(), n);
+        ggml_fp32_to_fp16_row(wide.data(), static_cast<ggml_fp16_t*>(t->data), n);
+#ifndef _WIN32
+        // Give the file's pages back: the F16 copy replaces them.
+        const auto page = static_cast<uintptr_t>(::sysconf(_SC_PAGESIZE));
+        const auto from = (reinterpret_cast<uintptr_t>(base + at) + page - 1) / page * page;
+        const auto to = reinterpret_cast<uintptr_t>(base + at + ggml_nbytes(t)) / page * page;
+        if (to > from) {
+          ::madvise(reinterpret_cast<void*>(from), to - from, MADV_DONTNEED);
+          const auto start = reinterpret_cast<uintptr_t>(base);
+          mapping->released.emplace_back(from - start, to - start);
+        }
+#endif
+      }
+      std::sort(mapping->released.begin(), mapping->released.end());
+    }
+    set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
         ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
     if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
     set_threads(backend, threads);
@@ -442,7 +490,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
       mapping->touch(4);
       file_read = true;
     })};
-    weights = ggml_backend_alloc_ctx_tensors(meta, backend);
+    weights.reset(ggml_backend_alloc_ctx_tensors(meta, backend), ggml_backend_buffer_free);
     if (!weights) throw std::bad_alloc();
     derive();
     // The first kernel launches load their code, 0.1 s on NVIDIA and 0.4 s on AMD. While the disk is still being read
@@ -478,7 +526,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads, const std
       ggml_backend_buffer_free(host);
     }
   }
-  ggml_backend_buffer_set_usage(weights, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  ggml_backend_buffer_set_usage(weights.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
   if (gpu) {
     ggml_backend_synchronize(backend);  // the mapping stays, for the embedding rows
@@ -619,7 +667,23 @@ void Model::Impl::build_step(int batch, int length, int states) {
   g.in[3] = input(ggml_new_tensor_4d(c, GGML_TYPE_F16, length, 1, 1, B));  // self mask
   g.in[4] = input(ggml_new_tensor_4d(c, GGML_TYPE_F16, states, 1, 1, B));  // cross mask
 
-  const auto times = [&](ggml_tensor* w, ggml_tensor* x) { return ggml_mul_mat(c, w, x); };
+  // ggml's CPU backend computes a lone row with other code than several rows, and the two round differently: llamafile
+  // takes matmuls of two or more rows only, and flash attention splits one query's keys across threads (from 512 keys:
+  // recordings over about 9 s). With quantised or BF16 weights that flipped near-tied tokens, so a recording's words
+  // depended on what else was being decoded. With these weights on a CPU, therefore,
+  //  - every row is a matmul of its own, [width, 1, rows], which runs the same kernel at every batch size;
+  //  - a lone row asks for its attention as `heads` one-head batches, which are not split.
+  // F32 and F16 weights have the same two differences, but no words changed there (0 of 328 clips), so they keep
+  // main's graph. (An earlier form of this guard, which computed two rows for a lone one, took tiny's p50 from 44.0
+  // to 52.1 ms on Arm with F32.)
+  const auto weights = decoder.front().q->type;
+  const bool odd = !gpu && (ggml_is_quantized(weights) || weights == GGML_TYPE_BF16);
+  const bool heads_apart = odd && B == 1;
+  const auto times = [&](ggml_tensor* w, ggml_tensor* x) {
+    if (!odd) return ggml_mul_mat(c, w, x);
+    auto* y = ggml_mul_mat(c, w, ggml_reshape_3d(c, x, x->ne[0], 1, x->ne[1]));
+    return ggml_reshape_2d(c, y, y->ne[0], y->ne[2]);
+  };
   const auto norm = [&](ggml_tensor* gain, ggml_tensor* t) { return ggml_mul(c, ggml_norm(c, t, kEps), gain); };
   const float scale = 1.f / std::sqrt(static_cast<float>(H));
   // [heads * head, batch]: one query of every slot, rotated to its position -> [head, heads, batch]
@@ -627,12 +691,14 @@ void Model::Impl::build_step(int batch, int length, int states) {
     return ggml_rope_ext(c, ggml_reshape_3d(c, t, H, N, B), g.in[1], nullptr, rope_dims, GGML_ROPE_TYPE_NORMAL, 0,
                          rope_base, 1.f, 0.f, 1.f, 0.f, 0.f);
   };
-  // The part of a cache the step reads, [head, length, heads, batch].
+  // The part of a cache the step reads, [head, length, heads, batch]; a lone row's heads as the batch when apart.
   const auto part = [&](ggml_tensor* rows, ggml_tensor* table, int64_t count) {
+    if (heads_apart) return ggml_view_4d(c, rows, H, count, 1, N, table->nb[1], table->nb[2], table->nb[2], 0);
     return ggml_view_4d(c, rows, H, count, N, B, table->nb[1], table->nb[2], table->nb[2] * N, 0);
   };
   const auto attend = [&](ggml_tensor* q, ggml_tensor* k, ggml_tensor* v, ggml_tensor* mask) {
-    auto* a = ggml_flash_attn_ext(c, ggml_reshape_4d(c, q, H, 1, N, B), k, v, mask, scale, 0.f, 0.f);
+    auto* queries = ggml_reshape_4d(c, q, H, 1, heads_apart ? 1 : N, heads_apart ? N : B);
+    auto* a = ggml_flash_attn_ext(c, queries, k, v, mask, scale, 0.f, 0.f);
     return ggml_reshape_2d(c, a, H * N, B);
   };
 
@@ -682,7 +748,18 @@ Model::Model(const std::filesystem::path& pack, int threads, int slots, ggml_bac
   });
 }
 
+Model::Model(const Model& other, ggml_backend_t backend) : p_(std::make_unique<Impl>()) {
+  p_->backend = backend;
+  static_cast<Weights&>(*p_) = *other.p_;
+  p_->slot_limit = other.p_->slot_limit;
+  p_->slots.resize(p_->slot_limit);
+}
+
 Model::~Model() = default;
+
+void Model::set_threads(int threads) {
+  if (p_->set_threads) p_->set_threads(p_->backend, threads);
+}
 
 int Model::max_positions() const { return p_->max_positions; }
 int Model::eos() const { return p_->eos; }
@@ -709,6 +786,19 @@ std::string Model::piece(int token) const {
 
 void Model::encode(std::span<const Audio> audio) {
   Impl& p = *p_;
+  // On a CPU ggml's attention runs other code, which rounds differently, below 64 states than from 64 on. So a
+  // recording under 0.965 s is encoded only beside recordings that are padded as it is alone (16, 32 or 48 states);
+  // padding it to 64 instead doubled the time of a 0.3 s recording and changed some words of single requests.
+  if (!p.gpu && audio.size() > 1) {
+    const auto padding = [](const Audio& a) { return std::min(round_up(static_cast<int>((a.count / kFrame + 3) / 4), 16), 64); };
+    std::vector<Audio> alike, others;
+    for (const Audio& a : audio) (padding(a) == padding(audio.front()) ? alike : others).push_back(a);
+    if (!others.empty()) {
+      encode(alike);
+      encode(others);
+      return;
+    }
+  }
   const int batch = static_cast<int>(audio.size());
   std::vector<int> states(batch);
   int longest = 1, highest = 0;

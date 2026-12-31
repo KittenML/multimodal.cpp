@@ -62,7 +62,7 @@ class ThreadPool {
  private:
   void loop(int t) {
     pin_current_thread(cpus_[t]);
-    uint64_t seen = gen_.load(std::memory_order_acquire);
+    uint64_t seen = 0;  // not gen_: a worker that starts after the first run() must still take that job
     for (;;) {
       uint64_t g;
       auto start = std::chrono::steady_clock::now();

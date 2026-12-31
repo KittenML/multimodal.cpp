@@ -1,6 +1,7 @@
 #include "flux_image_3.h"
 
 #include "cpu_gemm.h"
+#include "dit_ops.h"
 #include "fast_f16_sums.h"
 
 #include <ggml-backend.h>
@@ -196,7 +197,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  const FluxImage3Positions& joint_positions,
                                  ggml_tensor* reference_time,
                                  const FluxImage3DenoiserWeights& weights,
-                                 bool bfloat_compute, float spatial_rope_scale, bool fused, bool bfloat_conditioning) {
+                                 bool bfloat_compute, float spatial_rope_scale, bool fused, bool bfloat_conditioning,
+                                 std::vector<ggml_tensor*>* joint_states) {
   constexpr int64_t width = kHeads * kWidth;
   bfloat_conditioning |= bfloat_compute;
   ggml_tensor* reference_condition = nullptr;
@@ -260,9 +262,15 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
   auto* target_modulation = condition(ggml_mul_mat(context, weights.final_modulation, latent_condition));
   const auto target_tokens = streams[0].tokens->ne[1];
   const auto target = [&] { return ggml_view_2d(context, hidden, width, target_tokens, hidden->nb[1], 0); };
+  const auto state = [&] {
+    if (joint_states) joint_states->push_back(hidden);
+  };
+  state();
   if (fused) {
-    for (const auto& block : weights.joint_blocks)
+    for (const auto& block : weights.joint_blocks) {
       hidden = flux_image_3_fused_block(context, hidden, joint_segments, joined_modulation, joint_positions, block);
+      state();
+    }
     const auto last = segment(target_modulation, target_tokens);
     return ggml_mul_mat(context, weights.final_projection, modulate(context, target(), {&last, 1}));
   }
@@ -270,9 +278,11 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
   auto* shift = modulation_slice(context, joined_modulation, width, 0);
   auto* scale = modulation_slice(context, joined_modulation, width, 1);
   auto* gate = modulation_slice(context, joined_modulation, width, 2);
-  for (const auto& block : weights.joint_blocks)
+  for (const auto& block : weights.joint_blocks) {
     hidden = flux_image_3_block(context, hidden, shift, scale, gate, joint_positions, nullptr, block,
                                bfloat_compute, spatial_rope_scale);
+    state();
+  }
   auto* finished = modulate(context, target(), modulation_slice(context, target_modulation, width, 0),
                             modulation_slice(context, target_modulation, width, 1), bfloat_compute);
   return round(ggml_mul_mat(context, weights.final_projection, finished));
@@ -474,6 +484,27 @@ void flux_image_3_bfloat16_matmuls(ggml_context* context, ggml_tensor* output) {
     if (node->op != GGML_OP_MUL_MAT || node->src[0]->op != GGML_OP_NONE || node->src[0]->type != GGML_TYPE_BF16) continue;
     if (!ggml_prec_set_acc(node, GGML_PREC_BF16))
       throw std::runtime_error("GGML refused the BF16 matmul precision for a FLUX matmul");
+  }
+}
+
+bool flux_image_3_wants_dense_matmuls(ggml_backend* backend) {
+  const int capability = dit_compute_capability(backend);
+  return capability == 800 || capability == 900;
+}
+
+void flux_image_3_dense_matmuls(ggml_context* context, ggml_tensor* output, ggml_backend* backend) {
+  auto* graph = ggml_new_graph_custom(context, 16384, false);
+  ggml_build_forward_expand(graph, output);
+  for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+    auto* node = ggml_graph_node(graph, i);
+    auto* weight = node->src[0];
+    if (node->op != GGML_OP_MUL_MAT || !ggml_is_quantized(weight->type) || !ggml_is_contiguous(weight) ||
+        ggml_n_dims(weight) > 2 || node->src[1]->type != GGML_TYPE_F32)
+      continue;
+    auto* dense = dit_op(context, "ggml_internal_dit_dequant", GGML_TYPE_BF16, {weight->ne[0], weight->ne[1], 1}, {weight});
+    if (!ggml_backend_supports_op(backend, dense)) continue;
+    node->src[0] = dense;
+    ggml_prec_set_acc(node, GGML_PREC_BF16);
   }
 }
 

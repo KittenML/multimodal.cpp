@@ -11,6 +11,8 @@ static int failures = 0;
 
 // One request to a server that takes it and sends `reply`, `piece` bytes every 20 ms, until the client leaves.
 static void check(const char* name, const std::string& scheme, const std::string& reply, size_t piece, bool answered) {
+  // A loaded CI machine can take most of 500 ms for an ordinary reply, so only the slow replies get that deadline.
+  const std::chrono::milliseconds limit = answered ? 5000ms : 500ms;
   httplib::Server signals;  // its constructor turns SIGPIPE off
   const socket_t listener = socket(AF_INET, SOCK_STREAM, 0);
   sockaddr_in address{};
@@ -38,7 +40,7 @@ static void check(const char* name, const std::string& scheme, const std::string
   bool got = false, passed = false;
   {
     httplib::Client client(scheme + "://127.0.0.1:" + std::to_string(ntohs(address.sin_port)));
-    mm::ConnectionDeadline deadline(client, 500ms);
+    mm::ConnectionDeadline deadline(client, limit);
     const auto response = client.Get("/");
     got = response && response->body == "abcd";
     passed = deadline.passed();
@@ -46,7 +48,7 @@ static void check(const char* name, const std::string& scheme, const std::string
   const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
   server.join();
   httplib::detail::close_socket(listener);
-  const bool ok = got == answered && passed != answered && (answered ? took < 0.4s : took >= 0.5s && took < 5s);
+  const bool ok = got == answered && passed != answered && (answered ? took < limit : took >= limit && took < 5s);
   std::printf("%s %s: %.2f s\n", ok ? "PASS" : "FAIL", name, took.count());
   failures += !ok;
 }

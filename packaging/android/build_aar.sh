@@ -9,7 +9,7 @@ SRC=$(cd "$(dirname "$0")/../.." && pwd)
 NDK=${ANDROID_NDK:?set ANDROID_NDK}
 BUILD=${BUILD:-$SRC/build/android}
 OUT=${OUT:-$SRC/dist}
-VER=${VER:-0.1.5}
+VER=${VER:-0.1.6}
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -32,7 +32,7 @@ if [[ ";$PACKAGED_MODELS;" == *';turbo;'* ]]; then
   fi
 fi
 if grep -qx 'MM_GPL:BOOL=ON' "$BUILD/CMakeCache.txt"; then
-  cp "$SRC/subbackends/tts08/licenses/GPL-3.0.txt" "$W/assets/multimodal/"
+  cp "$SRC/models/kitten_tts/tts08/licenses/GPL-3.0.txt" "$W/assets/multimodal/"
   cp "$SRC/models/sano/NOTICE" "$W/assets/multimodal/NOTICE.sano"
 fi
 LIB=$BUILD/lib/libmultimodal.so

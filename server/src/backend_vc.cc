@@ -451,7 +451,7 @@ class VcBackend final : public Backend {
     req->tts = false;
     req->asr_stream = req->open = stream;
     req->input_samples = p.pcm.size();
-    if (p.detector) req->finder.emplace(*p.detector, p.pause);
+    if (p.detector) req->finder.emplace(*p.detector, p.pause, p.vad_threshold);
     // KittenASR cuts a recording itself when max_chunk_sec says how.
     const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(at_once(p.partial_text)) * 16000;
     const bool too_long = limit && p.sample_rate == 16000 && p.pcm.size() > limit;
@@ -459,11 +459,13 @@ class VcBackend final : public Backend {
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "align_text needs the whole recording at once, without vad", "align_text");
     if (too_long || (speech_only && !stream)) {
+      // In parts of 60 seconds Parakeet can leave out long stretches of speech, so a longer recording gets parts of 30.
+      const size_t part = plugin_ == "parakeet" && too_long ? std::min<size_t>(limit, 30 * 16000) : limit;
       std::vector<AudioPiece> stretches{{0, p.pcm.size()}};
       if (speech_only) stretches = std::move(p.speech);
       for (const auto& [from, to] : stretches)
         for (const auto& [begin, end] : split_audio(std::span<const float>(p.pcm).subspan(from, to - from),
-                                                    limit ? limit : to - from, std::min<size_t>(limit / 2, 10 * 16000)))
+                                                    part ? part : to - from, std::min<size_t>(part / 2, 10 * 16000)))
           req->pieces.push_back({from + begin, from + end});
       req->asr = std::move(p);
       req->want_words = req->asr.word_timestamps;
@@ -614,6 +616,7 @@ class VcBackend final : public Backend {
     json segments = json::array(), words = json::array();
     json segment_words = json::array();  // how many of `words` each segment brought
     json frame_probabilities;  // null unless the model reports them
+    json frame_embeddings;     // null unless asked for
     std::string language;
     // A recording longer than the model takes at once is cut at quiet moments, and its pieces run in turn as one
     // request. shortcut: one at a time, run them together when a model that batches needs the speed.
@@ -744,6 +747,7 @@ class VcBackend final : public Backend {
     r.fed += take;
     const size_t keep = std::min(r.fed, kOverlap);
     r.waiting.erase(r.waiting.begin(), r.waiting.begin() + ptrdiff_t(r.fed - keep));
+    if (cut) r.live.silence_speech(std::span(r.waiting).first(keep));
     r.fed = cut ? 0 : keep;
     return st == MM_OK ? Error{} : from_vc(st, &e);
   }
@@ -1112,6 +1116,12 @@ class VcBackend final : public Backend {
           r.frame_probabilities = std::move(f["frame_probabilities"]);
           break;
         }
+        if (f.is_object() && f.contains("frame_embeddings")) {  // the values are the event's bytes
+          r.frame_embeddings = std::move(f["frame_embeddings"]);
+          r.frame_embeddings["dtype"] = "float32";
+          r.frame_embeddings["data"] = base64(std::string_view(reinterpret_cast<const char*>(ev.data), ev.data_len));
+          break;
+        }
         const std::string t = ev.text ? ev.text : "";
         if ((!r.pieces.empty() || r.cut || r.offset_s > 0) &&
             t.find_first_not_of(' ') == std::string::npos) break;  // a silent piece is no subtitle
@@ -1189,6 +1199,7 @@ class VcBackend final : public Backend {
             if (r.want_words) out["words"] = r.words;
             if (r.want_words) out["segment_words"] = r.segment_words;  // for the server's speaker labels
             if (!r.frame_probabilities.is_null()) out["frame_probabilities"] = std::move(r.frame_probabilities);
+            if (!r.frame_embeddings.is_null()) out["frame_embeddings"] = std::move(r.frame_embeddings);
             r.sink->on_done(MM_OK, out);
           }
         } else if (ev.status == MM_ERR_CANCELLED) {

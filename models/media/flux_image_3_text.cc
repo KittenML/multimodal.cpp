@@ -23,6 +23,10 @@
 #include <stdexcept>
 #include <string>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 namespace vc::media {
 namespace {
 
@@ -44,7 +48,7 @@ using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_f
 
 // A second command queue on the device, so weight copies overlap graph work. Null when the device cannot do that, or has
 // no memory for a queue: the layers are then copied between the graphs.
-Backend copy_queue(ggml_backend* backend) {
+Backend new_copy_queue(ggml_backend* backend) {
   auto* device = ggml_backend_get_device(backend);
   ggml_backend_dev_props properties;
   ggml_backend_dev_get_props(device, &properties);
@@ -117,6 +121,14 @@ struct FluxImage3Text::Model {
     // after the layer runs, so the encoder never holds more than one layer (the weights are read once per prompt).
     // Prompt upsampling reads every layer per token, so it keeps the pages until the caption is done.
     mapped_layers = stream_device && ggml_backend_dev_type(ggml_backend_get_device(stream_device)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    // On macOS, Metal uses host memory: each streamed layer is copied
+    // straight from the file's pages. The prompt upsampler reads the layers on `device`, which needs its own copy.
+    if (stream_device && !pin_weights && !upsampler && gguf(checkpoint)) {
+      auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(stream_device));
+      file_layers = registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL";
+    }
+#endif
     // A GGUF whose layer matrices are already block-quantized (Q4_K, Q4_0, Q8_0, ...; vc-gguf-quantize) runs them at
     // their stored type: no widening or requantizing at load, so a mapped CPU stream reads the 4-bit blocks in place.
     prequantized = gguf(checkpoint) && ggml_is_quantized(weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type);
@@ -139,7 +151,7 @@ struct FluxImage3Text::Model {
     std::vector<std::pair<ggml_tensor*, const MiniMaxH3Weight*>> uploads;
     const auto place = [&](ggml_tensor* tensor, const std::string& name) {
       const auto& source = weights.at(name);
-      if (mapped_layers && source.type == tensor->type)
+      if ((mapped_layers || file_layers) && source.type == tensor->type)
         tensor->data = const_cast<uint8_t*>(source.data);  // read-only mapping; ggml never writes weights
       else
         uploads.emplace_back(tensor, &source);
@@ -202,7 +214,8 @@ struct FluxImage3Text::Model {
           return [&](size_t i) { weights.upload(uploads[i].first, *uploads[i].second, true); };
         });
       };
-      registered = RegisteredMemory::create(parameters.get(), ggml_backend_get_device(stream_device));
+      registered = RegisteredMemory::create(parameters.get(), ggml_backend_get_device(stream_device),
+                                            is_recent_radeon(ggml_backend_get_device(stream_device)));
       if (registered) {
         read();
         if (!registered->lock()) registered.reset();
@@ -213,7 +226,8 @@ struct FluxImage3Text::Model {
         ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         read();
       }
-      uploader = copy_queue(stream_device);
+      uploader = new_copy_queue(stream_device);
+      join_uploads = is_recent_radeon(ggml_backend_get_device(stream_device));
       return;
     }
     if (!uploads.empty()) buffer = allocate(parameters.get(), backend);
@@ -312,8 +326,11 @@ struct FluxImage3Text::Model {
       for (size_t i = 0, tap = 0; i < layers.size(); ++i) {
         if (check_cancel) check_cancel();
         for (auto member : layer_fields) {
-          if (mapped_layers) (working_weights.*member)->data = (layers[i].*member)->data;
-          else ggml_backend_tensor_copy(layers[i].*member, working_weights.*member);
+          auto* weight = layers[i].*member;
+          if (mapped_layers) (working_weights.*member)->data = weight->data;
+          else if (file_layers && !weight->buffer)
+            ggml_backend_tensor_set(working_weights.*member, weight->data, 0, ggml_nbytes(weight));
+          else ggml_backend_tensor_copy(weight, working_weights.*member);
         }
         compute();
         if (mapped_layers)
@@ -422,10 +439,9 @@ struct FluxImage3Text::Model {
       if (check_cancel) check_cancel();
       for (auto& half : halves) {
         if (i > 0) ggml_backend_event_wait(uploader.get(), half.computed.get());
-        for (auto member : half.fields) {
-          const auto* source = layers[i].*member;
-          ggml_backend_tensor_set_async(uploader.get(), staged.*member, source->data, 0, ggml_nbytes(source));
-        }
+        std::vector<Upload> uploads;
+        for (auto member : half.fields) uploads.push_back({(layers[i].*member)->data, staged.*member});
+        upload_async(uploader.get(), uploads, join_uploads);
         ggml_backend_event_record(half.loaded.get(), uploader.get());
         ggml_backend_event_wait(stream_device, half.loaded.get());
         if (ggml_backend_graph_compute_async(stream_device, half.graph) != GGML_STATUS_SUCCESS)
@@ -454,11 +470,13 @@ struct FluxImage3Text::Model {
   Buffer buffer;
   std::unique_ptr<RegisteredMemory> registered;  // pinned weights, in place of buffer
   Backend uploader;  // copies streamed layers while stream_device computes
+  bool join_uploads = false;
   ggml_backend* backend;
   ggml_backend* stream_device;
   mutable GpuScratch scratch;  // of the backend that runs the layers
   bool float32_compute;
   bool mapped_layers = false;
+  bool file_layers = false;  // Metal: streamed layers stay in the mapped file, without a buffer
   bool publisher_rounding = false;  // BF16 on a CPU: round RoPE and attention where the published encoder does
   bool prequantized = false;
   static constexpr std::array layer_fields{
@@ -614,5 +632,7 @@ FluxImage3Prompt FluxImage3Text::encode(std::string_view prompt, const std::func
                                         size_t max_tokens) const {
   return model_->encode(prompt, check_cancel, max_tokens);
 }
+
+ggml_backend* FluxImage3Text::copy_queue() const { return model_->uploader.get(); }
 
 }  // namespace vc::media

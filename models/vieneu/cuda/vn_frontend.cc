@@ -1,7 +1,7 @@
 // models/vieneu/cuda/vn_frontend.cc: see vn_frontend.h. Comments name the vendor function each piece ports.
 #include "vn_frontend.h"
 
-#include <dlfcn.h>
+#include "vn_dl.h"
 
 #include <algorithm>
 #include <cmath>
@@ -474,13 +474,13 @@ void merge_short_chunks(std::vector<std::u32string>& chunks, std::vector<std::st
 // ------------------------------------------------------------------ sea-g2p C ABI
 SeaG2p::~SeaG2p() {
   if (h_ && close_) close_(h_);
-  if (lib_) dlclose(lib_);
+  if (lib_) close_library(lib_);
 }
 std::string SeaG2p::open(const std::string& library, const std::string& dict) {
-  lib_ = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!lib_) return std::string("cannot load sea-g2p: ") + dlerror();
+  lib_ = open_library(library);
+  if (!lib_) return std::string("cannot load sea-g2p: ") + library_error();
   auto bind = [&](auto& fn, const char* name) {
-    fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(dlsym(lib_, name));
+    fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(library_symbol(lib_, name));
     return fn != nullptr;
   };
   if (!bind(abi_, "sea_g2p_abi_version") || !bind(err_, "sea_g2p_last_error") || !bind(open_, "sea_g2p_open") ||

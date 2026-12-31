@@ -1,5 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, said, select, soundOf, tool, useDevice, value, wavHeader} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, keep, keyOf, letters, manifest, moveToCloud, note, params, placed, quote, said, select, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
 
@@ -8,18 +9,24 @@ const SHAPES = [["Square", 1], ["Landscape", 4 / 3], ["Portrait", 3 / 4], ["Wide
 const STEP = 32, SECONDS = [1, 2, 3, 5, 10]; // the page's sides are multiples of 32, or of a model's larger step; lengths are one frame plus a multiple of 8
 const PIXELS = 160e6; // the most a video may have in all its frames
 const queue = [];
+// Keep only request settings and references to the already prepared Blobs in this tab.
+const failed = new WeakMap(), retrying = new WeakMap(), revealRetry = new WeakSet();
 let now = null; // the one the model is working on
+const previewTakes = new WeakSet(); // opt-in is per request and never stored with a result
+let previewGeneration = 0;
+let previewEnabled = false;
 // The queue lives in this page only, so the browser asks before a reload or a closed tab loses it.
 addEventListener("beforeunload", event => { if (now || queue.length) event.preventDefault(); });
 
 // Size and length
-const ORDER = ["image", "end_image", "audio"]; // the server lists them by name
-const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
+const ORDER = ["image", "mask", "end_image", "audio"]; // the server lists them by name
+// A video to edit (an input of type mp4) has no slot here: video editing is a terminal and HTTP feature.
+const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main && !input.types.includes("mp4")).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
 const isSound = input => input.types.includes("wav");
 // A very wide or tall picture is clamped to the longest side, which loses area. While its size stands, the area is the one before.
 const sizedBy = m => S.before[m.id]?.now === `${value(m, "width")}x${value(m, "height")}` ? S.before[m.id].was : null;
 const areaOf = (m, was = sizedBy(m)) => ["width", "height"].reduce((area, side) => area * (was ? was[side] ?? m.params[side].default : value(m, side)), 1);
-function sizeFor(m, ratio, area = areaOf(m)) {
+function sizeFor(m, ratio, area = areaOf(m) || 1024 * 1024) { // no area: a model with no size of its own
   const {width, height} = m.params, w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
   const side = (v, p) => { const step = Math.max(STEP, p.step ?? STEP); return Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / step) * step)); };
   return [side(w, width), side(h, height)];
@@ -28,6 +35,7 @@ const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXEL
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
 const pictured = kind => Object.values(S[kind].refs).some(list => list.some(ref => ref.url));
 function takeShape(m, ratio) { // of a picture; S.before keeps what the model had
+  if (m.params.width.default === undefined && !value(m, "width")) return; // the model takes its size from the picture
   const was = sizedBy(m) ?? {width: S.values[m.id]?.width, height: S.values[m.id]?.height};
   const [width, height] = sizeFor(m, ratio);
   set(m, {width, height});
@@ -46,8 +54,10 @@ export function drawShapes(m) {
   const sizes = [...new Set([[w, h], ...areas.map(area => sizeFor(m, w / h, area))].map(size => size.join(" x ")))].sort((a, b) => a.split(" x ")[0] - b.split(" x ")[0]);
   const lengths = frames && [...new Set([now, frames.default, ...SECONDS.map(s => 8 * Math.round(fps * s / 8) + 1)])].filter(n => n <= longest(m, w, h)).sort((a, b) => a - b);
   const shape = ratio => { const [a, b] = ratio > 1 ? [20, 20 / ratio] : [20 * ratio, 20]; return `<svg class="shape" viewBox="0 0 24 24" aria-hidden="true"><rect x="${12 - a / 2}" y="${12 - b / 2}" width="${a}" height="${b}" rx="2.5"/></svg>`; };
+  const preview = S.kind === "image" && m.id === "flux-3-image-klein" && !pictured("image")
+    ? `<label class="check"><input type="checkbox" id="image-preview" ${previewEnabled ? "checked" : ""}> Show rough preview while generating</label>` : "";
   return `<h2>Shape</h2><div class="cards shapes">${SHAPES.map(([name, ratio]) => `<button type="button" id="s-${name}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b>${name}</b></button>`).join("")}</div>
-    <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : `<label>How many<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>`;
+    <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size.trim() === "x" ? "Automatic" : size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : `<label>How many<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>${preview}`;
 }
 export function pickSize(m, {shape, size, frames, count}) {
   if (frames) return set(m, {frames: Number(frames)});
@@ -65,9 +75,20 @@ export async function pickModel(id) {
   await choose(id);
   if (ratio && at.model === id) { takeShape(S.manifests[id], ratio); drawBox(); }
 }
+export function setPreview(enabled) { previewEnabled = Boolean(enabled); }
+export function resetPreview() {
+  previewEnabled = false;
+  previewGeneration++;
+  for (const take of queue) previewTakes.delete(take);
+  if (now && previewTakes.delete(now.take)) { now.preview = false; tell(); }
+  try {
+    const canvas = $("#stage canvas");
+    canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+  } catch {}
+}
 
 // What a picture starts from
-const slot = (kind, role, input) => isSound(input) ? "Sound" : role === "end_image" ? "Last frame" : kind === "video" ? "First frame" : "Add a picture";
+const slot = (kind, role, input) => isSound(input) ? "Sound" : role === "mask" ? "Mask" : role === "end_image" ? "Last frame" : kind === "video" ? "First frame" : "Add a picture";
 export function drawRefs(m) {
   const {refs} = S[S.kind];
   if (!pictured(S.kind)) giveShapeBack(m);
@@ -82,10 +103,12 @@ const drawn = blob => createImageBitmap(blob).catch(() => { throw {message: "Tha
 export async function addRefs(files, role) {
   const {kind} = S, at = S[kind], m = S.manifests[at.model];
   at.problem = null;
+  if (kind === "image") resetPreview();
   try {
     for (const file of files) {
       const sound = /^(audio|video)\//.test(file.type), fits = roles(m).filter(([, input]) => isSound(input) === sound);
-      const to = role ?? (fits.find(([name, input]) => (at.refs[name]?.length ?? 0) < (input.max_items ?? 1)) ?? fits[0])?.[0];
+      // A mask goes only where it was put: another picture replaces the first one.
+      const to = role ?? (fits.find(([name, input]) => name !== "mask" && (at.refs[name]?.length ?? 0) < (input.max_items ?? 1)) ?? fits[0])?.[0];
       if (!to) throw {message: "This model cannot use that file.", hint: "Choose another model, or continue without it."};
       const most = m.inputs[to].max_items ?? 1, ref = {name: file.name || "Picture", blob: file};
       if (isSound(m.inputs[to])) await decode(file, 48000).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });
@@ -155,6 +178,10 @@ export async function create() {
   const {kind} = S, at = S[kind], text = $("#text").value.trim(), m = S.manifests[at.model];
   if (!text) return $("#text").focus();
   at.problem = null;
+  const there = inCloud(m.id); // before the pictures are prepared: the model may be moved meanwhile
+  const requestedPreview = kind === "image" && m.id === "flux-3-image-klein" && !pictured(kind) && previewEnabled;
+  const requestedPreviewGeneration = previewGeneration;
+  previewEnabled = false;
   const all = params(m, true), refs = {};
   if (!(all.seed >= 0)) all.seed = chance(); // none, or -1
   const count = kind === "image" ? howMany(m) : 1;
@@ -164,16 +191,18 @@ export async function create() {
     for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
   for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
-    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), device: S.runOn[m.id], model: m.id, name: m.name, set: {...all, seed: all.seed + i}, values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: all.width, height: all.height});
+    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...all, seed: all.seed + i}, there), values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: all.width, height: all.height, preview: requestedPreview && requestedPreviewGeneration === previewGeneration});
 }
 function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
+  if (take.preview) previewTakes.add(take);
+  delete take.preview;
   S.takes.push(take);
   queue.push(take);
   const open = take.kind === S.kind; // preparing pictures takes a moment, and the other screen may be open by now
   if (open) $("#tiles").prepend(tile(take));
   if (now?.take.kind !== take.kind || current()?.done) select(take);
-  if (open && matchMedia("(max-width:720px)").matches) $("#stage").scrollIntoView({block: "start"}); // there the results are under the form
+  if (open && matchMedia("(max-width:860px)").matches) $("#stage").scrollIntoView({block: "start"}); // there the results are under the form
   drawQueue();
   drawEmpty();
   drawBox();
@@ -181,27 +210,49 @@ function add(what) {
 }
 async function work() {
   if (now || !queue.length) return;
-  const take = queue.shift(), job = now = {take, stop: new AbortController(), began: performance.now(), step: 0}, watch = setInterval(tell, 500);
+  const take = queue.shift(), job = now = {take, stop: new AbortController(), began: performance.now(), step: 0, previewGeneration}, watch = setInterval(tell, 500);
   isCold(job);
   redraw(take);
+  const replay = retrying.get(take);
+  retrying.delete(take);
+  let snapshot = replay, response, terminal, last;
   try {
-    const m = await manifest(take.model), inputs = {};
-    for (const [role, list] of Object.entries(take.refs)) {
-      const all = await Promise.all(list.map(async ({blob}) => base64(new Uint8Array(await blob.arrayBuffer()))));
-      inputs[role] = m.inputs[role].max_items > 1 ? all : all[0];
+    const m = replay && !take.cloud ? null : await manifest(take.model); // Cloud's request is built from the model each time
+    const fields = replay ? null
+      : {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true}};
+    const roles = replay?.roles ?? Object.entries(take.refs).map(([role, list]) =>
+      ({role, multiple: m.inputs[role].max_items > 1, blobs: list.map(ref => ref.blob)}));
+    if (!replay && take.kind === "image") snapshot = {settings: JSON.stringify(fields), roles};
+    const inputs = {};
+    for (const {role, multiple, blobs} of roles) {
+      const all = await Promise.all(blobs.map(async blob => base64(new Uint8Array(await blob.arrayBuffer()))));
+      inputs[role] = multiple ? all : all[0];
     }
-    const response = await api("/v1/generate", {body: {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true}, inputs}, signal: job.stop.signal});
-    let last;
+    if (take.cloud) {
+      const [path, body] = cloudRequest(m, {prompt: take.text, params: {...take.set, stream: true}, inputs});
+      response = await cloudFetch(path, {body, signal: job.stop.signal, take});
+    } else response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
     for await (const event of eventsOf(response)) {
-      if (event.error) throw event.error;
+      if (event.error) {
+        if (event.type === "error") terminal = event.error;
+        throw event.error;
+      }
       if (!event.steps) { last = event; continue; }
+      if (event.preview_b64 && previewTakes.has(take)) {
+        const shown = await paintPreview($("#stage canvas"), event.preview_b64, job.stop.signal, () => now === job &&
+          job.previewGeneration === previewGeneration && S.kind === "image" && S.image.model === take.model && current() === take);
+        if (shown) { job.preview = true; tell(); }
+      }
+      abortIfStopped(job);
       job.at = performance.now();
       if (!job.step || event.step <= job.step) { job.first = event.step; job.since = job.at; }
       Object.assign(job, {step: event.step, steps: event.steps});
       tell();
     }
+    abortIfStopped(job);
     if (!last?.b64_json) throw {message: "The model stopped before the end.", hint: "Try again, or choose a smaller size."};
     const file = new Blob([Uint8Array.from(atob(last.b64_json), c => c.charCodeAt(0))], {type: take.kind === "video" ? "video/mp4" : "image/png"});
+    abortIfStopped(job);
     take.took = performance.now() - job.began;
     take.done = true;
     await keep(take, file);
@@ -213,16 +264,44 @@ async function work() {
       return amend(take, seen);
     });
   } catch (error) {
-    drop(take);
+    const cancelled = error.name === "AbortError" || (take.kind === "image" && job.stop.signal.aborted);
+    const offer = snapshot && !cancelled && !replay && !last?.b64_json && terminal?.code === "media_generation_failed";
+    if (offer) failed.set(take, {snapshot, message: terminal.message || "Picture generation failed."});
+    else {
+      if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
+      drop(take);
+    }
     giveBack(take.kind, take.text);
-    if (error.name !== "AbortError") S[take.kind].problem = error.message ? error : {message: String(error), hint: ""};
+    if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json
+      ? {message: "The picture outcome is unknown.", hint: "The connection ended without a result or a confirmed generation error."}
+      : error.message ? error : {message: String(error), hint: ""};
   }
   clearInterval(watch);
   now = null;
+  rememberRetryFocus(take, replay);
   drawQueue();
-  if (take.done) redraw(take, true);
+  if (take.done || failed.has(take)) redraw(take, take.done);
   if (S.kind === take.kind) drawBox();
   work();
+}
+const abortIfStopped = job => {
+  if (job.stop.signal.aborted) throw new DOMException("The request was cancelled.", "AbortError");
+};
+export async function paintPreview(canvas, encoded, signal, current) {
+  let bitmap;
+  try { bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], {type: "image/png"})); }
+  catch { return false; }
+  try {
+    if (!canvas?.isConnected || signal.aborted || !current()) return false;
+    const context = canvas.getContext("2d"), scale = Math.min(canvas.width / bitmap.width, canvas.height / bitmap.height);
+    if (!context) return false;
+    const width = bitmap.width * scale, height = bitmap.height * scale;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+    return true;
+  } catch {
+    return false;
+  } finally { try { bitmap.close?.(); } catch {} }
 }
 const picture = async (kind, url) => {
   if (kind === "image") { const image = new Image(); image.src = url; await image.decode(); return image; }
@@ -250,10 +329,10 @@ async function lastFrame(file) {
 // Results
 function state(take) {
   if (now?.take !== take) return now && now.take.kind !== take.kind ? `Waiting for the ${now.take.kind === "image" ? "picture" : "video"} to finish` : "Waiting"; // the other screen's job
-  if (!now.step) return `${now.cold ? "Loading the model" : "Starting"}, ${clock((performance.now() - now.began) / 1000)}`;
-  if (now.step === now.steps) return "Finishing";
+  if (!now.step) return `${take.cloud ? cloud.status?.state === "starting" ? "Cloud is starting" : "Waiting for a free GPU" : now.cold ? "Loading the model" : "Starting"}, ${clock((performance.now() - now.began) / 1000)}`;
+  if (now.step === now.steps) return `${now.preview ? "Rough preview, " : ""}Finishing`;
   const left = now.step > now.first ? ((now.at - now.since) / (now.step - now.first) * (now.steps - now.step) - (performance.now() - now.at)) / 1000 : 0;
-  return `Step ${now.step} of ${now.steps}` + (left >= 90 ? `, ${Math.round(left / 60)} min left` : left >= 1 ? `, ${Math.round(left)} s left` : "");
+  return `${now.preview ? "Rough preview, " : ""}Step ${now.step} of ${now.steps}` + (left >= 90 ? `, ${Math.round(left / 60)} min left` : left >= 1 ? `, ${Math.round(left)} s left` : "");
 }
 function tell() {
   if (!now) return;
@@ -263,14 +342,21 @@ function tell() {
   for (const other of queue) for (const el of document.querySelectorAll(`[data-of="${other.id}"]:not(progress)`)) el.textContent = state(other);
 }
 const waiting = take => `<progress data-of="${take.id}" value="${now?.take === take ? now.step / (now.steps ?? 1) : 0}" aria-label="Progress"></progress>`;
-const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : waiting(take);
+const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : failed.has(take) ? "Failed" : waiting(take);
 function tile(take) {
   const el = document.createElement("li");
   el.id = "t-" + take.id;
-  el.innerHTML = `<button type="button" data-tool="select" aria-label="${esc(take.text)}" title="${esc(take.text)}">${inside(take)}${star(take)}${take.seconds ? `<small>${take.seconds.toFixed(1)} s</small>` : ""}</button>`;
+  const label = failed.has(take) ? `${take.text}, failed` : take.text;
+  el.innerHTML = `<button type="button" data-tool="select" aria-label="${esc(label)}" title="${esc(take.text)}">${inside(take)}${star(take)}${take.seconds ? `<small>${take.seconds.toFixed(1)} s</small>` : ""}</button>`;
   $("img", el)?.addEventListener("load", event => URL.revokeObjectURL(event.target.src));
   if (take.id === S.on) el.setAttribute("aria-current", "true");
   return el;
+}
+// What runs or waits for Cloud is cancelled, as by each tile's Cancel. Without a kind, pictures and clips alike.
+export function cancelCloud(kind) {
+  const held = take => take.cloud && (!kind || take.kind === kind);
+  for (const take of queue.filter(held).reverse()) usePicture(take, "cancel"); // the waiting ones first, so that none starts
+  if (now && held(now.take)) now.stop.abort();
 }
 export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...listed(S.kind).map(tile)); };
 // One press for the whole queue of the screen on show, once there is more than one.
@@ -293,24 +379,40 @@ function redraw(take, fresh) {
   retile(take);
   if (S.kind === take.kind && S.on === take.id) select(take, take.kind, fresh);
 }
+// A completed image can grow the stage after the focused tile was restored.
+function rememberRetryFocus(take, replay) {
+  const focused = document.activeElement;
+  if (!replay || !take.done || !document.getElementById("t-" + take.id)?.contains(focused)) return;
+  // Wide screens scroll #results and phones scroll #create. A tile the user has scrolled fully away from stays there.
+  const at = focused.getBoundingClientRect();
+  if (["#create", "#results"].every(query => { const view = $(query).getBoundingClientRect(); return at.top < view.bottom && at.bottom > view.top; })) revealRetry.add(take);
+}
+function revealRetryFocus(take) {
+  requestAnimationFrame(() => {
+    const tile = document.getElementById("t-" + take.id), focused = document.activeElement;
+    if (current() === take && tile?.contains(focused)) focused.scrollIntoView({block: "nearest", inline: "nearest"});
+  });
+}
 let shown = "";
 export async function drawStage(fresh) {
   const take = current(), el = $("#stage"), url = shown, focus = el.contains(document.activeElement);
   if (!take) el.replaceChildren();
+  else if (failed.has(take)) el.innerHTML = `<p id="picture-failure" role="status" tabindex="-1">${esc(failed.get(take).message)}</p><p>${esc(take.text)}</p><div class="chips"><button type="button" class="chip" data-tool="retry" aria-describedby="picture-failure">Retry</button><button type="button" class="chip" data-tool="dismiss-failure">Dismiss</button></div>`;
   else if (!take.done) el.innerHTML = `<div class="wait"><canvas width="${take.width}" height="${take.height}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
   else {
     const file = await soundOf(take).catch(() => null);
-    if (current() !== take) return;
-    if (!file) el.innerHTML = "<p>This one is no longer in the browser.</p>";
+    if (current() !== take) { revealRetry.delete(take); return; }
+    if (!file) { revealRetry.delete(take); el.innerHTML = "<p>This one is no longer in the browser.</p>"; }
     else {
       shown = URL.createObjectURL(file);
       el.innerHTML = take.kind === "video" ? `<video src="${shown}" controls loop playsinline></video>` : `<button type="button" data-tool="large" title="Full screen"><img src="${shown}" alt="${esc(take.text)}"></button>`;
       const film = $("video", el);
+      if (revealRetry.delete(take)) $("img", el)?.addEventListener("load", () => revealRetryFocus(take), {once: true});
       if (film) film.onerror = () => { el.innerHTML = "<p>This browser cannot play the video. Save the file instead.</p>"; };
       if (film && fresh && S.page === "video" && !micOpen()) film.play().catch(() => {});
     }
   }
-  if (focus) $("button,video", el)?.focus({preventScroll: true});
+  if (focus) $("#picture-failure,button,video", el)?.focus({preventScroll: true}); // never from Cancel onto Retry
   if (url && url !== shown) URL.revokeObjectURL(url);
 }
 export const pictureTools = take => tool("again", "Make another") + tool("edit", "Change the prompt") + (take.kind === "image" ? tool("image", "Use as a reference") + tool("video", "Make a video from it") : tool("next", "Continue from the last frame")) + tool("save", `Save ${take.format.toUpperCase()}`);
@@ -324,10 +426,37 @@ const start = (kind, blob, name) => { // from a result
   return addRefs([new File([blob], name, {type: "image/png"})], "image").then(() => $("#text").focus());
 };
 export function usePicture(take, name) {
-  if (name === "cancel") {
+  if (name === "select" && failed.has(take)) {
+    select(take);
+    // Let Tab reach Retry from the error. Repeating Enter on the tile cannot start a request.
+    $("#picture-failure")?.focus();
+  } else if (name === "retry" || name === "dismiss-failure") {
+    const failure = failed.get(take);
+    if (!failure || !S.takes.includes(take)) return true;
+    failed.delete(take);
+    const focus = $("#stage").contains(document.activeElement);
+    if (name === "dismiss-failure") {
+      if (focus) $("#text").focus();
+      drop(take);
+    } else {
+      moveToCloud(take);
+      retrying.set(take, failure.snapshot);
+      S[take.kind].problem = null;
+      queue.push(take);
+      redraw(take);
+      drawQueue();
+      drawBox();
+      if (focus) $(`#t-${take.id} button`)?.focus(); // after the running stage is drawn, so all of the tile is in view
+      work();
+    }
+  } else if (name === "cancel") {
+    if (failed.has(take)) return true;
+    retrying.delete(take);
     if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); giveBack(take.kind, take.text); drawQueue(); }
   } else if (name === "again") {
-    if (!S.models.has(take.model) || !has(take.model, take.key.split(":")[1])) note("Download that model again first."); else add({...take, thumb: null, took: 0, set: {...take.set, seed: chance()}});
+    if (take.cloud && !cloud.opened) note("Open KittenML Cloud from the model list first.");
+    else if (!S.models.has(take.model) || !take.cloud && !has(take.model, take.key.split(":")[1])) note("Download that model again first.");
+    else { moveToCloud(take); add({...take, thumb: null, took: 0, set: {...take.set, seed: chance()}}); }
   } else if (name === "edit") edit(take);
   else if (name === "large") { if (document.fullscreenElement) document.exitFullscreen(); else $("#stage").requestFullscreen?.(); }
   else if (["image", "video", "next", "save"].includes(name)) soundOf(take).then(async file => {
@@ -339,7 +468,9 @@ export function usePicture(take, name) {
   return true;
 }
 async function edit(take) {
+  resetPreview();
   if (!S.models.has(take.model)) return note("That model is not in this version.");
+  if (take.cloud && !cloud.opened) return note("Open KittenML Cloud from the model list first.");
   const at = S[take.kind];
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values, width: take.set.width, height: take.set.height};
@@ -347,7 +478,8 @@ async function edit(take) {
   if (take.before) S.before[take.model] = {now: `${take.set.width}x${take.set.height}`, was: take.before}; else delete S.before[take.model];
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
   for (const role in take.refs) at.refs[role] = take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
-  await useDevice(take.model, take.device);
+  where(take.model, !!take.cloud);
+  if (!take.cloud) await useDevice(take.model, take.device);
   await choose(take.model);
   $("#text").value = take.text;
   grow();

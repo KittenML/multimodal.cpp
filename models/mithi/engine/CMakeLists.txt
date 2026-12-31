@@ -1,6 +1,6 @@
 # Multimodal.cpp Mithi CPU engine (library + CLI). Standalone or as a subdirectory.
 #   cmake -S models/mithi/engine -B build/mithi -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build/mithi
-# Needs: nlohmann-json3-dev, OpenMP, the tts08 engine (subbackends/tts08, built static with its own flags).
+# Needs: nlohmann-json3-dev, OpenMP, the tts08 engine (models/kitten_tts/tts08, built static with its own flags).
 cmake_minimum_required(VERSION 3.18)
 project(mithi_engine CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -10,7 +10,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 get_filename_component(_repo "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
-set(TTS08_DIR "${_repo}/subbackends/tts08" CACHE PATH "subbackends/tts08")
+set(TTS08_DIR "${_repo}/models/kitten_tts/tts08" CACHE PATH "models/kitten_tts/tts08")
 
 find_package(OpenMP REQUIRED)
 find_package(nlohmann_json 3.10 REQUIRED)
@@ -27,7 +27,7 @@ if(NOT TARGET kitten_tts08)
 endif()
 
 add_library(mithi_engine STATIC src/model.cc src/engine.cc src/frontend.cc)
-# InferenceModel::share_weights_from (subbackends/tts08/src/engine/weight_share.cpp, from the Kokoro CPU lane) is not
+# InferenceModel::share_weights_from (models/kitten_tts/tts08/src/engine/weight_share.cpp, from the Kokoro CPU lane) is not
 # part of the kitten_tts08 library target. Compile that one TU with kitten_tts08's own definitions, options and include
 # directories (so the class layout matches) into a small STATIC library linked after mithi_engine: a static library
 # member is only pulled while the symbol is still undefined, so a build that also links the kokoro plugin's

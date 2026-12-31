@@ -15,6 +15,10 @@
 #include "layers/conv1d.hpp"
 #include "backend/cpu/ops/work_split.hpp"
 #include <fstream>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <sys/sysctl.h>
+#endif
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -39,7 +43,7 @@ struct vck_model {
     std::vector<int> cpus;   // kokoro-phone: cores this model's calls run on (empty: the caller's own set)
 };
 
-bool kitten_cpu_backend_linked();  // subbackends/tts08 backend/cpu/cpu_backend.cpp
+bool kitten_cpu_backend_linked();  // models/kitten_tts/tts08 backend/cpu/cpu_backend.cpp
 
 static thread_local std::string t_err;
 static thread_local TorchCpuRng* t_rng = nullptr;
@@ -258,6 +262,11 @@ struct HookInstaller {
         // kokoro-phone updated: VCK_WINO_BLOCK=N runs Winograd convs as per-thread blocks of N output rows (same bytes;
         // scratch per thread instead of per conv). VCK_DYN=N|auto: tts08's dynamic tile split (N chunks per thread;
         // auto = 4 when the cores this process may run on differ in cpu_capacity, e.g. the S24's X4 + A720 pair).
+        // On by default on Arm, where the convs run Winograd: without it one conv of the vocoder needs working memory
+        // that grows with the sentence (0.75 GB at 450 characters) in every executor. VCK_WINO_BLOCK=0 turns it off.
+#if defined(__aarch64__) || defined(_M_ARM64)
+        kt_wino_block_rows = 320;
+#endif
         if (const char* wb = std::getenv("VCK_WINO_BLOCK")) kt_wino_block_rows = std::atoi(wb);
         if (const char* dy = std::getenv("VCK_DYN")) g_dyn_request = dy;
     }
@@ -302,8 +311,34 @@ int vck_load(const char* arch_json, const char* weights, int threads, vck_model*
         KtAffinityScope cores(m->cpus);
         ThreadsScope ts(threads);
         vck_apply_dyn(threads);
+#if TARGET_OS_OSX && defined(KITTEN_HAVE_ACCELERATE)
+        // A Mac with SME2 (M4 and later) runs large convolutions and matrix products (M >= 16, 262144+ multiply-adds)
+        // on the matrix unit, through Accelerate: no NEON tiles, and no Winograd with its copies of the weights. A value
+        // already in the environment wins, and KITTEN_ACCEL_SGEMM=0 turns it off.
+        // shortcut: timed on an M6 only; M1 to M3 keep the NEON kernels. KITTEN_ACCEL_SGEMM is process-wide and cached
+        // on first use, so a custom Kokoro + Mithi build shares it; releases hold one model per process.
+        int sme2 = 0;
+        size_t sme2_size = sizeof sme2;
+        if (sysctlbyname("hw.optional.arm.FEAT_SME2", &sme2, &sme2_size, nullptr, 0) == 0 && sme2)
+            setenv("KITTEN_ACCEL_SGEMM", "1", 0);
+        if (const char* accel = std::getenv("KITTEN_ACCEL_SGEMM"); accel && accel[0] == '1') {
+            setenv("KITTEN_FP32_CONV1D_DIRECT", "1", 0);
+            if (!std::getenv("VCK_NEON_TILE")) kt_neon_tile = 0;
+        }
+#endif
         // kokoro-phone: VCK_MEMORY_MODE = latency (default) | low | extreme (tts08 memory modes; on ARM the low modes
         // also pack kernel-3 convs for direct conv instead of Winograd, and free working memory after each call).
+#if defined(__APPLE__)
+        // Working buffers of 1 MiB and more come from mmap, so one that is replaced by a larger one (a longer sentence)
+        // leaves the process footprint at once. macOS libmalloc keeps freed large blocks and counts them: one executor
+        // that has spoken 24 sentences holds 2.6 GB with malloc and 1.3 GB with mmap. The tts08 allocator reads this on
+        // its first use; a value already in the environment wins, and 0 turns it off.
+        setenv("KITTEN_MMAP_ALLOC_MIN", "1048576", 0);
+        // With that variable set the allocator would also remap the pages of large blocks just before freeing them.
+        // Every executor's load then faults its buffers in again (0.4 s later ready with 12 executors) for about 0.1 GB
+        // less at peak, so that step is off here.
+        setenv("KITTEN_FREE_HINT", "0", 0);
+#endif
         InferenceMemoryMode mode = InferenceMemoryMode::Latency;
         if (const char* mm = std::getenv("VCK_MEMORY_MODE")) {
             if (!std::strcmp(mm, "low")) mode = InferenceMemoryMode::LowMemory;
@@ -491,7 +526,7 @@ int vck_set_option(const char* key, const char* value) {
     } else if (k == "wino_block") { kt_wino_block_rows = std::max(0, std::atoi(value)); }
     else if (k == "wino_max_cin") { kt_wino_max_cin = std::max(0, std::atoi(value)); }
     else if (k == "wino_block_odd") { kt_wino_block_odd = std::atoi(value) != 0; }
-    else if (k == "neon_tile") { const int t = std::atoi(value); if (t < 0 || t > 2) return 1; kt_neon_tile = t; }
+    else if (k == "neon_tile") { const int t = std::atoi(value); if (t < 0 || t > 2) return 1; kt_neon_tile = t; set_runtime_option("VCK_NEON_TILE", value); }
     else if (k == "dyn") { if (v != "auto" && (v.empty() || v.find_first_not_of("0123456789") != std::string::npos)) return 1; g_dyn_request = v; }
     else if (k == "pin_fastest") { set_runtime_option("VCK_PIN_FASTEST", value); }
     else if (k == "memory_mode") { if (v != "latency" && v != "low" && v != "extreme") return 1; set_runtime_option("VCK_MEMORY_MODE", value); }

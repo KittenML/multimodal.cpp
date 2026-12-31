@@ -225,12 +225,13 @@ class TestImageBackend final : public Backend {
   }
   ~TestImageBackend() override { shutdown(); }
   std::string kind() const override { return "image"; }
+  bool takes_preview() const override { return true; }
   json info() const override { return {{"backend", "test-image"}, {"task", "image"}}; }
   json stats() override { return json::object(); }
   Error start_media(MediaParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
     const int steps = p.settings.value("steps", 4);
     json settings = {{"seed", p.settings.value("seed", int64_t{417})}};
-    return queue_.submit(p.deadline_ns, std::move(sink), [this, steps, count = p.count, settings, prompt = std::move(p.prompt)]() mutable {
+    return queue_.submit(p.deadline_ns, std::move(sink), [this, steps, count = p.count, preview = p.preview, settings, prompt = std::move(p.prompt)]() mutable {
       return queue_.images(count, settings, [&] {
         cancelled_ = false;
         queue_.interrupt_if_cancelled();
@@ -238,7 +239,7 @@ class TestImageBackend final : public Backend {
           if (prompt == "fail " + std::to_string(step)) throw std::runtime_error("the test image failed");
           if (cancelled_) throw std::runtime_error("cancelled");
           std::this_thread::sleep_for(step_);
-          queue_.progress(step + 1, steps);
+          queue_.progress(step + 1, steps, preview ? base64("test preview") : "");
         }
         const auto picture = prompt == "big" ? std::string(3 << 20, 'x')
                              : count > 1     ? prompt + " " + settings.at("seed").dump()

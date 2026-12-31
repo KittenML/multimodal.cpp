@@ -1,11 +1,11 @@
 // FLUX CPU Q8_0 kernel: flux_image_3_cpu_q8_matmuls must match GGML's own F32 mul_mat on the dequantized weights
 // (FP32 rounding only) for full tiles, token and row tails, T=1 and a K that is not a multiple of the cache block.
 #include "flux_image_3.h"
+#include "ggml_cpu_backend.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
 
 #include <cmath>
 #include <cstdio>
@@ -13,8 +13,10 @@
 #include <vector>
 
 int main() {
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 3);
+  ggml_backend_load_all();
+  ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+  if (!cpu) return std::puts("FAIL: no CPU backend"), 1;
+  vc::media::set_cpu_threads(cpu, 3);
   int failures = 0;
   struct Case { int64_t n, k, t; };
   for (const Case c : {Case{96, 256, 32}, Case{130, 320, 21}, Case{37, 64, 1}, Case{12, 1024, 17}}) {

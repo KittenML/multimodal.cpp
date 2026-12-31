@@ -112,7 +112,8 @@ inline std::wstring environment(const std::vector<std::string>& overrides) {
 }
 
 inline bool spawn(const std::vector<std::string>& args, Child* child, std::string* error,
-                  const std::vector<std::string>& overrides = {}, const std::filesystem::path& directory = {}) {
+                  const std::vector<std::string>& overrides = {}, const std::filesystem::path& directory = {},
+                  HANDLE job = nullptr) {
   Handle child_in, child_out;
   if (!make_pipe(true, &child->input, &child_in) || !make_pipe(false, &child->output, &child_out)) {
     *error = "cannot create child pipes (" + std::to_string(GetLastError()) + ")";
@@ -152,7 +153,7 @@ inline bool spawn(const std::vector<std::string>& args, Child* child, std::strin
   auto env = environment(overrides);
   const BOOL started = listed && CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
                                                  EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
-                                                     CREATE_UNICODE_ENVIRONMENT,
+                                                     CREATE_UNICODE_ENVIRONMENT | (job ? CREATE_SUSPENDED : 0),
                                                  env.empty() ? nullptr : env.data(),
                                                  directory.empty() ? nullptr : directory.c_str(),
                                                  &startup.StartupInfo, &process);
@@ -161,6 +162,10 @@ inline bool spawn(const std::vector<std::string>& args, Child* child, std::strin
   if (!started) {
     *error = "cannot start " + args.front() + " (" + std::to_string(result) + ")";
     return false;
+  }
+  if (job) {  // put in the job before it runs, so that what it starts is in it too
+    AssignProcessToJobObject(job, process.hProcess);
+    ResumeThread(process.hThread);
   }
   CloseHandle(process.hThread);
   child->process.reset(process.hProcess);

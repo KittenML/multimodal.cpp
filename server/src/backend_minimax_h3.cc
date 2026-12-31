@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 
 namespace vc {
@@ -50,6 +51,10 @@ Error invalid(std::string field, std::string reason) {
   return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_minimax_h3_request", std::move(reason), std::move(field));
 }
 
+std::optional<bool> pack_choice(const json& pack) {
+  return pack == "on" || pack == "off" ? std::optional(pack == "on") : std::nullopt;
+}
+
 class MiniMaxH3Backend final : public Backend {
  public:
   MiniMaxH3Backend(const std::string& name, const json& cfg)
@@ -61,7 +66,9 @@ class MiniMaxH3Backend final : public Backend {
                  (parse_offload(options_).mode == Offload::Mode::none ? size_t{50} : options_.value("resident_denoising_layers", size_t{})), options_.value("release_weight_pages", false),
                  options_.value("pin_denoising_weights", false), options_.value("threads", 0),
                  options_.value("prompt_cache_entries", size_t{4}), parse_offload(options_).runtime_budget_mib(),
-                 options_.value("fused_attention", false)),
+                 options_.value("fused_attention", false),
+                 // The option is the choice of the request that this model is loaded for. It does not change the default.
+                 pack_choice(options_.value("pack_weights", cfg.value("defaults", json::object()).value("pack_weights", json())))),
         worker_([this] { runtime_.request_cancel(); }) {
     const auto pack_identity = cfg.value("identity", json::object());
     identity_["dtype"] = pack_identity.value("dtype", "bf16");
@@ -119,12 +126,17 @@ class MiniMaxH3Backend final : public Backend {
     if (settings.at("guidance_scale") != 1.0) return invalid("guidance_scale", "the released MiniMax-H3-Image model uses guidance scale 1");
     if (!settings.at("negative_prompt").get_ref<const std::string&>().empty())
       return invalid("negative_prompt", "the released MiniMax-H3-Image model accepts one prompt");
+    if (const auto& pack = settings.at("pack_weights"); pack != "auto" && pack != "on" && pack != "off")
+      return invalid("pack_weights", "expected auto, on or off");
+    if (settings.at("pack_weights") == "on" && !runtime_.can_pack())
+      return invalid("pack_weights", "only bf16 weights below 8192 on an NVIDIA GPU can be packed");
     return {};
   }
 
   json run(const MediaParams& request, const json& settings) {
     runtime_.clear_cancel();
     worker_.interrupt_if_cancelled();
+    runtime_.pack_weights(pack_choice(settings.at("pack_weights")));
     const auto prepared = media::minimax_h3_prepare(tokenizer_, request.prompt, request.image_references,
                                                     settings.at("height").get<int64_t>(), settings.at("width").get<int64_t>(),
                                                     settings.at("min_generation_area").get<int64_t>());
@@ -142,6 +154,7 @@ class MiniMaxH3Backend final : public Backend {
     const auto png = encode_png(image, settings.at("height").get<size_t>(), settings.at("width").get<size_t>());
     auto effective = settings;
     effective.update(identity_);
+    effective.erase("pack_weights");  // the image is the same
     effective["model"] = name_;
     effective["steps_run"] = 6;
     return {{"image_b64", base64(png)}, {"format", "png"}, {"effective", std::move(effective)}, {"cache", json::array()}};
@@ -154,7 +167,7 @@ class MiniMaxH3Backend final : public Backend {
   fs::path noise_fixtures_;
   json identity_{{"model_revision", kRevision}, {"dtype", "bf16"}, {"quant", "none"}};
   json defaults_{{"width", 2048}, {"height", 2048}, {"steps", 6}, {"seed", 42}, {"guidance_scale", 1.0},
-                 {"min_generation_area", 2048 * 2048}, {"negative_prompt", ""}};
+                 {"min_generation_area", 2048 * 2048}, {"negative_prompt", ""}, {"pack_weights", "auto"}};
   media::MiniMaxH3ImageRuntime runtime_;
   BufferedMediaQueue worker_;
 };

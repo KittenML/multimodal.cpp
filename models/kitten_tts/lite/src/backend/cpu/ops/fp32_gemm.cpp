@@ -18,6 +18,60 @@
 #if defined(__AVX2__) || defined(__AVX512F__)
 #include <immintrin.h>
 #endif
+#include "../x86_isa.hpp"
+
+#if defined(KT_X86_ISA_DISPATCH)
+// x86_64 dispatch build: the kernels below are compiled twice in backend/cpu/isa/ (AVX2 + FMA, and AVX-512; names
+// suffixed _avx2 / _avx512), and the plain names here call the copy for this CPU. The two copies pack weights
+// differently (8 or 16 output channels per block), which is why the level is one per process (kt_x86_level): whatever
+// packs a weight also reads it.
+#define KT_ISA_DECLARE(s)                                                                                        \
+    float* pack_weights_f32_##s(const float* w, int C_out, int K);                                              \
+    void free_packed_f32_##s(float* p);                                                                         \
+    size_t packed_f32_elems_##s(int C_out, int K);                                                              \
+    float* pack_merged_weights_f32_##s(const float* w, int C_out, int C_in_g, int kernel_size);                 \
+    bool kitten_accel_sgemm_active_##s();                                                                       \
+    void sgemm_f32_##s(const float* A, const float* B_packed, const float* bias, float* C, bool relu, int M,    \
+                       int K, int N, bool in_parallel, StreamHandle stream);                                    \
+    void gemm_fp32_vec_##s(const float* input, const float* weight, const float* bias, float* output, int C_in, \
+                           int C_out, const float* w_packed, StreamHandle stream);                              \
+    void conv1d_kfused_sgemm_f32_##s(const float* A_base, const float* B_merged, const float* bias, float* C,   \
+                                     bool relu, int M, int C_in, int C_out, int kernel_size, int dilation,      \
+                                     bool in_parallel, const float* residual);
+KT_ISA_DECLARE(avx2)
+KT_ISA_DECLARE(avx512)
+#undef KT_ISA_DECLARE
+
+#define KT_ISA_CALL(fn, ...)                                                                        \
+    return kt_x86_level() == KT_X86_AVX512_VNNI ? fn##_avx512(__VA_ARGS__) : fn##_avx2(__VA_ARGS__);
+float* pack_weights_f32(const float* w, int C_out, int K) { KT_ISA_CALL(pack_weights_f32, w, C_out, K) }
+void free_packed_f32(float* p) { KT_ISA_CALL(free_packed_f32, p) }
+size_t packed_f32_elems(int C_out, int K) { KT_ISA_CALL(packed_f32_elems, C_out, K) }
+float* pack_merged_weights_f32(const float* w, int C_out, int C_in_g, int kernel_size)
+{
+    KT_ISA_CALL(pack_merged_weights_f32, w, C_out, C_in_g, kernel_size)
+}
+bool kitten_accel_sgemm_active() { KT_ISA_CALL(kitten_accel_sgemm_active) }
+void sgemm_f32(const float* A, const float* B_packed, const float* bias, float* C, bool relu, int M, int K, int N,
+               bool in_parallel, StreamHandle stream)
+{
+    KT_ISA_CALL(sgemm_f32, A, B_packed, bias, C, relu, M, K, N, in_parallel, stream)
+}
+void gemm_fp32_vec(const float* input, const float* weight, const float* bias, float* output, int C_in, int C_out,
+                   const float* w_packed, StreamHandle stream)
+{
+    KT_ISA_CALL(gemm_fp32_vec, input, weight, bias, output, C_in, C_out, w_packed, stream)
+}
+void conv1d_kfused_sgemm_f32(const float* A_base, const float* B_merged, const float* bias, float* C, bool relu,
+                             int M, int C_in, int C_out, int kernel_size, int dilation, bool in_parallel,
+                             const float* residual)
+{
+    KT_ISA_CALL(conv1d_kfused_sgemm_f32, A_base, B_merged, bias, C, relu, M, C_in, C_out, kernel_size, dilation,
+                in_parallel, residual)
+}
+#undef KT_ISA_CALL
+
+#else  // !KT_X86_ISA_DISPATCH: the kernels themselves (also each per-level copy in backend/cpu/isa/)
 
 // ──────────────────────────────────────────────────────────────
 // FP32 GEMM kernels — weight packing + SGEMM + gemm_fp32.
@@ -917,15 +971,12 @@ void sgemm_f32(
             const float* a6 = A + (size_t)(m+6) * K;
             const float* a7 = A + (size_t)(m+7) * K;
 
-            // Dual-accumulator per row to break k-dependency chain
-            __m512 acc0a=_mm512_setzero_ps(), acc0b=_mm512_setzero_ps();
-            __m512 acc1a=_mm512_setzero_ps(), acc1b=_mm512_setzero_ps();
-            __m512 acc2a=_mm512_setzero_ps(), acc2b=_mm512_setzero_ps();
-            __m512 acc3a=_mm512_setzero_ps(), acc3b=_mm512_setzero_ps();
-            __m512 acc4a=_mm512_setzero_ps(), acc4b=_mm512_setzero_ps();
-            __m512 acc5a=_mm512_setzero_ps(), acc5b=_mm512_setzero_ps();
-            __m512 acc6a=_mm512_setzero_ps(), acc6b=_mm512_setzero_ps();
-            __m512 acc7a=_mm512_setzero_ps(), acc7b=_mm512_setzero_ps();
+            // One accumulator per row, k ascending: the same order as the AVX2 kernel and the two-block loop above, so
+            // the sums are bit-identical to them (8 rows are 8 independent FMA chains, enough for two FMA ports).
+            __m512 acc0=_mm512_setzero_ps(), acc1=_mm512_setzero_ps();
+            __m512 acc2=_mm512_setzero_ps(), acc3=_mm512_setzero_ps();
+            __m512 acc4=_mm512_setzero_ps(), acc5=_mm512_setzero_ps();
+            __m512 acc6=_mm512_setzero_ps(), acc7=_mm512_setzero_ps();
 
             int k = 0;
             for (; k + 3 < K; k += 4) {
@@ -934,37 +985,52 @@ void sgemm_f32(
                 __m512 bv1 = _mm512_loadu_ps(bp + 16);
                 __m512 bv2 = _mm512_loadu_ps(bp + 32);
                 __m512 bv3 = _mm512_loadu_ps(bp + 48);
-                acc0a=_mm512_fmadd_ps(_mm512_set1_ps(a0[k+0]),bv0,acc0a); acc0b=_mm512_fmadd_ps(_mm512_set1_ps(a0[k+1]),bv1,acc0b);
-                acc0a=_mm512_fmadd_ps(_mm512_set1_ps(a0[k+2]),bv2,acc0a); acc0b=_mm512_fmadd_ps(_mm512_set1_ps(a0[k+3]),bv3,acc0b);
-                acc1a=_mm512_fmadd_ps(_mm512_set1_ps(a1[k+0]),bv0,acc1a); acc1b=_mm512_fmadd_ps(_mm512_set1_ps(a1[k+1]),bv1,acc1b);
-                acc1a=_mm512_fmadd_ps(_mm512_set1_ps(a1[k+2]),bv2,acc1a); acc1b=_mm512_fmadd_ps(_mm512_set1_ps(a1[k+3]),bv3,acc1b);
-                acc2a=_mm512_fmadd_ps(_mm512_set1_ps(a2[k+0]),bv0,acc2a); acc2b=_mm512_fmadd_ps(_mm512_set1_ps(a2[k+1]),bv1,acc2b);
-                acc2a=_mm512_fmadd_ps(_mm512_set1_ps(a2[k+2]),bv2,acc2a); acc2b=_mm512_fmadd_ps(_mm512_set1_ps(a2[k+3]),bv3,acc2b);
-                acc3a=_mm512_fmadd_ps(_mm512_set1_ps(a3[k+0]),bv0,acc3a); acc3b=_mm512_fmadd_ps(_mm512_set1_ps(a3[k+1]),bv1,acc3b);
-                acc3a=_mm512_fmadd_ps(_mm512_set1_ps(a3[k+2]),bv2,acc3a); acc3b=_mm512_fmadd_ps(_mm512_set1_ps(a3[k+3]),bv3,acc3b);
-                acc4a=_mm512_fmadd_ps(_mm512_set1_ps(a4[k+0]),bv0,acc4a); acc4b=_mm512_fmadd_ps(_mm512_set1_ps(a4[k+1]),bv1,acc4b);
-                acc4a=_mm512_fmadd_ps(_mm512_set1_ps(a4[k+2]),bv2,acc4a); acc4b=_mm512_fmadd_ps(_mm512_set1_ps(a4[k+3]),bv3,acc4b);
-                acc5a=_mm512_fmadd_ps(_mm512_set1_ps(a5[k+0]),bv0,acc5a); acc5b=_mm512_fmadd_ps(_mm512_set1_ps(a5[k+1]),bv1,acc5b);
-                acc5a=_mm512_fmadd_ps(_mm512_set1_ps(a5[k+2]),bv2,acc5a); acc5b=_mm512_fmadd_ps(_mm512_set1_ps(a5[k+3]),bv3,acc5b);
-                acc6a=_mm512_fmadd_ps(_mm512_set1_ps(a6[k+0]),bv0,acc6a); acc6b=_mm512_fmadd_ps(_mm512_set1_ps(a6[k+1]),bv1,acc6b);
-                acc6a=_mm512_fmadd_ps(_mm512_set1_ps(a6[k+2]),bv2,acc6a); acc6b=_mm512_fmadd_ps(_mm512_set1_ps(a6[k+3]),bv3,acc6b);
-                acc7a=_mm512_fmadd_ps(_mm512_set1_ps(a7[k+0]),bv0,acc7a); acc7b=_mm512_fmadd_ps(_mm512_set1_ps(a7[k+1]),bv1,acc7b);
-                acc7a=_mm512_fmadd_ps(_mm512_set1_ps(a7[k+2]),bv2,acc7a); acc7b=_mm512_fmadd_ps(_mm512_set1_ps(a7[k+3]),bv3,acc7b);
+                acc0=_mm512_fmadd_ps(_mm512_set1_ps(a0[k+0]),bv0,acc0);
+                acc0=_mm512_fmadd_ps(_mm512_set1_ps(a0[k+1]),bv1,acc0);
+                acc0=_mm512_fmadd_ps(_mm512_set1_ps(a0[k+2]),bv2,acc0);
+                acc0=_mm512_fmadd_ps(_mm512_set1_ps(a0[k+3]),bv3,acc0);
+                acc1=_mm512_fmadd_ps(_mm512_set1_ps(a1[k+0]),bv0,acc1);
+                acc1=_mm512_fmadd_ps(_mm512_set1_ps(a1[k+1]),bv1,acc1);
+                acc1=_mm512_fmadd_ps(_mm512_set1_ps(a1[k+2]),bv2,acc1);
+                acc1=_mm512_fmadd_ps(_mm512_set1_ps(a1[k+3]),bv3,acc1);
+                acc2=_mm512_fmadd_ps(_mm512_set1_ps(a2[k+0]),bv0,acc2);
+                acc2=_mm512_fmadd_ps(_mm512_set1_ps(a2[k+1]),bv1,acc2);
+                acc2=_mm512_fmadd_ps(_mm512_set1_ps(a2[k+2]),bv2,acc2);
+                acc2=_mm512_fmadd_ps(_mm512_set1_ps(a2[k+3]),bv3,acc2);
+                acc3=_mm512_fmadd_ps(_mm512_set1_ps(a3[k+0]),bv0,acc3);
+                acc3=_mm512_fmadd_ps(_mm512_set1_ps(a3[k+1]),bv1,acc3);
+                acc3=_mm512_fmadd_ps(_mm512_set1_ps(a3[k+2]),bv2,acc3);
+                acc3=_mm512_fmadd_ps(_mm512_set1_ps(a3[k+3]),bv3,acc3);
+                acc4=_mm512_fmadd_ps(_mm512_set1_ps(a4[k+0]),bv0,acc4);
+                acc4=_mm512_fmadd_ps(_mm512_set1_ps(a4[k+1]),bv1,acc4);
+                acc4=_mm512_fmadd_ps(_mm512_set1_ps(a4[k+2]),bv2,acc4);
+                acc4=_mm512_fmadd_ps(_mm512_set1_ps(a4[k+3]),bv3,acc4);
+                acc5=_mm512_fmadd_ps(_mm512_set1_ps(a5[k+0]),bv0,acc5);
+                acc5=_mm512_fmadd_ps(_mm512_set1_ps(a5[k+1]),bv1,acc5);
+                acc5=_mm512_fmadd_ps(_mm512_set1_ps(a5[k+2]),bv2,acc5);
+                acc5=_mm512_fmadd_ps(_mm512_set1_ps(a5[k+3]),bv3,acc5);
+                acc6=_mm512_fmadd_ps(_mm512_set1_ps(a6[k+0]),bv0,acc6);
+                acc6=_mm512_fmadd_ps(_mm512_set1_ps(a6[k+1]),bv1,acc6);
+                acc6=_mm512_fmadd_ps(_mm512_set1_ps(a6[k+2]),bv2,acc6);
+                acc6=_mm512_fmadd_ps(_mm512_set1_ps(a6[k+3]),bv3,acc6);
+                acc7=_mm512_fmadd_ps(_mm512_set1_ps(a7[k+0]),bv0,acc7);
+                acc7=_mm512_fmadd_ps(_mm512_set1_ps(a7[k+1]),bv1,acc7);
+                acc7=_mm512_fmadd_ps(_mm512_set1_ps(a7[k+2]),bv2,acc7);
+                acc7=_mm512_fmadd_ps(_mm512_set1_ps(a7[k+3]),bv3,acc7);
             }
             for (; k < K; ++k) {
                 __m512 bv = _mm512_loadu_ps(bptr + k * 16);
-                acc0a=_mm512_fmadd_ps(_mm512_set1_ps(a0[k]),bv,acc0a);
-                acc1a=_mm512_fmadd_ps(_mm512_set1_ps(a1[k]),bv,acc1a);
-                acc2a=_mm512_fmadd_ps(_mm512_set1_ps(a2[k]),bv,acc2a);
-                acc3a=_mm512_fmadd_ps(_mm512_set1_ps(a3[k]),bv,acc3a);
-                acc4a=_mm512_fmadd_ps(_mm512_set1_ps(a4[k]),bv,acc4a);
-                acc5a=_mm512_fmadd_ps(_mm512_set1_ps(a5[k]),bv,acc5a);
-                acc6a=_mm512_fmadd_ps(_mm512_set1_ps(a6[k]),bv,acc6a);
-                acc7a=_mm512_fmadd_ps(_mm512_set1_ps(a7[k]),bv,acc7a);
+                acc0=_mm512_fmadd_ps(_mm512_set1_ps(a0[k]),bv,acc0);
+                acc1=_mm512_fmadd_ps(_mm512_set1_ps(a1[k]),bv,acc1);
+                acc2=_mm512_fmadd_ps(_mm512_set1_ps(a2[k]),bv,acc2);
+                acc3=_mm512_fmadd_ps(_mm512_set1_ps(a3[k]),bv,acc3);
+                acc4=_mm512_fmadd_ps(_mm512_set1_ps(a4[k]),bv,acc4);
+                acc5=_mm512_fmadd_ps(_mm512_set1_ps(a5[k]),bv,acc5);
+                acc6=_mm512_fmadd_ps(_mm512_set1_ps(a6[k]),bv,acc6);
+                acc7=_mm512_fmadd_ps(_mm512_set1_ps(a7[k]),bv,acc7);
             }
             {
-                auto sv16 = [&](__m512 acca, __m512 accb, int row) __attribute__((always_inline)) {
-                    __m512 acc = _mm512_add_ps(acca, accb);
+                auto sv16 = [&](__m512 acc, int row) __attribute__((always_inline)) {
                     if (n_valid == 16) {
                         acc = _mm512_add_ps(acc, bias_v);
                         if (relu) acc = _mm512_max_ps(acc, zero_v);
@@ -975,8 +1041,8 @@ void sgemm_f32(
                         _mm512_mask_storeu_ps(C + (size_t)(m + row) * N + n0, mask, acc);
                     }
                 };
-                sv16(acc0a,acc0b,0); sv16(acc1a,acc1b,1); sv16(acc2a,acc2b,2); sv16(acc3a,acc3b,3);
-                sv16(acc4a,acc4b,4); sv16(acc5a,acc5b,5); sv16(acc6a,acc6b,6); sv16(acc7a,acc7b,7);
+                sv16(acc0,0); sv16(acc1,1); sv16(acc2,2); sv16(acc3,3);
+                sv16(acc4,4); sv16(acc5,5); sv16(acc6,6); sv16(acc7,7);
             }
         }   // end mi loop (single AVX-512)
     }   // end single co_blk loop (AVX-512)
@@ -2475,3 +2541,5 @@ void conv1d_kfused_sgemm_f32(
         }
     });
 }
+
+#endif  // dispatch wrappers / kernels

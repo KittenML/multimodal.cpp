@@ -1,30 +1,23 @@
 diff --git a/src/ggml-cuda/internal-ops.cu b/src/ggml-cuda/internal-ops.cu
-index 84b2e0c..285edde 100644
 --- a/src/ggml-cuda/internal-ops.cu
 +++ b/src/ggml-cuda/internal-ops.cu
-@@ -1,5 +1,6 @@
- #include "internal-ops.cuh"
- #include "dit-ops.cuh"
+@@ -1 +1,2 @@
 +#include "sr-ops.cuh"
+ #include "internal-ops.cuh"
+@@ -42,4 +43,7 @@
+ };
  
- #define CUDA_SAXPY_BLOCK_SIZE 256
- 
-@@ -55,6 +56,9 @@ static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
-     { "ggml_internal_dit_conv_weights", ggml_cuda_dit_supported, ggml_cuda_dit_conv_weights },
-     { "ggml_internal_dit_conv", ggml_cuda_dit_supported, ggml_cuda_dit_conv },
-     { "ggml_internal_dit_attn", ggml_cuda_dit_supported, ggml_cuda_dit_attn },
+ static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
 +    { "ggml_internal_sr_input", ggml_cuda_sr_supported, ggml_cuda_sr_input },
 +    { "ggml_internal_sr_conv", ggml_cuda_sr_supported, ggml_cuda_sr_conv },
 +    { "ggml_internal_sr_emit", ggml_cuda_sr_supported, ggml_cuda_sr_emit },
- };
- 
- static const ggml_cuda_internal_op * ggml_cuda_internal_op_find(const ggml_tensor * op) {
+     { "ggml_internal_saxpy", ggml_cuda_internal_saxpy_supported, ggml_cuda_internal_saxpy },
 diff --git a/src/ggml-cuda/sr-ops.cu b/src/ggml-cuda/sr-ops.cu
 new file mode 100644
-index 0000000..99f1b30
+index 0000000..ccaf8a8
 --- /dev/null
 +++ b/src/ggml-cuda/sr-ops.cu
-@@ -0,0 +1,621 @@
+@@ -0,0 +1,972 @@
 +#include "sr-ops.cuh"
 +#include "convert.cuh"
 +
@@ -33,9 +26,11 @@ index 0000000..99f1b30
 +// Convolutions of a super-resolution network (Real-ESRGAN), as internal ops (see internal-ops.cu). Activations are
 +// [channels, width, height], channels a multiple of 32, F16 or F32; a convolution reads its sources one after the other
 +// along the channels, so a dense block needs no concatenation, and does its bias, activation and residual in the same
-+// kernel. F16 runs as an implicit GEMM on the tensor cores with FP32 sums; F32 as SIMT FP32 code.
++// kernel. On NVIDIA, F16 runs as an implicit GEMM on the tensor cores with FP32 sums, F32 on TF32 tensor cores (SIMT
++// FP32 before Ampere). On AMD, CDNA runs both on the matrix cores (MFMA), RDNA3 on its WMMA units with F16 operands and
++// FP32 sums, and other parts run the SIMT code.
 +
-+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
 +
 +#define SR_THREADS 128
 +#define SR_CHUNKS 6
@@ -62,6 +57,34 @@ index 0000000..99f1b30
 +    float         a, b;
 +};
 +
++// Where a shared-memory patch keeps the 4-channel group `group` of pixel `pixel`: the groups of neighbouring pixels are
++// permuted, so that the threads of a warp, which read one group of different pixels, hit different banks.
++static __device__ __forceinline__ int sr_slot(const int pixel, const int group) {
++    return (group ^ ((pixel ^ (pixel >> 3)) & 7)) * 4;
++}
++
++// One output value: bias, activation and residual.
++template <typename T>
++static __device__ __forceinline__ float sr_finish(const sr_conv_args<T> & c, float v, const int n, const int64_t x, const int64_t y) {
++    v += c.bias[n];
++    if (c.activation == SR_LEAKY) {
++        v = v > 0.0f ? v : 0.2f * v;
++    } else if (c.activation == SR_PRELU) {
++        v = v > 0.0f ? v : c.slopes[n] * v;
++    }
++    if (c.residual) {
++        v = c.a * v;
++        if (c.b != 0.0f) {
++            v += c.b * ggml_cuda_cast<float>(c.x0[y * c.x0_row + x * c.x0_stride + n]);
++        }
++    }
++    if (c.add != nullptr) {
++        v += ggml_cuda_cast<float>(c.add[y * c.add_row + x * c.add_stride + n]);
++    }
++    return v;
++}
++
++#if !defined(GGML_USE_HIP)
 +static __device__ __forceinline__ uint32_t sr_smem(const void * p) {
 +    return static_cast<uint32_t>(__cvta_generic_to_shared(p));
 +}
@@ -121,33 +144,6 @@ index 0000000..99f1b30
 +                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 +}
 +#endif
-+
-+// Where a shared-memory patch keeps the 4-channel group `group` of pixel `pixel`: the groups of neighbouring pixels are
-+// permuted, so that the threads of a warp, which read one group of different pixels, hit different banks.
-+static __device__ __forceinline__ int sr_slot(const int pixel, const int group) {
-+    return (group ^ ((pixel ^ (pixel >> 3)) & 7)) * 4;
-+}
-+
-+// One output value: bias, activation and residual.
-+template <typename T>
-+static __device__ __forceinline__ float sr_finish(const sr_conv_args<T> & c, float v, const int n, const int64_t x, const int64_t y) {
-+    v += c.bias[n];
-+    if (c.activation == SR_LEAKY) {
-+        v = v > 0.0f ? v : 0.2f * v;
-+    } else if (c.activation == SR_PRELU) {
-+        v = v > 0.0f ? v : c.slopes[n] * v;
-+    }
-+    if (c.residual) {
-+        v = c.a * v;
-+        if (c.b != 0.0f) {
-+            v += c.b * ggml_cuda_cast<float>(c.x0[y * c.x0_row + x * c.x0_stride + n]);
-+        }
-+    }
-+    if (c.add != nullptr) {
-+        v += ggml_cuda_cast<float>(c.add[y * c.add_row + x * c.add_stride + n]);
-+    }
-+    return v;
-+}
 +
 +// F16. A block is 4 warps over a 16 x (8 / WN) tile of output pixels and 32 * WN output channels. The patch of
 +// 18 x (8 / WN + 2) input pixels is in shared memory, 32 channels at a time, and the nine taps of the convolution are
@@ -348,10 +344,311 @@ index 0000000..99f1b30
 +#endif
 +}
 +
-+// F32 before Ampere. A thread sums 2 x 2 pixels by 8 output channels: 4 activations and 8 rows of weights (each float4)
-+// for every 128 fused multiply-adds.
-+template <int TW, int TH>
-+static __global__ void __launch_bounds__(SR_THREADS) sr_conv_f32_kernel(const sr_conv_args<float> c) {
++#else  // GGML_USE_HIP
++
++// A block is 4 wavefronts over a 16 x (8 / WN) tile of output pixels and 32 * WN output channels; a wavefront sums 2
++// rows of 16 pixels by 32 channels. The patch of 18 x (8 / WN + 2) input pixels is in shared memory, 32 channels at a
++// time. An MFMA multiplies A[16 pixels x K channels] by B[K x 16 outputs]: lane l holds K / 4 values of row l % 16 of
++// A and of column l % 16 of B, from channel (l / 16) * K / 4 on, and rows (l / 16) * 4 and on of column l % 16 of the sum.
++#define SR_WAVES 4
++
++// A workgroup may span two compute units, whose local-memory accesses are not ordered against each other.
++static __device__ __forceinline__ void sr_sync() {
++    asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
++    __syncthreads();
++}
++
++template <int WN>
++static __global__ void __launch_bounds__(SR_WAVES * 64) sr_conv_f16_mfma_kernel(const sr_conv_args<half> c) {
++#if defined(AMD_MFMA_AVAILABLE)
++    constexpr int N = 32 * WN, TW = 16, TH = 8 / WN, PW = TW + 2, PP = PW * (TH + 2), THREADS = SR_WAVES * 64;
++#if defined(__gfx950__)
++    constexpr int K = 32;  // 16 x 16 x 32: the gfx950 instruction
++#else
++    constexpr int K = 16;
++#endif
++    typedef __attribute__((ext_vector_type(K / 4))) _Float16 frag_t;
++    typedef __attribute__((ext_vector_type(4))) float sum_t;
++    __shared__ __align__(16) half patch[PP][32];
++    const int tid = threadIdx.x, lane = tid % 64, warp = tid / 64;
++    const int wm = warp / WN, wn = warp % WN * 32;  // wavefront row pair wm covers tile rows 2 wm and 2 wm + 1
++    const int m = lane % 16, quad = lane / 16;
++    const int tx0 = blockIdx.x * TW, ty0 = blockIdx.y * TH;
++    const int steps = c.chunks * 3;
++    sum_t acc[2][2] = {};
++    for (int chunk = 0; chunk < c.chunks; ++chunk) {
++        const half * src = c.chunk[chunk];
++        const int64_t row = c.chunk_row[chunk];
++        const int stride = c.chunk_stride[chunk];
++        __syncthreads();
++        for (int u = tid; u < PP * 4; u += THREADS) {
++            const int i = u / 4, piece = u % 4;
++            int y = ty0 + i / PW - 1, x = tx0 + i % PW - 1;
++            const bool inside = y >= 0 && y < c.height && x >= 0 && x < c.width;
++            if (c.upsample) {
++                y >>= 1;
++                x >>= 1;
++            }
++            *reinterpret_cast<uint4 *>(&patch[i][piece * 8]) = inside ?
++                *reinterpret_cast<const uint4 *>(src + y * row + (int64_t) x * stride + piece * 8) : make_uint4(0, 0, 0, 0);
++        }
++        __syncthreads();
++#pragma unroll
++        for (int ty = 0; ty < 3; ++ty) {
++            const int step = chunk * 3 + ty;
++#pragma unroll
++            for (int kk = 0; kk < 96 / K; ++kk) {  // tap (ty, kk / (32 / K)), K channels from K * (kk % (32 / K))
++                const int dx = kk / (32 / K), at = kk % (32 / K) * K + quad * (K / 4);
++                frag_t a[2], b[2];
++#pragma unroll
++                for (int i = 0; i < 2; ++i) {
++                    a[i] = *reinterpret_cast<const frag_t *>(&patch[(2 * wm + i + ty) * PW + m + dx][at]);
++                }
++#pragma unroll
++                for (int j = 0; j < 2; ++j) {
++                    b[j] = *reinterpret_cast<const frag_t *>(
++                        c.weight + ((size_t) (wn + 16 * j + m) * steps + step) * 96 + dx * 32 + at);
++                }
++#pragma unroll
++                for (int i = 0; i < 2; ++i) {
++#pragma unroll
++                    for (int j = 0; j < 2; ++j) {
++#if defined(__gfx950__)
++                        acc[i][j] = __builtin_amdgcn_mfma_f32_16x16x32_f16(a[i], b[j], acc[i][j], 0, 0, 0);
++#else
++                        acc[i][j] = __builtin_amdgcn_mfma_f32_16x16x16f16(a[i], b[j], acc[i][j], 0, 0, 0);
++#endif
++                    }
++                }
++            }
++        }
++    }
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++#pragma unroll
++        for (int j = 0; j < 2; ++j) {
++#pragma unroll
++            for (int r = 0; r < 4; ++r) {
++                const int x = tx0 + quad * 4 + r, y = ty0 + 2 * wm + i, n = wn + 16 * j + m;
++                if (x < c.width && y < c.height) {
++                    c.dst[((int64_t) y * c.width + x) * c.outputs + n] = __float2half(sr_finish(c, acc[i][j][r], n, x, y));
++                }
++            }
++        }
++    }
++#else
++    NO_DEVICE_CODE;
++#endif
++}
++
++// F32 on the FP32 matrix cores: the same tiles. An m16n16k4 step takes 4 of the 96 depths, one a quarter wave; which four
++// is free as long as A and B agree, so quarter q takes depths 4 q to 4 q + 3 of a 16-depth group over four steps, and one
++// 16-byte load from each operand feeds all four.
++template <int WN>
++static __global__ void __launch_bounds__(SR_WAVES * 64) sr_conv_f32_mfma_kernel(const sr_conv_args<float> c) {
++#if defined(AMD_MFMA_AVAILABLE)
++    constexpr int N = 32 * WN, TW = 16, TH = 8 / WN, PW = TW + 2, PP = PW * (TH + 2), THREADS = SR_WAVES * 64;
++    typedef __attribute__((ext_vector_type(4))) float sum_t;
++    __shared__ __align__(16) float patch[PP][32];
++    const int tid = threadIdx.x, lane = tid % 64, warp = tid / 64;
++    const int wm = warp / WN, wn = warp % WN * 32;
++    const int m = lane % 16, quad = lane / 16;
++    const int tx0 = blockIdx.x * TW, ty0 = blockIdx.y * TH;
++    const int steps = c.chunks * 3;
++    sum_t acc[2][2] = {};
++    for (int chunk = 0; chunk < c.chunks; ++chunk) {
++        const float * src = c.chunk[chunk];
++        const int64_t row = c.chunk_row[chunk];
++        const int stride = c.chunk_stride[chunk];
++        __syncthreads();
++        for (int u = tid; u < PP * 8; u += THREADS) {
++            const int i = u / 8, piece = u % 8;
++            int y = ty0 + i / PW - 1, x = tx0 + i % PW - 1;
++            const bool inside = y >= 0 && y < c.height && x >= 0 && x < c.width;
++            if (c.upsample) {
++                y >>= 1;
++                x >>= 1;
++            }
++            *reinterpret_cast<float4 *>(&patch[i][piece * 4]) = inside ?
++                *reinterpret_cast<const float4 *>(src + y * row + (int64_t) x * stride + piece * 4) :
++                make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++        }
++        __syncthreads();
++#pragma unroll
++        for (int ty = 0; ty < 3; ++ty) {
++            const int step = chunk * 3 + ty;
++#pragma unroll
++            for (int g = 0; g < 6; ++g) {  // 16 depths: tap (ty, g / 2), channels 16 (g % 2) and on
++                const int dx = g / 2, at = g % 2 * 16 + quad * 4;
++                sum_t a[2], b[2];
++#pragma unroll
++                for (int i = 0; i < 2; ++i) {
++                    a[i] = *reinterpret_cast<const sum_t *>(&patch[(2 * wm + i + ty) * PW + m + dx][at]);
++                }
++#pragma unroll
++                for (int j = 0; j < 2; ++j) {
++                    b[j] = *reinterpret_cast<const sum_t *>(
++                        c.weight + ((size_t) (wn + 16 * j + m) * steps + step) * 96 + dx * 32 + at);
++                }
++#pragma unroll
++                for (int k = 0; k < 4; ++k) {
++#pragma unroll
++                    for (int i = 0; i < 2; ++i) {
++#pragma unroll
++                        for (int j = 0; j < 2; ++j) {
++                            acc[i][j] = __builtin_amdgcn_mfma_f32_16x16x4f32(a[i][k], b[j][k], acc[i][j], 0, 0, 0);
++                        }
++                    }
++                }
++            }
++        }
++    }
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++#pragma unroll
++        for (int j = 0; j < 2; ++j) {
++#pragma unroll
++            for (int r = 0; r < 4; ++r) {
++                const int x = tx0 + quad * 4 + r, y = ty0 + 2 * wm + i, n = wn + 16 * j + m;
++                if (x < c.width && y < c.height) {
++                    c.dst[((int64_t) y * c.width + x) * c.outputs + n] = sr_finish(c, acc[i][j][r], n, x, y);
++                }
++            }
++        }
++    }
++#else
++    NO_DEVICE_CODE;
++#endif
++}
++
++// RDNA3 (RX 7000): the WMMA matrix units, with the tiles, waves and shared patch of the MFMA kernels in wave32. A WMMA
++// Rounds FP32 weights to F16 once per convolution: rounding them inside the WMMA kernel, in every wave that reads them,
++// cost 29 % of it.
++static __global__ void sr_narrow_kernel(const float * from, half * to, const int64_t count) {
++    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
++    if (i < count) {
++        to[i] = __float2half(from[i]);
++    }
++}
++
++// adds A[16 pixels x 16 channels] B[16 channels x 16 outputs] into an FP32 sum: lanes l and l + 16 both hold row l % 16 of
++// A and column l % 16 of B, and value r of a lane's sum is at row 2 r + l / 16, column l % 16. It takes F16 operands. An
++// F32 network keeps two F16 parts of each activation (the rounded value, and what rounding left) and rounds its weights:
++// two WMMAs a step, 63 dB from the publisher's FP32 picture (58 dB with one). TF32 on NVIDIA gives 62 dB.
++template <typename T, int WN>
++static __global__ void __launch_bounds__(SR_WAVES * 32) sr_conv_wmma_kernel(const sr_conv_args<T> c, const half * weights) {
++#if defined(AMD_WMMA_256B_AVAILABLE)
++    constexpr int N = 32 * WN, TW = 16, TH = 8 / WN, PW = TW + 2, PP = PW * (TH + 2), THREADS = SR_WAVES * 32;
++    typedef __attribute__((ext_vector_type(16))) _Float16 frag_t;
++    typedef __attribute__((ext_vector_type(8))) float sum_t;
++    constexpr bool SPLIT = std::is_same_v<T, float>;
++    __shared__ __align__(32) half patch[PP][32];
++    __shared__ __align__(32) half rest[SPLIT ? PP : 1][32];  // what rounding to F16 left of each activation
++    const int tid = threadIdx.x, lane = tid % 32, warp = tid / 32;
++    const int wm = warp / WN, wn = warp % WN * 32;  // wave row pair wm covers tile rows 2 wm and 2 wm + 1
++    const int m = lane % 16, odd = lane / 16;
++    const int tx0 = blockIdx.x * TW, ty0 = blockIdx.y * TH;
++    const int steps = c.chunks * 3;
++    sum_t acc[2][2] = {};
++    for (int chunk = 0; chunk < c.chunks; ++chunk) {
++        const T * src = c.chunk[chunk];
++        const int64_t row = c.chunk_row[chunk];
++        const int stride = c.chunk_stride[chunk];
++        sr_sync();
++        for (int u = tid; u < PP * 4; u += THREADS) {
++            const int i = u / 4, piece = u % 4;
++            int y = ty0 + i / PW - 1, x = tx0 + i % PW - 1;
++            const bool inside = y >= 0 && y < c.height && x >= 0 && x < c.width;
++            if (c.upsample) {
++                y >>= 1;
++                x >>= 1;
++            }
++            uint4 v = make_uint4(0, 0, 0, 0), low = v;  // 8 channels as F16
++            if (inside) {
++                const T * from = src + y * row + (int64_t) x * stride + piece * 8;
++                if constexpr (std::is_same_v<T, half>) {
++                    v = *reinterpret_cast<const uint4 *>(from);
++                } else {
++                    half h[8], l[8];
++#pragma unroll
++                    for (int k = 0; k < 8; ++k) {
++                        h[k] = __float2half(from[k]);
++                        l[k] = __float2half(from[k] - __half2float(h[k]));
++                    }
++                    __builtin_memcpy(&v, h, sizeof(v));
++                    __builtin_memcpy(&low, l, sizeof(low));
++                }
++            }
++            *reinterpret_cast<uint4 *>(&patch[i][piece * 8]) = v;
++            if constexpr (SPLIT) {
++                *reinterpret_cast<uint4 *>(&rest[i][piece * 8]) = low;
++            }
++        }
++        sr_sync();
++#pragma unroll
++        for (int ty = 0; ty < 3; ++ty) {
++            const int step = chunk * 3 + ty;
++#pragma unroll
++            for (int kk = 0; kk < 6; ++kk) {  // tap (ty, kk / 2), channels 16 (kk % 2) and on
++                const int dx = kk / 2, at = kk % 2 * 16;
++                frag_t a[2], b[2], al[2];
++#pragma unroll
++                for (int i = 0; i < 2; ++i) {
++                    a[i] = *reinterpret_cast<const frag_t *>(&patch[(2 * wm + i + ty) * PW + m + dx][at]);
++                    if constexpr (SPLIT) {
++                        al[i] = *reinterpret_cast<const frag_t *>(&rest[(2 * wm + i + ty) * PW + m + dx][at]);
++                    }
++                }
++#pragma unroll
++                for (int j = 0; j < 2; ++j) {
++                    b[j] = *reinterpret_cast<const frag_t *>(weights + ((size_t) (wn + 16 * j + m) * steps + step) * 96 + dx * 32 + at);
++                }
++#pragma unroll
++                for (int i = 0; i < 2; ++i) {
++#pragma unroll
++                    for (int j = 0; j < 2; ++j) {
++                        acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[i], b[j], acc[i][j]);
++                        if constexpr (SPLIT) {
++                            acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(al[i], b[j], acc[i][j]);
++                        }
++                    }
++                }
++            }
++        }
++    }
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++#pragma unroll
++        for (int j = 0; j < 2; ++j) {
++#pragma unroll
++            for (int r = 0; r < 8; ++r) {
++                const int x = tx0 + 2 * r + odd, y = ty0 + 2 * wm + i, n = wn + 16 * j + m;
++                if (x < c.width && y < c.height) {
++                    c.dst[((int64_t) y * c.width + x) * c.outputs + n] = ggml_cuda_cast<T>(sr_finish(c, acc[i][j][r], n, x, y));
++                }
++            }
++        }
++    }
++#else
++    NO_DEVICE_CODE;
++#endif
++}
++
++#endif  // GGML_USE_HIP
++
++static __device__ __forceinline__ float4 sr_load4(const float * p) {
++    return *reinterpret_cast<const float4 *>(p);
++}
++static __device__ __forceinline__ float4 sr_load4(const half * p) {
++    const uint2 v = *reinterpret_cast<const uint2 *>(p);
++    const half * h = reinterpret_cast<const half *>(&v);
++    return make_float4(__half2float(h[0]), __half2float(h[1]), __half2float(h[2]), __half2float(h[3]));
++}
++
++// SIMT code: F32 before Ampere, and both types on AMD parts without matrix units (FP32 arithmetic). A thread sums 2 x 2
++// pixels by 8 output channels: 4 activations and 8 rows of weights (each float4) for every 128 fused multiply-adds.
++template <typename T, int TW, int TH>
++static __global__ void __launch_bounds__(SR_THREADS) sr_conv_simt_kernel(const sr_conv_args<T> c) {
 +    constexpr int PW = TW + 2, PP = PW * (TH + 2), QUADS = TW / 2 * TH / 2, GROUPS = SR_THREADS / QUADS;
 +    static_assert(GROUPS * QUADS == SR_THREADS && TW * TH / 4 == QUADS, "one group of 8 output channels a thread");
 +    __shared__ __align__(16) float patch[PP][32];
@@ -361,7 +658,7 @@ index 0000000..99f1b30
 +    const int steps = c.chunks * 3;
 +    float acc[4][8] = {};
 +    for (int chunk = 0; chunk < c.chunks; ++chunk) {
-+        const float * src = c.chunk[chunk];
++        const T * src = c.chunk[chunk];
 +        __syncthreads();
 +        for (int u = tid; u < PP * 8; u += SR_THREADS) {
 +            const int i = u / 8, piece = u % 8;
@@ -372,7 +669,7 @@ index 0000000..99f1b30
 +                x >>= 1;
 +            }
 +            *reinterpret_cast<float4 *>(&patch[i][sr_slot(i, piece)]) = inside ?
-+                *reinterpret_cast<const float4 *>(src + y * c.chunk_row[chunk] + (int64_t) x * c.chunk_stride[chunk] + piece * 4) :
++                sr_load4(src + y * c.chunk_row[chunk] + (int64_t) x * c.chunk_stride[chunk] + piece * 4) :
 +                make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 +        }
 +        __syncthreads();
@@ -388,8 +685,7 @@ index 0000000..99f1b30
 +                }
 +#pragma unroll
 +                for (int j = 0; j < 8; ++j) {
-+                    const float4 w = *reinterpret_cast<const float4 *>(
-+                        c.weight + ((size_t) (group * 8 + j) * steps + step) * 96 + (tap % 3) * 32 + ig * 4);
++                    const float4 w = sr_load4(c.weight + ((size_t) (group * 8 + j) * steps + step) * 96 + (tap % 3) * 32 + ig * 4);
 +#pragma unroll
 +                    for (int p = 0; p < 4; ++p) {
 +                        acc[p][j] = fmaf(x4[p].x, w.x, acc[p][j]);
@@ -411,9 +707,18 @@ index 0000000..99f1b30
 +        for (int o = 0; o < 8; ++o) {
 +            out[o] = sr_finish(c, acc[p][o], group * 8 + o, x, y);
 +        }
-+        float * to = c.dst + ((int64_t) y * c.width + x) * c.outputs + group * 8;
-+        *reinterpret_cast<float4 *>(to) = *reinterpret_cast<float4 *>(out);
-+        *reinterpret_cast<float4 *>(to + 4) = *reinterpret_cast<float4 *>(out + 4);
++        T * to = c.dst + ((int64_t) y * c.width + x) * c.outputs + group * 8;
++        if constexpr (std::is_same_v<T, half>) {
++            __align__(16) half h[8];
++#pragma unroll
++            for (int o = 0; o < 8; ++o) {
++                h[o] = __float2half(out[o]);
++            }
++            *reinterpret_cast<uint4 *>(to) = *reinterpret_cast<uint4 *>(h);
++        } else {
++            *reinterpret_cast<float4 *>(to) = *reinterpret_cast<float4 *>(out);
++            *reinterpret_cast<float4 *>(to + 4) = *reinterpret_cast<float4 *>(out + 4);
++        }
 +    }
 +}
 +
@@ -519,6 +824,44 @@ index 0000000..99f1b30
 +    c.a = p.a;
 +    c.b = p.b;
 +
++#if defined(GGML_USE_HIP)
++    const dim3 grid((c.width + 15) / 16, (c.height + (c.outputs == 32 ? 8 : 4) - 1) / (c.outputs == 32 ? 8 : 4));
++    if (GGML_CUDA_CC_IS_RDNA3(ggml_cuda_info().devices[ctx.device].cc)) {
++        ggml_cuda_pool_alloc<half> narrowed(ctx.pool());  // the WMMA kernel takes F16 weights
++        const half * weights = (const half *) weight->data;
++        if constexpr (std::is_same_v<T, float>) {
++            const int64_t count = ggml_nelements(weight);
++            narrowed.alloc(count);
++            sr_narrow_kernel<<<(count + 255) / 256, 256, 0, ctx.stream()>>>(c.weight, narrowed.get(), count);
++            weights = narrowed.get();
++        }
++        if (c.outputs == 32) {
++            sr_conv_wmma_kernel<T, 1><<<grid, SR_WAVES * 32, 0, ctx.stream()>>>(c, weights);
++        } else {
++            sr_conv_wmma_kernel<T, 2><<<grid, SR_WAVES * 32, 0, ctx.stream()>>>(c, weights);
++        }
++        return;
++    }
++    if (GGML_CUDA_CC_IS_CDNA(ggml_cuda_info().devices[ctx.device].cc)) {
++        if constexpr (std::is_same_v<T, half>) {
++            if (c.outputs == 32) {
++                sr_conv_f16_mfma_kernel<1><<<grid, SR_WAVES * 64, 0, ctx.stream()>>>(c);
++            } else {
++                sr_conv_f16_mfma_kernel<2><<<grid, SR_WAVES * 64, 0, ctx.stream()>>>(c);
++            }
++        } else {
++            if (c.outputs == 32) {
++                sr_conv_f32_mfma_kernel<1><<<grid, SR_WAVES * 64, 0, ctx.stream()>>>(c);
++            } else {
++                sr_conv_f32_mfma_kernel<2><<<grid, SR_WAVES * 64, 0, ctx.stream()>>>(c);
++            }
++        }
++    } else if (c.outputs == 32) {
++        sr_conv_simt_kernel<T, 16, 8><<<dim3((c.width + 15) / 16, (c.height + 7) / 8), SR_THREADS, 0, ctx.stream()>>>(c);
++    } else {
++        sr_conv_simt_kernel<T, 8, 8><<<dim3((c.width + 7) / 8, (c.height + 7) / 8), SR_THREADS, 0, ctx.stream()>>>(c);
++    }
++#else
 +    if constexpr (std::is_same_v<T, half>) {
 +        if (c.outputs == 32) {
 +            sr_conv_f16_kernel<1><<<dim3((c.width + 15) / 16, (c.height + 7) / 8), SR_THREADS, 0, ctx.stream()>>>(c);
@@ -533,11 +876,12 @@ index 0000000..99f1b30
 +        }
 +    } else {
 +        if (c.outputs == 32) {  // 4 groups of 8 channels by 32 quads of pixels
-+            sr_conv_f32_kernel<16, 8><<<dim3((c.width + 15) / 16, (c.height + 7) / 8), SR_THREADS, 0, ctx.stream()>>>(c);
++            sr_conv_simt_kernel<float, 16, 8><<<dim3((c.width + 15) / 16, (c.height + 7) / 8), SR_THREADS, 0, ctx.stream()>>>(c);
 +        } else {                // 8 groups by 16 quads
-+            sr_conv_f32_kernel<8, 8><<<dim3((c.width + 7) / 8, (c.height + 7) / 8), SR_THREADS, 0, ctx.stream()>>>(c);
++            sr_conv_simt_kernel<float, 8, 8><<<dim3((c.width + 7) / 8, (c.height + 7) / 8), SR_THREADS, 0, ctx.stream()>>>(c);
 +        }
 +    }
++#endif
 +}
 +
 +template <typename T, typename D>
@@ -565,7 +909,7 @@ index 0000000..99f1b30
 +#endif
 +
 +bool ggml_cuda_sr_supported(const ggml_tensor * op) {
-+#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
++#if defined(GGML_USE_MUSA)
 +    GGML_UNUSED(op);
 +    return false;
 +#else
@@ -605,7 +949,7 @@ index 0000000..99f1b30
 +}
 +
 +void ggml_cuda_sr_input(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
 +    const ggml_tensor * src = dst->src[0];
 +    const int64_t pixels = dst->ne[1] * dst->ne[2];
 +    if (dst->type == GGML_TYPE_F16) {
@@ -622,7 +966,7 @@ index 0000000..99f1b30
 +}
 +
 +void ggml_cuda_sr_conv(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
 +    if (dst->type == GGML_TYPE_F16) {
 +        sr_run_conv<half>(ctx, dst);
 +    } else {
@@ -635,7 +979,7 @@ index 0000000..99f1b30
 +}
 +
 +void ggml_cuda_sr_emit(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
 +    if (dst->src[0]->type == GGML_TYPE_F16) {
 +        sr_run_emit_to<half>(ctx, dst);
 +    } else {
@@ -648,7 +992,7 @@ index 0000000..99f1b30
 +}
 diff --git a/src/ggml-cuda/sr-ops.cuh b/src/ggml-cuda/sr-ops.cuh
 new file mode 100644
-index 0000000..0397234
+index 0000000..f0b2034
 --- /dev/null
 +++ b/src/ggml-cuda/sr-ops.cuh
 @@ -0,0 +1,10 @@
@@ -657,7 +1001,7 @@ index 0000000..0397234
 +#include "common.cuh"
 +
 +// Convolutions of a super-resolution network, as internal ops (see internal-ops.cu). A graph has to ask for them by id,
-+// so no other graph changes. CUDA only: other backends report the ids as unsupported.
++// so no other graph changes. CUDA and HIP: other backends report the ids as unsupported.
 +bool ggml_cuda_sr_supported(const ggml_tensor * op);
 +void ggml_cuda_sr_input(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 +void ggml_cuda_sr_conv(ggml_backend_cuda_context & ctx, ggml_tensor * dst);

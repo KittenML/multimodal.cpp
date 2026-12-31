@@ -13,7 +13,8 @@
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
   "params": {
     "language": {"type": "enum", "values": ["hi"], "default": "hi", "flag": "--language", "server": "language"},
-    "vad": {"type": "bool", "default": false, "server": "vad"}
+    "vad": {"type": "bool", "default": false, "server": "vad"},
+    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}
   },
   "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",
@@ -26,6 +27,7 @@
         "IndicConformer-600M-GGUF/f32/vc_pack/manifest.json"
       ],
       "memory_gb": 2.6,
+      "memory_by_backend": {"cpu": {"memory_gb": 2.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.4}},
       "server_config": {
         "name": "indic-conformer-nemo-hi",
         "backend": "multimodal",

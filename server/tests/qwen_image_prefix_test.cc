@@ -1,12 +1,12 @@
 // Qwen Image attention split into prefix rows (text, reference) and target rows: the two flash-attention passes, joined by the
 // cached prefix keys and values, must give the rows of the plain masked attention over the whole sequence.
+#include "ggml_cpu_backend.h"
 #include "qwen_image_21.h"
 #include "qwen_image_21_checkpoint.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
 
 #include <algorithm>
 #include <array>
@@ -62,8 +62,10 @@ bool quantized_inputs_fit(ggml_backend_t cpu, ggml_cgraph* graph) {
 int main() {
   if (!spread_is_even()) return std::puts("FAIL: the streamed blocks are not spread evenly"), 1;
   constexpr int64_t kHidden = 4096, kHead = 128, kHeads = 32, kPrefix = 21, kTarget = 19, kTokens = kPrefix + kTarget;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 4);
+  ggml_backend_load_all();
+  ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+  if (!cpu) return std::puts("FAIL: no CPU backend"), 1;
+  vc::media::set_cpu_threads(cpu, 4);
   ggml_context* ctx = ggml_init({size_t(4) << 20, nullptr, true});
   std::mt19937 rng(7);
   std::normal_distribution<float> normal(0.f, 1.f);

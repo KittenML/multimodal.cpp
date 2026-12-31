@@ -113,7 +113,10 @@ def check_live(port):
     pause = rising(24)
     pause[224000:232000] = array("f", bytes(4 * 8000))  # half a second, 14 seconds in
     assert live(port, pause, 1600)[-1]["text"] == " ".join(parts(228800, 158400))
-    assert live(port, rising(25), 1600)[-1]["text"] == " ".join(parts(320000, 83200)), "no quiet moment"
+    # Without a quiet moment a part ends at its limit. The next one starts 0.2 seconds before that all the same, but as
+    # silence: what was said there is not said again. (Sample 0 of the first part is zero.)
+    heard = [f"{text}, {zeros} of them zero" for text, zeros in zip(parts(320000, 83200), (1, 3200))]
+    assert live(port, rising(25), 1600, prompt="zeros")[-1]["text"] == " ".join(heard), "no quiet moment"
     done = live(port, silence, 1600, prompt="silence")[-1]
     assert (done["text"], done["segments"]) == ("", []), done
     for _ in range(40):  # some of them come while the next part starts
@@ -167,6 +170,11 @@ def check_speech_only(port):
     speech = voice(2)
     recording = [0] * 48000 + speech + [0] * 80000 + speech + [0] * 16000
     heard = ask(recording)
+    explicit = ask(recording, vad_threshold="0.5")
+    assert (explicit["text"], explicit["segments"]) == (heard["text"], heard["segments"]), explicit
+    for value in ("nan", "inf", "-0.01", "1.1", "bad"):
+        assert json.loads(post(port, [recording], vad="true", vad_threshold=value, status=400))["error"]["param"] == "vad_threshold"
+    assert json.loads(post(port, [recording], vad="false", vad_threshold="0.6", status=400))["error"]["param"] == "vad_threshold"
     assert [(s["start"], s["end"]) for s in heard["segments"]] == [(2.608, 5.456), (9.616, 12.432)], heard
     texts = [f"stub transcript: {n} samples at 16000 Hz" for n in (45568, 45056)]
     assert heard["text"] == " ".join(texts) and heard["duration"] == 13, heard
@@ -207,6 +215,11 @@ def check_turns(port):
         done = events[-1]
         assert (done["text"], done["effective"]["audio_duration_s"]) == (" ".join(texts), 14), done
         assert [(s["start"], s["end"]) for s in done["segments"]] == [(2.608, 5.456), (9.616, 12.432)], done
+    explicit = live(port, audio, 1600, vad=True, vad_threshold=0.5)
+    assert [(e["start"], e["end"], e["text"]) for e in explicit if e["type"] == "transcript.text.turn"] == [
+        (2.608, 5.456, texts[0]), (9.616, 12.432, texts[1])], explicit
+    for value in ("bad", -0.01, 1.1):
+        assert live(port, audio[:16000], 1600, vad=True, vad_threshold=value)[-1]["error"]["param"] == "vad_threshold"
     # The client stops in the middle of a word, or before anybody spoke, or gives up.
     cut = live(port, audio[:64000], 1600, vad=True)
     assert [e["type"] for e in cut if "speech_" in e["type"]] == ["input_audio.speech_started", "input_audio.speech_stopped"], cut
@@ -332,6 +345,24 @@ def check_realtime(port):
         assert until("error")[-1]["error"]["code"] == "input_audio_buffer_commit_empty"
         send("session.update", session=update(transcription={"model": "stub-long"}))
         assert until("error")[-1]["error"]["param"] == "session.audio.input.transcription.model"
+
+    # A zero threshold treats even silent windows as speech: this proves session settings reach the actual finder.
+    with realtime(port) as (send, until):
+        until("session.created")
+        send("session.update", session=update(transcription={"model": "stub-asr"},
+                                              turn_detection={"type": "server_vad", "threshold": 0}))
+        configured = until("session.updated")[-1]["session"]["audio"]["input"]["turn_detection"]
+        assert configured["threshold"] == 0, configured
+        send("session.update", session=update(transcription={"prompt": "changed"},
+                                              turn_detection={"threshold": 1.1}))
+        assert until("error")[-1]["error"]["param"] == "session.audio.input.turn_detection.threshold"
+        send("session.update", session=update(transcription={"language": "en"}))
+        configured = until("session.updated")[-1]["session"]["audio"]["input"]
+        assert configured["turn_detection"]["threshold"] == 0 and "prompt" not in configured["transcription"], configured
+        append(send, bytes(24000))
+        assert until("input_audio_buffer.speech_started")[-1]["audio_start_ms"] == 0
+        send("input_audio_buffer.clear")
+        until("input_audio_buffer.cleared")
 
     # With turn detection, which is the default, the server commits each turn itself.
     spoken = voice(2)

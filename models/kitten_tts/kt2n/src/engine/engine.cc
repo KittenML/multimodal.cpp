@@ -10,9 +10,9 @@
 // while the LM keeps decoding (execution overlap only).
 #include "build_flags.h"
 #include <cuda_runtime.h>
-#if defined(_WIN32)
-#include "kt2n/platform.h"
 #include "kt2n/posix_compat.h"
+#if defined(_WIN32) || defined(__APPLE__)
+#include "kt2n/platform.h"
 #else
 #include <pthread.h>
 #include <sched.h>
@@ -45,7 +45,9 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(__linux__)
 #include <malloc.h>
+#endif
 
 #include "backend.h"
 #include "kt2n/cuda_caps.h"
@@ -1371,7 +1373,7 @@ void post_worker(Engine* e) {
 // ------------------------------------------------------------------------------------- text
 void text_worker(Engine* e) {
   // Experimental option: text threads below the conductor / post threads under CPU contention (a thread's own nice).
-#if !defined(_WIN32)  // not available on Windows
+#if defined(__linux__)  // a thread's own nice value is a Linux feature
   if (e->text_nice > 0) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), e->text_nice);
 #endif
   for (;;) {
@@ -4422,11 +4424,11 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
   }
   // Low-memory profile (small GPUs, often hosts with little RAM): the model loaders' temporary host copies (weights
   // rearranged before upload) are freed by now; give the freed heap back to the system instead of keeping it resident.
-#if !defined(_WIN32)
+#if defined(__GLIBC__)
   if (low_mem) malloc_trim(0);
 #endif
-#if defined(_WIN32)
-  e->efd = -1;  // no event fd on Windows: kt2n_event_fd() returns -1 and callers wait in kt2n_poll()
+#if !defined(__linux__)
+  e->efd = -1;  // event fds are a Linux feature: elsewhere kt2n_event_fd() returns -1 and callers wait in kt2n_poll()
 #else
   e->efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 #endif
@@ -4508,6 +4510,7 @@ static bool size_lab_switch_set() {
                         "KT2N_LM_PREFILL_TOKENS"})
     if (std::getenv(k)) return true;
 #else
+  extern char** environ;
   for (char** v = environ; v && *v; ++v)
     if (std::strncmp(*v, "KT2N_L7_", 8) == 0 || std::strncmp(*v, "KT2N_LM_", 8) == 0) return true;
 #endif

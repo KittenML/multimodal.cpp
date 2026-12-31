@@ -155,15 +155,24 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   const auto& [model, tags] = *found;
   auto tag = colon == std::string::npos ? std::string(catalog.alias_precision(name)) : name.substr(colon + 1);
   const bool chosen = !tag.empty();
-  if (!chosen) tag = default_precision(*model, select_device("", model).backend);
+  const auto usual = select_device("", model).backend;
+  if (!chosen) tag = default_precision(*model, usual);
   if (std::find(tags.begin(), tags.end(), tag) == tags.end()) {
     if (chosen) throw CliError(1, name + " is not downloaded", pull);
-    tag = tags.front();
+    // One that runs where the default would, before one that only the CPU can run.
+    const auto here = std::find_if(tags.begin(), tags.end(), [&](const auto& one) {
+      const auto& backends = model->precisions.at(one).backends;
+      return std::find(backends.begin(), backends.end(), usual) != backends.end();
+    });
+    tag = here == tags.end() ? tags.front() : *here;
   }
 
   std::vector<std::string> args{utf8(frontend_binary()), "run", model->id + ":" + tag, "--quiet"};
   const auto add = [&](const std::string& flag, const std::string& value) { args.insert(args.end(), {flag, value}); };
   if (const auto voice = input.value("voice", ""); !voice.empty()) add("--voice", voice);
+  // The call downloads nothing, so a model that was pulled with another text encoder runs with that one.
+  if (const auto* here = cached_variant(files, model->precisions.at(tag)); here && !here->text_encoder.empty())
+    add("--text-encoder", here->text_encoder);
   for (const auto& path : input.value("images", std::vector<std::string>())) add("--in", "image=" + path);
   const auto settings = input.value("settings", json::object());
   for (const auto& [key, value] : settings.items())

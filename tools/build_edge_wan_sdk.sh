@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
 set -euo pipefail
 
 prefix=${1:?usage: build_edge_wan_sdk.sh PREFIX [GPU_ARCH [CUDNN_ROOT]]}
@@ -161,7 +160,8 @@ if [[ $gpu == cpu || $gpu == android ]]; then
     fi
 elif [[ $gpu == metal || $gpu == ios ]]; then
     patches+=(edge_wan_q6k_embedding.patch)
-    ggml_patches=(edge_wan_metal_ggml_graph_ops.patch)
+    # ggml_metal_on_demand_single: compile the Metal kernels a graph uses, not all of them at a first start.
+    ggml_patches=(edge_wan_metal_ggml_graph_ops.patch ggml_metal_on_demand_single.patch)
     if [[ $gpu == ios && ${MM_EDGE_WAN_IOS_ACCELERATE_CPU:-0} == 1 ]]; then
         # The single-request iPhone sample can use Accelerate for its CPU phases.
         patches+=(edge_wan_apple_cpu_conv.patch)
@@ -185,6 +185,8 @@ elif [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     # im2col_3d (video VAE) fills 16 neighbouring output columns per thread; same output bytes.
     ggml_patches=(edge_ltx_cuda_bounded_transpose.patch edge_ggml_cuda_im2col_3d.patch)
 fi
+# BF16 matmuls on 64-bit Arm CPUs (no effect on other CPUs).
+[[ $gpu != cpu && $gpu != android && $gpu != metal && $gpu != ios ]] || ggml_patches+=(ggml_arm_bf16_runtime.patch)
 # Softmax and group norm reduce twice through the same shared memory; without a barrier a slow warp reads the second
 # reduction's value. As in ggml-org/llama.cpp#26385: when the ggml pin contains it, only group_norm_temporal_f32 still needs this.
 [[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(edge_ggml_cuda_reduce_race.patch)
@@ -448,10 +450,19 @@ fi
 # Wan runs the publisher's solver, UniPC (Euler stays a choice): tools/edge_wan_unipc.hpp, wired in by the patch.
 cp "$tools/edge_wan_unipc.hpp" "$source_dir/src/dit_models/components/scheduler/wan_unipc.hpp"
 patches+=(edge_wan_unipc.patch)
+# A transformer that fits the card only while nothing else is on it (Wan2.2 TI2V-5B on 12 GB) is uploaded once for the
+# sampling passes, not streamed in segments on every pass. ED_WAN_KEEP_DIT=0 streams it. Linux only: not built or measured on Windows.
+[[ $gpu != cuda || $windows == 1 ]] || patches+=(edge_wan_sampling_resident.patch)
 if [[ $windows == 1 ]]; then  # file mappings, reads and setenv: src/utils/windows_files.h
     patches+=(edge_windows.patch "edge_windows_$gpu.patch")
-    [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch)
+    [[ $gpu != cpu ]] || ggml_patches+=(edge_windows_cpu_ggml.patch ggml_windows_stack_align.patch)
 fi
+# LTX end images with two passes, and keyframes on the fused denoiser on CUDA. Written against the rest.
+patches+=(edge_ltx_keyframe_two_pass.patch)
+[[ $gpu == cuda && " ${patches[*]} " == *" edge_ltx_fused_dit.patch "* ]] && patches+=(edge_ltx_fused_keyframes.patch)
+# Retake is written against the keyframe and distilled-audio patches; apply it after both below.
+# A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+[[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(ggml_cuda_report_failure.patch)
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"
@@ -469,6 +480,17 @@ fi
 if [[ $gpu == metal || $gpu == ios ]]; then
     # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
     git -C "$source_dir/third_party/ggml" apply -C2 "$tools/ggml_metal_report_failure.patch"
+fi
+
+# LTX audio input with the distilled recipe, in the builds that have that recipe.
+if grep -q ED_SAMPLER_EULER_A "$source_dir/src/dit_models/pipelines/ltx2_pipeline.cpp"; then
+    git -C "$source_dir" apply -C1 "$tools/edge_ltx_audio_two_pass.patch"
+fi
+
+# Retake: one-pass source video editing, Linux compact CUDA only (the existing fused WSL gate).
+if [[ $windows != 1 && " ${patches[*]} " == *" edge_ltx_fused_wsl.patch "* ]]; then
+    git -C "$source_dir" apply --check "$tools/edge_ltx_retake.patch"
+    git -C "$source_dir" apply "$tools/edge_ltx_retake.patch"
 fi
 
 build="$source_dir/build"
@@ -510,7 +532,9 @@ if [[ $windows == 1 ]]; then
     cp "$source_dir/LICENSE" "$source_dir/NOTICE" "$source_dir/THIRD_PARTY_NOTICES.md" "$prefix/share/licenses/edge-dit/"
     cp "$source_dir/third_party/ggml/LICENSE" "$prefix/share/licenses/ggml/LICENSE"
     if [[ $gpu == cpu ]]; then
-        cp "$source_dir/openblas/bin/libopenblas.dll" "$llvm/bin/libomp.dll" "$prefix/bin/"
+        # Exact audited OpenBLAS build; the helper participates in the existing SDK fingerprint.
+        python "$tools/build_openblas_tailtrim.py" "$source_dir/openblas/bin/libopenblas.dll" "$prefix/bin/libopenblas.dll"
+        cp "$llvm/bin/libomp.dll" "$prefix/bin/"
         grep -q 'libomp\.dll' "$prefix/bin/edgedit.dll"
         # libopenblas.dll holds LAPACK, GCC 9.3's Fortran runtime with libquadmath, and mingw-w64's runtime.
         notice() {  # notice COMPONENT/FILE REPOSITORY/TAG/PATH

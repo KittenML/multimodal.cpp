@@ -1,5 +1,4 @@
-# Multimodal.cpp IndicConformer CPU engine. Standalone until core/ and
-# subbackends/ort/.
+# Multimodal.cpp IndicConformer CPU engine. Standalone.
 cmake_minimum_required(VERSION 3.20)
 project(mm_indic_cpu CXX)
 set(CMAKE_CXX_STANDARD 17)

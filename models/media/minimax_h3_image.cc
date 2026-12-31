@@ -239,16 +239,19 @@ ggml_tensor* minimax_h3_image_block(ggml_context* context,
   return Block(context, weights, bf16_activations, fused_attention).run(hidden, modulation, modulation_rows, cosine, sine);
 }
 
+ggml_tensor* minimax_h3_image_text(ggml_context* context, ggml_tensor* text_embeddings, const MiniMaxH3ImageTextWeights& weights,
+                                   bool fused_attention) {
+  auto* text = affine(context, text_embeddings, weights.input);
+  for (const auto& refiner : weights.refiners) text = Block(context, refiner, false, fused_attention).refine(text);
+  return normalized(context, text, weights.norm, weights.input.weight->type == GGML_TYPE_BF16);
+}
+
 MiniMaxH3ImageInputState minimax_h3_image_embed(ggml_context* context,
                                              ggml_tensor* image_patches,
-                                             ggml_tensor* text_embeddings,
+                                             ggml_tensor* text,
                                              ggml_tensor* timesteps,
-                                             const MiniMaxH3ImageInputWeights& weights, bool fused_attention) {
-  const bool bf16 = weights.text.weight->type == GGML_TYPE_BF16;
-  auto* text = affine(context, text_embeddings, weights.text);
-  for (const auto& refiner : weights.text_refiners) text = Block(context, refiner, false, fused_attention).refine(text);
-  text = normalized(context, text, weights.text_norm, bf16);
-  auto* patches = as_activation(context, affine(context, image_patches, weights.patch), bf16);
+                                             const MiniMaxH3ImageInputWeights& weights, bool bf16_activations) {
+  auto* patches = as_activation(context, affine(context, image_patches, weights.patch), bf16_activations);
   return {ggml_concat(context, text, patches, 1), minimax_h3_image_time(context, timesteps, weights.time_in, weights.time_out)};
 }
 

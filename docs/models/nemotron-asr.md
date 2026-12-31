@@ -1,4 +1,4 @@
-# Nemotron 3.5 ASR
+# Nemotron 3.5 ASR speech-to-text
 
 Nemotron 3.5 ASR transcribes speech in 40 language-locales, from recordings or from live audio as it arrives.
 
@@ -19,7 +19,7 @@ multimodal serve
 
 ### Transcription
 
-Give Nemotron a recording. `multimodal run` and the HTTP API take files up to 25 MB, about 13 minutes of 16 kHz WAV. Send longer audio, up to four hours, over the [WebSocket route](#streaming). Send it faster than real time with less than 30 minutes waiting, because `multimodal serve` ends a session after one hour.
+Give Nemotron a recording. `multimodal run` and the HTTP API take recordings up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. The [WebSocket route](#streaming) takes up to four hours of audio in a session. You can send it faster than real time, with less than 30 minutes waiting, or 10 minutes with `"vad":true`.
 
 ```sh
 multimodal run nemotron-3.5-asr-streaming speech.wav
@@ -115,7 +115,7 @@ A long recording can differ in a few words when others run beside it.
 
 ## Precisions and memory
 
-Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64: all four on a CPU, with CUDA or with ROCm. On Apple silicon Macs all four run with Metal, and `f32`, `f16` and `q8_0` on the CPU. On an iPhone all four run with Metal: add `--device iphone`. On Android phones all four run, on the CPU.
+Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64: all four on a CPU, with CUDA or with ROCm. On Linux ARM64 all four run on the CPU. On Apple silicon Macs all four run on the CPU or with Metal. On an iPhone all four run with Metal: add `--device iphone`. On Android phones all four run on the CPU, and on Windows on the CPU or with CUDA.
 
 ```sh
 multimodal run nemotron-3.5-asr-streaming:q8_0 speech.wav

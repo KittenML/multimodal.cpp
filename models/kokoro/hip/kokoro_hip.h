@@ -1,5 +1,6 @@
-// C interface of the Kokoro-82M HIP forward (kokoro_hip.cpp, compiled as HIP). The plugin (backend_hip.cc) calls it
-// from ONE engine thread: kk_create on that thread makes the device current there.
+// C interface of the Kokoro-82M HIP forward (kokoro_hip.cpp, compiled as HIP). One call at a time per engine, from any
+// thread: kk_synth and kk_synth_cb make the engine's card current on the calling thread (the plugin uses one thread;
+// python/server.py creates on one and synthesizes on another).
 #pragma once
 
 #ifdef __cplusplus
@@ -8,11 +9,9 @@ extern "C" {
 
 typedef struct kk_engine kk_engine;
 
-// weights: path prefix of <prefix>.bin + <prefix>.idx (export_weights.py). arena_mb: device activation arena.
+// weights: path prefix of <prefix>.bin + <prefix>.idx (export_weights.py). arena_mb: the activation arena at start; it grows to what the batches need.
 kk_engine* kk_create(const char* weights, int device, int arena_mb);
 const char* kk_last_error(void);
-// Grows the activation arena to mb MiB (0 = done or already large enough, -1 = error).
-int kk_grow_arena(kk_engine* h, int mb);
 void kk_set_microbatch(kk_engine* h, int mb);
 // n requests: token ids concatenated (counts in ntok, each with the 0 ... 0 BOS/EOS), ref = n x 256 voice rows,
 // speed, seeds. ext_noise / forced_dur: debug hooks (NULL). Outputs: out_audio[i] malloc'ed (kk_free), out_len[i]

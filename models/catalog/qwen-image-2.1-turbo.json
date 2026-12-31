@@ -20,22 +20,23 @@
     "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 10}
   },
   "params": {
-    "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 1024, "step": 32},
-    "height": {"type": "int", "server": "height", "default": 512, "min": 32, "max": 1024, "step": 32},
+    "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 2752, "step": 32},
+    "height": {"type": "int", "server": "height", "default": 512, "min": 32, "max": 2752, "step": 32},
     "size": {
       "type": "size",
       "server": "size",
       "min": 32,
-      "max": 1024,
+      "max": 2752,
       "step": 32,
       "values": ["auto"],
       "flag": "--size"
     },
     "steps": {"type": "int", "server": "steps", "default": 8, "min": 1, "max": 100, "flag": "--steps"},
+    "embed_settings": {"type": "bool", "server": "embed_settings", "default": true},
     "seed": {"type": "int", "server": "seed", "default": 417, "min": -1, "max": 9223372036854775807, "flag": "--seed"},
     "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 1, "min": 0.01, "max": 100},
     "negative_prompt": {"type": "string", "server": "negative_prompt"},
-    "output_resolution": {"type": "int", "server": "output_resolution", "default": 1024, "min": 32, "max": 1024},
+    "output_resolution": {"type": "int", "server": "output_resolution", "default": 1024, "min": 32, "max": 2048},
     "sigmas": {"type": "array", "server": "sigmas"}
   },
   "outputs": {
@@ -47,8 +48,8 @@
   "precisions": {
     "f32": {
       "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -58,7 +59,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 32.2,
-      "memory_by_backend": {"cuda": {"memory_gb": 7.5, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the transformer blocks stream from host memory"}, "rocm": {"memory_gb": 13.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit on a 24 GB card; the transformer blocks stream from host memory"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 17.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 17.2}, "cuda": {"memory_gb": 7.5, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the transformer blocks stream from host memory"}, "rocm": {"memory_gb": 13.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit on a 24 GB card; the transformer blocks stream from host memory"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -116,10 +117,10 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "bf16": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
-      "default_on": ["cpu", "cuda", "rocm"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
         "Qwen-Image-2.1-Turbo-GGUF/bf16/transformer.gguf",
@@ -129,7 +130,7 @@
       ],
       "memory_gb": 18,
       "memory_gb_source": "estimate",
-      "memory_by_backend": {"cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 18, "memory_gb_source": "estimate", "memory_gb_scope": "the resident peak of 29.8 GiB is mostly mapped weights that can be dropped; it ran under a 7 GiB limit", "minimum_gb": 7.0}, "cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -142,6 +143,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -188,9 +190,9 @@
       }
     },
     "f16": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows", "android-arm64"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -200,7 +202,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 18.0,
-      "memory_by_backend": {"cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 17.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 7.0}, "cuda": {"memory_gb": 20.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}, "rocm": {"memory_gb": 18.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit; the last 3 transformer blocks leave the GPU for the decode"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -213,6 +215,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -259,9 +262,10 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q8_0": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_default_platforms": ["linux-arm64", "darwin-arm64", "android-arm64"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -271,7 +275,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 11.4,
-      "memory_by_backend": {"cuda": {"memory_gb": 14.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; with less free memory part of it streams"}, "rocm": {"memory_gb": 13.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; text-to-image also keeps text encoder layers there while memory is free"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 10.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 6.0}, "cuda": {"memory_gb": 14.1, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; with less free memory part of it streams"}, "rocm": {"memory_gb": 13.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; text-to-image also keeps text encoder layers there while memory is free"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -284,6 +288,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -329,9 +334,9 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q4_k": {
-      "backends": ["cpu", "cuda", "rocm"],
-      "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"],
+      "backend_platforms": {"metal": ["darwin-arm64"], "cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -341,7 +346,7 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 7.8,
-      "memory_by_backend": {"cuda": {"memory_gb": 10.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; with less free memory part of it streams"}, "rocm": {"memory_gb": 10.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; text-to-image also keeps text encoder layers there while memory is free"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 7.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.0}, "cuda": {"memory_gb": 10.9, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; with less free memory part of it streams"}, "rocm": {"memory_gb": 10.3, "memory_gb_source": "measured", "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the card; text-to-image also keeps text encoder layers there while memory is free"}},
       "server_config": {
         "name": "qwen-image-2.1-turbo",
         "backend": "qwen-image-21",
@@ -354,6 +359,7 @@
         "options": {"threads": 4, "shift_sigmas": false},
         "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
+          "metal": {"queue_timeout_ms": 600000, "options": {"device": "MTL0", "threads": 6, "offload": "auto", "stream_text_weights": true, "stream_edit_text": true, "discard_text_pages": true, "accelerator_vision": false, "direct_vae_convolution": true}},
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {

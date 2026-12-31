@@ -22,6 +22,16 @@ inline ggml_tensor* dit_op(ggml_context* context, const char* id, ggml_type type
   return node;
 }
 
+// Compute capability of the GPU behind a CUDA backend built with that patch (900 for 9.0), 0 for any other backend.
+inline int dit_compute_capability(ggml_backend* backend) {
+  auto* device = ggml_backend_get_device(backend);
+  auto* registry = device ? ggml_backend_dev_backend_reg(device) : nullptr;
+  auto* ask = registry ? reinterpret_cast<int (*)(ggml_backend_dev_t)>(
+                             ggml_backend_reg_get_proc_address(registry, "ggml_backend_dev_compute_capability"))
+                       : nullptr;
+  return ask ? ask(device) : 0;
+}
+
 // A float among the integer parameters.
 inline int32_t dit_bits(float value) {
   int32_t bits;

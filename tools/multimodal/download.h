@@ -44,6 +44,8 @@ std::shared_ptr<void> lock_file(const std::filesystem::path& path, const Downloa
 std::filesystem::path multimodal_home();
 std::filesystem::path release_files_dir(const std::filesystem::path& home);
 bool files_cached(const std::filesystem::path& files_dir, const std::vector<std::string>& files);
+// The precision, or its copy with another text encoder, whose files are all downloaded. Null when none is.
+const Precision* cached_variant(const std::filesystem::path& files_dir, const Precision& precision);
 // The weights are here: downloaded, or converted on this computer.
 bool pulled(const std::filesystem::path& home, const std::filesystem::path& files_dir, const Model& model, const Precision& precision);
 std::uint64_t download_size(const std::vector<std::string>& files);

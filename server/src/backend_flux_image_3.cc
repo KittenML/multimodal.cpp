@@ -2,6 +2,7 @@
 #include "buffered_media_queue.h"
 #include "flux_image_3_pipeline.h"
 #include "image_scale.h"
+#include "latent_preview.h"
 #include "png_encode.h"
 #include "util.h"
 
@@ -16,6 +17,10 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace vc {
 namespace {
@@ -179,11 +184,14 @@ int activation_planes(const json& options) {
   return planes;
 }
 
-// Automatic offload streams text layers while the denoiser stays resident.
+// Automatic offload streams text layers while the denoiser stays resident. On AMD cards with up to 24 GB, six of the
+// denoiser's joint blocks then also take turns in the place of one.
 json flux_options(json options) {
-  if (const auto offload = parse_offload(options); offload.streams()) options["stream_text"] = true;
+  if (const auto offload = parse_offload(options); offload.streams())
+    options["stream_text"] = true, options.emplace("streamed_layers", 6);
   else if (offload.mode == Offload::Mode::none)
-    options.update({{"stream_text", false}, {"pin_text_weights", false}, {"text_device", options.value("device", "CUDA0")}});
+    options.update({{"stream_text", false}, {"pin_text_weights", false}, {"streamed_layers", 0},
+                    {"text_device", options.value("device", "CUDA0")}});
   return options;
 }
 
@@ -201,9 +209,16 @@ media::FluxImage3Tuning flux_tuning(const json& options, ggml_backend* image_bac
   tuning.bfloat16_matmuls = options.value("bfloat16_matmuls", false);
   tuning.float16_sums = options.value("float16_sums", false);
   tuning.bfloat16_conditioning = options.value("bfloat16_conditioning", false);
-  tuning.direct_vae_encode = options.value("direct_vae_encode", false);
+#if defined(__APPLE__) && TARGET_OS_OSX
+  const bool direct_vae_encode = weight_storage(options) == media::FluxImage3WeightStorage::packed &&
+                                 std::string_view(ggml_backend_name(image_backend)).starts_with("MTL");
+#else
+  constexpr bool direct_vae_encode = false;
+#endif
+  tuning.direct_vae_encode = options.value("direct_vae_encode", direct_vae_encode);
   tuning.fused_attention = options.value("fused_attention", false);
   tuning.cpu_repack = options.value("cpu_repack", false);
+  tuning.streamed_layers = options.value("streamed_layers", 0);
   return tuning;
 }
 
@@ -234,6 +249,7 @@ class FluxImageBackend final : public Backend {
 
   ~FluxImageBackend() override { shutdown(); }
   std::string kind() const override { return "image"; }
+  bool takes_preview() const override { return true; }
   json info() const override {
     return {{"backend", "flux-image-3"}, {"task", "image"}, {"device", device_}, {"reference_image", true}};
   }
@@ -266,9 +282,9 @@ class FluxImageBackend final : public Backend {
       return invalid("images", error.what());
     }
     return queue_.submit(request.deadline_ns, std::move(sink),
-                         [this, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings),
+                         [this, count = request.count, preview = request.preview, prompt = std::move(request.prompt), settings = std::move(settings),
                           references = std::move(references)]() mutable {
-                           return queue_.images(count, settings, [&] { return generate(prompt, settings, references); });
+                           return queue_.images(count, settings, [&] { return generate(prompt, settings, references, preview); });
                          }, handle);
   }
 
@@ -302,7 +318,7 @@ class FluxImageBackend final : public Backend {
     return {};
   }
 
-  json generate(const std::string& prompt, const json& settings, const std::vector<RgbImage>& images) {
+  json generate(const std::string& prompt, const json& settings, const std::vector<RgbImage>& images, bool preview) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     const auto check_cancel = [this] {
@@ -324,8 +340,14 @@ class FluxImageBackend final : public Backend {
       text = text.substr(first, text.find_last_not_of(" \t\n\r\f\v") - first + 1);
       caption = boxed ? reconcile_boxes(text, boxes) : text;
     }
+    std::string picture;
+    std::function<void(std::span<const float>)> show;
+    if (preview) show = [&](std::span<const float> latent) {
+      picture = preview_png(latent.data(), latent.size() / kFluxPreview.channels, width / 8, height / 8, kFluxPreview);
+    };
     auto output = runtime_.generate(caption, width, height, steps, settings.at("seed").get<uint64_t>(), references, check_cancel,
-                                    {}, settings.at("flow_shift").get<float>(), [&](int step) { queue_.progress(step, steps); });
+                                    {}, settings.at("flow_shift").get<float>(),
+                                    [&](int step) { queue_.progress(step, steps, std::move(picture)); }, show);
     check_cancel();
     auto effective = identity_;
     effective.update(settings);

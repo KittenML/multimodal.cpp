@@ -1,12 +1,15 @@
 #include "catalog.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
+#include <tuple>
 
 using mm::json;
 
@@ -140,6 +143,12 @@ int main(int argc, char** argv) {
     }
     require(!ltx_fast.params.contains("steps") && !ltx_fast.params.contains("guidance"),
             "the distilled LTX model has fixed steps and no guidance");
+    require(mm::validate_request(ltx_fast, {}, {{"image", "frame.png"}, {"end_image", "last.png"}}, "flf2v").empty() &&
+                mm::validate_request(ltx_fast, {}, {{"end_image", "last.png"}}, "e2v").empty(),
+            "the distilled LTX model rejected a last-frame request");
+    require(mm::validate_request(ltx_fast, {{"audio_start_time", 0.25}}, {{"audio", "beat.wav"}}, "a2v").empty() &&
+                mm::validate_request(ltx_fast, {}, {{"audio", "beat.wav"}, {"image", "frame.png"}}, "a2v").empty(),
+            "the distilled LTX model rejected an audio-guided request");
     const auto& ltx_q4 = ltx.precisions.at("q4_k");
     require(mm::default_precision(ltx, "metal") == "q4_k", "LTX Metal should default to Q4_K");
     for (const auto& [tag, precision] : ltx.precisions) {
@@ -267,6 +276,9 @@ int main(int argc, char** argv) {
         }
       }
     }
+    require(mm::load_options(find(catalog, "minimax-h3-image"), {{"pack_weights", "on"}, {"seed", 3}}) == json({{"pack_weights", "on"}}) &&
+                mm::load_options(find(catalog, "minimax-h3-image"), {{"seed", 3}}).empty() && mm::load_options(whisper, nullptr).empty(),
+            "only the settings that the catalog marks go into the runner's options");
     const auto& qwen_image = find(catalog, "qwen-image-2.1");
     // Quantized Qwen Image: BF16 stays the default on CUDA and ROCm, and a card without room for all blocks streams some.
     for (const char* tag : {"q8_0", "q4_k"}) {
@@ -310,16 +322,28 @@ int main(int argc, char** argv) {
     for (const auto* tag : {"bf16", "f16", "f32", "q8_0", "q4_k"})
       require(image_threads(tag, "cpu") == 20, "Qwen Image should use every CPU core on Linux");
     require(image_threads("bf16", "cuda") == 4, "Qwen Image should keep four host threads on CUDA");
+    const auto& h3 = find(catalog, "minimax-h3-image");
+    for (const auto* tag : {"bf16", "f16", "f32", "q8_0", "q4_k"}) {
+      auto entry = mm::runner_config(h3, h3.precisions.at(tag), "cpu", path).at("models").at(0);
+      require(entry.at("options").at("threads") == 20, "MiniMax-H3 should use every CPU core on Linux");
+      mm::set_threads(entry, 3);
+      require(entry.at("options").at("threads") == 3, "--threads should win over the catalog");
+      require(!mm::runner_config(h3, h3.precisions.at(tag), "cuda", path).at("models").at(0).at("options").contains("threads"),
+              "MiniMax-H3 on CUDA should keep the runner's own thread count");
+    }
     mm::set_target_platform("", 0);
 #endif
     {
       const auto system_root = std::filesystem::absolute("cgroup-test");
-      const auto cpus_with = [&](const std::map<std::string, std::string>& files) {
+      const auto write_groups = [&](const std::map<std::string, std::string>& files) {
         std::filesystem::remove_all(system_root);
         for (const auto& [name, text] : files) {
           std::filesystem::create_directories((system_root / name).parent_path());
           std::ofstream(system_root / name) << text << '\n';
         }
+      };
+      const auto cpus_with = [&](const std::map<std::string, std::string>& files) {
+        write_groups(files);
         return mm::cgroup_cpus(64, system_root);
       };
       const std::string self = "proc/self/cgroup", v2 = "sys/fs/cgroup/", v1 = "sys/fs/cgroup/cpu/";
@@ -337,6 +361,32 @@ int main(int argc, char** argv) {
                          {v1 + "a/cpu.cfs_period_us", "100000"}}) == 64, "a cpuset group is not a CPU limit");
       require(cpus_with({{self, "4:cpuacct,cpu:/docker/x"}, {v1 + "cpu.cfs_quota_us", "-1"},
                          {v1 + "cpu.cfs_period_us", "100000"}}) == 64, "a cgroup v1 quota of -1 is not a limit");
+      const auto ram_with = [&](const std::map<std::string, std::string>& files, std::uint64_t ram = 16384) {
+        write_groups(files);
+        return mm::cgroup_ram(ram, system_root);
+      };
+      const std::string memory_v1 = "sys/fs/cgroup/memory/";
+      require(ram_with({{self, "0::/a.slice/b.service"}, {v2 + "a.slice/b.service/memory.max", "8192"},
+                        {v2 + "a.slice/memory.max", "4096"}, {v2 + "memory.max", "max"}}) == 4096,
+              "a nested v2 memory limit must also respect its ancestors");
+      require(ram_with({{self, "0::/a/b"}, {v2 + "a/b/memory.max", "2048"},
+                        {v2 + "a/memory.max", "4096"}, {v2 + "memory.max", "8192"}}) == 2048,
+              "a tighter v2 leaf limit must count");
+      require(ram_with({{self, "0::/docker/hidden"}, {v2 + "memory.max", "4096"}}, 0) == 4096,
+              "a mount-root limit can supply the budget when physical RAM is unknown");
+      require(ram_with({{self, "4:memory,cpu:/a/b"}, {memory_v1 + "a/b/memory.limit_in_bytes", "8192"},
+                        {memory_v1 + "a/memory.limit_in_bytes", "4096"},
+                        {memory_v1 + "memory.limit_in_bytes", "9223372036854771712"}}) == 4096,
+              "an exact v1 memory controller must count its ancestor limit");
+      require(ram_with({{self, "7:memory_other:/a"}, {memory_v1 + "a/memory.limit_in_bytes", "4096"},
+                        {memory_v1 + "memory.limit_in_bytes", "-1"}}) == 16384,
+              "a similar controller name and the v1 unlimited value must not constrain RAM");
+      require(ram_with({{self, "0::/a/b"}, {v2 + "a/b/memory.max", "4096x"},
+                        {v2 + "a/memory.max", "8192 1"}, {v2 + "memory.max", "max"},
+                        {memory_v1 + "memory.limit_in_bytes", "9223372036854771712"}}, 0) == 0,
+              "malformed and unlimited values must leave unknown RAM unknown");
+      require(ram_with({{memory_v1 + "memory.limit_in_bytes", "32768"}}) == 16384,
+              "a cgroup limit above physical RAM must not increase RAM");
       std::filesystem::remove_all(system_root);
     }
     for (const char* tag : {"bf16", "f16", "f32"}) {
@@ -410,6 +460,14 @@ int main(int argc, char** argv) {
     require(mm::memory_gb(memory_fallback, "cpu") == 2.5, "memory lookup should use the common fallback");
     require(mm::memory_gb(memory_fallback, "cuda") == 3.75, "memory lookup should prefer the backend peak");
 
+    // serve's default budget on an 8 GB computer, a large one, one whose memory is unknown, and one with a larger card.
+    constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+    constexpr double usual = 24 / mm::gib_in_gb;
+    require(mm::default_max_memory_gib(8 * gib, 0) == 8, "the default budget should not exceed main memory");
+    require(mm::default_max_memory_gib(128 * gib, 0) == usual && mm::default_max_memory_gib(0, 0) == usual,
+            "a large or unknown memory keeps 24 GB");
+    require(mm::default_max_memory_gib(16 * gib, 24) == usual, "a card with more memory than the computer counts");
+
     // Kitten TTS runs on CUDA only from the Linux x86-64 CUDA package.
     const auto& kitten = find(catalog, "kitten-tts-2-mini");
     const auto& kitten_cuda = kitten.precisions.at("int8").backends;
@@ -448,8 +506,21 @@ int main(int argc, char** argv) {
     require(mm::render_show(kitten2).find("ggml-tts, kitten2") != std::string::npos,
             "KittenTTS 2 show should list both runners");
 
+    // Diarization takes 8 requests at once on a Mac's processor only where the chip has SME2: without it 4 live streams
+    // at once fall behind.
+    for (const auto& [platform, sme2, seats] :
+         {std::tuple{"darwin-arm64", true, 8}, std::tuple{"darwin-arm64", false, 0}, std::tuple{"ios-arm64", true, 0},
+          std::tuple{"linux-x86_64", false, 8}}) {
+      mm::override_cpu_platform(platform, sme2);
+      const auto& diar = find(catalog, "nemotron-3-diarization");
+      for (const auto& [tag, precision] : diar.precisions)
+        require(mm::runner_config(diar, precision, "cpu", ".").at("models").at(0).value("cpu_max_inflight", 0) == seats,
+                "Wrong diarization CPU seats for " + tag + " on " + platform + (sme2 ? " with SME2" : " without SME2"));
+      mm::override_cpu_platform("");
+    }
+
     // Kyutai and Mithi runners ship only in some packages. A package without one refuses the model before any
-    // download: the iPhone app has neither, and Mithi stays on desktop Arm, where its runner ships.
+    // download: the iPhone app has neither.
     const auto cpu_here = [&](const char* platform, const char* id, const char* tag) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
@@ -462,16 +533,18 @@ int main(int argc, char** argv) {
     for (const auto* phone : {"android-arm64", "ios-arm64"}) {
       require(cpu_here(phone, "kyutai", "bf16") == (std::string(phone) == "android-arm64"),
               std::string("Of the phones, only Android should run Kyutai: ") + phone);
-      require(!cpu_here(phone, "mithi", "f32"), std::string("Mithi should be refused on ") + phone);
-      require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
+      require(cpu_here(phone, "mithi", "f32") == (std::string(phone) == "android-arm64"),
+              std::string("Of the phones, only Android should run Mithi: ") + phone);
+      require(cpu_here(phone, "chatterbox-turbo-clone", "f32") == (std::string(phone) == "android-arm64"),
+              std::string("Of the phones, only Android should clone with Turbo on the CPU: ") + phone);
     }
     require(cpu_here("linux-x86_64", "kyutai", "bf16") && cpu_here("windows", "kyutai", "bf16") &&
-                cpu_here("linux-arm64", "kyutai", "bf16") && !cpu_here("darwin-arm64", "kyutai", "bf16"),
-            "Kyutai should run on CPU only on Linux and Windows");
+                cpu_here("linux-arm64", "kyutai", "bf16") && cpu_here("darwin-arm64", "kyutai", "bf16"),
+            "Kyutai should run on the CPU on Linux, Windows and the Mac");
     require(cpu_here("linux-x86_64", "mithi", "f32") && cpu_here("linux-arm64", "mithi", "f32") &&
                 cpu_here("darwin-arm64", "mithi", "f32") && cpu_here("windows", "mithi", "f32"),
             "Mithi should keep the CPU on the desktop packages that build it");
-    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, linux-arm64, windows, android-arm64 only") != std::string::npos,
+    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, linux-arm64, windows, android-arm64, darwin-arm64 only") != std::string::npos,
             "Kyutai show should name its CPU platforms");
     // The Android package ships the Cohere runner, so every Cohere pack runs on the phone's CPU. The iPhone app does
     // not carry it.
@@ -482,33 +555,198 @@ int main(int argc, char** argv) {
         require(!cpu_here("ios-arm64", id, tag), pack + " should be refused on the iPhone CPU");
       }
     }
-    // The clone's f32 and f16 need more than a 4 GB Arm board has, so Arm64 Linux defaults to q8_0.
-    for (const auto& [platform, tag] : {std::pair{"linux-arm64", "q8_0"}, std::pair{"linux-x86_64", "f32"}}) {
+    // The clone's f32 and f16 need more than a 4 GB Arm board has, so Arm64 Linux defaults to q8_0. On a 4 GB phone only
+    // q4_k ran, so it is the Android default.
+    for (const auto& [platform, tag] : {std::pair{"linux-arm64", "q8_0"}, std::pair{"linux-x86_64", "f32"},
+                                        std::pair{"android-arm64", "q4_k"}}) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
       mm::override_cpu_platform("");
       require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cpu") == tag,
               std::string("Wrong CPU default for Turbo cloning on ") + platform);
+      // NVIDIA cloning ships in the Linux x86-64 package only, at the same F32 default as its CPU.
+      require(mm::default_precision(find(there, "chatterbox-turbo-clone"), "cuda") ==
+                  (std::string(platform) == "linux-x86_64" ? "f32" : ""),
+              std::string("Wrong NVIDIA default for Turbo cloning on ") + platform);
     }
-    // Z-Image ships for x86-64 Linux only, as its page says: no other package lists it. Offering it elsewhere let pull
-    // download about 20 GB, with no memory check on a phone's CPU. Arm64 Linux keeps the GPUs, for a source build on an
-    // Arm machine with a large GPU.
+    // The image models' BF16 needs more than a 16 GB Arm board has at 1024x1024, so Arm64 Linux defaults lower.
+    for (const auto& [id, arm] : {std::pair{"z-image-turbo", "q4_k"}, std::pair{"flux-2-klein-4b", "q8_0"},
+                                  std::pair{"qwen-image-2.1-turbo", "q8_0"}}) {
+      for (const auto& [platform, tag] : {std::pair{"linux-arm64", arm}, std::pair{"linux-x86_64", "bf16"}}) {
+        mm::override_cpu_platform(platform);
+        const auto there = mm::Catalog::load(argv[1]);
+        mm::override_cpu_platform("");
+        require(mm::default_precision(find(there, id), "cpu") == tag,
+                std::string("Wrong CPU default for ") + id + " on " + platform);
+      }
+    }
+    // Z-Image ships for x86-64 and ARM64 Linux and Windows (CPU and CUDA), with q8_0 and q4_k for macOS and q4_k for Android.
+    // q8_0 and larger precisions run a 16 GB phone out of memory. Linux ARM64 retains GPU support for source builds.
     for (const std::string platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"}) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
       mm::override_cpu_platform("");
+      const auto& z_image = find(there, "z-image-turbo");
       for (const std::string tag : {"bf16", "f32", "f16", "q8_0", "q4_k"}) {
         auto expected = std::vector<std::string>{};
         if (platform == "linux-x86_64") expected = {"cpu", "cuda", "rocm"};
-        if (platform == "linux-arm64") expected = {"cuda", "rocm"};
-        if (tag == "f32" && !expected.empty()) expected.pop_back();
-        require(find(there, "z-image-turbo").precisions.at(tag).backends == expected,
+        if (platform == "linux-arm64") expected = {"cpu", "cuda", "rocm"};
+        if (tag == "f32" && platform == "linux-arm64") expected = {"cpu", "cuda"};
+        if (platform == "darwin-arm64" && (tag == "q8_0" || tag == "q4_k")) expected = {"cpu", "metal"};
+        // Metal streams their layers; on a 16 GB Mac's CPU bf16 and f16 swap but finish.
+        if (platform == "darwin-arm64" && (tag == "bf16" || tag == "f16")) expected = {"cpu", "metal"};
+        if (platform == "darwin-arm64" && tag == "f32") expected = {"metal"};
+        if (platform == "android-arm64" && tag == "q4_k") expected = {"cpu"};
+        if (platform == "windows") {
+          expected = {"cpu"};
+          if (tag != "f32") expected.push_back("cuda");  // f32 does not load on a 24 GB card
+        }
+        require(z_image.precisions.at(tag).backends == expected,
                 "Z-Image " + tag + " offers the wrong backends on " + platform);
       }
+      for (const auto& [tag, linux_peak, generic_peak] :
+           {std::tuple{std::string("bf16"), 21.6, 20.0}, std::tuple{std::string("f16"), 21.6, 20.0},
+            std::tuple{std::string("f32"), 33.1, 36.0}}) {
+        const auto& precision = z_image.precisions.at(tag);
+        if (platform == "linux-x86_64") {
+          require(mm::memory_gb(precision, "cpu") == linux_peak &&
+                      mm::minimum_memory_gb(precision, "cpu") == linux_peak,
+                  "Z-Image Linux x86-64 memory peak and minimum for " + tag);
+        } else if (platform == "darwin-arm64") {
+          require(mm::memory_gb(precision, "metal") == (tag == "f32" ? 3.9 : 2.2),
+                  "Z-Image Mac Metal memory peak for " + tag);
+          if (tag != "f32")
+            require(mm::memory_gb(precision, "cpu") == 18.9, "Z-Image Mac CPU memory peak for " + tag);
+        } else if (platform == "linux-arm64" || platform == "windows") {
+          require(mm::memory_gb(precision, "cpu") == generic_peak, "Z-Image generic CPU memory figure for " + tag);
+        }
+      }
+      // Each alternate text encoder inherits the platform-selected CPU record and adjusts both peak and minimum.
+      if (platform == "linux-x86_64" || platform == "darwin-arm64") {
+        const auto& base = z_image.precisions.at("bf16");
+        require(mm::with_text_encoder(base, "bf16") == &base, "explicit BF16 text must retain the default");
+        for (const auto& [name, delta] : {std::pair{"q8_0", -3.2}, std::pair{"q4_k", -4.9}}) {
+          const auto* selected = mm::with_text_encoder(base, name);
+          require(selected != nullptr, "alternate text encoder must exist");
+          require(std::abs(mm::memory_gb(*selected, "cpu") - (mm::memory_gb(base, "cpu") + delta)) < 1e-9,
+                  "alternate text must adjust the selected CPU peak");
+          require(std::abs(mm::minimum_memory_gb(*selected, "cpu") -
+                           (mm::minimum_memory_gb(base, "cpu") + delta)) < 1e-9,
+                  "alternate text must adjust the selected CPU minimum");
+          require(selected->memory_by_backend.at("cpu").source == "estimate",
+                  "substituted CPU memory must be an estimate");
+          require(mm::memory_gb(*selected, "metal") == mm::memory_gb(base, "metal") &&
+                      selected->memory_by_backend.at("metal").source == "estimate",
+                  "mapped Metal footprint must remain nonnegative and be estimated");
+          const auto& assets = selected->server_config.at("assets");
+          require(assets.at("text") == assets.at("tokenizer") &&
+                  assets.at("text").get<std::string>().find(std::string("text-encoder-") + name + ".gguf") != std::string::npos,
+                  "selected text and tokenizer assets must agree");
+        }
+      }
+      if (platform == "darwin-arm64")
+        require(mm::default_precision(z_image, "cpu") == "q8_0",
+                "Z-Image should still default to q8_0 on a Mac's CPU");
     }
-    // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack. The GPU runner ships
-    // only in the Linux packages.
-    for (const auto* arm : {"android-arm64", "ios-arm64", "linux-arm64", "darwin-arm64"})
+    // Simulate iPhone manifest entries without opening a device or reading any weights.
+    {
+      mm::override_cpu_platform("ios-arm64");
+      const auto phone = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      const auto& model = find(phone, "z-image-turbo");
+      const auto& q4 = model.precisions.at("q4_k");
+      const auto& q8 = model.precisions.at("q8_0");
+      const auto* q4_text = mm::with_text_encoder(q4, "q4_k");
+      const auto* q8_transformer = mm::with_text_encoder(q8, "q4_k");
+      require(q4_text && q8_transformer, "iPhone cache fixture needs both alternate packs");
+      std::set<std::string> cached(q4_text->files.begin(), q4_text->files.end());
+      require(mm::phone_precision_cached(q4, cached) && !mm::phone_precision_cached(q8, cached),
+              "a complete alternate encoder must mark its own precision cached");
+      require(!mm::phone_precision_cached(mm::Precision{}, cached), "an empty precision is not cached");
+      require(mm::unshared_phone_files(phone, model, q4, cached) ==
+                  std::vector<std::string>(cached.begin(), cached.end()),
+              "removing an alternate-only precision must reclaim the whole unshared pack");
+
+      cached.insert(q8_transformer->files.begin(), q8_transformer->files.end());
+      std::vector<std::string> unique_q4;
+      for (const auto& file : q4_text->files)
+        if (std::ranges::find(q8_transformer->files, file) == q8_transformer->files.end()) unique_q4.push_back(file);
+      require(unique_q4.size() == 1 && mm::phone_precision_cached(q8, cached) &&
+                  mm::unshared_phone_files(phone, model, q4, cached) == unique_q4,
+              "a remaining alternate pack keeps its shared encoder and VAE without the default encoder");
+
+      const auto missing = unique_q4.front();
+      cached.erase(missing);
+      require(!mm::phone_precision_cached(q4, cached) && mm::unshared_phone_files(phone, model, q4, cached).empty(),
+              "partial files of an absent tag must not make it cached or remove a complete pack's files");
+      cached = std::set<std::string>(q4.files.begin(), q4.files.end());
+      cached.insert(q4_text->files.begin(), q4_text->files.end());
+      require(mm::unshared_phone_files(phone, model, q4, cached) ==
+                  std::vector<std::string>(cached.begin(), cached.end()),
+              "one removal plan must include the base and alternate encoder once each");
+    }
+    {
+      const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_text_encoder_estimate";
+      std::filesystem::create_directories(root);
+      auto manifest = find(catalog, "z-image-turbo").manifest;
+      auto& precision = manifest["precisions"]["q4_k"];
+      precision["memory_gb"] = 2.0;
+      precision["memory_by_backend"]["cpu"]["memory_gb"] = 5.0;
+      precision["memory_by_backend"]["cpu"]["minimum_gb"] = 1.0;
+      std::ofstream(root / "z-image-turbo.json") << manifest.dump();
+      const auto small = mm::Catalog::load(root);
+      std::filesystem::remove_all(root);
+      const auto& low = find(small, "z-image-turbo").precisions.at("q4_k");
+      const auto* selected = mm::with_text_encoder(low, "q4_k");
+      require(selected && selected->memory_gb == 2.0 && mm::memory_gb(*selected, "cpu") == 5.0 &&
+                  mm::minimum_memory_gb(*selected, "cpu") == 1.0,
+              "Keep the original memory figures when the text encoder delta yields an invalid estimate");
+    }
+    // On a phone, the image models offer the precisions that ran on a 16 GB one, and default to the largest that ran
+    // every time. Qwen Turbo's bf16 and f16 peak at more than a 12 GB phone has, so q8_0 stays its default.
+    {
+      mm::override_cpu_platform("android-arm64");
+      const auto phone = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const auto& [id, tags, fallback] : std::initializer_list<std::tuple<const char*, std::string, const char*>>{
+               {"z-image-turbo", "q4_k", "q4_k"},
+               {"flux-2-klein-4b", "f16 q2_k q3_k q4_0 q4_1 q4_k q5_0 q5_1 q5_k q6_k q8_0", "q8_0"},
+               {"qwen-image-2.1-turbo", "bf16 f16 f32 q4_k q8_0", "q8_0"}}) {
+        std::string offered;
+        for (const auto& [tag, precision] : find(phone, id).precisions)
+          if (std::find(precision.backends.begin(), precision.backends.end(), "cpu") != precision.backends.end())
+            offered += (offered.empty() ? "" : " ") + tag;
+        require(offered == tags, std::string(id) + " offers \"" + offered + "\" on a phone");
+        require(mm::default_precision(find(phone, id), "cpu") == fallback, std::string(id) + " has the wrong phone default");
+      }
+    }
+    // LTX distilled runs on the CPU of x86-64 and ARM64 Linux and of Windows, with one thread per core on ARM64 Linux.
+    for (const std::string platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const char* tag : {"bf16", "q8_0"}) {
+        const auto& backends = find(there, "ltx-2.5-distilled").precisions.at(tag).backends;
+        require((std::find(backends.begin(), backends.end(), "cpu") != backends.end()) ==
+                    (platform.starts_with("linux-") || platform == "windows"),
+                "distilled LTX " + std::string(tag) + " offers the wrong backends on " + platform);
+      }
+    }
+#if defined(__linux__)
+    for (const char* tag : {"bf16", "q8_0"}) {
+      mm::set_target_platform("linux-arm64", 8);
+      const auto entry = mm::runner_config(ltx_fast, ltx_fast.precisions.at(tag), "cpu", path).at("models").at(0);
+      mm::set_target_platform("", 0);
+      require(entry.at("options").at("threads") == 8,
+              "distilled LTX " + std::string(tag) + " should use one thread per core on ARM64 Linux");
+    }
+#endif
+    // The Arm64 backend reads the published VieNeu CPU pack on Android, Arm64 Linux and the Mac; the iPhone does not
+    // offer it.
+    require(cpu_here("android-arm64", "vieneu-v3-turbo", "int8") && cpu_here("linux-arm64", "vieneu-v3-turbo", "int8") &&
+                cpu_here("darwin-arm64", "vieneu-v3-turbo", "int8"),
+            "VieNeu should run on the Android, Linux Arm64 and Mac CPUs");
+    for (const auto* arm : {"ios-arm64"})
       require(!cpu_here(arm, "vieneu-v3-turbo", "int8"), std::string("VieNeu should be refused on ") + arm);
     require(cpu_here("linux-x86_64", "vieneu-v3-turbo", "int8") && cpu_here("windows", "vieneu-v3-turbo", "int8"),
             "VieNeu should keep the CPU on x86-64 Linux and Windows");
@@ -518,8 +756,18 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
       return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
     };
-    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} && gpu_here("windows").empty(),
-            "VieNeu BF16 should be offered on Linux x86-64 only");
+    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm", "cpu"} &&
+                gpu_here("windows") == std::vector<std::string>{"cuda", "cpu"} &&
+                gpu_here("linux-arm64") == std::vector<std::string>{"cpu"} &&
+                gpu_here("android-arm64") == std::vector<std::string>{"cpu"},
+            "VieNeu BF16 should run on the x86-64 CPU and NVIDIA GPUs of Linux and Windows, on AMD GPUs of Linux and, "
+            "on the CPU only, on Linux Arm64 and Android");
+
+    // The Linux package's CUDA libraries start at compute capability 7.5: an older card clones on the CPU.
+    for (const auto& [tag, precision] : find(catalog, "chatterbox-turbo-clone").precisions) {
+      require(precision.cuda_min_compute_capability == std::pair{7, 5},
+              "chatterbox-turbo-clone:" + tag + " lacks its CUDA floor");
+    }
 
     // Every platform-specific CUDA floor must become the effective requirement on that package.
     for (const auto* platform : {"linux-x86_64", "windows"}) {
@@ -548,7 +796,7 @@ int main(int argc, char** argv) {
             "OpenAI model names should resolve");
     require(mm::render_list(catalog, {"kokoro"}).find("kokoro") != std::string::npos,
             "pulled Kokoro missing from list");
-    const auto only_bf16 = [](const mm::Precision& precision) { return precision.tag == "bf16"; };
+    const auto only_bf16 = [](const mm::Model&, const mm::Precision& precision) { return precision.tag == "bf16"; };
     require(mm::render_list(catalog, {"kokoro:bf16"}, false, only_bf16).find("cannot run here") == std::string::npos &&
                 mm::render_list(catalog, {"kokoro:f32"}, false, only_bf16).find("pulled, cannot run here") !=
                     std::string::npos,
@@ -593,6 +841,16 @@ int main(int argc, char** argv) {
       }
       require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
               "Mithi show printed a placeholder");
+    }
+    // Android's Mithi reads its own pack: the printed command builds that one, with no Python environment to copy.
+    {
+      mm::override_cpu_platform("android-arm64");
+      const auto there = mm::Catalog::load(argv[1]);
+      const auto hint = mm::conversion_hint(find(there, "mithi").precisions.at("f32"), "cpu", "converted");
+      mm::override_cpu_platform("");
+      require(hint.find("get_model.py mithi --backend android;") != std::string::npos &&
+                  hint.find("mithi-cpu-runtime") == std::string::npos,
+              "Mithi's setup command does not match Android");
     }
     // Mithi starts its Python front end from "$file:../../.setup/mithi-cpu-runtime/bin/python". A Windows environment
     // keeps the interpreter at Scripts/python.exe, so the config must point there when bin/python is missing.

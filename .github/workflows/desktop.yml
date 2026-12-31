@@ -1,0 +1,36 @@
+name: Desktop app
+
+# Builds the installers of desktop/ and checks them on each system. Nothing is released: they are workflow artifacts.
+on:
+  push:
+    branches: [main]
+    paths: [desktop/**, .github/workflows/desktop*.yml]
+  pull_request:
+    paths: [desktop/**, .github/workflows/desktop*.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # One chain per system, so that a system whose runner is slow to start holds no other back.
+  platform:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Built on Ubuntu 22.04, to run wherever the engine does (glibc 2.36 or newer), and checked on such a system.
+          - {name: linux-x64, build_os: ubuntu-22.04, check_os: ubuntu-24.04, bundles: "appimage,deb"}
+          - {name: macos-arm64, build_os: macos-15, check_os: macos-15, bundles: "app,dmg"}
+          - {name: windows-x64, build_os: windows-2022, check_os: windows-2022, bundles: nsis}
+    uses: ./.github/workflows/desktop-platform.yml
+    with:
+      name: ${{ matrix.name }}
+      build_os: ${{ matrix.build_os }}
+      check_os: ${{ matrix.check_os }}
+      bundles: ${{ matrix.bundles }}

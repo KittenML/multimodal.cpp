@@ -6,8 +6,10 @@
 #include <ggml.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <random>
@@ -329,12 +331,145 @@ void decoder(ggml_backend_t backend) {
   }
 }
 
+// ----- the maps of a VAE (tools/image_ggml_hip_wmma.patch) against the plain operations on FP32 planes -----
+
+ggml_tensor* map_op(ggml_context* context, const char* id, ggml_type type, std::vector<int64_t> shape, std::vector<ggml_tensor*> inputs,
+                    std::vector<int32_t> parameters = {}) {
+  auto* node = ggml_custom_4d(context, type, shape[0], shape[1], shape[2], 1, inputs.data(), int(inputs.size()), nullptr, 1, const_cast<char*>(id));
+  std::copy(parameters.begin(), parameters.end(), node->op_params + GGML_INTERNAL_OP_PARAMS);
+  return node;
+}
+
+// [channels, width, height] -> FP32 [width, height, channels]
+ggml_tensor* planes(ggml_context* context, ggml_tensor* map) {
+  return ggml_cont(context, ggml_permute(context, ggml_cast(context, map, GGML_TYPE_F32), 2, 0, 1, 3));
+}
+
+// build returns the result of the maps and that of the plain operations, both in planes. It gets the input as a BF16 map and
+// the same values in planes. allowed: the largest root mean square error, relative to the result.
+void same(ggml_backend_t backend, const char* name, float allowed, std::vector<int64_t> shape,
+          const std::function<std::pair<ggml_tensor*, ggml_tensor*>(Chain&, ggml_tensor*, ggml_tensor*)>& build) {
+  auto* context = ggml_init({size_t(1) << 20, nullptr, true});
+  Chain chain(context);
+  auto* map = ggml_scale(context, ggml_cast(context, chain.input(GGML_TYPE_BF16, shape[0], shape[1], shape[2]), GGML_TYPE_F32), 1.0f);
+  map = ggml_cast(context, map, GGML_TYPE_BF16);
+  auto [ours, plain] = build(chain, map, planes(context, map));
+  ggml_set_output(ours);
+  ggml_set_output(plain);
+  auto* graph = ggml_new_graph(context);
+  ggml_build_forward_expand(graph, plain);  // first: ours may write over the map
+  ggml_build_forward_expand(graph, ours);
+  auto* buffer = ggml_backend_alloc_ctx_tensors(context, backend);
+  std::mt19937 random(1);
+  for (auto* input : chain.inputs) fill(input, random);
+  double error = INFINITY;
+  if (buffer && ggml_are_same_shape(ours, plain) && ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS) {
+    std::vector<float> got(size_t(ggml_nelements(ours))), want(got.size());
+    ggml_backend_tensor_get(ours, got.data(), 0, ggml_nbytes(ours));
+    ggml_backend_tensor_get(plain, want.data(), 0, ggml_nbytes(plain));
+    double difference = 0, size = 0;
+    for (size_t i = 0; i < got.size(); ++i) difference += std::pow(double(got[i]) - want[i], 2), size += std::pow(double(want[i]), 2);
+    error = size > 0 ? std::sqrt(difference / size) : INFINITY;
+  }
+  if (!(error < allowed)) {
+    std::printf("FAIL %s, %lld channels, %lld x %lld: relative error %g\n", name, (long long) shape[0], (long long) shape[1], (long long) shape[2], error);
+    ++failures;
+  }
+  ggml_backend_buffer_free(buffer);
+  ggml_free(context);
+}
+
+void maps(ggml_backend_t backend) {
+  const float epsilon = 1e-6f;
+  int32_t epsilon_bits;
+  std::memcpy(&epsilon_bits, &epsilon, sizeof(epsilon_bits));
+  const auto statistics = [&](ggml_context* context, ggml_tensor* map) {
+    return map_op(context, "ggml_internal_map_stats", GGML_TYPE_F32, {2, (map->ne[1] * map->ne[2] + 511) / 512 + 1, 32}, {map}, {epsilon_bits});
+  };
+  {
+    auto* context = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
+    const bool supported = ggml_backend_supports_op(backend, statistics(context, ggml_new_tensor_3d(context, GGML_TYPE_BF16, 128, 64, 64)));
+    ggml_free(context);
+    if (!supported) return void(std::puts("no map operations on this GPU"));
+  }
+  const auto one_each = [](ggml_context* context, ggml_tensor* values) { return ggml_reshape_3d(context, values, 1, 1, values->ne[0]); };
+  for (const auto& shape : {std::vector<int64_t>{128, 61, 47}, {256, 128, 96}, {512, 9, 7}}) {
+    for (const bool silu : {false, true}) {
+      for (const bool in_place : {false, true}) {
+        if (in_place && !silu) continue;
+        same(backend, silu ? in_place ? "group norm and SiLU in place" : "group norm and SiLU" : "group norm", silu ? 1e-3f : 1e-5f, shape,
+             [&](Chain& chain, ggml_tensor* map, ggml_tensor* image) {
+               auto* context = chain.context;
+               auto* scale = chain.input(GGML_TYPE_F32, shape[0]);
+               auto* shift = chain.input(GGML_TYPE_F32, shape[0]);
+               auto* norm = map_op(context, "ggml_internal_map_norm", silu ? GGML_TYPE_F16 : GGML_TYPE_F32, shape,
+                                   {map, scale, shift, statistics(context, map)}, {silu});
+               if (in_place) norm->view_src = map;
+               auto* plain = ggml_mul(context, ggml_group_norm(context, image, 32, epsilon), one_each(context, scale));
+               plain = ggml_add(context, plain, one_each(context, shift));
+               return std::pair{planes(context, norm), silu ? ggml_silu(context, plain) : plain};
+             });
+      }
+    }
+    for (const auto type : {GGML_TYPE_BF16, GGML_TYPE_F16, GGML_TYPE_F32}) {
+      for (const auto [size, stride, outputs] : {std::array<int64_t, 3>{1, 1, 128}, {3, 1, 128}, {3, 1, 256}, {3, 2, 128}, {3, 1, 512}}) {
+        for (const bool sum : {false, true}) {
+          if (stride == 2 && (shape[1] % 2 || shape[2] % 2)) continue;
+          same(backend, sum ? "map convolution over its shortcut" : "map convolution", 5e-3f, shape,
+               [&](Chain& chain, ggml_tensor* map, ggml_tensor* image) {
+                 auto* context = chain.context;
+                 auto* kernel = chain.input(type, size, size, shape[0], outputs);
+                 auto* bias = chain.input(GGML_TYPE_F32, outputs);
+                 auto* weights = map_op(context, "ggml_internal_map_weights", GGML_TYPE_F16, {size * size * shape[0], outputs, 1}, {kernel});
+                 std::vector<ggml_tensor*> inputs{weights, map, bias};
+                 const int64_t width = shape[1] / stride, height = shape[2] / stride;
+                 auto* shortcut = sum ? ggml_cast(context, ggml_scale(context, ggml_cast(context, chain.input(GGML_TYPE_BF16, outputs, width, height), GGML_TYPE_F32), 32.0f), GGML_TYPE_BF16) : nullptr;
+                 auto* added = sum ? planes(context, shortcut) : nullptr;
+                 if (sum) inputs.push_back(shortcut);
+                 auto* mapped = map_op(context, "ggml_internal_map_conv", GGML_TYPE_BF16, {outputs, width, height}, inputs,
+                                       {int(size), int(stride), stride == 1 ? int(size / 2) : 0});
+                 if (sum) mapped->view_src = shortcut;
+                 auto* wide = type == GGML_TYPE_F32 ? kernel : ggml_cast(context, kernel, GGML_TYPE_F32);
+                 auto* padded = stride == 2 ? ggml_pad(context, image, 1, 1, 0, 0) : image;
+                 const int border = stride == 1 ? int(size / 2) : 0;
+                 auto* plain = ggml_conv_2d_direct(context, wide, padded, int(stride), int(stride), border, border, 1, 1);
+                 plain = ggml_add(context, plain, one_each(context, bias));
+                 if (sum) plain = ggml_add(context, plain, added);
+                 return std::pair{planes(context, mapped), plain};
+               });
+        }
+      }
+      for (const int64_t outputs : {3, 64})
+        same(backend, "map convolution to planes", 5e-3f, shape, [&](Chain& chain, ggml_tensor* map, ggml_tensor* image) {
+          auto* context = chain.context;
+          auto* kernel = chain.input(type, 3, 3, shape[0], outputs);
+          auto* bias = chain.input(GGML_TYPE_F32, outputs);
+          auto* weights = map_op(context, "ggml_internal_map_weights", GGML_TYPE_F16, {9 * shape[0], outputs, 1}, {kernel});
+          auto* mapped = map_op(context, "ggml_internal_map_conv", GGML_TYPE_F32, {shape[1], shape[2], outputs}, {weights, map, bias}, {3, 1, 1, 1});
+          auto* wide = type == GGML_TYPE_F32 ? kernel : ggml_cast(context, kernel, GGML_TYPE_F32);
+          auto* plain = ggml_conv_2d_direct(context, wide, image, 1, 1, 1, 1, 1, 1);
+          return std::pair{mapped, ggml_add(context, plain, one_each(context, bias))};
+        });
+      same(backend, "map convolution to twice the size", 5e-3f, shape, [&](Chain& chain, ggml_tensor* map, ggml_tensor* image) {
+        auto* context = chain.context;
+        auto* kernel = chain.input(type, 3, 3, shape[0], shape[0]);
+        auto* bias = chain.input(GGML_TYPE_F32, shape[0]);
+        auto* weights = map_op(context, "ggml_internal_map_weights", GGML_TYPE_F16, {4 * shape[0], 4 * shape[0], 1}, {kernel}, {1});
+        auto* mapped = map_op(context, "ggml_internal_map_conv", GGML_TYPE_BF16, {shape[0], 2 * shape[1], 2 * shape[2]}, {weights, map, bias}, {2, 1, 1, 0, 1});
+        auto* wide = type == GGML_TYPE_F32 ? kernel : ggml_cast(context, kernel, GGML_TYPE_F32);
+        auto* plain = ggml_conv_2d_direct(context, wide, ggml_upscale(context, image, 2, GGML_SCALE_MODE_NEAREST), 1, 1, 1, 1, 1, 1);
+        return std::pair{planes(context, mapped), ggml_add(context, plain, one_each(context, bias))};
+      });
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
   ggml_backend_load_all();
   ggml_backend_t backend = ggml_backend_init_by_name("ROCm0", nullptr);
-  if (backend) transformer(backend);
+  if (backend) transformer(backend), maps(backend);
   else if ((backend = ggml_backend_init_by_name("CUDA0", nullptr))) f16_sums(backend), bfloat16_products(backend);
   else return std::puts("SKIP no AMD or NVIDIA GPU"), 77;
   decoder(backend);

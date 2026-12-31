@@ -27,7 +27,6 @@ export function showTools() {
 }
 export function openLibrary() { // on another screen, or back on this one
   if (busy()) { look = clean(); drawTakes(); } // the other lists are drawn anew anyway
-  if (S.kind === "transcription") $("#voices").before($("#library")); else $("#results").prepend($("#library"));
   drawTools();
 }
 export function drawList() {
@@ -36,7 +35,7 @@ export function drawList() {
   showTools();
 }
 function mark() {
-  for (const el of $$("#takes>li,#tiles>li,#voices [id^='t-']")) {
+  for (const el of $$("#takes>li,#tiles>li,#transcripts [id^='t-']")) {
     const button = el.matches("button") ? el : $("[data-tool=select]", el), on = !!look.chosen?.has(el.id);
     el.toggleAttribute("data-chosen", on);
     if (look.chosen) button.setAttribute("aria-pressed", on); else button.removeAttribute("aria-pressed");
@@ -79,19 +78,21 @@ async function zip(files) { // [name, blob, date] each
 }
 async function saveChosen() { // oldest first; transcripts as text, and as subtitles when their times are known
   const takes = chosen(), kind = S.kind, files = [];
-  let lost = 0;
+  let lost = 0, empty = 0;
   if (look.saving) return;
   const add = (take, name, blob, type) => files.push([`${String(takes.indexOf(take) + 1).padStart(String(takes.length).length, "0")}-${fileName(name, type)}`, blob, new Date(take.id)]);
   look.saving = true;
   showTools();
   for (const take of takes) {
     if (kind === "transcription") for (const type of take.lines[0]?.start === undefined ? ["txt"] : ["txt", "srt"]) add(take, take.voice.replace(/\.[^.]*$/, ""), new Blob([FILES[type](take)]), type);
+    else if (take.lineEdit && !take.cast.length) empty++;
     else { const sound = await soundOf(take).catch(() => null); if (sound) add(take, take.text.slice(0, 40), sound, take.format); else lost++; }
   }
   // shortcut: a plain ZIP file ends at 4 GB, ZIP64 when somebody keeps more than that.
   if (files.reduce((sum, [, blob]) => sum + blob.size, 0) > 4e9) note("These are more than 4 GB together. Save fewer at once.");
-  else if (files.length) download(await zip(files), `${{speech: "speech", transcription: "transcripts", image: "pictures", video: "videos"}[kind]} ${takes.length - lost}`, "zip");
+  else if (files.length) download(await zip(files), `${{speech: "speech", transcription: "transcripts", image: "pictures", video: "videos"}[kind]} ${takes.length - lost - empty}`, "zip");
   if (lost) note(`${lost} of them ${lost === 1 ? "is" : "are"} no longer in the browser.`);
+  else if (empty) note(`${empty} ${empty === 1 ? "recording has" : "recordings have"} no speech lines to save.`);
   look.saving = false;
   const back = document.activeElement?.id;
   drawTools();

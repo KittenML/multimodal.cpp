@@ -122,6 +122,8 @@ struct QwenImage21PrefixKV {
 // flash (accelerators) runs ggml_flash_attn_ext with F16 keys and values and an F32 softmax: with a capture the rows are the
 // whole masked prefix, with a prefix they are target rows, which see every key and need no mask (GGML HIP has its
 // cooperative-matrix kernel only for that case). Not combined with transpose_values.
+// max_score_bytes: without flash and transpose_values, the queries take turns in parts whose F32 scores fit it, with the
+// same result. 0 takes them all at once: keys x queries x 32 heads, 8.8 GB for a 1024x1024 edit.
 ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    ggml_tensor* hidden,
                                    ggml_tensor* scale,
@@ -134,7 +136,8 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    bool transpose_values = false,
                                    bool flash = false,
                                    bool round_inputs = false,
-                                   ggml_tensor* rotary_table = nullptr);
+                                   ggml_tensor* rotary_table = nullptr,
+                                   size_t max_score_bytes = 0);
 
 struct QwenImage21FeedForwardWeights {
   ggml_tensor* projection;

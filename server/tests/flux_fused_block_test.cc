@@ -1,11 +1,11 @@
 // FLUX fused block: flash attention, one four-axis RoPE op and the merged input projection must give the plain block's
 // output. Weights are the same matrices in both layouts, with query and key moved to half-split rotary order.
 #include "flux_image_3.h"
+#include "ggml_cpu_backend.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
 
 #include <algorithm>
 #include <array>
@@ -18,8 +18,10 @@
 int main() {
   constexpr int64_t kHidden = 3072, kMlp = 9216, kHead = 128, kTokens = 12, kFirst = 5;
   constexpr float kSpatialScale = 0.5f;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 4);
+  ggml_backend_load_all();
+  ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+  if (!cpu) return std::puts("FAIL: no CPU backend"), 1;
+  vc::media::set_cpu_threads(cpu, 4);
   ggml_context* ctx = ggml_init({size_t(8) << 20, nullptr, true});
   std::mt19937 rng(11);
   std::normal_distribution<float> normal(0.f, 1.f);

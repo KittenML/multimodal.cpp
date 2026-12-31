@@ -1,0 +1,32 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index ad9acb4..4e2c7c4 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -3337,2 +3337,3 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
+         CUDA_CHECK(cudaGraphExecDestroy(instance));
++        instance.handle = nullptr;
+         CUDA_CHECK(cudaGraphInstantiate(&instance.handle, cuda_graph, nullptr, nullptr, 0));
+@@ -3383,2 +3384,4 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
+     CUDA_CHECK(cudaStreamEndCapture(cuda_ctx->stream(), &cuda_graph));
++    const auto destroy = [](cudaGraph_t captured) { (void) cudaGraphDestroy(captured); };
++    std::unique_ptr<std::remove_pointer_t<cudaGraph_t>, decltype(destroy)> owner(cuda_graph, destroy);
+ 
+@@ -3394,5 +3397,6 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
+     }
+-    CUDA_CHECK(cudaGraphDestroy(cuda_graph));
++    owner.reset();
+ 
+     CUDA_CHECK(cudaGraphLaunch(graph->instances[idx], cuda_ctx->stream()));
++    cuda_ctx->graph_ran = true;
+ }
+diff --git a/src/ggml-cuda/graph.cuh b/src/ggml-cuda/graph.cuh
+index bb51ef9..0acddcc 100644
+--- a/src/ggml-cuda/graph.cuh
++++ b/src/ggml-cuda/graph.cuh
+@@ -45,3 +45,5 @@ struct ggml_cuda_graph {
+         for (cudaGraphExec_t instance : instances) {
+-            CUDA_CHECK(cudaGraphExecDestroy(instance));
++            if (instance != nullptr) {
++                CUDA_CHECK(cudaGraphExecDestroy(instance));
++            }
+         }

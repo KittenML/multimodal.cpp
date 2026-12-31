@@ -1,7 +1,9 @@
-# Z-Image Turbo
+# Z-Image Turbo image generation
 
-Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
-and on x86-64 CPUs. The release packages include it for x86-64 Linux.
+Text to image, image to image and inpainting with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Text to image is verified
+on NVIDIA GPUs with 24 GB, AMD GPUs with 16 and 24 GB, x86-64 and ARM64 CPUs and an Apple M6 Mac with 16 GB. Image to image and
+inpainting were checked on NVIDIA GPUs and x86-64 and ARM64 CPUs, and on the Mac with `q8_0`. The release packages include it for
+x86-64 and ARM64 Linux and macOS, Windows (CPU or NVIDIA), and `q4_k` for Android.
 
 ## Run it
 
@@ -21,6 +23,38 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > fox.png
 ```
 
+## Image to image and inpainting
+
+Give a picture and the model redraws it from part of the way through its schedule, as the publisher's
+`ZImageImg2ImgPipeline` does. `strength` (0 to 1, default 0.6) says how much of the schedule runs: more strength, more
+change.
+
+```sh
+multimodal run z-image 'A red fox in fresh snow at night, stars' --in image=fox.png --size auto -o night.png
+```
+
+With a mask, only the marked part is repainted, as `ZImageInpaintPipeline` does (`strength` then defaults to 1). The mask
+has the size of the picture. Its transparent pixels are repainted, as in the OpenAI API; a mask without transparency
+repaints its white pixels, as diffusers does. The rest of the picture has been through the model's encoder and decoder,
+so its pixels differ slightly from the ones you sent, as they do with diffusers.
+
+```sh
+multimodal run z-image 'A red fox in fresh snow wearing a green scarf' --in image=fox.png --in mask=mask.png --size auto -o scarf.png
+```
+
+Over HTTP, send `image` (and `mask`) to `/v1/images/edits`, base64 in JSON or as files in a form, as the OpenAI SDK does:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/edits \
+  -F model=z-image -F prompt='A red fox in fresh snow at night, stars' -F strength=0.6 -F image=@fox.png \
+  | jq -er .image_b64 | base64 -d > night.png
+```
+
+Over HTTP a request without a size keeps the picture's shape: its sides rounded down to multiples of 16, scaled down to
+at most 2048 a side and as many pixels as 2048x1536. 2048x1536 needs about 23 GiB of device memory, so give a size on a smaller card or a CPU.
+`multimodal run` makes 1024x1024 unless `--size auto` is given. A picture of another shape than the size asked for is
+cropped around its centre.
+
 ## Settings
 
 | Setting | Default | Meaning |
@@ -28,9 +62,11 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 | `size`, `width`, `height` | 1024 | 64 to 2048, multiples of 16 |
 | `steps` | 9 | denoising steps |
 | `seed` | 42 | same seed, same picture (not the same noise as PyTorch); -1 draws one |
+| `strength` | 0.6, or 1 with a mask | with a picture: how much of the schedule runs on it |
+| `n` (`-n`) | 1 | up to ten pictures of one prompt, each with the next seed |
 | `guidance_scale` | 0 | Turbo is distilled for 0; above 0 runs classifier-free guidance |
 | `negative_prompt` | empty | used with guidance |
-| `cfg_normalization`, `cfg_truncation` | 0, 1 | the publisher's guidance controls |
+| `cfg_normalization`, `cfg_truncation` | 0, 1 | the publisher's guidance controls; `cfg_normalization` also takes true (1) or false (0) over HTTP |
 | `max_sequence_length` | 512 | prompt tokens kept |
 | `sigmas` | unset | custom noise levels before the schedule shift |
 | `publisher_precision` | false | compute at the precision of the publisher's code (below) |
@@ -50,28 +86,74 @@ It is slower. Send it with a request (`"publisher_precision": true`, or `--set p
 
 ### Memory
 
-By default the whole model stays on the card. At 1024x1024 `bf16` and `f16` peak at about 20.0 GiB, `q8_0` at 14.6 GiB and
-`q4_k` at 11.7 GiB on NVIDIA (22.0, 16.6 and 13.9 GiB on AMD).
+By default the whole model stays on the card. Peak at 1024x1024:
+
+| | `bf16`, `f16` | `q8_0` | `q4_k` |
+| --- | --- | --- | --- |
+| NVIDIA | 20.0 GiB | 14.6 GiB | 11.7 GiB |
+| NVIDIA, with offload | 12.7 GiB | 7.6 GiB | 4.9 GiB |
+| Radeon RX 7000 and 9000 with up to 24 GB | 19.8 GiB | 14.4 GiB | 11.7 GiB |
+| The same, with offload | 11.5 GiB | 7.0 GiB | 4.6 GiB |
+| Other AMD GPUs | 22.1 GiB | 16.6 GiB | 13.9 GiB |
+| The same, with offload | 12.9 GiB | 8.7 GiB | |
+
+Image to image and inpainting take 0.6 GiB more on an RX 7900 XTX, with and without offload.
+
+The text encoder is `bf16` whatever the transformer's precision. `--text-encoder q8_0` or `q4_k` loads a smaller one
+(`run`, `pull` and `serve`; over HTTP, the `text_encoder` field of a picture request or a download). This is supported but
+not the optimal path: it is a lower precision, and pictures differ from those of the `bf16` encoder in layout and detail.
+Use it when `bf16` does not fit. With the `q4_k` transformer, the `q4_k` encoder peaks at about 7 GiB on an RTX 3070
+instead of the 11.7 above, so an 8 GB card runs it without offload, and needs about 8 GiB of memory on an x86-64 CPU
+instead of 13. The download is 6.5 GB instead of 11.7.
 
 `--offload auto` (with `multimodal serve` or `run`) turns offload on when the model does not fit in the card's free memory; a
 size such as `--offload 16GB` turns it on when the model does not fit in that size. The text encoder then stays in system
-memory and passes through the card one layer at a time, and the last layers of the transformer are copied in for each picture.
-The pictures are the same. At 1024x1024 `bf16` and `f16` then peak at about 12.7 GiB, `q8_0` at 7.6 GiB and `q4_k` at
-4.9 GiB on NVIDIA (on AMD: `bf16` and `f16` 12.9 GiB, `q8_0` 8.7 GiB). It costs time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead
-of 0.8 s), on an RX 7900 XTX about 10.9 s instead of 7.8 s (512x512: 5.2 s instead of 2.0 s).
+memory and passes through the card one layer at a time. The last layers of the transformer are copied in for each picture; on
+Radeon RX 7000 and 9000 cards with up to 24 GB, six of its 30 layers take turns in the memory of one instead. F32 can
+use up to 15 shared layers on these cards, depending on the requested size or available memory. The pictures are the same. It costs
+time: on an RTX 4090 a 1024x1024 picture takes about 3.5 s instead of 3.1 s (512x512: 1.1 s instead of 0.8 s), on an
+RX 7900 XTX 7.9 s instead of 7.4 s (512x512: 2.6 s instead of 1.9 s). The weights cross the PCIe link again and again, so
+a slow link costs more: at 3.5 GB/s that card takes 10.1 s (512x512: 8.2 s). It also takes system memory: up to 9.6 GiB on AMD
+instead of 1 GiB.
 
-A size decides only whether to offload. What moves is fixed, so it is not a hard limit: when what stays on the card is more
-than the size, the server says so in its log. On a CPU the option does nothing.
+On a Mac with 16 GB, Metal runs `q8_0`, the default there, and `q4_k` with the text encoder streamed from the model file
+(`--offload` is on by itself there): a 1024x1024 picture takes about 1.5 minutes on an Apple M6. `bf16`, `f16` and `f32`
+also stream the transformer's main layers from the file: a picture takes about 2 to 3.5 minutes with `bf16` or `f16`, and
+about 4 minutes with `f32`, a 33 GB download.
+
+On the CPU (`--device cpu`) `q8_0` is also the default, about 3.5 minutes for a 512x512 picture. `bf16` and `f16` run
+there too, about 6 minutes for a 512x512 picture, but need about 19 GiB. A 16 GB Mac swaps, and the CLI warns about
+the memory requirement when a run starts. `f32` is not offered on a Mac's CPU: a run there was stopped after 15 seconds, because its download had left only
+3.2 GiB of disk free and swap was filling it.
+
+A size decides whether to offload and, on a Mac, whether to stream the transformer's main layers. For F32 on the Radeon
+cards above, it also guides how many layers take turns. With NVIDIA or AMD offload, the server logs when the part kept
+on the card exceeds the requested size. The CPU ignores the option.
+
+### On an Android phone
+
+A phone with 16 GB of memory runs `q4_k`, the default there. `q8_0`, `bf16`, `f16` and `f32` ran such a phone out of memory.
+On a Pixel 10 Pro XL, a 512x512 picture takes about 9 minutes and 11 GiB. A picture at the default 1024x1024 takes about 41 minutes and
+11.4 GiB, so pass `--size 512x512` on a phone.
+
+```sh
+multimodal pull z-image
+multimodal run z-image 'A red fox in fresh snow at sunrise' --size 512x512 -o fox.png
+```
 
 ## Limits
 
 - The server draws one picture at a time; further requests wait their turn for up to 60 seconds.
-- No reference pictures: image-to-image and inpainting are not ported.
 - LoRA, ControlNet and batches of prompts are not supported.
 - 2048x2048 does not fit a 24 GB card: the request fails with "graph does not fit on the device" (the publisher's
   pipeline with everything on the card runs out of memory there too).
-- On a 24 GB AMD card, `bf16` and `f16` at 1024x1024 need the card nearly free (about 22 GiB at the peak); `q8_0` (17 GiB)
-  and `q4_k` (14 GiB) leave room for other programs.
+- `bf16` and `f16` do not fit a 16 GB AMD card by default; with `--offload auto` they do.
 - On 8 cores of an AMD EPYC 9V74 a 256x256 picture takes about 22 seconds and 20 GB of RAM (`bf16`), 18 seconds with `q4_k`.
-- `f32` needs more than 24 GB of GPU memory; it runs on a CPU. It has not run on an AMD GPU, so ROCm does not offer it.
-- macOS, Arm Linux and Windows packages do not include it yet.
+- On an ARM64 Linux CPU the default is `q4_k`, so that it fits a 16 GB machine: a 1024x1024 picture takes about 13 GiB of
+  memory (`q8_0` 16 GiB, `bf16` 21 GiB) and about 54 minutes on 8 Neoverse V3 cores.
+- On a Windows CPU a 512x512 picture peaks at about 25 GiB of resident memory with `bf16` and `f16`, 24 GiB with `q8_0` and
+  20 GiB with `q4_k` (the server's peak working set, measured on a 32 GB machine).
+- On Windows, use `--device cpu` for `f32`. The CUDA package includes that CPU runner. On a Mac, `f32` runs on Metal
+  by streaming. On Linux x86-64, a 24 GB RTX 4090 runs `f32` at 1024x1024 with `--offload auto` or `--offload 16GB`.
+  With the Linux x86-64 ROCm package on an RX 7900 XTX, use `--offload auto` for `f32`. Default F32 placement on that
+  card needs more than 24 GB of GPU memory.

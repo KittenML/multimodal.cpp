@@ -2,10 +2,6 @@ add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.
 if(NOT ANDROID)
   target_sources(multimodal PRIVATE listen.cc)  # the packaged Android FFmpeg cannot read a microphone yet
 endif()
-if(WIN32)
-  # main() gets the ANSI code page without this, so non-ASCII text such as 'Buenos días.' is rejected.
-  target_sources(multimodal PRIVATE utf8.manifest)
-endif()
 target_link_libraries(multimodal PRIVATE mm_core_iface nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 target_include_directories(multimodal PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(multimodal SYSTEM PRIVATE
@@ -46,7 +42,9 @@ mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/pictures.js" MM_UI_PICTURES)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/library.js" MM_UI_LIBRARY)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/cast.js" MM_UI_CAST)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/stream.js" MM_UI_STREAM)
+mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/cloud.js" MM_UI_CLOUD)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/mic.js" MM_UI_MIC)
+mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/microphone.js" MM_UI_MICROPHONE)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/figtree.woff2" MM_UI_FONT)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/kitten.svg" MM_UI_KITTEN)
 configure_file(ui.h.in ui.h @ONLY)
@@ -85,9 +83,24 @@ if(MM_PACKAGE_VERSION)
   set(mm_version "${MM_PACKAGE_VERSION}")
 endif()
 
+# The oldest GPU this package has CUDA code for; an older one gets the CPU (cli_options.cc). "75-real;100-virtual" gives
+# 75, "native" or "all" give 0 (no floor). Without a list, MultimodalToolchain.cmake's default starts at 75.
+set(mm_cuda_archs 75)
+if(DEFINED CMAKE_CUDA_ARCHITECTURES)
+  set(mm_cuda_archs ${CMAKE_CUDA_ARCHITECTURES})
+  list(FILTER mm_cuda_archs INCLUDE REGEX "^[0-9]+")
+endif()
+set(mm_cuda_floor 0)
+if(mm_cuda_archs)
+  list(SORT mm_cuda_archs COMPARE NATURAL)
+  list(GET mm_cuda_archs 0 mm_cuda_floor)
+  string(REGEX MATCH "^[0-9]+" mm_cuda_floor "${mm_cuda_floor}")
+endif()
+
 file(RELATIVE_PATH mm_prefix_from_bin "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_PREFIX}")
 target_compile_definitions(multimodal PRIVATE
   MM_BUILD_BACKEND="${MM_MULTIMODAL_DEFAULT_BACKEND}"
+  MM_CUDA_MIN_CAPABILITY=${mm_cuda_floor}
   MM_VERSION="${mm_version}"
   MM_INSTALL_PREFIX_RELATIVE_DIR="${mm_prefix_from_bin}"
   MM_INSTALL_LIBEXEC_DIR="${CMAKE_INSTALL_LIBEXECDIR}"
@@ -115,23 +128,32 @@ if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
         "${MM_MULTIMODAL_DEFAULT_BACKEND}")
       set_tests_properties(multimodal_gpu PROPERTIES LABELS cpu TIMEOUT 60)
     endif()
-    foreach(mm_check errors download routes runner_errors)
-      if(EXISTS "${PROJECT_SOURCE_DIR}/tests/cli_frontend/${mm_check}.py" AND (UNIX OR mm_check STREQUAL "errors"))
+    foreach(mm_check errors download routes runner_errors list)
+      if(EXISTS "${PROJECT_SOURCE_DIR}/tests/cli_frontend/${mm_check}.py" AND (UNIX OR mm_check MATCHES "^(errors|list)$"))
         set(mm_check_args "$<TARGET_FILE:multimodal>")
-        if(mm_check STREQUAL "errors")
+        if(mm_check STREQUAL "list")
+          list(APPEND mm_check_args "${PROJECT_SOURCE_DIR}/models/catalog")
+        elseif(mm_check STREQUAL "errors")
           list(APPEND mm_check_args "${PROJECT_SOURCE_DIR}/models/catalog" "${MM_MULTIMODAL_DEFAULT_BACKEND}")
         elseif(mm_check STREQUAL "routes" OR mm_check STREQUAL "runner_errors")
           list(APPEND mm_check_args "${MM_MULTIMODAL_DEFAULT_BACKEND}")
         endif()
         add_test(NAME multimodal_${mm_check} COMMAND "${Python3_EXECUTABLE}"
           "${PROJECT_SOURCE_DIR}/tests/cli_frontend/${mm_check}.py" ${mm_check_args})
-        # download waits out its network-retry backoff (181 s) once.
-        if(mm_check STREQUAL "download")
+        # download waits out its network-retry backoff (181 s) once; list starts the CLI some hundred times.
+        if(mm_check MATCHES "^(download|list)$")
           set(mm_check_timeout 300)
         else()
           set(mm_check_timeout 60)
         endif()
         set_tests_properties(multimodal_${mm_check} PROPERTIES LABELS cpu TIMEOUT ${mm_check_timeout})
+        # Both start stand-in HTTP servers on free ports; one can take the port the other command picked for its runner.
+        if(mm_check MATCHES "^(routes|runner_errors)$")
+          set_tests_properties(multimodal_${mm_check} PROPERTIES RESOURCE_LOCK mm_cli_fixture_ports)
+        endif()
+        if(mm_check STREQUAL "download")
+          set_tests_properties(multimodal_download PROPERTIES COST 200)  # mostly waiting: start it first under ctest -j
+        endif()
       endif()
     endforeach()
   endif()

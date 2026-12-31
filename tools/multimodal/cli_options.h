@@ -23,11 +23,12 @@ struct Assignment {
 
 struct CliOptions {
   std::string command, model, positional, output, device, offload, task;
+  std::string text_encoder;  // --text-encoder
   bool has_positional = false;
   std::string host = "127.0.0.1", mic;
   std::vector<std::string> allow_origins;  // pages besides loopback ones that may use `serve`
   int port = 8000;
-  std::string keep_alive = "5m", max_memory, models;  // max_memory: empty = the default, 24GB
+  std::string keep_alive = "5m", max_memory, models;  // max_memory: empty = default_max_memory()
   int threads = 0;
   int count = 1;  // run -n: how many images
   bool intermediate = false;  // a picture that an upscaler reads next: where it was written is no result
@@ -35,6 +36,9 @@ struct CliOptions {
        list_mics = false;
   std::vector<Assignment> params, inputs;
   std::vector<std::string> more;  // recordings after the first one
+  std::string listed_path;  // the file that a list named, when the upload is a copy of it
+  std::string listed_name;  // the name that a list gave the recording
+  double listed_offset = 0;  // where in that file the upload starts, in seconds
 };
 
 struct Device {
@@ -44,6 +48,8 @@ struct Device {
   std::string phone{};
   // For a GPU that a request chose: what CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES shows its runner. Empty: all.
   std::string visible{};
+  // Why the CPU was chosen on a computer whose GPU cannot run the model, or "".
+  std::string cpu_reason{};
 };
 
 // A GPU or the processor of this computer, which a request or the page can choose.
@@ -56,17 +62,25 @@ CliOptions parse_cli(int argc, char** argv);
 void check_cpu();
 std::filesystem::path utf8_path(std::string_view value);
 std::string utf8(const std::filesystem::path& path);
-// tag (a requested precision) only matters for --device iphone, which uses the phone's CPU for CPU-only precisions.
-Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {});
-// Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked once.
-const std::vector<Choice>& device_choices();
+// tag (a requested precision) matters for --device iphone, which uses the phone's CPU for CPU-only precisions, and with
+// no --device on a GPU that cannot run the model or that precision, which leaves it to the CPU if main memory holds it.
+Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {},
+                     std::string_view text_encoder = {});
+// Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked until the drivers answer.
+std::vector<Choice> device_choices();
 // The device that a request names, which has to be one of device_choices().
 Device chosen_device(const std::string& requested);
-// Whether this install has what it takes to run the precision on the device.
+// Whether `pull` and `run` accept the precision on the device.
 bool runs_on(const Precision& precision, const Device& device);
+// Whether they accept it on any device of this computer, or of the iPhone named as --device iphone[:UDID].
+bool runs_here(const Model& model, const Precision& precision, const std::string& phone = {});
 // GET /v1/system: the hardware that runs the models, main memory and disk, in GB. What cannot be read is left out.
 json system_info(const Device& device, const std::filesystem::path& home);
+// serve's budget without --max-memory, in GiB, for a server that was started with --device `requested` (empty: none).
+double default_max_memory(const std::string& requested);
 json offload_value(const std::string& value);
+// --text-encoder and the text_encoder request field: the precision with that text encoder, or an error naming them.
+const Precision& select_text_encoder(const Model& model, const Precision& precision, const std::string& name);
 const Precision& select_precision(const Model& model, std::string_view precision, const Device& device,
                                   std::string_view display_id = {});
 // --device iphone: a CPU-only precision of a model that has Metal precisions has no runner in the iPhone app.
@@ -80,8 +94,15 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
                                               const std::filesystem::path& files_dir, std::string_view display_id);
 // Puts --offload into a runner's model entry, and the placement that Wan needs on a small Radeon card.
 void set_offload(json& entry, const json& offload, const Device& device);
+// Whether --offload auto would add offload to this configuration: its runner reads the option on this device and does
+// not offload already.
+bool offload_auto_applies(json config, const Device& device);
+// Says on standard error when a model is unlikely to fit in memory; never stops. `loading`: it loads now, not only pulls.
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
-                     std::string_view display_id);
+                     std::string_view display_id, bool loading);
+// After a GPU ran out of memory: names the largest smaller precision whose measured memory fits beside what other programs
+// hold, or "". `loaded`: the runner that failed still holds the weights of `precision`.
+std::string smaller_precision_hint(const Model& model, const Precision& precision, const Device& device, bool loaded);
 std::string model_hint(const Catalog& catalog, std::string_view query);
 std::string params_hint(const Model& model);
 std::string inputs_hint(const Model& model);

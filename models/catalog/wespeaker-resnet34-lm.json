@@ -41,13 +41,47 @@
       "type": "bool",
       "default": false,
       "server": "vad"
+    },
+    "diarization": {
+      "type": "bool",
+      "default": false,
+      "server": "control.diarization"
+    },
+    "diar_min_duration": {
+      "type": "float",
+      "default": 0.255,
+      "min": 0,
+      "max": 10,
+      "server": "control.diar_min_duration"
+    },
+    "diar_window_secs": {
+      "type": "float",
+      "default": 1.5,
+      "min": 0.2,
+      "max": 10,
+      "server": "control.diar_window_secs"
+    },
+    "diar_period_secs": {
+      "type": "float",
+      "default": 0.75,
+      "min": 0.1,
+      "max": 10,
+      "server": "control.diar_period_secs"
+    },
+    "diar_subseg_cmn": {
+      "type": "bool",
+      "default": true,
+      "server": "control.diar_subseg_cmn"
     }
   },
   "outputs": {
     "formats": [
       "txt",
       "json",
-      "verbose_json"
+      "verbose_json",
+      "srt",
+      "vtt",
+      "rttm"
     ],
     "default": "txt",
     "stream": false
@@ -58,28 +92,39 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "windows",
+        "darwin-arm64",
+        "android-arm64",
+        "linux-arm64"
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64"
+          "linux-x86_64", "windows"
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
         ]
       },
       "files": [
         "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f32.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 0.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.2}},
       "server_config": {
         "name": "wespeaker-resnet34-lm",
         "backend": "multimodal",
@@ -87,7 +132,8 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "f32",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "linux-arm64": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
@@ -95,24 +141,34 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "windows",
+        "darwin-arm64",
+        "android-arm64",
+        "linux-arm64"
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64"
+          "linux-x86_64", "windows"
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
         ]
       },
       "files": [
         "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f16.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 0.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.2}},
       "server_config": {
         "name": "wespeaker-resnet34-lm",
         "backend": "multimodal",
@@ -120,7 +176,8 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "f16",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "linux-arm64": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     },
@@ -128,24 +185,34 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm"
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "windows",
+        "darwin-arm64",
+        "android-arm64",
+        "linux-arm64"
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64"
+          "linux-x86_64", "windows"
         ],
         "rocm": [
           "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
         ]
       },
       "files": [
         "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-bf16.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 0.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.2}},
       "server_config": {
         "name": "wespeaker-resnet34-lm",
         "backend": "multimodal",
@@ -153,7 +220,8 @@
         "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
         "dtype": "bf16",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}, "cpu": {"cpu_max_inflight": 8}}
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 8}, "linux-arm64": {"cpu_max_inflight": 8}}
       },
       "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "2"}}}
     }
@@ -163,6 +231,6 @@
     "speaker_similarity": "now",
     "batch": "now",
     "voice_activity_detection": "now",
-    "speaker_diarization": "planned"
+    "speaker_diarization": "now"
   }
 }

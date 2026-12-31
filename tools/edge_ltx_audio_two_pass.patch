@@ -1,0 +1,36 @@
+Audio input with the distilled LTX-2.5 model, as the publisher runs it (its IC-LoRA pipeline): the source audio stays frozen
+in both passes, the video keeps its start-image strength, and the passes use plain Euler.
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index e797389..c841a71 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1463,7 +1463,8 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                 prediction = uncond + (prediction - uncond) * cfg;
+             }
+         }
+-        if (params.sample.sampler == ED_SAMPLER_EULER_A) {
++        // With the caller's audio the publisher runs the distilled model with plain Euler (its IC-LoRA pipeline).
++        if (params.sample.sampler == ED_SAMPLER_EULER_A && !frozen_audio_) {
+             // Ancestral Euler as the publisher runs it: down to sigma_down, then fresh noise back up to sigma_next. With a
+             // start image it blends the clean latent into the prediction, and model_input above blends it into the noised state.
+             const auto blend = [&](const sd::Tensor<float>& t) {
+@@ -1917,10 +1918,16 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+         }
+         latents.video_positions = std::move(refine_conditioning.video_positions);
+         latents.denoise_mask = std::move(refine_conditioning.denoise_mask);
+-        if (!latents.denoise_mask.empty() && !frozen_audio_) {
++        if (!latents.denoise_mask.empty()) {
+             // Strength 1 above put the start image into the upscaled latent; it may now change as much as in the first pass.
+-            const float strength = std::clamp(params->strength, 0.f, 1.f);
+-            latents.denoise_mask = latents.denoise_mask * strength + (1.f - strength);
++            // The caller's audio, in the channels after the video's, stays frozen.
++            const float strength         = std::clamp(params->strength, 0.f, 1.f);
++            const sd::Tensor<float> mask = latents.denoise_mask;
++            latents.denoise_mask         = mask * strength + (1.f - strength);
++            if (frozen_audio_ && mask.shape()[3] > kVideoChannels) {
++                sd::ops::slice_assign(&latents.denoise_mask, 3, kVideoChannels, mask.shape()[3],
++                                      sd::ops::slice(mask, 3, kVideoChannels, mask.shape()[3]));
++            }
+         }
+         latents.audio_length = refine_conditioning.audio_length;
+         latents.video_target_frame_count = refine_conditioning.video_target_frame_count;

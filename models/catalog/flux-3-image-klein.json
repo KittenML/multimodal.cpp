@@ -45,6 +45,7 @@
         "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
       ],
       "memory_gb": 36,
+      "memory_by_backend": {"cpu": {"memory_gb": 21.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 21.6}},
       "memory_gb_source": "estimate",
       "server_config": {
         "name": "flux-3-image-klein",
@@ -105,12 +106,11 @@
       "memory_gb": 20.3959643841,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
-        "cpu": {
-          "memory_gb": 18,
-          "memory_gb_source": "estimate"
-        },
+        "cpu": {"memory_gb": 11.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 11.3},
         "cuda": {
           "memory_gb": 14.1,
+          "minimum_gb": 11.0,
+          "minimum_gb_linux_only": true,
           "memory_gb_source": "measured"
         },
         "rocm": {
@@ -176,6 +176,7 @@
         "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 11.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 11.3}},
       "server_config": {
         "name": "flux-3-image-klein",
         "backend": "flux-image-3",
@@ -241,6 +242,8 @@
         },
         "cuda": {
           "memory_gb": 9.5,
+          "minimum_gb": 7.0,
+          "minimum_gb_linux_only": true,
           "memory_gb_source": "measured"
         },
         "rocm": {
@@ -319,6 +322,7 @@
       "memory_gb": 24,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
+        "cpu": {"memory_gb": 4.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 4.2},
         "cuda": {
           "memory_gb": 7.05,
           "memory_gb_source": "measured"

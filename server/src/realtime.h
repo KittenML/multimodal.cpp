@@ -12,6 +12,7 @@
 
 #include "host.h"
 #include "vc/audio.h"
+#include "voice_detector.h"
 
 namespace vc {
 
@@ -24,8 +25,10 @@ class Realtime {
 
   // The settings of the live transcription. A model in the URL is the name the server knows it by.
   json config() const {
-    return {{"model", url_model_.empty() ? model_ : url_model_}, {"language", language_}, {"prompt", prompt_},
-            {"vad", vad_}, {"silence_ms", silence_ms_}};
+    json settings = {{"model", url_model_.empty() ? model_ : url_model_}, {"language", language_}, {"prompt", prompt_},
+                     {"vad", vad_}, {"silence_ms", silence_ms_}};
+    if (vad_ && threshold_) settings["vad_threshold"] = *threshold_;
+    return settings;
   }
 
   json session() const {
@@ -35,14 +38,18 @@ class Realtime {
       if (!language_.empty()) transcription["language"] = language_;
       if (!prompt_.empty()) transcription["prompt"] = prompt_;
     }
-    if (vad_) turns = {{"type", "server_vad"}, {"silence_duration_ms", silence_ms_}};
+    if (vad_) {
+      turns = {{"type", "server_vad"}, {"silence_duration_ms", silence_ms_}};
+      if (threshold_) turns["threshold"] = *threshold_;
+    }
     return {{"type", "transcription"}, {"object", "realtime.transcription_session"}, {"id", "sess_" + id_},
             {"audio", {{"input", {{"format", {{"type", "audio/pcm"}, {"rate", kRate}}},
                                   {"transcription", transcription}, {"turn_detection", turns}}}}}};
   }
 
-  // Takes the `session` of a session.update. Settings that are left out stay; nothing changes if one is wrong.
-  // Other settings (noise_reduction, threshold, prefix_padding_ms, include, keywords, delay) have no effect.
+  // Takes the `session` of a session.update. Omitted settings stay, except that a new turn_detection object resets its
+  // omitted options to defaults. Nothing changes if one is wrong.
+  // Other settings (noise_reduction, prefix_padding_ms, include, keywords, delay) have no effect.
   Error update(const json& session) {
     const auto wrong = [](const std::string& message, const std::string& param) {
       return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_value", message, param);
@@ -81,6 +88,7 @@ class Realtime {
 
     bool vad = vad_;
     int silence_ms = silence_ms_;
+    std::optional<double> threshold = threshold_;
     if (const json* turns = member(input, "turn_detection")) {
       vad = !turns->is_null();
       if (vad) {
@@ -91,10 +99,16 @@ class Realtime {
           return wrong("silence_duration_ms must be a whole number from 200 to 5000",
                        "session.audio.input.turn_detection.silence_duration_ms");
         silence_ms = silence ? silence->get<int>() : kSilenceMs;
+        const json* level = member(turns, "threshold");
+        if (level && (!level->is_number() || !SpeechFinder::valid_threshold(level->get<double>())))
+          return wrong("threshold must be a finite number from 0 to 1", "session.audio.input.turn_detection.threshold");
+        threshold = level ? std::optional<double>(level->get<double>()) : std::nullopt;
+      } else {
+        threshold.reset();
       }
     }
     model_ = std::move(model), language_ = std::move(language), prompt_ = std::move(prompt);
-    vad_ = vad, silence_ms_ = silence_ms;
+    vad_ = vad, silence_ms_ = silence_ms, threshold_ = threshold;
     return {};
   }
 
@@ -252,6 +266,7 @@ class Realtime {
   std::string id_, url_model_, model_, language_, prompt_;
   bool vad_ = true;  // the Realtime API's default for models that can find turns
   int silence_ms_ = kSilenceMs;
+  std::optional<double> threshold_;  // absent uses the detector's exact existing default
   std::vector<float> in_;              // 24 kHz audio that later output samples still need
   size_t next_ = 0, dropped_ = 0;      // the next 16 kHz sample, and the 24 kHz samples gone from in_
   size_t samples_ = 0, begun_ = 0;     // 16 kHz samples of the session, and before the running transcription

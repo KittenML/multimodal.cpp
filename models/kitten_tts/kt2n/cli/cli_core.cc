@@ -98,8 +98,7 @@ double parse_real(const std::string& text, const char* option) {
   double value = 0;
   const char* first = skip_plus(text);
   const char* last = text.data() + text.size();
-  const auto [end, ec] = std::from_chars(first, last, value);
-  if (text.empty() || ec != std::errc() || end != last || !std::isfinite(value))
+  if (text.empty() || !json::read_real(first, last, value))
     throw UsageError(std::string("invalid value for ") + option + ": '" + text + "'");
   return value;
 }

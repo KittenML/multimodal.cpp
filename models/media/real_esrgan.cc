@@ -128,20 +128,18 @@ struct Packed {
   }
 };
 
-// F(4x4, 3x3)'s filter transform G, for the points 0, 1, -1, 2, -2 and infinity.
-constexpr double kG[6][3] = {{1. / 4, 0, 0},           {-1. / 6, -1. / 6, -1. / 6}, {-1. / 6, 1. / 6, -1. / 6},
-                             {1. / 24, 1. / 12, 1. / 6}, {1. / 24, -1. / 12, 1. / 6}, {0, 0, 1}};
-
-std::unique_ptr<Packed> pack(const Network& net, ggml_backend_t backend, bool cpu) {
+// `exact`: the values are the pack's own, not a blend, so an FP16 pack's fit in FP16.
+std::unique_ptr<Packed> pack(const Network& net, ggml_backend_t backend, bool cpu, bool metal, bool exact) {
   auto out = std::make_unique<Packed>();
-  const bool half = !cpu && net.type == GGML_TYPE_F16;
+  const bool half = net.type == GGML_TYPE_F16 && (!cpu || exact);
   const int step = cpu ? 16 : 32;
   out->context.reset(ggml_init({ggml_tensor_overhead() * (net.layers.size() * 3 + 1), nullptr, true}));
   ggml_context* c = out->context.get();
   for (const auto& l : net.layers) {
     const int ic = pad_to(l.inputs, step), oc = pad_to(l.outputs, step);
     Packed::Conv conv;
-    if (cpu) conv.weight = ggml_new_tensor_4d(c, GGML_TYPE_F32, 16, ic, oc / 16, 36);
+    if (cpu) conv.weight = ggml_new_tensor_4d(c, half ? GGML_TYPE_F16 : GGML_TYPE_F32, 16, 9, ic, oc / 16);
+    else if (metal) conv.weight = ggml_new_tensor_3d(c, half ? GGML_TYPE_F16 : GGML_TYPE_F32, oc, ic, 9);
     else conv.weight = ggml_new_tensor_3d(c, half ? GGML_TYPE_F16 : GGML_TYPE_F32, 96, ic / 32 * 3, oc);
     conv.bias = ggml_new_tensor_1d(c, GGML_TYPE_F32, oc);
     if (!l.slope.empty()) conv.slope = ggml_new_tensor_1d(c, GGML_TYPE_F32, oc);
@@ -159,13 +157,9 @@ std::unique_ptr<Packed> pack(const Network& net, ggml_backend_t backend, bool cp
     for (int o = 0; o < l.outputs; ++o) {
       for (int i = 0; i < l.inputs; ++i) {
         if (cpu) {
-          for (int a = 0; a < 6; ++a)
-            for (int b = 0; b < 6; ++b) {
-              double v = 0;
-              for (int y = 0; y < 3; ++y)
-                for (int x = 0; x < 3; ++x) v += kG[a][y] * w(o, i, y * 3 + x) * kG[b][x];
-              packed[((size_t(a * 6 + b) * (oc / 16) + o / 16) * ic + i) * 16 + o % 16] = float(v);
-            }
+          for (int tap = 0; tap < 9; ++tap) packed[((size_t(o / 16) * ic + i) * 9 + tap) * 16 + o % 16] = w(o, i, tap);
+        } else if (metal) {  // [tap][input][output]: matrix_multiply reads a chunk's K by N in place
+          for (int tap = 0; tap < 9; ++tap) packed[(size_t(tap) * ic + i) * oc + o] = w(o, i, tap);
         } else {  // [output][chunk of 32 inputs][row of 3 taps][tap][32 inputs]
           for (int tap = 0; tap < 9; ++tap)
             packed[(size_t(o) * (ic / 32 * 3) + i / 32 * 3 + tap / 3) * 96 + (tap % 3) * 32 + i % 32] = w(o, i, tap);
@@ -202,11 +196,15 @@ struct Graph {
   std::deque<sr::CpuConv> convs;
   std::deque<sr::CpuEmit> emits;
 
-  Graph(bool cpu, ggml_type type, size_t nodes)
-      : cpu(cpu), type(type),
-        context(ggml_init({ggml_tensor_overhead() * nodes * 2 + ggml_graph_overhead_custom(nodes, false), nullptr, true}),
-                &ggml_free),
-        graph(ggml_new_graph_custom(context.get(), nodes, false)) {}
+  // The graph is built in `memory`, so that its nodes have the same addresses from one graph to the next. ggml-cuda keeps a
+  // captured CUDA graph for each first node it has seen in the last 10 s: graphs at changing addresses, as tiles gave, held
+  // hundreds of MB of them on the card and in the host.
+  Graph(bool cpu, ggml_type type, size_t nodes, std::vector<uint8_t>& memory)
+      : cpu(cpu), type(type), context(nullptr, &ggml_free), graph(nullptr) {
+    memory.resize(std::max(memory.size(), ggml_tensor_overhead() * nodes * 2 + ggml_graph_overhead_custom(nodes, false)));
+    context.reset(ggml_init({memory.size(), memory.data(), true}));
+    graph = ggml_new_graph_custom(context.get(), nodes, false);
+  }
 
   int width(const ggml_tensor* t) const { return int(t->ne[1]); }
   int height(const ggml_tensor* t) const { return int(t->ne[2]); }
@@ -217,6 +215,9 @@ struct Graph {
                                     int(args.size()), cpu ? function : nullptr, cpu ? GGML_N_TASKS_MAX : 1,
                                     cpu ? userdata : const_cast<char*>(id));
     if (!cpu) std::copy(parameters.begin(), parameters.end(), t->op_params + GGML_INTERNAL_OP_PARAMS);
+    // Run nodes in the order they are made. The order from the outputs would put every convolution's weight transform
+    // first, as its source 0, and keep them all in memory.
+    if (cpu) ggml_build_forward_expand(graph, t);
     return t;
   }
   std::array<int64_t, 4> activation_shape(int channels, int width, int height) const {
@@ -237,7 +238,12 @@ struct Graph {
     op.has_add = add != nullptr;
     op.sources = int(sources.size());
     if (w.slope) op.activation = sr::kPrelu;
-    std::vector<ggml_tensor*> args{w.weight, w.bias};
+    ggml_tensor* weight = w.weight;
+    if (cpu) {
+      std::vector<ggml_tensor*> kept{weight};
+      weight = node(GGML_TYPE_F32, {16, weight->ne[2], weight->ne[3], 36}, kept, sr::cpu_weights, nullptr, "", {});
+    }
+    std::vector<ggml_tensor*> args{weight, w.bias};
     if (w.slope) args.push_back(w.slope);
     if (add) args.push_back(add);
     args.insert(args.end(), sources.begin(), sources.end());
@@ -289,7 +295,7 @@ struct RealEsrgan::Impl {
   bool has_denoise = false;
   std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend{nullptr, &ggml_backend_free};
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> allocator{nullptr, &ggml_gallocr_free};
-  bool cpu = false;
+  bool cpu = false, metal = false;
   std::unique_ptr<Packed> weights;
   float packed_strength = 1.0f;
   std::string device;
@@ -313,7 +319,7 @@ struct RealEsrgan::Impl {
       mix(blend.layers[n].slope, denoise.layers[n].slope);
     }
     weights.reset();
-    weights = pack(blend, backend.get(), cpu);
+    weights = pack(blend, backend.get(), cpu, metal, false);
     packed_strength = strength;
   }
 
@@ -330,6 +336,7 @@ struct RealEsrgan::Impl {
   }
 
   std::vector<uint8_t> staging;  // for outputs that are part of a row of the target
+  std::vector<uint8_t> graph_memory;  // where each graph is built (see Graph)
 
   // An output that fills whole rows goes straight into the target: a buffer of its own for each output costs more, in
   // page faults and a second copy, than the small model's whole read-back from the GPU.
@@ -348,8 +355,8 @@ struct RealEsrgan::Impl {
   // `window` of its 4x output.
   void forward(const std::vector<float>& image, int width, int height, int channels, const Window& window, ggml_type element,
                const Target& target) {
-    const size_t nodes = 2048 + size_t(height) / kStrip * 8;
-    Graph g(cpu, net.type == GGML_TYPE_F16 && !cpu ? GGML_TYPE_F16 : GGML_TYPE_F32, nodes);
+    const size_t nodes = 4096 + size_t(height) / kStrip * 16;
+    Graph g(cpu, net.type == GGML_TYPE_F16 && !cpu ? GGML_TYPE_F16 : GGML_TYPE_F32, nodes, graph_memory);
     const auto& w = weights->convs;
     auto [host, x] = g.input(channels, width, height);
     std::vector<std::pair<ggml_tensor*, std::pair<int, int>>> results;  // emit node, its place in the window
@@ -429,12 +436,16 @@ RealEsrgan::RealEsrgan(const std::string& model, const std::string& denoise_mode
   if (!impl_->backend) throw std::runtime_error("Real-ESRGAN device is unavailable: " + device);
   impl_->device = device;
   impl_->cpu = is_cpu_backend(impl_->backend.get());
+  const auto registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(impl_->backend.get()));
+  impl_->metal = std::string(ggml_backend_reg_name(registry)) == "MTL";
   if (impl_->cpu) {
     if (!sr::cpu_supported()) throw std::runtime_error("Real-ESRGAN needs a CPU with AVX2 and FMA");
     set_cpu_threads(impl_->backend.get(), threads);
   }
   impl_->allocator.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(impl_->backend.get())));
-  impl_->weights = pack(impl_->net, impl_->backend.get(), impl_->cpu);
+  impl_->weights = pack(impl_->net, impl_->backend.get(), impl_->cpu, impl_->metal, !impl_->has_denoise);
+  if (!impl_->has_denoise)  // only a new denoise strength reads the FP32 copy again (67 MB for x4plus)
+    for (auto& layer : impl_->net.layers) layer.weight = {}, layer.bias = {}, layer.slope = {};
 }
 
 RealEsrgan::~RealEsrgan() = default;

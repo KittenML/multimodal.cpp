@@ -31,12 +31,20 @@ These models run on an NVIDIA GPU.
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice |
-| Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
-| Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
+| Speech | BreezeTTS 2, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo |
+| Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Speaker analysis | Nemotron 3 Diarization, WeSpeaker |
+| Audio classification | AST |
+| Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.2 TI2V-5B](../models/wan.md) |
 
-These models run on the CPU: Chatterbox Turbo, Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, [LTX-2.5](../models/ltx.md), Mithi V1 Flash †, Sano, VieNeu V3 Turbo and [Wan2.2 TI2V-5B](../models/wan.md).
+VieNeu V3 Turbo needs an NVIDIA GPU with compute capability 8.9 or newer. On older GPUs it runs on the CPU.
+
+Z-Image Turbo uses the CPU at `f32`.
+
+These models run on the CPU: Chatterbox Turbo and its voice cloning model, Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and IndicConformer Hindi (NeMo), KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, [LTX-2.5](../models/ltx.md) and its fast version, Mithi V1 Flash †, Sano, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo and [Wan2.2 TI2V-5B](../models/wan.md).
+
+Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Nemotron 3 Diarization, WeSpeaker and AST also run on the CPU.
 
 † Requires [local model setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
 

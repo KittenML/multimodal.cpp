@@ -27,15 +27,17 @@ inline bool is_rocm(ggml_backend_dev_t device) {
   return registry && std::strcmp(ggml_backend_reg_name(registry), "ROCm") == 0;
 }
 
-// Page-locked host memory for weights that are streamed to an NVIDIA GPU, made in the fast order: ordinary memory first,
+// Page-locked host memory for weights that are streamed to a GPU, made in the fast order: ordinary memory first,
 // filled by as many threads as the caller likes, then locked in one call. The driver's own allocator (ggml's host buffer
-// type) took 4 to 8 s for 6.5 GB under WSL2, this under 1 s. The copy speed to the GPU is the same.
+// type) took 4 to 8 s for 6.5 GB under WSL2, this under 1 s. The copy speed to the GPU is the same. On an AMD GPU it took
+// 3.0 s, this 0.4 s.
 class RegisteredMemory {
  public:
   // Gives every tensor of `context` its place. Null when the device or system cannot do this; no tensor is changed then.
-  static std::unique_ptr<RegisteredMemory> create(ggml_context* context, ggml_backend_dev_t device) {
+  // rocm: on an AMD GPU too; only for those of radeon.h, where this was measured.
+  static std::unique_ptr<RegisteredMemory> create(ggml_context* context, ggml_backend_dev_t device, bool rocm = false) {
 #if defined(__linux__)
-    if (!is_cuda(device)) return nullptr;
+    if (!is_cuda(device) && !(rocm && is_rocm(device))) return nullptr;
     auto* registry = ggml_backend_dev_backend_reg(device);
     setenv("GGML_CUDA_REGISTER_HOST", "1", 0);  // ggml registers host memory only with this set
     std::unique_ptr<RegisteredMemory> result(new RegisteredMemory(context));
@@ -45,7 +47,7 @@ class RegisteredMemory {
 
     const size_t alignment = ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type());
     for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor))
-      result->bytes_ += GGML_PAD(ggml_nbytes(tensor), alignment);
+      if (!tensor->view_src) result->bytes_ += GGML_PAD(ggml_nbytes(tensor), alignment);
     void* mapped = mmap(nullptr, result->bytes_ + kHugePage, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapped == MAP_FAILED) return nullptr;
     result->mapped_ = mapped;
@@ -60,11 +62,12 @@ class RegisteredMemory {
     if (!result->buffer_) return nullptr;
     auto places = ggml_tallocr_new(result->buffer_.get());
     for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor))
-      if (ggml_tallocr_alloc(&places, tensor) != GGML_STATUS_SUCCESS) throw std::runtime_error("streamed weight layout failed");
+      if ((tensor->view_src ? ggml_backend_view_init(tensor) : ggml_tallocr_alloc(&places, tensor)) != GGML_STATUS_SUCCESS)
+        throw std::runtime_error("streamed weight layout failed");
     ggml_backend_buffer_set_usage(result->buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     return result;
 #else
-    (void)context, (void)device;
+    (void)context, (void)device, (void)rocm;
     return nullptr;
 #endif
   }

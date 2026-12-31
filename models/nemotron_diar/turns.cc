@@ -21,7 +21,7 @@ void sort_from(std::vector<Turn>* turns, size_t first) {
 Turns::Turns(const PostProcessing& p)
     : onset_(static_cast<float>(p.onset)), offset_(static_cast<float>(p.offset)), pad_onset_(us(p.pad_onset)),
       pad_offset_(us(p.pad_offset)), min_on_(us(p.min_duration_on)), min_off_(us(p.min_duration_off)),
-      step_(p.frame_ms * 1000), factor_(p.frame_ms / 10) {}
+      step_(p.frame_ms * 1000), factor_(p.frame_ms / 10), speech_first_(p.speech_first) {}
 
 void Turns::add(std::span<const float> probs, std::vector<Turn>* closed, std::vector<float>* pooled) {
   const size_t first = closed->size();
@@ -42,7 +42,7 @@ void Turns::finish(std::vector<Turn>* closed, std::vector<float>* pooled) {
     if (s.start >= 0) close(s, k, inputs_ * 10000 + pad_offset_, closed);
     s.start = -1;
     if (s.pending) commit(s, k, closed);
-    if (s.held) emit(*s.held, k, closed);
+    if (s.held) release(*s.held, k, closed);
     s.held.reset();
   }
   sort_from(closed, first);
@@ -89,7 +89,7 @@ void Turns::frame(const float* probs, std::vector<Turn>* closed) {
     if (s.held) {
       const int64_t next = s.pending ? s.pending->begin : earliest;
       if (next > s.held->end && next - s.held->end >= min_off_) {
-        emit(*s.held, k, closed);
+        release(*s.held, k, closed);
         s.held.reset();
       }
     }
@@ -107,17 +107,22 @@ void Turns::close(Speaker& s, int speaker, int64_t end, std::vector<Turn>* close
   s.pending = Span{begin, end};
 }
 
-// NeMo's order: drop speech shorter than min_duration_on, then fill gaps shorter than min_duration_off.
+// NeMo's order: drop speech shorter than min_duration_on, then fill gaps shorter than min_duration_off. Without
+// filter_speech_first it fills the gaps first, and release() drops what is still short.
 void Turns::commit(Speaker& s, int speaker, std::vector<Turn>* closed) {
   const Span span = *s.pending;
   s.pending.reset();
-  if (span.end - span.begin < min_on_) return;
+  if (speech_first_ && span.end - span.begin < min_on_) return;
   if (s.held && (span.begin <= s.held->end || span.begin - s.held->end < min_off_)) {
     s.held->end = std::max(s.held->end, span.end);
     return;
   }
-  if (s.held) emit(*s.held, speaker, closed);
+  if (s.held) release(*s.held, speaker, closed);
   s.held = span;
+}
+
+void Turns::release(const Span& span, int speaker, std::vector<Turn>* closed) const {
+  if (span.end - span.begin >= min_on_) emit(span, speaker, closed);
 }
 
 // Times are given to 10 ms, as the publisher rounds them.

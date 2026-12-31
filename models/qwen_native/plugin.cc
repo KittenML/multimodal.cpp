@@ -26,6 +26,7 @@
 #endif
 
 #include "../../core/src/registry/json_lite.h"
+#include "reference_cache.h"
 #include "vc/audio.h"
 #include "vc/model.h"
 #include "vc/platform.h"
@@ -288,7 +289,8 @@ class Instance final : public vc::ModelInstance {
         pcm.empty() || rate <= 0 || pcm.size() > static_cast<size_t>(rate) * 60)
       return invalid("reference must be a valid PCM WAV of at most 60 seconds", "reference_audio_b64");
     job.reference = vc::resample(pcm, rate, kSampleRate);
-    if (job.reference.empty()) return invalid("reference contains no audio samples", "reference_audio_b64");
+    // 1920 samples are one codec frame (80 ms); on much shorter clips the speaker encoder's padding aborts the process.
+    if (job.reference.size() < 1920) return invalid("reference must be at least 80 ms of audio", "reference_audio_b64");
     if (!embedding_only) job.transcript = text->str;
     return Status::Ok();
   }
@@ -429,23 +431,17 @@ class Instance final : public vc::ModelInstance {
     return Status::Ok();
   }
 
-  // Reuses the encoded reference when a request repeats the previous clip; null falls back to inline encoding.
-  // shortcut: one cached reference, like audio.cpp's default voice-prompt cache; add slots if clients alternate voices.
+  // Reuses the encoded reference when a request repeats a recent clip; null falls back to inline encoding.
   std::shared_ptr<qt_voice_ref> voice_ref(const std::vector<float>& pcm) {
-    {
-      std::lock_guard lock(ref_mutex_);
-      if (ref_ && ref_pcm_ == pcm) return ref_;
-    }
-    std::shared_ptr<qt_voice_ref> encoded(new qt_voice_ref{}, [](qt_voice_ref* ref) {
-      qt_voice_ref_free(ref);
-      delete ref;
+    return references_.get(pcm, [&]() -> std::shared_ptr<qt_voice_ref> {
+      std::shared_ptr<qt_voice_ref> encoded(new qt_voice_ref{}, [](qt_voice_ref* ref) {
+        qt_voice_ref_free(ref);
+        delete ref;
+      });
+      if (qt_extract_voice_ref(model_.get(), pcm.data(), static_cast<int>(pcm.size()), encoded.get()) != QT_STATUS_OK)
+        return nullptr;
+      return encoded;
     });
-    if (qt_extract_voice_ref(model_.get(), pcm.data(), static_cast<int>(pcm.size()), encoded.get()) != QT_STATUS_OK)
-      return nullptr;
-    std::lock_guard lock(ref_mutex_);
-    ref_pcm_ = pcm;
-    ref_ = encoded;
-    return encoded;
   }
 
   void work() {
@@ -492,9 +488,9 @@ class Instance final : public vc::ModelInstance {
   std::unordered_map<uint64_t, std::shared_ptr<Job>> jobs_;
   std::vector<std::thread> workers_;
   bool stopping_ = false;
-  std::mutex ref_mutex_;
-  std::vector<float> ref_pcm_;
-  std::shared_ptr<qt_voice_ref> ref_;
+  // The last 16 voices (serve speaks up to 8 at once), at most six minutes of reference audio together: about 33 MiB of
+  // host memory, nearly all of it the PCM key (96 KB per second of reference).
+  vc::qwen_native::ReferenceCache<qt_voice_ref> references_{16, kSampleRate * 360};
   // A/B switch only: restores the old buffered path (one-shot chunked decode that re-decodes the reference codes).
   // Only Base has an ICL reference to restore. CustomVoice and VoiceDesign keep the one-shot decode: with two
   // concurrent requests the batched stream codec took ~1.05 s per request on iPhone 17 Pro (vs ~0.1 s one-shot).

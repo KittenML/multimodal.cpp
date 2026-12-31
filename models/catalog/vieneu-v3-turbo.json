@@ -26,7 +26,7 @@
   "precisions": {
     "int8": {
       "backends": ["cpu"],
-      "cpu_platforms": ["linux-x86_64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "windows", "android-arm64", "linux-arm64", "darwin-arm64"],
       "default_on": ["cpu"],
       "files": [
         "VieNeu-TTS-v3-Turbo-GGUF/LICENSE",
@@ -43,6 +43,7 @@
         "VieNeu-TTS-v3-Turbo-GGUF/cpu/voices.gguf"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 1.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.0}},
       "server_config": {
         "name": "vieneu-v3-turbo",
         "backend": "multimodal",
@@ -55,10 +56,11 @@
     },
     "bf16": {
       "backends": ["cuda", "rocm", "cpu"],
-      "cpu_platforms": ["linux-x86_64"],
+      "cpu_platforms": ["linux-x86_64", "windows", "linux-arm64", "android-arm64", "darwin-arm64"],
       "default_on": ["cuda", "rocm"],
-      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
       "cuda_min_compute_capability": [8, 0],
+      "cuda_min_compute_capability_by_platform": {"linux-x86_64": [8, 0], "windows": [8, 9]},
       "rocm_gfx": ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201"],
       "files": [
         "VieNeu-TTS-v3-Turbo-GGUF/cuda/vieneu-cuda.gguf",

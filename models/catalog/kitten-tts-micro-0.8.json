@@ -34,7 +34,7 @@
         "KittenTTS-0.8-GGUF/phonemizer-data-en.tar"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 1.0, "memory_gb_source": "measured"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 0.3, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.3}, "cuda": {"memory_gb": 1.0, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "kitten-tts-micro-0.8",
         "backend": "multimodal",
@@ -55,7 +55,7 @@
         "KittenTTS-0.8-GGUF/phonemizer-data-en.tar"
       ],
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 0.9, "memory_gb_source": "measured"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 0.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.2}, "cuda": {"memory_gb": 0.9, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "kitten-tts-micro-0.8",
         "backend": "multimodal",

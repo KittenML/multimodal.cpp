@@ -308,7 +308,7 @@ class Pool {
  private:
   void worker(int t) {
     pin_self(t);
-    uint32_t seen = gen_.load(std::memory_order_acquire);
+    uint32_t seen = 0;  // not gen_: a worker that starts after the first run() must still take that job
     for (;;) {
       uint32_t g;
       while ((g = gen_.load(std::memory_order_acquire)) == seen) {

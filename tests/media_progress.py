@@ -64,6 +64,25 @@ def main(server):
             assert [(event["step"], event["steps"]) for event in received[:6]] == [(n, 6) for n in range(1, 7)], received
             assert [(event["b64_json"], event["seed"], event["effective"]["seed"]) for event in received[6:]] == [
                 (item["b64_json"], item["seed"], item["seed"]) for item in several["data"]], received
+            previewed = events(port, IMAGES, prompt="a kite", steps=2, n=3, seed=7, preview=True)
+            assert [(event["step"], event["steps"]) for event in previewed[:6]] == [(n, 6) for n in range(1, 7)], previewed
+            assert all(base64.b64decode(event["preview_b64"]) == b"test preview" for event in previewed[:6]), previewed
+            assert [event["b64_json"] for event in previewed[6:]] == [item["b64_json"] for item in several["data"]], previewed
+            assert all("preview_b64" not in event for event in received), received
+            for path, body in ((IMAGES, {"preview": True}), (IMAGES, {"preview": "yes", "stream": True}),
+                               (EDITS, {"preview": True, "stream": True})):
+                status, _, response = post(port, path, prompt="x", **body)
+                assert status == 400 and json.loads(response.read())["error"]["param"] == "preview", status
+            # Ordinary references are also accepted by the generations route, but cannot opt in to previews.
+            reference = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+            for image in (reference, [reference]):
+                status, _, response = post(port, IMAGES, prompt="a kite", image=image, stream=True, preview=True)
+                assert status == 400 and json.loads(response.read())["error"]["param"] == "preview", status
+            empty_reference = events(port, IMAGES, prompt="a kite", steps=1, image=[], preview=True)
+            assert empty_reference[0]["preview_b64"] == previewed[0]["preview_b64"], empty_reference
+            without_preview = events(port, IMAGES, prompt="a kite", steps=1, image=[reference], preview=False)
+            assert without_preview[-1]["b64_json"] == whole["image_b64"], without_preview
+
             for body in ({"n": 0}, {"n": 11}, {"n": 1.5}, {"n": "2"}):
                 status, _, response = post(port, IMAGES, prompt="x", **body)
                 assert status == 400 and json.loads(response.read())["error"]["param"] == "n", (body, status)

@@ -136,8 +136,15 @@ bool regular_file(const fs::path& path) {
 }
 
 std::string sha256(const fs::path& path, const DownloadOptions& options) {
+#ifdef _WIN32
+  std::vector<char> buffer(1 << 20);  // must outlive the stream
+#endif
   std::ifstream input(path, std::ios::binary);
   if (!input) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
+#ifdef _WIN32
+  // Without a buffer set after opening, Microsoft's stream reads 4 KB at a time, whatever read() asks for. That is slow from disk.
+  input.rdbuf()->pubsetbuf(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+#endif
   vcvn::Sha256 digest;
   std::array<char, 1 << 16> block;
   for (input.read(block.data(), block.size()); input.gcount(); input.read(block.data(), block.size())) {
@@ -1120,9 +1127,16 @@ bool files_cached(const fs::path& files_dir, const std::vector<std::string>& fil
   });
 }
 
+const Precision* cached_variant(const fs::path& files_dir, const Precision& precision) {
+  if (files_cached(files_dir, precision.files)) return &precision;
+  for (const auto& [name, other] : precision.other_encoders)
+    if (files_cached(files_dir, other->files)) return other.get();
+  return nullptr;
+}
+
 bool pulled(const fs::path& home, const fs::path& files_dir, const Model& model, const Precision& precision) {
-  return needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
-                                            : files_cached(files_dir, precision.files);
+  if (needs_conversion(model, precision)) return converted_any(precision, converted_dir(home, model, precision));
+  return cached_variant(files_dir, precision) != nullptr;  // with any of its text encoders
 }
 
 // True when an earlier pull finished this model and its files have not changed since.
@@ -1153,6 +1167,11 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
   options.label = model.id + ":" + precision.tag;
   options.license_url = model.license_url;
   options.cache_key = model.id + "--" + precision.tag;
+  // Its own record, or pulling one text encoder would drop the files of another.
+  if (!precision.text_encoder.empty()) {
+    options.label += " --text-encoder " + precision.text_encoder;
+    options.cache_key += ".te-" + precision.text_encoder;
+  }
   options.sha256_sidecars = precision.sha256_sidecars;
   options.gated = model.gated;
   return options;
@@ -1421,6 +1440,8 @@ std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, cons
     std::size_t removed = 0;
     for (const auto& old : model.manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
       removed += remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
+    for (const auto& [name, other] : precision.other_encoders)  // what was pulled with another text encoder
+      removed += remove_files(files_dir, other->files, {}, download_options(model, *other).cache_key, options);
     return removed + remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
   }
   // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.

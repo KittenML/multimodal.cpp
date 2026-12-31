@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 project(multimodal
-  VERSION 0.1.5
+  VERSION 0.1.6
   DESCRIPTION "Multimodal.cpp native inference for speech, images, and video"
   LANGUAGES C CXX)
 
@@ -46,7 +46,10 @@ if(MM_WITH_TTS08)
   if("mithi" IN_LIST MM_MODELS)
     set(KITTEN_BUILD_C_LIBRARY ON)
   endif()
-  add_subdirectory(subbackends/tts08 "${CMAKE_BINARY_DIR}/tts08" EXCLUDE_FROM_ALL)
+  if(APPLE AND NOT IOS AND "kokoro" IN_LIST MM_MODELS AND NOT DEFINED KITTEN_ACCELERATE)
+    set(KITTEN_ACCELERATE ON)  # Kokoro's CPU engine turns it on at run time on SME2 Macs
+  endif()
+  add_subdirectory(models/kitten_tts/tts08 "${CMAKE_BINARY_DIR}/tts08" EXCLUDE_FROM_ALL)
 endif()
 
 if(MM_BUILD_TESTS)
@@ -89,6 +92,25 @@ endif()
 include(MultimodalPackaging)
 if(MM_BUILD_TESTS)
   add_subdirectory(tests)
+endif()
+
+# Windows reads a program's arguments, paths and environment variables in the machine's ANSI code page unless its
+# manifest asks for UTF-8, so a user folder such as C:\Users\jörg cannot be opened. Every program built here asks.
+function(mm_utf8_programs directory)
+  get_property(targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(target IN LISTS targets)
+    get_target_property(type ${target} TYPE)
+    if(type STREQUAL "EXECUTABLE")
+      target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tools/multimodal/utf8.manifest")
+    endif()
+  endforeach()
+  get_property(subdirectories DIRECTORY "${directory}" PROPERTY SUBDIRECTORIES)
+  foreach(subdirectory IN LISTS subdirectories)
+    mm_utf8_programs("${subdirectory}")
+  endforeach()
+endfunction()
+if(WIN32)
+  mm_utf8_programs("${PROJECT_SOURCE_DIR}")  # last, so that every target exists
 endif()
 
 mm_print_summary()

@@ -145,10 +145,33 @@ def main(executable):
             manifest["id"] = name
             manifest["precisions"]["q8_0"]["aliases"] = old_names
             (catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
-        # More than any disk holds: the largest file of the release, a thousand times.
+        # More memory than any computer has, beside a precision that fits.
+        manifest["id"] = "fixture-big"
+        small = dict(manifest["precisions"]["q8_0"], aliases=[])
+        manifest["precisions"] = {"q8_0": dict(small, memory_gb=100000), "f16": dict(small, memory_gb=0.5, default_on=[])}
+        (catalog / "fixture-big.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # As large, and it reads its weights from the file on the CPU by default.
+        manifest["id"] = "fixture-mapped"
+        config = dict(small["server_config"], **{"$backend": {"cpu": {"options": {"mapped_weights": True}}}})
+        manifest["precisions"] = {"q8_0": dict(small, memory_gb=100000, server_config=config)}
+        (catalog / "fixture-mapped.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # Mapped too: a measured need still counts, but not a resident peak, which includes the mapped pages.
+        peak = {"memory_gb": 100000, "memory_gb_source": "measured"}
+        for name, figure in (("fixture-need", peak), ("fixture-rss", dict(peak, memory_gb_scope="host RSS"))):
+            manifest["id"] = name
+            manifest["precisions"]["q8_0"]["memory_by_backend"] = {"cpu": figure}
+            (catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # More than any disk or memory holds: the largest file of the release, a thousand times, and no memory estimate.
         manifest["id"] = "fixture-huge"
-        manifest["precisions"]["q8_0"].update(aliases=[], files=[max(release["sizes"], key=release["sizes"].get)] * 1000)
+        del small["memory_gb"]
+        small["files"] = [max(release["sizes"], key=release["sizes"].get)] * 1000
+        manifest["precisions"] = {"q8_0": small}
         (catalog / "fixture-huge.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # A precision whose other text encoder is the only one that the mirror has.
+        manifest["id"] = "fixture-encoder"
+        manifest["precisions"] = {"q8_0": dict(small, files=["layout-map.json"], aliases=[])}
+        encoders = {"full": {"file": "layout-map.json", "memory_gb": 1}, "small": {"file": asset, "memory_gb": 1}}
+        (catalog / "fixture-encoder.json").write_text(json.dumps(dict(manifest, text_encoders=encoders)), encoding="utf-8")
         gated_model = json.loads(
             (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
         )
@@ -186,8 +209,9 @@ def main(executable):
                 partial = dest.with_name(dest.name + ".part")
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 partial.write_bytes(payload[:19])
-                full = cli("pull", "fixture-huge", code=3).stderr
-                assert re.fullmatch(r"error: not enough disk space in .+: 79976\.4 GB needed, \S+ [GMk]?B free" "\n"
+                full = cli("pull", "fixture-huge", "--device", "cpu", code=3).stderr
+                assert re.fullmatch(r"warning: fixture-huge:q8_0 needs about 80000 GB of memory and this computer has \S+ GB" "\n"
+                                    r"error: not enough disk space in .+: 79976\.4 GB needed, \S+ [GMk]?B free" "\n"
                                     "hint: free space, or set MULTIMODAL_HOME to a folder on another disk\n", full), full
                 large = Path(tmp) / "large.wav"
                 with large.open("wb") as recording:
@@ -243,6 +267,35 @@ def main(executable):
                 token_file.write_text("wrong-loopback-token\n", encoding="utf-8")
                 assert not result["cache_hit"] and dest.read_bytes() == payload and not partial.exists()
                 assert seen[-1][2] == "bytes=19-"
+                # A model that is too large for this computer: `pull` and `run` warn and go on.
+                warned = cli("pull", "fixture-big", "--device", "cpu").stderr
+                assert re.fullmatch(r"warning: fixture-big:q8_0 needs about 110000 GB of memory and this computer has \S+ GB"
+                                    r" \(try fixture-big:f16\)" "\n", warned), warned
+                assert warned in cli("run", "fixture-big", "Hello", "--device", "cpu", code=4).stderr
+                assert not cli("pull", "fixture-one", "--device", "cpu").stderr
+                assert not cli("pull", "fixture-mapped", "--device", "cpu").stderr
+                assert not cli("pull", "fixture-rss", "--device", "cpu").stderr
+                assert "warning: fixture-need:q8_0 needs about 110000 GB" in cli("pull", "fixture-need", "--device", "cpu").stderr
+                for name in ("fixture-big", "fixture-mapped", "fixture-need", "fixture-rss"):
+                    cli("rm", name)  # they name the same file as fixture-one
+                # A pull with another text encoder records itself, `list` shows it, and `rm` drops the record.
+                refs = dest.parent.joinpath(".refs")
+                cli("pull", "fixture-encoder", "--text-encoder", "small")
+                assert len(list(refs.glob("fixture-encoder*.json"))) == 1
+                listed = {m["id"]: m["pulled"] for m in json.loads(cli("list", "--json").stdout)["models"]}
+                assert listed["fixture-encoder"] == ["q8_0"], listed
+                # An assistant downloads nothing, so its call names the encoder that is here and gets as far as the runner.
+                call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "speak", "arguments": {"model": "fixture-encoder", "text": "Hello"}}}
+                with subprocess.Popen([executable, "mcp"], env=dict(env, HOME=tmp), stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, text=True) as mcp:
+                    mcp.stdin.write(json.dumps(call) + "\n")
+                    mcp.stdin.flush()
+                    reply = json.loads(mcp.stdout.readline())["result"]
+                    mcp.stdin.close()
+                assert "runner 'qwen-tts' was not found" in reply["content"][0]["text"], reply
+                cli("rm", "fixture-encoder")
+                assert not list(refs.glob("fixture-encoder*.json")) and dest.exists()
                 calls = len(seen)
                 for name in ("fixture-one", "fixture-two"):
                     result = json.loads(cli("pull", name, "--json").stdout)
@@ -447,11 +500,16 @@ def main(executable):
                 retry_window = 181
                 with socket.socket() as unlistening:
                     unlistening.bind(("127.0.0.1", 0))
+                    refused_port = unlistening.getsockname()[1]
+                    # macOS does not refuse a connection to a port that is bound but not listening: it drops it, and each
+                    # attempt then waits out the 15 s connect timeout. There the port is let go, so that it refuses.
+                    if sys.platform == "darwin":
+                        unlistening.close()
                     refused_start = time.monotonic()
                     refused = subprocess.Popen(
                         [executable, "pull", "fixture-one"],
                         env={**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "refused-cache"),
-                             "HF_ENDPOINT": f"http://127.0.0.1:{unlistening.getsockname()[1]}"},
+                             "HF_ENDPOINT": f"http://127.0.0.1:{refused_port}"},
                         stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE,
                         text=True,

@@ -1,7 +1,9 @@
 #include "runner.h"
 
+#include "bundled_dlls.h"
 #include "iphone.h"
 #include "request.h"
+#include "request_timeout.h"
 
 #include "httplib.h"
 
@@ -39,6 +41,9 @@
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#if defined(__linux__) && defined(__aarch64__)
+#include <sys/auxv.h>
+#endif
 #include <unistd.h>
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -113,29 +118,12 @@ std::string path_arg(const fs::path& path) {
 
 #if defined(_WIN32)
 void use_bundled_dlls(const fs::path& binary, RunOptions& options) {
-    const auto runner = binary.parent_path();
-    const auto runtime = runner.parent_path() / "runtime";
     std::string bundled;
-    std::ifstream shared(runner / "shared-dlls.txt");
-    for (std::string entry; std::getline(shared, entry);) {
-        const auto slash = entry.find('/');
-        if (slash == std::string::npos || slash == 0 || entry[0] == '0' ||
-            entry.substr(0, slash).find_first_not_of("0123456789") != std::string::npos) continue;
-        bundled += path_arg(runtime / "dlls" / entry.substr(0, slash)) + ";";
-    }
-    for (const auto backend : {"cpu", "cuda"}) {
-        const auto libraries = runtime / "ggml" / backend;
-        std::ifstream readers(libraries / "runners.txt");
-        for (std::string name; std::getline(readers, name);) {
-            if (runner.filename() != name) continue;
-            bundled += path_arg(libraries) + ";";
-            break;
-        }
-    }
+    for (const auto& folder : bundled_dll_folders(binary.parent_path())) bundled += path_arg(folder) + ";";
     if (bundled.empty()) return;
     const auto path = options.environment.find("PATH");
     const auto previous = path == options.environment.end() ? path_arg(env_path("PATH")) : path->second;
-    options.environment["PATH"] = bundled + path_arg(runtime) + ";" + previous;
+    options.environment["PATH"] = bundled + previous;
 }
 #endif
 
@@ -165,6 +153,47 @@ void use_bundled_runtimes(RunOptions& options) {
     if (options.backend == "rocm" && fs::is_directory(hipblaslt)) {
         options.environment.emplace("HIPBLASLT_TENSILE_LIBPATH", path_arg(hipblaslt));
     }
+}
+
+// Both the normal model runner and its no-model-load probes must see the same bundled libraries and defaults.
+RunOptions runner_launch_options(const fs::path& binary, const std::string& runner, const RunOptions& options) {
+    auto result = options;
+    use_bundled_runtimes(result);
+#if defined(_WIN32)
+    use_bundled_dlls(binary, result);
+#endif
+    // CPU speech runners get a short OpenMP wait unless the user chose a wait setting. Image and video keep the
+    // default: their threads meet at every step of a long graph, and sleeping there slows generation.
+    [[maybe_unused]] const bool cpu_speech = options.backend == "cpu" && runner != "image" && runner != "video";
+#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
+    if (cpu_speech && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
+        result.environment.emplace("GOMP_SPINCOUNT", "1000");
+    }
+#elif defined(_WIN32)
+    // Only where it was measured to end stalls on a busy CPU without slowing an idle request by much. Others, such
+    // as cohere-asr, qwen-tts and kitten2 (KittenTTS 2 ternary), got slower when idle, so they keep the default.
+    const bool short_wait = cpu_speech && (runner == "whisper" || runner == "kokoro" || runner == "kitten-tts" ||
+                                           runner == "indic" || runner == "mithi");
+    // The runners use LLVM's OpenMP, which reads KMP_BLOCKTIME, and Microsoft's, which reads OMP_WAIT_POLICY.
+    if (short_wait && !std::getenv("KMP_BLOCKTIME") && !std::getenv("OMP_WAIT_POLICY")) {
+        result.environment.emplace("KMP_BLOCKTIME", "0");
+        result.environment.emplace("OMP_WAIT_POLICY", "PASSIVE");
+    }
+#elif defined(__ANDROID__)
+    // LLVM OpenMP busy-waits 200 ms by default, and on a Galaxy S25 a one-shot request could take several times longer.
+    // Inferred (traced only in a depth test program): waiting threads hold the cores that the threads they wait for
+    // are queued on. Only runners timed on the phone are listed; cohere-asr got slower with 1 ms (Moonshine, 14%).
+    const bool short_wait = cpu_speech && (runner == "gguf-asr" || runner == "whisper" || runner == "kitten-tts" ||
+                                           runner == "kokoro");
+    if (short_wait && !std::getenv("KMP_BLOCKTIME") && !std::getenv("OMP_WAIT_POLICY")) {
+        result.environment.emplace("KMP_BLOCKTIME", "1");
+    }
+#endif
+    result.environment["ED_LTX_STUCK_EXIT"] = std::to_string(runner_stuck_exit);
+    if (runner == "gguf-asr" && options.backend == "cuda") {
+        result.environment["GGML_CUDA_MMQ_PREC"] = "q8";
+    }
+    return result;
 }
 
 fs::path cache_home() {
@@ -305,7 +334,7 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
     } else if (mentions(text, "unsupported type combination")) {
         hint = "the runner crashed while converting weight tensors; try the default precision or --device cpu";
     } else if (oom) {
-        hint = "free device memory, for example by unloading idle models, or choose a smaller precision";
+        hint = device_memory_hint;
     } else if (exit_detail.starts_with(" (signal ") || exit_detail.starts_with(" (Windows exception ")) {
         hint = "the runner crashed" + std::string(exit_detail) + "; see the runner log for the failing backend operation";
     } else {
@@ -706,10 +735,31 @@ fs::path runner_binary(const std::string& runner, const std::string& backend) {
     return env_path("MULTIMODAL_RUNNER_DIR").empty() || fs::is_regular_file(legacy) ? legacy : dir / binary;
 }
 
+ToolResult probe_runner(const std::string& runner, const RunOptions& options, std::chrono::seconds timeout) {
+    const auto binary = runner_binary(runner, options.backend);
+    if (!fs::is_regular_file(binary)) return {};
+    const auto launch = runner_launch_options(binary, runner, options);
+    return run_tool({path_arg(binary), "--edge-ltx-retake-capability"}, timeout, launch.environment,
+                    [&] { return !options.cancelled || !options.cancelled(); });
+}
+
+bool cpu_can_run(const std::string& runner, const std::string& backend) {
+#if defined(__linux__) && defined(__aarch64__) && !defined(__ANDROID__)
+    std::error_code error;
+    if (!fs::exists(runner_binary(runner, backend).parent_path() / "needs-armv8.2", error)) return true;
+    constexpr unsigned long needed = (1UL << 9) | (1UL << 10) | (1UL << 20);  // AT_HWCAP: fphp, asimdhp, asimddp
+    return (getauxval(AT_HWCAP) & needed) == needed;
+#else
+    (void)runner, (void)backend;
+    return true;
+#endif
+}
+
 bool runner_installed(const std::string& runner, const std::string& backend, const std::string& phone) {
     std::error_code error;
-    return !phone.empty() || fs::is_regular_file(runner_binary(runner, backend), error) ||
-           !fs::is_directory(runners_dir(), error);
+    if (!phone.empty()) return true;
+    if (!fs::is_regular_file(runner_binary(runner, backend), error)) return !fs::is_directory(runners_dir(), error);
+    return cpu_can_run(runner, backend);
 }
 
 bool ffmpeg_available(const fs::path& path) {
@@ -742,6 +792,15 @@ fs::path runner_ffmpeg_path() {
     return bundled;
 }
 
+std::chrono::seconds request_timeout() {
+    // main() has refused a value that does not parse.
+    static const auto limit = [] {
+        const char* text = std::getenv("MULTIMODAL_REQUEST_TIMEOUT");
+        return (text ? parse_request_timeout(text) : std::nullopt).value_or(default_request_timeout);
+    }();
+    return limit;
+}
+
 RunnerHandle start_runner(const std::string& runner, const fs::path& config, const RunOptions& options) {
     if (!options.phone.empty()) return iphone::start_runner(runner, config, options);
     RunnerHandle handle;
@@ -749,6 +808,11 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     if (!fs::is_regular_file(binary)) {
         throw RunnerError("runner '" + runner + "' was not found at " + path_arg(binary), {},
                           "install the matching runner or set MULTIMODAL_RUNNER_DIR to its directory");
+    }
+    if (!cpu_can_run(runner, options.backend)) {
+        throw RunnerError("runner '" + runner + "' needs an ARMv8.2 CPU with dot-product and FP16 instructions, which "
+                          "this one lacks", {},
+                          "use a Raspberry Pi 5 or another ARMv8.2-A computer with dot-product and FP16");
     }
     const auto cancelled = [&] { return options.cancelled && options.cancelled(); };
     if (cancelled()) throw RunnerError("interrupted");
@@ -773,8 +837,8 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     std::vector<std::string> args{path_arg(binary), "--config", config_arg, "--host", "127.0.0.1", "--port",
                                   std::to_string(handle.port), "--allow-no-auth", "--exit-on-stdin-eof",
                                   "--drain-timeout-s", "2",
-                                  // Match the CLI's one-hour read timeout; the runner's own 600 s default cut long CPU jobs.
-                                  "--request-timeout-s", "3600",
+                                  // The runner's own 600 s default cut long CPU jobs.
+                                  "--request-timeout-s", std::to_string(request_timeout().count()),
                                   // The router and the CLI have checked the size of a request before it comes here.
                                   "--max-body-mb", std::to_string(max_recording_mb + 1),
                                   "--max-speech-body-mb", "9", "--ffmpeg", path_arg(runner_ffmpeg_path())};
@@ -790,22 +854,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
         verbose_line(out.str());
     }
     handle.process_ = std::make_unique<RunnerHandle::Process>();
-    auto launch_options = options;
-    use_bundled_runtimes(launch_options);
-#if defined(_WIN32)
-    use_bundled_dlls(binary, launch_options);
-#endif
-    // OpenMP threads spin while they wait for each other. GCC's default spins so long that one busy logical CPU made
-    // a transcription several times slower, so CPU runners get a short spin unless the user chose a wait setting.
-#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
-    if (options.backend == "cpu" && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
-        launch_options.environment.emplace("GOMP_SPINCOUNT", "1000");
-    }
-#endif
-    launch_options.environment["ED_LTX_STUCK_EXIT"] = std::to_string(runner_stuck_exit);
-    if (runner == "gguf-asr" && options.backend == "cuda") {
-        launch_options.environment["GGML_CUDA_MMQ_PREC"] = "q8";
-    }
+    auto launch_options = runner_launch_options(binary, runner, options);
     handle.process_->launch(args, binary, handle.log_path, launch_options);
     if (options.verbose) handle.process_->log_follower = StopThread(follow_log, handle.log_path);
 
@@ -813,7 +862,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     health.set_connection_timeout(100ms);
     health.set_read_timeout(200ms);
     health.set_write_timeout(200ms);
-    const auto deadline = Clock::now() + options.load_timeout;
+    const auto started = Clock::now(), deadline = started + options.load_timeout;
     while (!cancelled() && Clock::now() < deadline) {
         if (!runner_alive(handle)) {
             throw describe_failure(handle.log_path, options.model.empty() ? runner : options.model, true,
@@ -821,7 +870,8 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
         }
         const auto result = health.Get("/health");
         if (result && result->status == 200 && runner_alive(handle)) return handle;
-        std::this_thread::sleep_for(5ms);  // a small model loads in well under a second; 50 ms here shows in that
+        // A small model is ready in under 100 ms, where a wait of 5 ms shows.
+        std::this_thread::sleep_for(Clock::now() - started < 500ms ? 1ms : 5ms);
     }
     if (cancelled()) throw RunnerError("interrupted", handle.log_path);
     auto message = runner_log_error(handle.log_path);

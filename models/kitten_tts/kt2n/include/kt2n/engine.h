@@ -696,7 +696,7 @@ typedef struct kt2n_event {
 /* An eventfd (EFD_NONBLOCK | EFD_CLOEXEC) owned by the engine: readable while
  * events are queued. read() it to re-arm, then kt2n_poll until it returns 0
  * events. One fd for the whole engine; demultiplex by id / user_data.
- * Windows has no eventfd: this returns -1 there; wait in kt2n_poll instead. */
+ * Only Linux has eventfds: elsewhere this returns -1; wait in kt2n_poll instead. */
 KT2N_API int kt2n_event_fd(kt2n_engine* engine);
 /* Moves up to `max` queued events into `out` (*n = count). timeout_ms: 0 =
  * never wait, < 0 = wait until at least one event, > 0 = wait at most that

@@ -1,0 +1,48 @@
+Whisper encoder: F16 activations into the matmuls when encoder flash attention is on (the plugin asks for it on Apple M6)
+and the weights are F16. The norm outputs (inputs of Q, K, V and the first MLP layer) and the GELU output (input of the
+second) are cast to F16; Metal's matrix units multiply F16 x F16 faster than F16 x F32, and the GELU cast is written by
+the fused matmul (tools/ggml_metal_mul_mat_tail.patch). LayerNorm, biases and residual sums stay F32. This changes the
+arithmetic: check transcripts and word errors, not bit equality. Written for whisper.cpp d2c6f05a, applied after
+whisper_encoder_metal_kernels.patch.
+
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index a2e9128..bb7898c 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -2130,6 +2130,11 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+ 
+     const float KQscale = 1.0f/sqrtf(float(n_state_head));
+ 
++    // Multimodal.cpp patch: with the encoder's flash attention (the plugin asks for it on Apple M6) and F16 weights, the
++    // encoder's matmuls get F16 activations as well: Metal's matrix units multiply F16 x F16 faster than F16 x F32
++    const bool f16_act = wctx.params.encoder_flash_attn && model.layers_encoder[0].mlp_0_w->type == GGML_TYPE_F16;
++    const auto to_act = [&](struct ggml_tensor * t) { return f16_act ? ggml_cast(ctx0, t, GGML_TYPE_F16) : t; };
++
+     // ===================================================================
+     // NOTE: experimenting with partial evaluation of the encoder (ignore)
+     //static int iter = -1;
+@@ -2168,6 +2173,7 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+             cur = ggml_add(ctx0,
+                     ggml_mul(ctx0, cur, layer.attn_ln_0_w),
+                     layer.attn_ln_0_b);
++            cur = to_act(cur);
+         }
+ 
+         // self-attention
+@@ -2279,6 +2285,7 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+                 cur = ggml_add(ctx0,
+                         ggml_mul(ctx0, cur, layer.mlp_ln_w),
+                         layer.mlp_ln_b);
++                cur = to_act(cur);
+             }
+ 
+             // fully connected
+@@ -2289,7 +2296,7 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+             cur = ggml_add(ctx0, cur, layer.mlp_0_b);
+ 
+             // GELU activation
+-            cur = ggml_gelu(ctx0, cur);
++            cur = to_act(ggml_gelu(ctx0, cur));
+ 
+             // projection
+             cur = ggml_mul_mat(ctx0,

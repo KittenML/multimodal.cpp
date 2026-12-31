@@ -94,6 +94,35 @@ std::pair<int, int> share(int rows, int ith, int nth) {
 
 }  // namespace
 
+void cpu_weights(ggml_tensor* dst, int ith, int nth, void* /*userdata*/) {
+  // F(4x4, 3x3)'s filter transform G, for the points 0, 1, -1, 2, -2 and infinity.
+  static constexpr double kG[6][3] = {{1. / 4, 0, 0},           {-1. / 6, -1. / 6, -1. / 6}, {-1. / 6, 1. / 6, -1. / 6},
+                                      {1. / 24, 1. / 12, 1. / 6}, {1. / 24, -1. / 12, 1. / 6}, {0, 0, 1}};
+  const ggml_tensor* src = dst->src[0];  // [16, 9, inputs, blocks of 16 outputs]
+  const int inputs = int(src->ne[2]), blocks = int(src->ne[3]);
+  const auto [from, to] = share(blocks * inputs, ith, nth);
+  for (int pair = from; pair < to; ++pair) {
+    const int block = pair / inputs, i = pair % inputs;
+    float taps[9][16];
+    const size_t at = (size_t(block) * inputs + i) * 9 * 16;
+    if (src->type == GGML_TYPE_F16)
+      ggml_fp16_to_fp32_row(static_cast<const ggml_fp16_t*>(src->data) + at, &taps[0][0], 9 * 16);
+    else
+      std::memcpy(taps, static_cast<const float*>(src->data) + at, sizeof(taps));
+    double half[3][6][16];  // rows of the filter, transformed
+    for (int y = 0; y < 3; ++y)
+      for (int b = 0; b < 6; ++b)
+        for (int n = 0; n < 16; ++n)
+          half[y][b][n] = taps[y * 3][n] * kG[b][0] + taps[y * 3 + 1][n] * kG[b][1] + taps[y * 3 + 2][n] * kG[b][2];
+    for (int a = 0; a < 6; ++a)
+      for (int b = 0; b < 6; ++b) {
+        float* out = static_cast<float*>(dst->data) + ((size_t(a * 6 + b) * blocks + block) * inputs + i) * 16;
+        for (int n = 0; n < 16; ++n)
+          out[n] = float(kG[a][0] * half[0][b][n] + kG[a][1] * half[1][b][n] + kG[a][2] * half[2][b][n]);
+      }
+  }
+}
+
 bool cpu_supported() {
 #ifdef SR_X86
   return x86_level() > 0;

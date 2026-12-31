@@ -135,6 +135,19 @@ void turns() {
   check(flat(closed), {20, 320, 2}, "nothing left");
 
   probs.clear();
+  talk(probs, 0, 4, 3, 0.9f);  // two 40 ms runs 30 ms apart, and a third alone
+  talk(probs, 7, 4, 3, 0.9f);
+  talk(probs, 40, 4, 3, 0.9f);
+  talk(probs, 59, 1, 3, 0.f);
+  for (const bool speech_first : {true, false}) {
+    mm_diar::Turns order({.min_duration_on = 0.05, .min_duration_off = 0.1, .speech_first = speech_first});
+    closed.clear();
+    order.add(probs, &closed);
+    order.finish(&closed);
+    check(flat(closed), speech_first ? std::vector<int>{} : std::vector<int>{0, 110, 3}, "filter_speech_first");
+  }
+
+  probs.clear();
   talk(probs, 0, 8, 0, 1.f);
   talk(probs, 8, 3, 0, 1.f);
   talk(probs, 11, 5, 0, 0.f);

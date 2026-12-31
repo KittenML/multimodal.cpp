@@ -34,6 +34,10 @@ sed -e "s|@RUNNERS@|$runners|" -e "s|@SOURCE@|$source_sha|" -e "s|@VERSION@|$ver
 printf 'APPL????' > "$A/PkgInfo"
 cp "$repo/config/lanes.json" "$repo/config/silero_vad_16k.safetensors" "$A/"
 cp "$repo/packaging/licenses/silero-vad.txt" "$A/silero-vad-LICENSE"
+# The WeSpeaker plugin links code translated from umap-learn and hdbscan.
+cp "$repo/NOTICE" "$A/NOTICE"
+cp "$repo/packaging/licenses/umap-learn.txt" "$A/umap-learn-LICENSE"
+cp "$repo/packaging/licenses/hdbscan.txt" "$A/hdbscan-LICENSE"
 if [ -d "$out/espeak-ng-data" ]; then
   cp -R "$out/espeak-ng-data" "$A/espeak-ng-data"
 fi

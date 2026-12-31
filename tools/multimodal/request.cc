@@ -3,6 +3,7 @@
 #include <httplib.h>
 
 #include "../../server/src/util.h"
+#include "vc/wav_scan.h"
 
 #include <algorithm>
 #include <atomic>
@@ -20,6 +21,8 @@
 #include <thread>
 
 #include "end_wait.h"
+#include "request_timeout.h"
+#include "runner.h"
 #include "stop_thread.h"
 
 #ifdef _WIN32
@@ -223,15 +226,22 @@ std::string transcript_field(const json& value) {
 }
 
 // audio is one path, or an array of paths for a model that transcribes several files in one request.
-void set_multipart(httplib::Request& request, const json& fields, const json& audio) {
+void set_multipart(httplib::Request& request, const Model& model, const json& fields, const json& audio,
+                   std::set<std::string>* warned_wavs) {
     httplib::MultipartFormDataItems form;
     for (const auto& path : audio.is_array() ? audio : json::array({audio})) {
         // The upload name labels each transcript of a several-file request; multipart headers cannot carry quotes,
         // backslashes or line breaks.
-        auto name = path.get<std::string>();
+        const auto& full_path = path.get_ref<const std::string&>();
+        auto name = full_path;
         name.erase(0, name.find_last_of("/\\") + 1);
         std::replace_if(name.begin(), name.end(), [](char c) { return c == '"' || c == '\r' || c == '\n'; }, '_');
-        form.push_back({"file", read_input_file(path.get<std::string>(), max_recording_mb), name, "application/octet-stream"});
+        auto bytes = read_input_file(full_path, max_recording_mb);
+        vc_wav wav;
+        if (vc_wav_scan(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), &wav) == VC_WAV_OK &&
+            wav.data_truncated && (!warned_wavs || warned_wavs->insert(full_path).second))
+            write_stderr("warning: WAV file '" + name + "' is truncated. The transcript may be incomplete.\n");
+        form.push_back({"file", std::move(bytes), name, "application/octet-stream"});
     }
     json control = fields.value("control", json::object());
     for (const auto& [key, value] : fields.items()) {
@@ -245,7 +255,8 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
         } else if (key == "diarizer" && value.is_object()) {  // the turns that `run` already asked for
             form.push_back({"speaker_turns", value.dump(), {}, {}});
         } else if (key == "model" || key == "language" || key == "prompt" || key == "temperature" || key == "diarizer" ||
-                   key == "response_format" || key == "stream" || key == "beam_size" || key == "vad" || key == "device") {
+                   key == "response_format" || key == "stream" || key == "beam_size" || key == "vad" || key == "vad_threshold" || key == "device" ||
+                   !load_options(model, {{key, value}}).empty()) {  // for the router, which loads the model
             form.push_back({key, transcript_field(value), {}, {}});
         } else {
             control[key] = value;
@@ -260,7 +271,7 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
 httplib::Request build_request(const Model& model, const json& params, const json& inputs,
                                const std::string& prompt, const std::string& task,
                                const std::string& format, bool stream, std::size_t& input_chars, int count,
-                               const ServeTarget* server) {
+                               const ServeTarget* server, std::set<std::string>* warned_wavs) {
     httplib::Request request;
     request.method = "POST";
     request.path = model.route;
@@ -276,7 +287,7 @@ httplib::Request build_request(const Model& model, const json& params, const jso
         fields["response_format"] = format;
         fields["stream"] = stream;
         if (!prompt.empty()) fields["prompt"] = prompt;
-        set_multipart(request, fields, inputs.at(main));
+        set_multipart(request, model, fields, inputs.at(main), warned_wavs);
         return request;
     }
 
@@ -379,8 +390,9 @@ json live_session(const Model& model, const json& params) {
     json session = {{"model", model.server_model}, {"vad", true}};
     const auto fields = server_params(model, params);
     for (const auto& [key, value] : fields.items()) {
+        if (!load_options(model, {{key, value}}).empty()) continue;  // a session cannot change how the model is loaded
         if (key == "control") session["control"].update(value);
-        else if (key == "language" || key == "prompt" || key == "vad") session[key] = value;
+        else if (key == "language" || key == "prompt" || key == "vad" || key == "vad_threshold") session[key] = value;
         else if (!key.starts_with("timestamp_granularities")) session["control"][key] = value;
         else if (value != "none") session["timestamp_granularities"] = json::array({value});
     }
@@ -430,7 +442,13 @@ std::string upscaled_name(const std::string& input) {
     return std::string(utf8.begin(), utf8.end());
 }
 
-std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream) {
+bool wants_turns(const json& params) {
+    const auto found = params.find("diarization");
+    return found != params.end() && *found == true;
+}
+
+std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream,
+                          bool turns) {
     if (stream && !precision.stream)
         throw std::runtime_error(model.id + ":" + precision.tag + " does not support streaming output");
 
@@ -438,6 +456,7 @@ std::string output_format(const Model& model, const Precision& precision, const 
     if (output.empty() || output == "-") {
         if (stream && model.kind == "speech") format = "pcm";
         else if (stream && model.kind == "transcription") format = "text";
+        else if (turns) format = "srt";  // who spoke when says little without the times
         else format = model.outputs.at("default").get<std::string>();
     } else {
         format = file_path(output).extension().string();
@@ -468,8 +487,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           bool stream, bool json_output, bool verbose, bool progress,
                           const std::function<bool()>& interrupted,
                           const std::function<bool(std::string_view, int)>& audio_tap, int count,
-                          const ServeTarget* server) {
-    const auto format = output_format(model, precision, output, stream);
+                          const ServeTarget* server, std::set<std::string>* warned_wavs) {
+    const auto format = output_format(model, precision, output, stream, wants_turns(params));
     const bool speech = model.kind == "speech";
     const bool asr = model.kind == "transcription";
     if (output.empty() && !asr) output = model.id + "." + format;
@@ -479,14 +498,13 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     GenerationResult result;
     // An image or a video is streamed for its steps, which the progress line shows.
     auto request = build_request(model, params, inputs, prompt, task, stream_wav ? "pcm" : format,
-                                 speech || asr ? stream : progress, result.input_chars, count, server);
+                                 speech || asr ? stream : progress, result.input_chars, count, server, warned_wavs);
     if (server && request.body.size() > (asr ? max_recording_mb : max_request_mb) << 20)
         throw ServerRefused("the request is larger than a server takes");
 
     httplib::Client client("127.0.0.1", port);
     client.set_connection_timeout(2, 0);
-    // The runner allows a recording as long as it lasts, and each image of several the time of one request.
-    client.set_read_timeout(asr ? 4 * 3600 + 20 : 3600 * count, 0);
+    client.set_read_timeout(reply_wait(request_timeout(), asr, count).count(), 0);
     client.set_write_timeout(30, 0);
     client.set_keep_alive(false);
     const auto start = Clock::now();

@@ -56,7 +56,8 @@ while os.environ.get("ENDLESS"):
 MODEL = {"schema": "multimodal.model.v1", "aliases": [], "kind": "transcription", "runner": "stub",
          "server_model": "stub-asr", "license": "MIT", "tasks": ["transcribe"],
          "inputs": {"audio": {"types": ["wav"], "main": True, "required": True, "server": "file"}},
-         "params": {"vad": {"type": "bool", "default": False, "server": "vad"}},
+         "params": {"vad": {"type": "bool", "default": False, "server": "vad"},
+                    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}},
          "outputs": {"formats": ["json"], "default": "json"}, "route": "/v1/audio/transcriptions",
          "precisions": {"f32": {"backends": ["cpu"], "default_on": ["cpu"], "files": [], "memory_gb": 1,
                                 "server_config": {"plugin": "stub-asr"}}}}
@@ -86,6 +87,7 @@ def main(cli, server):
 
         heard = listen()
         assert heard.stdout.splitlines() == turns and "listening" in heard.stderr, heard
+        assert listen("--set", "vad_threshold=0.5").stdout.splitlines() == turns
         assert listen("--quiet").stderr == ""
         # Without turns the model hears all of it, silence and all, and a line ends where one of its parts does.
         parts = [f"stub transcript: {n} samples at 16000 Hz" for n in (160000, 67200)]

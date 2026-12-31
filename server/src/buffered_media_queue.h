@@ -3,8 +3,15 @@
 #include "host.h"
 
 #include <atomic>
+#include <stdexcept>
 
 namespace vc {
+
+// Thrown by a request's run() when only running it shows that it cannot be taken: the answer is `error`, not a 500.
+struct MediaRejected : std::runtime_error {
+  explicit MediaRejected(Error why) : std::runtime_error(why.message), error(std::move(why)) {}
+  Error error;
+};
 
 class BufferedMediaQueue {
  public:
@@ -41,10 +48,13 @@ class BufferedMediaQueue {
   }
 
   // Tells the client of the running request how many of its steps are finished, counted over all of its images.
-  void progress(int step, int steps) {
+  void progress(int step, int steps, std::string preview_b64 = {}) {
     std::lock_guard lock(mu_);
-    if (current_)
-      current_->sink->on_event({{"type", "progress"}, {"step", current_->image * steps + step}, {"steps", current_->images * steps}});
+    if (current_) {
+      json event{{"type", "progress"}, {"step", current_->image * steps + step}, {"steps", current_->images * steps}};
+      if (!preview_b64.empty()) event["preview_b64"] = std::move(preview_b64);
+      current_->sink->on_event(std::move(event));
+    }
   }
 
   // For run(): the `count` images of its request, made one after the other by make(), which reads the seed in `settings`.
@@ -149,6 +159,9 @@ class BufferedMediaQueue {
       if (status == MM_OK) {
         try {
           result = job.run();
+        } catch (const MediaRejected& rejected) {
+          status = rejected.error.status;
+          result = rejected.error.to_json();
         } catch (const std::exception& error) {
           status = MM_ERR_INTERNAL;
           result = Error::make(status, 500, "media_generation_failed", error.what()).to_json();

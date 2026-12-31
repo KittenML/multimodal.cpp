@@ -87,6 +87,7 @@ struct AsrParams {
   double source_duration_s = 0.0;
   int beam_size = 0;
   std::optional<bool> vad;
+  std::optional<float> vad_threshold;  // generic Silero speech detection, only when vad is enabled
   std::vector<AudioPiece> speech;  // with vad: the parts of the recording that the model hears
   std::shared_ptr<const VoiceDetector> detector;  // with vad in a live session: finds them while the audio comes
   size_t pause = 0;                               // and how many samples without speech end one
@@ -109,9 +110,15 @@ struct MediaParams {
   std::string end_reference;
   std::string audio_reference;  // WAV bytes for LTX audio-to-video conditioning
   double audio_start_time = 0;
+  // Video editing (LTX retake): the source video's file bytes, the seconds to redo, and what of them.
+  std::string video_reference;
+  double retake_start_time = 0, retake_end_time = 0;
+  bool retake_video = true, retake_audio = true, retake_keep_source = true;
   std::vector<std::string> image_references;
+  std::string mask;  // PNG: which part of the reference an inpainting request repaints
   json settings;
   int count = 1;  // the images of one request ("n")
+  bool preview = false;
   int64_t deadline_ns = 0;
 };
 #endif
@@ -130,6 +137,8 @@ class Backend {
   virtual Error finalize_asr_stream(uint64_t handle);
 #ifdef MM_GGML_MEDIA
   virtual Error start_media(MediaParams&&, std::shared_ptr<Sink>, uint64_t* handle);
+  virtual bool takes_mask() const { return false; }  // an image model that repaints where MediaParams::mask says
+  virtual bool takes_preview() const { return false; }  // enabled only when a backend can produce previews
 #endif
   virtual void cancel(uint64_t handle, int reason) = 0;  // reason: 0 client, 1 deadline, 2 shutdown
   // Whether another process has a model on the same device, or loads one. A model that holds more device memory than it needs
@@ -145,7 +154,10 @@ class Backend {
 };
 
 std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, std::string* err);
+// A no-model-load answer from this executable's compiled Edge-dit SDK, or unknown when it has no Edge backend.
+std::optional<bool> edge_ltx_retake_capability();
 #ifdef MM_EDGE_WAN
+bool edge_ltx_retake_compiled();
 std::unique_ptr<Backend> make_edge_wan_backend(const std::string& name, const json& cfg, std::string* err);
 #endif
 #ifdef MM_QWEN_IMAGE_21
@@ -223,7 +235,7 @@ class Host {
  private:
   Host() = default;
   Error admit(const std::string& model, std::function<Error(std::shared_ptr<Sink>, uint64_t*)> start,
-              std::shared_ptr<Sink> sink, int64_t deadline_ns, uint64_t* id, bool session);
+              std::shared_ptr<Sink> sink, int64_t deadline_ns, uint64_t* id, bool session, bool alone = false);
   void start_ticket(std::shared_ptr<Ticket> t);
   void finish_ticket(Ticket* t);
   void reaper_loop();
@@ -252,6 +264,7 @@ struct Host::Model {
   double service_ewma_ns = 0;  // seat-hold time per finished request (EWMA, alpha 0.1); guarded by mu
   std::mutex mu;
   int inflight = 0;
+  bool alone = false;  // the running request has the model to itself, whatever max_inflight is
   std::deque<std::shared_ptr<Ticket>> queue;
   ModelCounters c;
 };

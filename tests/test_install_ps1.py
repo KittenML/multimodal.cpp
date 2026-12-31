@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""install.ps1 takes the CUDA package only for a computer with an NVIDIA GPU that the package can run on.
+"""Check Windows package selection and source-build planning with offline stand-ins.
 
-Runs offline in each PowerShell found (pwsh, powershell): nvidia-smi, gh and the release list are stand-ins. With no
-release listed, the installer stops and names the package it was looking for.
+The release tests stop at the mocked release list. The source-build tests run the real
+installer's planning functions and stop before any build.
 """
 
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -39,6 +41,91 @@ if ($args -contains '--query-gpu=compute_cap') {
     exit 0
 }
 exit 1
+"""
+ONLY_HARNESS = r"""
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:MM_INSTALLER, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw ($errors -join "`n") }
+foreach ($name in 'Invoke-Program', 'Get-OnlyRunners', 'Build-Package') {
+    $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
+    }, $false)
+    if (-not $definition) { throw "Missing production function $name" }
+    Invoke-Expression $definition.Extent.Text
+}
+
+$env:LOCALAPPDATA = $env:MM_TEST_ROOT
+$env:ProgramFiles = $env:MM_TEST_ROOT
+[Environment]::SetEnvironmentVariable('ProgramFiles(x86)', $env:MM_TEST_ROOT)
+$env:CUDA_PATH_V13_0 = $env:MM_TEST_CUDA
+$repo = 'test/repo'
+$Version = 'local-test'
+$only = $env:MULTIMODAL_ONLY
+$nvidia = [pscustomobject]@{ Source = 'Invoke-GpuStandIn' }
+$script:events = [Collections.Generic.List[string]]::new()
+$script:decision = $null
+
+function Get-SourceDirectory { $env:MM_TEST_SOURCE }
+function Show-Stage($Name, $Detail) { }
+function Test-Path($LiteralPath) {
+    if ($LiteralPath -notlike '*vswhere.exe') { throw "Unexpected path check before the build stop: $LiteralPath" }
+    $false
+}
+function Find-Program($Name, $Directories) { }
+function Get-ProgramVersion($Program) { [version]'0.0' }
+function Get-Command($Name, $CommandType, $ErrorAction) {
+    switch ($Name) {
+        'git' {
+            if ($env:MM_TEST_MISSING -ne 'git') { [pscustomobject]@{ Source = 'Invoke-GitStandIn' } }
+        }
+        'pwsh' { }
+        'rustup' { [pscustomobject]@{ Source = 'never-run' } }
+        default { throw "Unexpected command lookup: $Name" }
+    }
+}
+function Invoke-GitStandIn { $global:LASTEXITCODE = 0 }
+function Invoke-GpuStandIn {
+    $global:LASTEXITCODE = 0
+    switch ($args[0]) {
+        '--query-gpu=driver_version' { $script:events.Add('driver'); '580.99' }
+        '--query-gpu=compute_cap' { $script:events.Add('compute'); '8.9' }
+        default { throw "Unexpected nvidia-smi argument: $($args[0])" }
+    }
+}
+function python {
+    if ($args[0] -eq '-c') {
+        if ($env:MM_TEST_MISSING -eq 'python') { $global:LASTEXITCODE = 1 }
+        else { & $env:MM_TEST_PYTHON @args }
+    } else {
+        $script:events.Add("plan:$($args[2])")
+        $lines = @($input | & $env:MM_TEST_PYTHON @args)
+        $status = $LASTEXITCODE
+        foreach ($line in $lines) { $script:events.Add("runner:$line") }
+        $global:LASTEXITCODE = $status
+        $lines
+    }
+}
+function Stop-Build($Message, $Hint) {
+    $script:decision = @{
+        stop = $Message
+        hint = $Hint
+        backend = (Get-Variable -Name Backend -Scope 1).Value
+        toolkit = (Get-Variable -Name cuda -Scope 1).Value
+        architectures = @((Get-Variable -Name architectures -Scope 1).Value)
+        wanted = @((Get-Variable -Name wanted -Scope 1).Value)
+    }
+    throw 'mock build boundary'
+}
+try {
+    Build-Package 'cuda'
+    throw 'the source build did not stop at its deliberately missing build tools'
+} catch {
+    if ($_.Exception.Message -cne 'mock build boundary') { throw }
+}
+@{events = $script:events.ToArray(); decision = $script:decision} | ConvertTo-Json -Compress -Depth 5
 """
 
 
@@ -92,6 +179,58 @@ class InstallPs1Test(unittest.TestCase):
     @unittest.skipUnless(SHELLS, "needs PowerShell")
     def test_no_nvidia_gpu_gets_the_cpu_package_without_a_note(self):
         self.assertNotIn("compute capability", self.check("no nvidia-smi", "windows-x64-cpu"))
+
+    @unittest.skipUnless(SHELLS or os.name == "nt", "needs PowerShell")
+    def test_only_source_build_uses_cuda_only_for_selected_cuda_runners(self):
+        self.assertTrue(SHELLS, "PowerShell is required for Windows installer tests")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            harness = root / "source-only.ps1"
+            harness.write_text(ONLY_HARNESS, encoding="ascii")
+            toolkit = root / "stand-in-toolkit"
+            nvcc = toolkit / r"bin\nvcc.exe"
+            nvcc.parent.mkdir(parents=True)
+            nvcc.write_text("stand-in, must never run", encoding="ascii")
+            env = dict(os.environ, MM_INSTALLER=str(INSTALLER), MM_TEST_ROOT=str(root),
+                       MM_TEST_SOURCE=str(ROOT), MM_TEST_PYTHON=sys.executable, MM_TEST_CUDA=str(toolkit))
+            cases = (
+                ("indicconformer", "cpu", ""),
+                ("image,sano", "cuda", ""),
+                ("indicconformer", "cuda", "git"),
+                ("indicconformer", "cuda", "python"),
+            )
+            for shell in SHELLS:
+                for only, backend, missing in cases:
+                    with self.subTest(shell=Path(shell).name, only=only, missing=missing):
+                        result = subprocess.run(
+                            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+                            env=dict(env, MULTIMODAL_ONLY=only, MM_TEST_MISSING=missing),
+                            capture_output=True, text=True, timeout=30,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        report = json.loads(result.stdout)
+                        decision = report["decision"]
+                        self.assertEqual(decision["stop"], "build tools are missing")
+                        self.assertEqual(decision["backend"], backend)
+                        events = report["events"]
+                        if missing:
+                            self.assertEqual(events, ["driver", "compute"])
+                            winget_id = "Git.Git" if missing == "git" else "Python.Python.3.12"
+                            self.assertIn(winget_id, decision["hint"])
+                            continue
+                        self.assertEqual(events[0], "plan:cuda")
+                        if backend == "cpu":
+                            self.assertEqual(events, ["plan:cuda", "runner:indic cpu clang"])
+                            self.assertEqual(decision["wanted"], ["indic"])
+                            self.assertIsNone(decision["toolkit"])
+                            self.assertEqual(decision["architectures"], [])
+                        else:
+                            self.assertEqual(set(events[1:-2]), {"runner:image cuda", "runner:image cpu clang",
+                                                               "runner:sano cpu"})
+                            self.assertEqual(events[-2:], ["driver", "compute"])
+                            self.assertEqual(decision["wanted"], ["image", "sano"])
+                            self.assertEqual(decision["toolkit"], str(toolkit))
+                            self.assertEqual(decision["architectures"], ["89"])
 
 
 if __name__ == "__main__":

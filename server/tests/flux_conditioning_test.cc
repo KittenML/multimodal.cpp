@@ -1,11 +1,11 @@
 // FLUX BF16 conditioning: with no transformer blocks the denoiser is time embedding, modulation and output projection.
 // Both graph layouts must round every step of that to BF16 as the published pipeline does (compared with plain loops).
 #include "flux_image_3.h"
+#include "ggml_cpu_backend.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
 
 #include <algorithm>
 #include <array>
@@ -18,8 +18,10 @@ using Values = std::vector<float>;
 
 int main() {
   constexpr int64_t kHidden = 3072, kTime = 256, kLatent = 128, kTokens = 3;
-  ggml_backend_t cpu = ggml_backend_cpu_init();
-  ggml_backend_cpu_set_n_threads(cpu, 4);
+  ggml_backend_load_all();
+  ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+  if (!cpu) return std::puts("FAIL: no CPU backend"), 1;
+  vc::media::set_cpu_threads(cpu, 4);
   ggml_context* ctx = ggml_init({size_t(1) << 20, nullptr, true});
   const auto matrix = [&](int64_t input, int64_t output) { return ggml_new_tensor_2d(ctx, GGML_TYPE_F32, input, output); };
   vc::media::FluxImage3DenoiserWeights weights{};

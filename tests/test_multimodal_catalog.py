@@ -17,7 +17,25 @@ PLATFORMS = {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-
 
 
 def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"{path}: duplicate JSON key {key!r}")
+            result[key] = value
+        return result
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+
+
+def check_memory_peak(model, tag, target, peak):
+    gb = peak["memory_gb"]
+    if (type(gb) not in (int, float) or not math.isfinite(gb) or gb <= 0
+            or peak["memory_gb_source"] not in ("measured", "estimate")):
+        raise ValueError(f"{model}:{tag}: invalid {target} memory peak or source")
+    least = peak.get("minimum_gb", gb)
+    if type(least) not in (int, float) or not 0 < least <= gb:
+        raise ValueError(f"{model}:{tag}: invalid {target} minimum_gb")
 
 
 def check_gpu_packages(manifests, packaging, sources):
@@ -99,6 +117,9 @@ def check_manifests(manifests, checksums, runners_path):
             if runners is not None and runner not in runners:
                 raise ValueError(f"{model}: runner {runner!r} is missing from {runners_path}")
         check_cpu_defaults(model, manifest["precisions"])
+        for name, encoder in manifest.get("text_encoders", {}).items():
+            if not re.fullmatch(r"[0-9a-f]{64}", checksums.get(encoder["file"], "")) or not encoder["memory_gb"] > 0:
+                raise ValueError(f"{model}: text encoder {name} needs a pinned SHA-256 and its memory_gb")
         defaults = set()  # (backend, platform-limited)
         for tag, precision in manifest["precisions"].items():
             source = precision.get("source", manifest.get("source"))
@@ -147,13 +168,15 @@ def check_manifests(manifests, checksums, runners_path):
                 raise ValueError(f"{model}:{tag}: cpu_max_inflight was measured on linux-x86_64 only; "
                                  "measure latency and memory on the other CPU platforms first")
             for backend, peak in precision.get("memory_by_backend", {}).items():
-                gb = peak["memory_gb"]
-                if (backend not in precision["backends"] or type(gb) not in (int, float)
-                        or not math.isfinite(gb) or gb <= 0 or peak["memory_gb_source"] not in ("measured", "estimate")):
-                    raise ValueError(f"{model}:{tag}: invalid {backend} memory peak or source")
-                least = peak.get("minimum_gb", gb)
-                if type(least) not in (int, float) or not 0 < least <= gb:
-                    raise ValueError(f"{model}:{tag}: invalid {backend} minimum_gb")
+                if backend not in precision["backends"]:
+                    raise ValueError(f"{model}:{tag}: memory peak for unavailable backend {backend}")
+                check_memory_peak(model, tag, backend, peak)
+            cpu_peaks = precision.get("cpu_memory_by_platform", {})
+            if (not isinstance(cpu_peaks, dict) or cpu_peaks and (
+                    "cpu" not in precision["backends"] or not set(cpu_peaks) <= set(cpu_platforms or PLATFORMS))):
+                raise ValueError(f"{model}:{tag}: CPU memory peak for unavailable platform")
+            for cpu_platform, peak in cpu_peaks.items():
+                check_memory_peak(model, tag, cpu_platform, peak)
             for file in precision["files"]:
                 if not re.fullmatch(r"[0-9a-f]{64}", checksums.get(file, "")):
                     raise ValueError(f"{model}:{tag}: no valid SHA-256 for {file} in tools/gguf-release.json")
@@ -281,6 +304,17 @@ def check_runner_configs(root, binary, manifests, checksums):
     print(f"Matched {total} runner configs with the existing pack writers.")
 
 
+def check_upscale_seats(manifests):
+    """On a card the server upscales the next picture while it encodes the one before, which takes a second seat."""
+    for manifest in manifests.values():
+        if manifest["kind"] != "upscale":
+            continue
+        for tag, precision in manifest["precisions"].items():
+            seats = precision["server_config"]["$backend"].get("cuda", {}).get("max_inflight")
+            if "cuda" in precision["backends"] and seats != 2:
+                raise ValueError(f"{manifest['id']}:{tag}: CUDA needs max_inflight 2, not {seats}")
+
+
 def check_iphone_bf16(manifests):
     """BF16 Parakeet and Qwen3-ASR use Metal on the iPhone only; every other platform keeps them on the CPU."""
     for model in ("parakeet", "qwen3-asr"):
@@ -318,6 +352,7 @@ def main():
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
+            check_upscale_seats(manifests)
         else:
             check_runner_configs(root, args.config.resolve(), manifests, checksums)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

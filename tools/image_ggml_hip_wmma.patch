@@ -1,5 +1,5 @@
 diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
-index f19ed62..c7e39d0 100644
+index 8f52354..9551049 100644
 --- a/src/ggml-cuda/fattn.cu
 +++ b/src/ggml-cuda/fattn.cu
 @@ -4,6 +4,7 @@
@@ -10,7 +10,7 @@ index f19ed62..c7e39d0 100644
  
  #if !defined(GGML_USE_MUSA)
  
-@@ -921,6 +922,10 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+@@ -922,6 +923,10 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
  
  void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      ggml_cuda_set_device(ctx.device);
@@ -42,7 +42,7 @@ index 0a31c21..3dac7c1 100644
          return n;
      }
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index eebd3d9..2a5de94 100644
+index eebd3d9..8d8d5a9 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
 @@ -37,6 +37,7 @@
@@ -64,16 +64,95 @@ index eebd3d9..2a5de94 100644
      // src1 asked to stay at F16 or wider: never quantize it to Q8_1 (MMVQ/MMQ); RDNA3 Q8_0 has a WMMA kernel
      if (ggml_cuda_should_use_q8f16(src0, src1, dst, cc)) {
          ggml_cuda_mul_mat_q8f16(ctx, src0, src1, dst);
+@@ -3982,6 +3987,27 @@ void ggml_backend_cuda_unregister_host_buffer(void * buffer) {
+ }
+ 
+ 
++#if defined(GGML_USE_HIP)
++// Nodes [first, last) of a graph that was allocated as a whole, without waiting for them.
++static enum ggml_status ggml_backend_cuda_graph_compute_part(ggml_backend_t backend, ggml_cgraph * cgraph, int first, int last) {
++    ggml_cgraph part = *cgraph;
++    part.nodes  += first;
++    part.n_nodes = last - first;
++    part.uid     = 0;
++    return ggml_backend_graph_compute_async(backend, &part);
++}
++
++// Gives the blocks of the scratch pool back to the card. The next operation that needs scratch allocates it again.
++static void ggml_backend_cuda_release_scratch(ggml_backend_t backend) {
++    auto * ctx = (ggml_backend_cuda_context *) backend->context;
++    ggml_backend_synchronize(backend);
++#ifdef USE_CUDA_GRAPH
++    ctx->cuda_graphs.clear();  // captured graphs keep the addresses of the pool's blocks: a replay would use freed memory
++#endif
++    ctx->pools[ctx->device][ctx->curr_stream_no].reset();
++}
++#endif
++
+ // backend device
+ 
+ struct ggml_backend_cuda_device_context {
+@@ -4689,7 +4715,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+         case GGML_OP_TOP_K_MASK:
+             return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
+         case GGML_OP_CUSTOM:
+-            return ggml_cuda_internal_op_supported(op);
++            // the map operations are written for WMMA instructions
++            return ggml_cuda_internal_op_supported(op) &&
++                (strncmp(ggml_internal_op_id(op), "ggml_internal_map_", 18) != 0 ||
++                 GGML_CUDA_CC_IS_RDNA3(ggml_cuda_info().devices[dev_ctx->device].cc) ||
++                 GGML_CUDA_CC_IS_RDNA4(ggml_cuda_info().devices[dev_ctx->device].cc));
+         case GGML_OP_SLEEP:
+ #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+             return false;
+@@ -4882,6 +4912,14 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+         return (void *)ggml_backend_cuda_comm_init_rank;
+     }
+ #endif // GGML_USE_NCCL
++#if defined(GGML_USE_HIP)
++    if (strcmp(name, "ggml_backend_graph_compute_part") == 0) {
++        return (void *)ggml_backend_cuda_graph_compute_part;
++    }
++    if (strcmp(name, "ggml_backend_release_scratch") == 0) {
++        return (void *)ggml_backend_cuda_release_scratch;
++    }
++#endif
+     if (strcmp(name, "ggml_backend_register_host_buffer") == 0) {
+         return (void *)ggml_backend_cuda_register_host_buffer;
+     }
+diff --git a/src/ggml-cuda/internal-ops.cu b/src/ggml-cuda/internal-ops.cu
+index 428a4a8..282e18f 100644
+--- a/src/ggml-cuda/internal-ops.cu
++++ b/src/ggml-cuda/internal-ops.cu
+@@ -1,4 +1,5 @@
+ #include "internal-ops.cuh"
++#include "wmma-image.cuh"
+ 
+ #define CUDA_SAXPY_BLOCK_SIZE 256
+ 
+@@ -43,6 +44,10 @@ struct ggml_cuda_internal_op {
+ 
+ static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
+     { "ggml_internal_saxpy", ggml_cuda_internal_saxpy_supported, ggml_cuda_internal_saxpy },
++    { "ggml_internal_map_stats", ggml_cuda_image_map_supported, ggml_cuda_image_map },
++    { "ggml_internal_map_norm", ggml_cuda_image_map_supported, ggml_cuda_image_map },
++    { "ggml_internal_map_weights", ggml_cuda_image_map_supported, ggml_cuda_image_map },
++    { "ggml_internal_map_conv", ggml_cuda_image_map_supported, ggml_cuda_image_map },
+ };
+ 
+ static const ggml_cuda_internal_op * ggml_cuda_internal_op_find(const ggml_tensor * op) {
 diff --git a/src/ggml-cuda/wmma-image.cu b/src/ggml-cuda/wmma-image.cu
 new file mode 100644
-index 0000000..9a2a79d
+index 0000000..673ba10
 --- /dev/null
 +++ b/src/ggml-cuda/wmma-image.cu
-@@ -0,0 +1,1253 @@
+@@ -0,0 +1,1546 @@
 +#include "wmma-image.cuh"
 +#include "convert.cuh"
 +
++#include <climits>
 +#include <cstring>
++#include <type_traits>
 +
 +#if defined(GGML_USE_HIP)
 +
@@ -146,8 +225,10 @@ index 0000000..9a2a79d
 +        const float4 a = ((const float4 *) p)[0], b = ((const float4 *) p)[1];
 +        const vec<float, 8> v = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
 +        return __builtin_convertvector(v, vec<T, 8>);
-+    } else {
++    } else if constexpr (std::is_same_v<S, T>) {
 +        return *(const vec<T, 8> *) p;
++    } else {  // between the 16-bit types, through F32
++        return __builtin_convertvector(__builtin_convertvector(*(const vec<S, 8> *) p, vec<float, 8>), vec<T, 8>);
 +    }
 +}
 +
@@ -188,8 +269,9 @@ index 0000000..9a2a79d
 +};
 +// Row r is the patch that a convolution reads for output pixel r. The image is [row][column][channel], and a patch goes
 +// through its rows, columns and channels in that order. Zeros outside the image and after the patch.
++template <typename S>
 +struct patch_inputs {
-+    const f16_t * data;
++    const S * data;
 +    int width, height, channels, out_width, kernel_width, kernel_height, stride_x, stride_y, pad_x, pad_y;
 +    __device__ __forceinline__ vec<f16_t, 8> at(const int r, const int k) const {
 +        const int cell = k / channels, c = k - cell * channels, row = r / out_width, ky = cell / kernel_width;
@@ -207,12 +289,16 @@ index 0000000..9a2a79d
 +    int64_t       gate_stride;
 +    // For a convolution: Y [M][N] = product * range + addend, which has one value per row
 +    float         range;
++    // For a convolution to a BF16 map: Y [N][M] = product + addend [M] + add [N][M], which may be null or Y itself. With places, M
++    // is (place, channel): see order_kernel()
++    const bf16_t * add;
++    int           place_channels, place_width, place_height;
 +};
 +
 +// Y [N][M] = X [N][K] * W [M][K]^T. A workgroup computes TM x TN outputs with WM x WN waves of SGM x SGN each; K streams
 +// through a double-buffered window of KC values. Each window is requested two windows ahead and waits in registers, which
 +// hides the memory latency.
-+enum tail { TAIL_NONE, TAIL_GATED, TAIL_ADDEND_GATED, TAIL_CONVOLUTION };
++enum tail { TAIL_NONE, TAIL_GATED, TAIL_ADDEND_GATED, TAIL_CONVOLUTION, TAIL_MAP };
 +template <typename W, typename IN, tail TAIL, int KC, int SGM, int SGN, int WM, int WN>
 +static __global__ void __launch_bounds__(32 * WM * WN) linear_wmma(
 +        const W weights, const IN inputs, float * __restrict__ Y, const linear_params p) {
@@ -334,6 +420,23 @@ index 0000000..9a2a79d
 +                } else if constexpr (TAIL == TAIL_CONVOLUTION) {
 +                    Y[(int64_t) m * p.N + n] = v * p.range + p.addend[m];
 +                    continue;
++                } else if constexpr (TAIL == TAIL_MAP) {
++                    int64_t at = o;
++                    int     c  = m;
++                    if (p.place_channels != 0) {  // to its place in the 2 x 2 block of the map twice as large
++                        const int place = m / p.place_channels, x = n % p.place_width - place % 2, y = n / p.place_width - place / 2;
++                        if (x < 0 || y < 0 || x >= p.place_width - 1 || y >= p.place_height - 1) {
++                            continue;
++                        }
++                        c  = m % p.place_channels;
++                        at = ((int64_t) (2 * y + place / 2) * 2 * (p.place_width - 1) + 2 * x + place % 2) * p.place_channels + c;
++                    }
++                    v += p.addend[c];
++                    if (p.add) {
++                        v += (float) p.add[at];
++                    }
++                    ((bf16_t *) Y)[at] = (bf16_t) v;
++                    continue;
 +                }
 +                Y[n * p.ldy + m] = v;
 +            }
@@ -348,7 +451,7 @@ index 0000000..9a2a79d
 +template <int SGM, int SGN, int WM, int WN, typename W, typename IN>
 +static void launch_tiles(const W & weights, const IN & inputs, float * y, const linear_params & p, const int groups, cudaStream_t stream) {
 +    const auto go = [&](auto kernel) { kernel<<<groups, 32 * WM * WN, 0, stream>>>(weights, inputs, y, p); };
-+    if constexpr (std::is_same_v<IN, patch_inputs>) {
++    if constexpr (std::is_same_v<IN, patch_inputs<f16_t>>) {
 +        go(linear_wmma<W, IN, TAIL_CONVOLUTION, 32, SGM, SGN, WM, WN>);
 +    } else if (!p.residual) {
 +        go(linear_wmma<W, IN, TAIL_NONE, 32, SGM, SGN, WM, WN>);
@@ -627,6 +730,161 @@ index 0000000..9a2a79d
 +    }
 +    const int k = i % row, cell = k / in;
 +    D[i] = cell < cells ? (f16_t) W[(i / row * in + k - cell * in) * cells + cell] : (f16_t) 0;
++}
++
++// ----- the maps of a VAE -----
++//
++// Between these operations a map is [row][column][channel] in BF16, the publisher's activation type, instead of F32
++// [channel][row][column]: half the memory, and the convolution reads it where it is, without a turned F16 copy.
++
++constexpr int STAT_PIXELS = 512, STAT_WAVES = 8, STAT_GROUPS = 32;
++
++// Mean and sum of squared deviations of 512 pixels for each of the 32 groups: lane g reads the channels of group g, so a wave
++// reads whole pixels. The sums are of x - a, with a the group's first value, which keeps the subtraction at the end small.
++// Writes stats [group][1 + part].
++static __global__ void __launch_bounds__(256) map_stats_part(
++        const bf16_t * __restrict__ X, float2 * __restrict__ stats, const int channels, const int64_t pixels, const int parts) {
++    __shared__ float2 sums[STAT_WAVES][STAT_GROUPS];
++    const int      lane = threadIdx.x % 32, wave = threadIdx.x / 32, width = channels / STAT_GROUPS;
++    const int64_t  first = (int64_t) blockIdx.x * STAT_PIXELS;
++    const int      n     = (int) min((int64_t) STAT_PIXELS, pixels - first);
++    const bf16_t * rows  = X + first * channels + lane * width;
++    const float    shift = (float) rows[0];
++    float sum = 0.0f, squares = 0.0f;
++    for (int p = wave; p < n; p += STAT_WAVES) {
++        for (int k = 0; k < width; k += 4) {
++            const vec<float, 4> d = __builtin_convertvector(*(const vec<bf16_t, 4> *) (rows + (int64_t) p * channels + k), vec<float, 4>) - shift;
++            const vec<float, 4> q = d * d;
++            sum     += (d.x + d.y) + (d.z + d.w);
++            squares += (q.x + q.y) + (q.z + q.w);
++        }
++    }
++    sums[wave][lane] = make_float2(sum, squares);
++    lds_barrier();
++    if (wave == 0) {
++        sum = 0.0f, squares = 0.0f;
++        for (int w = 0; w < STAT_WAVES; ++w) {
++            sum     += sums[w][lane].x;
++            squares += sums[w][lane].y;
++        }
++        const float count = (float) (n * width);
++        stats[(int64_t) lane * (parts + 1) + 1 + blockIdx.x] = make_float2(shift + sum / count, max(squares - sum * sum / count, 0.0f));
++    }
++}
++
++// The parts of a group (one workgroup each) to its mean and 1 / sqrt(variance + eps), in F64: stats [group][0].
++static __global__ void __launch_bounds__(256) map_stats_total(
++        float2 * __restrict__ stats, const int64_t pixels, const int width, const int parts, const float eps) {
++    __shared__ double sums[256];
++    float2 *     group = stats + (int64_t) blockIdx.x * (parts + 1);
++    const double full = (double) STAT_PIXELS * width, last = (double) (pixels - (int64_t) (parts - 1) * STAT_PIXELS) * width, n = (double) pixels * width;
++    const auto total = [&](const double value) {
++        sums[threadIdx.x] = value;
++        lds_barrier();
++        double all = 0.0;
++        for (int t = 0; t < 256; ++t) {
++            all += sums[t];
++        }
++        lds_barrier();
++        return all;
++    };
++    double sum = 0.0, squares = 0.0;
++    for (int p = threadIdx.x; p < parts; p += 256) {
++        sum += group[1 + p].x * (p + 1 < parts ? full : last);
++    }
++    const double mean = total(sum) / n;
++    for (int p = threadIdx.x; p < parts; p += 256) {
++        const double d = group[1 + p].x - mean;
++        squares += group[1 + p].y + d * d * (p + 1 < parts ? full : last);
++    }
++    squares = total(squares);
++    if (threadIdx.x == 0) {
++        group[0] = make_float2((float) mean, (float) (1.0 / sqrt(squares / n + eps)));
++    }
++}
++
++// Y = (X - mean) / deviation * scale [channel] + shift [channel], then SiLU with it. Y may be X: both have 16 bits. A lane does
++// 16 channels of a pixel.
++template <typename T>
++static __global__ void __launch_bounds__(256) map_norm(
++        const bf16_t * X, T * Y, const float * __restrict__ scale, const float * __restrict__ shift, const float2 * __restrict__ stats,
++        const int stride, const int channels, const int64_t count, const bool silu) {
++    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
++    if (i >= count) {
++        return;
++    }
++    const int     pieces = channels / 16, c0 = i % pieces * 16, width = channels / STAT_GROUPS;
++    const int64_t at = i * 16;
++    vec<float, 8> v[2];
++#pragma unroll
++    for (int h = 0; h < 2; ++h) {
++        v[h] = __builtin_convertvector(*(const vec<bf16_t, 8> *) (X + at + 8 * h), vec<float, 8>);
++    }
++#pragma unroll
++    for (int k = 0; k < 16; ++k) {
++        const int    c = c0 + k;
++        const float2 s = stats[(int64_t) (c / width) * stride];
++        float        y = (v[k / 8][k % 8] - s.x) * s.y * scale[c] + shift[c];
++        if (silu) {
++            y = y / (1.0f + expf(-y));
++        }
++        v[k / 8][k % 8] = y;
++    }
++#pragma unroll
++    for (int h = 0; h < 2; ++h) {
++        if constexpr (std::is_same_v<T, float>) {
++            *(vec<float, 8> *) (Y + at + 8 * h) = v[h];
++        } else {
++            *(vec<T, 8> *) (Y + at + 8 * h) = __builtin_convertvector(v[h], vec<T, 8>);
++        }
++    }
++}
++
++// Kernels [out][in][row][column] to F16 rows [out][row][column][in], the order in which patch_inputs goes through a patch.
++// PLACES: a 3x3 convolution of a map made twice as large (nearest) is four 2x2 convolutions of the map itself, one for each
++// place a pixel of the 2 x 2 block it becomes, with 16 products for each pair of channels and pixel instead of 36. The rows are
++// [place][out][row][column][in]. Along one axis, place p reads two pixels: the first stands for taps 0..p, the second for p + 1..2.
++template <typename S, bool PLACES>
++static __global__ void __launch_bounds__(256) order_kernel(
++        const S * __restrict__ W, f16_t * __restrict__ D, const int size, const int in, const int out, const int64_t count) {
++    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
++    if (i >= count) {
++        return;
++    }
++    if constexpr (PLACES) {
++        const int k = i % (4 * in), c = k % in, kx = k / in % 2, ky = k / in / 2, m = i / (4 * in), py = m / out / 2, px = m / out % 2;
++        const S * taps = W + (int64_t) (m % out * in + c) * 9;
++        float     sum  = 0.0f;
++        for (int y = ky ? py + 1 : 0; y <= (ky ? 2 : py); ++y) {
++            for (int x = kx ? px + 1 : 0; x <= (kx ? 2 : px); ++x) {
++                sum += (float) taps[y * 3 + x];
++            }
++        }
++        D[i] = (f16_t) sum;
++    } else {
++        const int     row = size * size * in, k = i % row;
++        const int64_t m   = i / row;
++        D[i] = (f16_t) (float) W[((m * in + k % in) * size + k / in / size) * size + k / in % size];
++    }
++}
++
++// A convolution of a map in BF16 or F16, to a map or (planes) to F32 [channel][row][column]. Tiles as high as there are rows of
++// weights: most convolutions at the full resolution have 128.
++template <typename S>
++static void launch_map(const plain_weights<f16_t> & weights, const patch_inputs<S> & x, void * y, const linear_params & p, const bool planes, cudaStream_t stream) {
++    typedef plain_weights<f16_t> W;
++    typedef patch_inputs<S>      IN;
++    const auto go = [&](auto kernel, const int tm, const int tn, const int threads) {
++        const int64_t groups = (int64_t) ((p.M + tm - 1) / tm) * ((p.N + tn - 1) / tn);
++        kernel<<<(int) groups, threads, 0, stream>>>(weights, x, (float *) y, p);
++    };
++    if (planes) {
++        go(linear_wmma<W, IN, TAIL_CONVOLUTION, 32, 32, 32, 2, 4>, 64, 128, 256);
++    } else if ((p.M + 127) / 128 % 2 == 1) {
++        go(linear_wmma<W, IN, TAIL_MAP, 32, 64, 32, 2, 4>, 128, 128, 256);
++    } else {
++        go(linear_wmma<W, IN, TAIL_MAP, 32, 64, 32, 4, 4>, 256, 128, 512);
++    }
 +}
 +
 +// Attention. Keys and values are packed per chunk of 32 keys, in the order the kernel reads them:
@@ -1171,7 +1429,7 @@ index 0000000..9a2a79d
 +    ggml_cuda_pool_alloc<f16_t> image(ctx.pool(), ggml_nelements(x)), rows(ctx.pool(), (size_t) filters * row);
 +    pack_image<<<dim3((width + 31) / 32 * height, (in + 31) / 32), 256, 0, stream>>>((const float *) x->data, image.get(), width, height, in);
 +    pack_kernel<<<((int64_t) filters * row + 255) / 256, 256, 0, stream>>>((const float *) kernel->data, rows.get(), filters, in, cells, row);
-+    const patch_inputs patches = {image.get(), width, height, in, (int) out->ne[0], (int) kernel->ne[0], (int) kernel->ne[1], o[0], o[1], o[2], o[3]};
++    const patch_inputs<f16_t> patches = {image.get(), width, height, in, (int) out->ne[0], (int) kernel->ne[0], (int) kernel->ne[1], o[0], o[1], o[2], o[3]};
 +    const linear_params p = {filters, (int) (out->ne[0] * out->ne[1]), row, 0, nullptr, (const float *) bias->data, nullptr, 0, factor[0]};
 +    launch_linear(plain_weights<f16_t>{rows.get(), row}, patches, out->data, p, stream);
 +    CUDA_CHECK(cudaGetLastError());
@@ -1304,6 +1562,112 @@ index 0000000..9a2a79d
 +    CUDA_CHECK(cudaGetLastError());
 +}
 +
++
++// ----- the maps of a VAE: operations that a graph asks for by name (ggml_custom_4d) -----
++
++static bool is_map(const ggml_tensor * t) {
++    return t && (t->type == GGML_TYPE_BF16 || t->type == GGML_TYPE_F16) && ggml_is_contiguous(t) && t->ne[3] == 1 && t->ne[0] % 16 == 0 &&
++        t->ne[1] * t->ne[2] < INT_MAX / 8;
++}
++static bool is_values(const ggml_tensor * t, const int64_t n) {
++    return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && ggml_nelements(t) == n;
++}
++
++bool ggml_cuda_image_map_supported(const ggml_tensor * op) {
++    const char *        id = ggml_internal_op_id(op);
++    const int32_t *     o  = op->op_params + GGML_INTERNAL_OP_PARAMS;
++    const ggml_tensor * x  = op->src[0];
++    if (!id || !x || !ggml_is_contiguous(op)) {
++        return false;
++    }
++    if (strcmp(id, "ggml_internal_map_stats") == 0) {  // map [C, W, H] -> [2, 1 + parts, 32]; eps
++        return is_map(x) && x->type == GGML_TYPE_BF16 && x->ne[0] % 128 == 0 && op->type == GGML_TYPE_F32 && op->ne[0] == 2 &&
++            op->ne[1] == (x->ne[1] * x->ne[2] + STAT_PIXELS - 1) / STAT_PIXELS + 1 && op->ne[2] == STAT_GROUPS && op->ne[3] == 1;
++    }
++    if (strcmp(id, "ggml_internal_map_norm") == 0) {  // map, scale [C], shift [C], stats -> F16 or F32 of its shape; SiLU
++        const ggml_tensor * stats = op->src[3];
++        return is_map(x) && x->type == GGML_TYPE_BF16 && x->ne[0] % 128 == 0 && is_values(op->src[1], x->ne[0]) && is_values(op->src[2], x->ne[0]) &&
++            stats && stats->type == GGML_TYPE_F32 && stats->ne[0] == 2 && stats->ne[2] == STAT_GROUPS &&
++            (op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32) && ggml_are_same_shape(x, op);
++    }
++    if (strcmp(id, "ggml_internal_map_weights") == 0) {  // [size, size, in, out] -> F16 [size * size * in, out], or [4 * in, 4 * out] with places
++        const bool places = o[0] != 0;
++        return (x->type == GGML_TYPE_BF16 || x->type == GGML_TYPE_F16 || x->type == GGML_TYPE_F32) && ggml_is_contiguous(x) && x->ne[0] == x->ne[1] &&
++            (!places || x->ne[0] == 3) && op->type == GGML_TYPE_F16 && op->ne[0] == (places ? 4 : x->ne[0] * x->ne[0]) * x->ne[2] &&
++            op->ne[1] == (places ? 4 : 1) * x->ne[3] && op->ne[2] == 1 && op->ne[3] == 1;
++    }
++    if (strcmp(id, "ggml_internal_map_conv") == 0) {  // weights, map, bias, add? -> BF16 map, or F32 planes; size, stride, padding, planes, places
++        const ggml_tensor * in = op->src[1], * bias = op->src[2], * add = op->src[3];
++        const int  size = o[0], stride = o[1], pad = o[2];
++        const bool planes = o[3] != 0, places = o[4] != 0;
++        if (!is_map(in) || size < 1 || stride < 1 || pad < 0 || x->type != GGML_TYPE_F16 || !ggml_is_contiguous(x) || x->ne[2] != 1 || x->ne[3] != 1 ||
++                x->ne[0] != size * size * in->ne[0] || x->ne[0] % 32 != 0 || op->ne[3] != 1 || op->type != (planes ? GGML_TYPE_F32 : GGML_TYPE_BF16) ||
++                (add && (planes || add->type != GGML_TYPE_BF16 || !ggml_is_contiguous(add) || !ggml_are_same_shape(add, op)))) {
++            return false;
++        }
++        if (places) {
++            return size == 2 && stride == 1 && pad == 1 && !planes && x->ne[1] % 4 == 0 && op->ne[0] * 4 == x->ne[1] &&
++                op->ne[1] == 2 * in->ne[1] && op->ne[2] == 2 * in->ne[2] && is_values(bias, op->ne[0]);
++        }
++        return op->ne[planes ? 2 : 0] == x->ne[1] && (!planes || x->ne[1] <= 64) && op->ne[1] * op->ne[planes ? 0 : 2] < INT_MAX / 2 && is_values(bias, x->ne[1]);
++    }
++    return false;
++}
++
++void ggml_cuda_image_map(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const char *        id     = ggml_internal_op_id(dst);
++    const int32_t *     o      = dst->op_params + GGML_INTERNAL_OP_PARAMS;
++    const ggml_tensor * x      = dst->src[0];
++    cudaStream_t        stream = ctx.stream();
++    if (strcmp(id, "ggml_internal_map_stats") == 0) {
++        const int64_t pixels = x->ne[1] * x->ne[2];
++        const int     parts  = dst->ne[1] - 1;
++        float         eps;
++        memcpy(&eps, o, sizeof(eps));
++        map_stats_part<<<parts, 256, 0, stream>>>((const bf16_t *) x->data, (float2 *) dst->data, (int) x->ne[0], pixels, parts);
++        map_stats_total<<<STAT_GROUPS, 256, 0, stream>>>((float2 *) dst->data, pixels, (int) (x->ne[0] / STAT_GROUPS), parts, eps);
++    } else if (strcmp(id, "ggml_internal_map_norm") == 0) {
++        const int64_t count = ggml_nelements(x) / 16;
++        const auto run = [&](auto * to) {
++            map_norm<<<(count + 255) / 256, 256, 0, stream>>>((const bf16_t *) x->data, to, (const float *) dst->src[1]->data, (const float *) dst->src[2]->data,
++                (const float2 *) dst->src[3]->data, (int) dst->src[3]->ne[1], (int) x->ne[0], count, o[0] != 0);
++        };
++        dst->type == GGML_TYPE_F32 ? run((float *) dst->data) : run((f16_t *) dst->data);
++    } else if (strcmp(id, "ggml_internal_map_weights") == 0) {
++        const int64_t count = ggml_nelements(dst);
++        const auto run = [&](const auto * from) {
++            typedef std::remove_cv_t<std::remove_reference_t<decltype(*from)>> S;
++            (o[0] != 0 ? order_kernel<S, true> : order_kernel<S, false>)<<<(count + 255) / 256, 256, 0, stream>>>(
++                from, (f16_t *) dst->data, (int) x->ne[0], (int) x->ne[2], (int) x->ne[3], count);
++        };
++        x->type == GGML_TYPE_BF16 ? run((const bf16_t *) x->data) : x->type == GGML_TYPE_F16 ? run((const f16_t *) x->data) : run((const float *) x->data);
++    } else {
++        const ggml_tensor * in = dst->src[1], * add = dst->src[3];
++        const int  size = o[0], stride = o[1], pad = o[2], width = in->ne[1], height = in->ne[2];
++        const bool planes = o[3] != 0, places = o[4] != 0;
++        const int  out_width = places ? width + 1 : dst->ne[planes ? 0 : 1], out_height = places ? height + 1 : dst->ne[planes ? 1 : 2];
++        linear_params p = {};
++        p.M      = x->ne[1];
++        p.N      = out_width * out_height;
++        p.K      = x->ne[0];
++        p.addend = (const float *) dst->src[2]->data;
++        p.range  = 1.0f;
++        p.add    = add ? (const bf16_t *) add->data : nullptr;
++        if (places) {
++            p.place_channels = dst->ne[0];
++            p.place_width    = out_width;
++            p.place_height   = out_height;
++        }
++        const plain_weights<f16_t> weights = {(const f16_t *) x->data, p.K};
++        const auto run = [&](const auto * map) {
++            typedef std::remove_cv_t<std::remove_reference_t<decltype(*map)>> S;
++            launch_map(weights, patch_inputs<S>{map, width, height, (int) in->ne[0], out_width, size, size, stride, stride, pad, pad}, dst->data, p, planes, stream);
++        };
++        in->type == GGML_TYPE_BF16 ? run((const bf16_t *) in->data) : run((const f16_t *) in->data);
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
 +#else
 +
 +bool ggml_cuda_should_use_linear_wmma(const ggml_tensor *, const ggml_tensor *, const ggml_tensor *, int) {
@@ -1321,14 +1685,20 @@ index 0000000..9a2a79d
 +void ggml_cuda_flash_attn_ext_wmma(ggml_backend_cuda_context &, ggml_tensor *) {
 +    GGML_ABORT("HIP only");
 +}
++bool ggml_cuda_image_map_supported(const ggml_tensor *) {
++    return false;
++}
++void ggml_cuda_image_map(ggml_backend_cuda_context &, ggml_tensor *) {
++    GGML_ABORT("HIP only");
++}
 +
 +#endif  // GGML_USE_HIP
 diff --git a/src/ggml-cuda/wmma-image.cuh b/src/ggml-cuda/wmma-image.cuh
 new file mode 100644
-index 0000000..540ff80
+index 0000000..85748af
 --- /dev/null
 +++ b/src/ggml-cuda/wmma-image.cuh
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,26 @@
 +#pragma once
 +
 +#include "common.cuh"
@@ -1350,3 +1720,8 @@ index 0000000..540ff80
 +// FLASH_ATTN_EXT with 128-wide heads, F16 keys and values and no mask.
 +bool ggml_cuda_should_use_attn_wmma(const ggml_tensor * dst, int cc);
 +void ggml_cuda_flash_attn_ext_wmma(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++
++// The operations "ggml_internal_map_*" on the feature maps of a VAE, [channels, width, height] in BF16: group norm statistics,
++// norm with SiLU (may run in place), weights in the order of the convolution, and the convolution with bias and shortcut.
++bool ggml_cuda_image_map_supported(const ggml_tensor * op);
++void ggml_cuda_image_map(ggml_backend_cuda_context & ctx, ggml_tensor * dst);

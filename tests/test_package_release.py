@@ -2,34 +2,51 @@
 
 from argparse import Namespace
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import mock
+import zipfile
+import zlib
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_glibc_floor
 import check_windows_dlls
+import package_release
+import package_runtime
 from package_runtime import prepare_runtimes
-from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, ios_runners, needs_espeak, only_runners, package,
-                             package_models, prune_catalog)
+from package_windows_ffmpeg import bundle_video_ffmpeg_from_bin
+from package_release import (KITTEN_RUNNERS, ROOT, archive_basename, archive_release, bundle_duplicate_windows_dlls,
+                             check_installed, ios_runners, needs_espeak, only_runners, package, package_models,
+                             prune_catalog, prune_windows_runtime)
 
 
 platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
 kitten = {path.stem for path in (ROOT / "models/catalog").glob("kitten-*.json")}
-# On an ARM64 CPU the full-size Kitten TTS 2 runs only through a runner that serves other models too.
-for platform, absent in (("linux-arm64-cpu", {"kitten-tts-2-gguf"}), ("linux-x64-cpu", set()), ("linux-x64-cuda", set())):
+for platform in ("linux-arm64-cpu", "linux-x64-cpu", "linux-x64-cuda"):
     runners = [(name, recipe, "cpu") for name, recipe in platforms[platform].items() if name in KITTEN_RUNNERS]
     with TemporaryDirectory(prefix="mm-kitten-package-") as tmp:
         catalog = Path(tmp) / "share/multimodal/catalog"
         shutil.copytree(ROOT / "models/catalog", catalog)
         prune_catalog(Path(tmp), runners)
         kept = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in catalog.glob("*.json")}
-    assert set(kept) == kitten - absent, (platform, sorted(kept))
-    if "kitten-tts-2-gguf" in kept:  # q8_0 needs the runner that serves other models; only ternary is packaged
-        assert list(kept["kitten-tts-2-gguf"]["precisions"]) == ["ternary"]
+    assert set(kept) == kitten, (platform, sorted(kept))
+    # q8_0 needs the runner that serves other models; only ternary is packaged
+    assert list(kept["kitten-tts-2-gguf"]["precisions"]) == ["ternary"]
+
+# A CUDA package's CLI is told the architectures of its runners' code: a GPU older than them gets the CPU.
+commands = []
+with mock.patch.object(package_release, "run", lambda command, *_: commands.append(command)), TemporaryDirectory() as tmp:
+    package_release.build_cli(Namespace(backend="cuda", android=None, version="1", preview=False),
+                              platforms["windows-x64-cuda"], Path(tmp), Path(tmp),
+                              {"CUDAARCHS": "89", "CMAKE_BUILD_PARALLEL_LEVEL": "1"})
+assert "-DCMAKE_CUDA_ARCHITECTURES=89" in commands[0], commands[0]
 
 # The glibc floor check, on readelf's output for a runner and the libstdc++ beside it.
 NEEDS = """Version symbols section '.gnu.version' contains 2 entries:
@@ -115,6 +132,176 @@ with TemporaryDirectory(prefix="mm-dlls-") as tmp:
             "video/engine.dll: needs libomp140.x86_64.dll, which neither the package nor Windows has",
             "video/engine.dll: needs vulkan-1.dll, which neither the package nor Windows has"], error
 
+    (runner / "engine.dll").write_bytes(
+        pe_file(["MSVCP140.dll"], ["VCRUNTIME140_1.dll"])
+        + b"concrt140.ForwardedSymbol\0"
+        + "VcOmP140\0".encode("utf-16-le")
+    )
+    assert check_windows_dlls.windows_dll_references(
+        runner / "engine.dll", {"concrt140.dll", "msvcp140_2.dll", "vcomp140.dll"}
+    ) == {"msvcp140.dll", "vcruntime140_1.dll", "concrt140.dll", "vcomp140.dll"}
+
+# The denser Windows ZIP still has the normal Deflate format, paths and contents.
+with TemporaryDirectory(prefix="mm-windows-zip-") as tmp:
+    root = Path(tmp)
+    package_root = root / "staged"
+    (package_root / "bin").mkdir(parents=True)
+    (package_root / "empty").mkdir()
+    (package_root / "bin" / "multimodal.exe").write_bytes(b"synthetic ordinary zip fixture" * 100)
+    outputs = archive_release(root, "fixture", package_root, True, "cpu", 1)
+    assert outputs == [root / "fixture.zip"]
+    with zipfile.ZipFile(outputs[0]) as archive:
+        assert sorted(archive.namelist()) == ["bin/", "bin/multimodal.exe", "empty/"]
+        assert archive.getinfo("bin/multimodal.exe").compress_type == zipfile.ZIP_DEFLATED
+        assert archive.read("bin/multimodal.exe") == (package_root / "bin" / "multimodal.exe").read_bytes()
+
+# Runners share the DLLs that they have in common, except those that VieNeu loads by name from its own folder.
+with TemporaryDirectory(prefix="mm-shared-dlls-") as tmp:
+    runtime = Path(tmp) / "runtime"
+    for name in ("vieneu", "vieneu-cpu"):
+        (Path(tmp) / name).mkdir()
+        for dll in ("soxr.dll", "libomp.dll"):
+            (Path(tmp) / name / dll).write_bytes(dll.encode())
+    bundle_duplicate_windows_dlls(runtime, [("vieneu", {}, "cuda"), ("vieneu-cpu", {}, "cpu")])
+    assert sorted(path.relative_to(tmp).as_posix() for path in Path(tmp).rglob("*.dll")) == [
+        "runtime/dlls/1/libomp.dll", "vieneu-cpu/soxr.dll", "vieneu/soxr.dll"]
+
+# The Windows video runner can use byte-identical FFmpeg DLLs beside the direct bin/ffmpeg.exe.
+# SHA-256, not ZIP CRC32 or size alone, decides whether a runner copy can be removed.
+ffmpeg_names = ("avcodec-63.dll", "avformat-63.dll", "avutil-61.dll", "libmp3lame.DLL",
+                "openh264-7.dll", "opus.dll", "swresample-7.dll", "swscale-10.dll")
+msvc = ("concrt140.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
+        "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll", "vcomp140.dll",
+        "vcruntime140.dll", "vcruntime140_1.dll")
+
+with TemporaryDirectory(prefix="mm-bin-video-cpu-") as tmp:
+    stage = Path(tmp)
+    bin_dir = stage / "bin"
+    video = stage / "libexec/multimodal/video"
+    whisper = stage / "libexec/multimodal/whisper"
+    for directory in (bin_dir, video, whisper):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    for index, name in enumerate(ffmpeg_names):
+        payload = (f"exact ffmpeg DLL {index}\0".encode() * 64)
+        (bin_dir / name).write_bytes(payload)
+        (video / name).write_bytes(payload)
+    for name in msvc:
+        payload = f"msvc runtime {name}".encode()
+        (bin_dir / name).write_bytes(payload)
+        (video / name).write_bytes(payload)
+    # A non-identical DLL in a non-video runner is untouched.
+    (whisper / "avcodec-63.dll").write_bytes(b"whisper-specific avcodec")
+
+    (video / "libomp.dll").write_bytes(b"shared OpenMP runtime")
+    (whisper / "libomp.dll").write_bytes(b"shared OpenMP runtime")
+    selected = [("video", {}, "cpu"), ("whisper", {}, "cpu")]
+    runtime = stage / "libexec/multimodal/runtime"
+    package_release.bundle_windows_shared_dlls(stage, runtime, selected)
+    expected_bin_entries = {f"bin/{name}" for name in ffmpeg_names}
+    assert set((video / "shared-dlls.txt").read_text(encoding="ascii").splitlines()) == (
+        expected_bin_entries | {"1/libomp.dll"})
+    assert not any((video / name).exists() for name in ffmpeg_names)
+    assert all((bin_dir / name).is_file() for name in ffmpeg_names)
+    assert all((video / name).is_file() for name in msvc)
+    assert (whisper / "avcodec-63.dll").is_file()
+
+    # Existing runtime/dlls entries survive repeated bin-manifest staging.
+    original_manifest = (video / "shared-dlls.txt").read_bytes()
+    bundle_video_ffmpeg_from_bin(stage, selected)
+    assert (video / "shared-dlls.txt").read_bytes() == original_manifest
+
+with TemporaryDirectory(prefix="mm-bin-video-cuda-shared-") as tmp:
+    stage = Path(tmp)
+    bin_dir = stage / "bin"
+    runtime = stage / "libexec/multimodal/runtime"
+    videos = [runtime.parent / name for name in ("video", "video-cpu")]
+    for directory in [bin_dir, *videos]:
+        directory.mkdir(parents=True)
+        for name in ffmpeg_names:
+            (directory / name).write_bytes(name.encode())
+        (directory / "msvcp140.dll").write_bytes(b"application-local runtime")
+    for directory in videos:
+        (directory / "z.dll").write_bytes(b"shared only by the runners")
+
+    selected = [("video", {}, "cuda"), ("video-cpu", {}, "cpu")]
+    package_release.bundle_windows_shared_dlls(stage, runtime, selected)
+    assert [path.name for path in (runtime / "dlls").rglob("*.dll")] == ["z.dll"]
+    for directory in videos:
+        entries = (directory / "shared-dlls.txt").read_text(encoding="ascii").splitlines()
+        assert entries == sorted(["1/z.dll", *(f"bin/{name}" for name in ffmpeg_names)])
+        assert sorted(path.name for path in directory.glob("*.dll")) == ["msvcp140.dll"]
+    assert all((bin_dir / name).read_bytes() == name.encode() for name in ffmpeg_names)
+
+# Installed --help checks receive bin/, runtime/dlls, shared ggml and CUDA library paths separately.
+with TemporaryDirectory(prefix="mm-check-installed-paths-") as tmp:
+    stage = Path(tmp) / "stage"
+    build = Path(tmp) / "build"
+    runtime = stage / "libexec/multimodal/runtime"
+    runner = stage / "libexec/multimodal/video"
+    for directory in (stage / "bin", build, runtime / "dlls/1", runtime / "ggml/cuda", runner):
+        directory.mkdir(parents=True, exist_ok=True)
+    (stage / "bin/ffmpeg.exe").write_bytes(b"fake ffmpeg")
+    (runner / "multimodal-server.exe").write_bytes(b"fake runner")
+    (runner / "shared-dlls.txt").write_text("1/libomp.dll\nbin/avcodec-63.dll\n", encoding="ascii")
+    calls = []
+
+    def fake_run(command, env, log, runner_help=False, **_):
+        calls.append((command, env, runner_help))
+        log.parent.mkdir(parents=True, exist_ok=True)
+        if command[0].name == "ffmpeg.exe" and "-L" in command:
+            log.write_text("GNU Lesser General Public License\n", encoding="utf-8")
+        elif command[0].name == "ffmpeg.exe" and "-encoders" in command:
+            log.write_text(" V..... libopenh264\n", encoding="utf-8")
+
+    windows_os = SimpleNamespace(name="nt", pathsep=";")
+    with mock.patch.object(package_release, "os", windows_os), mock.patch.object(package_release, "run", fake_run):
+        check_installed(stage, [("video", {"shared_ggml": True}, "cuda")], {"PATH": "base"},
+                        build / "runtime.log", build, True, runtime)
+    runner_call = next((command, env) for command, env, help_call in calls if help_call)
+    command, env = runner_call
+    assert command[0] == runner / "multimodal-server.exe"
+    assert env["PATH"].split(";") == [str(runtime / "dlls/1"), str(runtime / "ggml/cuda"),
+                                       str(runtime), str(stage / "bin"), "base"]
+
+with TemporaryDirectory(prefix="mm-bin-video-cuda-") as tmp:
+    stage = Path(tmp)
+    bin_dir = stage / "bin"
+    video = stage / "libexec/multimodal/video"
+    video_cpu = stage / "libexec/multimodal/video-cpu"
+    for directory in (bin_dir, video, video_cpu):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    for index, name in enumerate(ffmpeg_names):
+        payload = (f"bin ffmpeg DLL {index}\0".encode() * 64)
+        (bin_dir / name).write_bytes(payload)
+        (video_cpu / name).write_bytes(payload)
+        # CUDA video DLLs may have matching names and sizes while differing in content.
+        (video / name).write_bytes((f"cuda video DLL {index}\0".encode() * 64))
+
+    # A real eight-byte CRC32 collision: same size and CRC must still fail the SHA-256 identity gate.
+    collision_a = bytes.fromhex("0e8b3f02fe0211a8")
+    collision_b = bytes.fromhex("b5b8851ac84e0949")
+    assert len(collision_a) == len(collision_b) and zlib.crc32(collision_a) == zlib.crc32(collision_b)
+    (bin_dir / "avcodec-collision.dll").write_bytes(collision_a)
+    (video_cpu / "avcodec-collision.dll").write_bytes(collision_b)
+
+    # VCRuntime remains separate from the bin-shared FFmpeg path.
+    for name in msvc:
+        payload = f"msvc runtime {name}".encode()
+        (bin_dir / name).write_bytes(payload)
+        (video_cpu / name).write_bytes(payload)
+
+    selected = [("video", {}, "cuda"), ("video-cpu", {}, "cpu")]
+    bundle_video_ffmpeg_from_bin(stage, selected)
+    entries = set((video_cpu / "shared-dlls.txt").read_text(encoding="ascii").splitlines())
+    assert entries == {f"bin/{name}" for name in ffmpeg_names}
+    assert not any((video_cpu / name).exists() for name in ffmpeg_names)
+    assert all((video / name).is_file() for name in ffmpeg_names)
+    assert (video_cpu / "avcodec-collision.dll").read_bytes() == collision_b
+    assert (bin_dir / "avcodec-collision.dll").read_bytes() == collision_a
+    assert all((video_cpu / name).is_file() for name in msvc)
+
 manifest = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))
 
 
@@ -128,9 +315,9 @@ def package_runners(key):
     return runners
 
 
-def refusal(key, only):
+def refusal(key, only, runners=None):
     try:
-        only_runners(package_runners(key), only, key)
+        only_runners(runners or package_runners(key), only, key)
     except ValueError as error:
         return str(error)
     raise AssertionError(f"--only {only} was accepted for {key}")
@@ -159,7 +346,7 @@ with TemporaryDirectory(prefix="mm-only-package-") as tmp:
     prune_catalog(Path(tmp), kokoro)
     assert [path.stem for path in catalog.glob("*.json")] == ["kokoro"]
 
-for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitten2"), ("kokoro:int3", "kokoro:int3")):
+for only, unknown in (("kokoro,nope", "nope"), ("", "(none)")):
     message = refusal("linux-arm64-cpu", only)
     assert message.startswith(f"unknown runner or model {unknown} for linux-arm64-cpu\nhint: choose from kokoro, "), message
     assert "\nor a model: " in message and "kitten-tts-nano-0.8" in message, message
@@ -177,19 +364,30 @@ assert chosen("linux-x64-cuda", "kitten-tts-2-gguf:ternary") == ["kitten2", "kit
 assert chosen("linux-x64-cuda", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2", "ggml-tts-cpu", "kitten2-cpu"]
 assert chosen("linux-x64-cuda", "kitten-tts-2-gguf:q8_0") == ["ggml-tts", "ggml-tts-cpu"]
 assert chosen("linux-x64-cpu", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2"]
-assert chosen("linux-arm64-cpu", "kitten-tts-2-gguf") == ["ggml-tts"]
+assert chosen("linux-arm64-cpu", "kitten-tts-2-gguf") == ["ggml-tts", "kitten2"]
+for only in ("gguf-asr", "parakeet:q8_0", "qwen3-asr:q8_0"):
+    assert chosen("linux-arm64-cpu", only) == ["gguf-asr"], only
 assert chosen("windows-x64-cpu", "kokoro,qwen3-asr:q8_0") == ["kokoro", "gguf-asr"]
+assert chosen("windows-x64-cpu", "video") == ["video"]
+assert chosen("windows-x64-cuda", "video") == ["video", "video-cpu"]
 phone = [(name, recipe, "cpu") for name, recipe in platforms["android-arm64"].items()]
 assert chosen("android-arm64", "qwen3-tts-base", phone) == ["qwen-tts"]
-# Ternary KittenTTS 2 runs only on x86-64 Linux; a precision limited to other platforms, and a model that a platform's
-# recipe leaves out, are not offered there.
-for key, only in (("linux-arm64-cpu", "kitten-tts-2-gguf:ternary"), ("linux-arm64-cpu", "ast-audioset"),
-                  ("linux-arm64-cpu", "vieneu-v3-turbo:int8"), ("macos-arm64-metal", "kitten-tts-2-gguf:ternary")):
-    assert refusal(key, only).startswith(f"unknown runner or model {only} for {key}\n"), (key, only)
-assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:ternary").endswith("kitten-tts-2-gguf has these precisions there: q8_0")
+assert chosen("linux-arm64-cpu", "ast-audioset") == ["cohere-asr"]
+assert chosen("linux-arm64-cpu", "vieneu-v3-turbo:int8") == ["vieneu"]
+assert refusal("linux-arm64-cpu", "kokoro:int3").startswith("kokoro:int3 cannot run from a linux-arm64-cpu package\n")
+# A package without the runner of one precision names the ones it has.
+only_kitten = [entry for entry in package_runners("linux-arm64-cpu") if entry[0] in KITTEN_RUNNERS]
+assert refusal("linux-arm64-cpu", "kitten-tts-2-gguf:q8_0", only_kitten).endswith(
+    "\nkitten-tts-2-gguf has these precisions there: ternary")
 # The iPhone app takes one recipe for each runner name from the Mac release; a model in either of the two resolves.
 iphone = ios_runners(platforms)
 assert chosen("ios-arm64-metal", "ltx-2.5-dev,kitten-tts-mini-0.8", iphone) == ["video", "kitten-tts"]
+# The app takes every Mac runner that is not marked "iphone": false, so each of them needs a route in build_ios.sh.
+cases = (ROOT / "packaging/ios/build_ios.sh").read_text(encoding="utf-8").split("case $framework in", 1)[1].split("esac", 1)[0]
+routes = {name for line in cases.splitlines() for name in line.partition(")")[0].strip().split("|")}
+parts = [platforms[f"macos-arm64-{backend}"] for backend in ("metal", "cpu")]
+in_app = {name for part in parts for name in part if all(other.get(name, {}).get("iphone", True) for other in parts)}
+assert "whisper" in routes and in_app <= routes, f"packaging/ios/build_ios.sh has no route for {sorted(in_app - routes)}"
 # Every model the CLI runs from a package can be asked for by name there (test_package_models.py lists the gaps).
 for key in platforms:
     runners = phone if key == "android-arm64" else package_runners(key)
@@ -202,6 +400,10 @@ for key, profile in platforms.items():
         assert "../../" not in json.dumps(recipe), (key, name, "borrows an SDK that only another runner's build makes")
         if owner := recipe.get("sdk_owner"):
             assert profile[owner].get("sdk"), (key, name, owner)
+
+# A Linux Arm64 runner built for Armv8.2 is marked, so the CLI refuses it on a CPU without those instructions.
+for name, recipe in platforms["linux-arm64-cpu"].items():
+    assert bool(recipe.get("needs_armv8_2")) == ("armv8.2-a+dotprod" in json.dumps(recipe)), name
 
 # The iPhone app takes --only too, by engine or by model, and a smaller app is named for its runners.
 assert {"whisper", "kokoro", "sano", "mithi"} <= {name for name, _, _ in iphone} and len(iphone) == len({n for n, _, _ in iphone})
@@ -230,6 +432,126 @@ for option in ("assemble", "export_runners"):
     else:
         raise AssertionError(f"--only with {option} was accepted")
 
+
+def windows_archives(root, backend, only):
+    """Exercise real runtime selection, manifests and packaging with stand-in binaries and ZIP writing."""
+    root.mkdir()
+
+    def file(name, text="test data"):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    for name in ("CMakePresets.json", "packaging/runners.json"):
+        file(name, (ROOT / name).read_text(encoding="utf-8"))
+    shutil.copytree(ROOT / "models/catalog", root / "models/catalog")
+    for name in (
+        "LICENSE", "NOTICE", "tools/multimodal/ui/OFL.txt", "models/sano/NOTICE",
+        "models/sano/hip/third_party/httplib/LICENSE", "packaging/licenses/silero-vad.txt",
+        "packaging/licenses/umap-learn.txt", "packaging/licenses/hdbscan.txt", "packaging/licenses/nlohmann-json.txt",
+        "packaging/licenses/pytorch.txt", "packaging/licenses/mlx.txt",
+        "ffmpeg/bin/ffmpeg.exe", "ffmpeg/share/licenses/ffmpeg/COPYING",
+        "espeak/libespeak-ng.dll", "espeak/espeak-ng-data/phontab", "espeak/share/licenses/espeak-ng/COPYING",
+    ):
+        file(name)
+    libraries = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll", "cufft64_12.dll")
+    for name in libraries:
+        file(f"cuda/bin/{name}")
+
+    def cli(args, _recipes, _build, stage, _env):
+        file(stage / "bin/multimodal.exe", args.backend)
+        shutil.copytree(ROOT / "models/catalog", stage / "share/multimodal/catalog")
+
+    def runner(name, recipe, _profile, _build, _cache, variables, stage, _env, _ffmpeg, _ggml, _vck):
+        destination = stage / "libexec/multimodal" / name
+        file(destination / "multimodal-server.exe", variables["backend"])
+        if recipe.get("shared_ggml"):
+            file(destination / "ggml.dll", variables["backend"])
+
+    def zip_archive(output, name, stage, windows, _backend, _jobs, _quick):
+        assert windows
+        archive = output / f"{name}.zip"
+        with ZipFile(archive, "w") as zipped:
+            for path in stage.rglob("*"):
+                if path.is_file():
+                    zipped.write(path, path.relative_to(stage))
+        return [archive]
+
+    def cuda_notice(command, _env, _log):
+        assert command[0] == "curl" and command[-2] == "-o", command
+        file(command[-1])
+
+    win_os = SimpleNamespace(**vars(os))
+    win_os.name = "nt"
+    fake_program = mock.Mock()
+    fake_program.check_output.return_value = "a" * 40
+    output = root / "output"
+    with (mock.patch("platform.system", return_value="Windows"),
+          mock.patch("platform.machine", return_value="AMD64"),
+          mock.patch.object(package_runtime, "os", win_os),
+          mock.patch.dict(os.environ, {"SYSTEMROOT": str(root), "CUDA_PATH": str(root / "cuda"),
+                                      "MULTIMODAL_FFMPEG_ROOT": str(root / "ffmpeg"),
+                                      "MULTIMODAL_ESPEAK_ROOT": str(root / "espeak")}),
+          mock.patch.multiple(package_release, ROOT=root, os=win_os, subprocess=fake_program,
+                              run=cuda_notice, build_cli=cli, build_runner=runner, archive_release=zip_archive,
+                              check_cli=mock.Mock(), check_installed=mock.Mock(),
+                              check_windows_dlls=mock.Mock(return_value=0), stage_iphone=mock.Mock())):
+        package(Namespace(version="v1", platform="windows-x64", backend=backend, output=output,
+                          only=only, kitten=False, runners=None, assemble=None, export_runners=None,
+                          check_only=False, vck_only=False, vck_sdk=None, preview=False,
+                          quick_archive=False, glibc_floor=None))
+    archives = {}
+    for path in sorted(output.glob("*.zip")):
+        with ZipFile(path) as zipped:
+            archives[path.stem] = {name: zipped.read(name) for name in zipped.namelist()}
+    return archives, libraries
+
+
+with TemporaryDirectory(prefix="mm-windows-archives-") as tmp:
+    fixtures = Path(tmp)
+    cpu_only, _ = windows_archives(fixtures / "cpu-only", "cuda", "indic")
+    assert cpu_only == windows_archives(fixtures / "explicit-cpu", "cpu", "indic")[0]
+    assert list(cpu_only) == ["multimodal-v1-windows-x64-cpu-indic"]
+    cpu_archive = next(iter(cpu_only.values()))
+    assert cpu_archive["bin/multimodal.exe"] == b"cpu"
+    assert not any("cuda-" in name or name.startswith("RUNTIME.txt") for name in cpu_archive)
+    assert cpu_archive["libexec/multimodal/indic/multimodal-server.exe"] == b"cpu"
+
+    for only, suffix in (("image,sano", "-image+sano"), (None, "")):
+        archives, libraries = windows_archives(fixtures / ("selected" if only else "full"), "cuda", only)
+        name = f"multimodal-v1-windows-x64-cuda{suffix}"
+        assert set(archives) == {name, f"{name}-runtime"}
+        app, runtime = archives[name], archives[f"{name}-runtime"]
+        prefix = "libexec/multimodal/"
+        assert app["bin/multimodal.exe"] == b"cuda"
+        assert app[f"{prefix}image/multimodal-server.exe"] == b"cuda"
+        assert app[f"{prefix}image-cpu/multimodal-server.exe"] == b"cpu"
+        assert app[f"{prefix}sano/multimodal-server.exe"] == b"cpu"
+        expected_cuda = {"image"} if only else set(platforms["windows-x64-cuda"])
+        assert set(app[f"{prefix}runtime/cuda-runners.txt"].decode().splitlines()) == expected_cuda
+        assert set(app[f"{prefix}runtime/cuda-libraries.txt"].decode().splitlines()) == {"13000", *libraries}
+        assert all(f"{prefix}runtime/{library}" in runtime and f"{prefix}runtime/{library}" not in app
+                   for library in libraries)
+        if not only:
+            assert app[f"{prefix}indic/multimodal-server.exe"] == b"cpu"
+
+
+# A CUDA or ROCm ggml built without tools/ggml_cuda_report_failure.patch ends the server when the card is full.
+gpu_ggml = ("GGML_CUDA=ON", "GGML_HIP=ON", "ENGINE_ENABLE_CUDA=ON", "ENGINE_ENABLE_HIP=ON")
+assert "ggml_cuda_report_failure" in (ROOT / "tools/package_release.py").read_text(encoding="utf-8")  # the shared ggml
+for platform, runners in platforms.items():
+    for name, recipe in runners.items():
+        steps = " ".join(arg for command in recipe.get("sdk", []) for arg in command)
+        scripts = [ROOT / "tools" / script for script in re.findall(r"build_\w+\.(?:sh|ps1)", steps)]
+        steps += "".join(script.read_text(encoding="utf-8") for script in scripts if script.is_file())
+        assert not any(flag in steps for flag in gpu_ggml) or "ggml_cuda_report_failure" in steps, \
+            f"{platform} {name} builds a GPU ggml without the out-of-memory patch"
+
+# The out-of-memory patch fails a graph on CUDA's own message, so a patch that raises any other one ends the runner again.
+for patch in (ROOT / "tools").glob("*.patch"):
+    assert not re.search(r"^\+.*\bggml_cuda_error\(", patch.read_text(encoding="utf-8", errors="replace"), re.M), \
+        f"{patch.name}: raise out of memory with CUDA_CHECK(cudaErrorMemoryAllocation), not a message of its own"
+
 # The build page lists every runner.
 page = (ROOT / "docs/build.md").read_text(encoding="utf-8")
 missing = sorted({name for runners in platforms.values() for name in runners if f"| `{name}` |" not in page})
@@ -243,3 +565,53 @@ with mock.patch("platform.system", return_value="Windows"):
         assert "release_windows_deps.ps1 -RuntimeFiles" in str(error), error
     else:
         raise AssertionError("missing runtime folders were accepted")
+
+# Two Windows runners share one copy of a library, but each keeps Microsoft's C++ runtime: System32 comes before PATH.
+with TemporaryDirectory() as directory:
+    runtime = Path(directory) / "runtime"
+    for name in ("video", "video-cpu"):
+        (runtime.parent / name).mkdir()
+        for library in ("avcodec-63.dll", "MSVCP140.dll", "vcruntime140_1.dll"):
+            (runtime.parent / name / library).write_bytes(library.encode())
+    bundle_duplicate_windows_dlls(runtime, [("video", {}, "cuda"), ("video-cpu", {}, "cpu")])
+    for name in ("video", "video-cpu"):
+        kept = sorted(path.name for path in (runtime.parent / name).glob("*.dll"))
+        assert kept == ["MSVCP140.dll", "vcruntime140_1.dll"], kept
+        assert (runtime.parent / name / "shared-dlls.txt").read_text() == "1/avcodec-63.dll\n"
+    assert (runtime / "dlls/1/avcodec-63.dll").is_file()
+
+# A CPU runner, a CUDA runner and a runner whose binaries cannot be inspected keep distinct app-local CRT sets.
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    runtime = root / "runtime"
+    runtime.mkdir()
+    vendor = runtime / "cublas64_13.dll"
+    vendor.touch()
+    names = ("concrt140.dll", "vcomp140.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll")
+    for runner in ("cpu", "cuda", "unknown"):
+        local = root / runner
+        local.mkdir()
+        (local / "multimodal-server.exe").touch()
+        (local / "plugin.dll").touch()
+        for dll in names:
+            (local / dll).write_bytes(b"x")
+
+    def references(path, candidates):
+        assert candidates == {"concrt140.dll", "vcomp140.dll"}
+        if path.parent.name == "unknown":
+            raise ValueError("unreadable DLL table")
+        if path == vendor:
+            return {"concrt140.dll"}
+        if path.name == "multimodal-server.exe":
+            return {"msvcp140.dll"}
+        if path.name == "plugin.dll":
+            return {"vcomp140.dll"}
+        return set()
+
+    with mock.patch("package_release.windows_dll_references", side_effect=references):
+        runners = [("cpu", {}, "cpu"), ("cuda", {}, "cuda"), ("unknown", {}, "cpu")]
+        assert prune_windows_runtime(runtime, runners, [vendor]) == 1
+    assert not (root / "cpu/concrt140.dll").exists()
+    assert (root / "cpu/msvcp140_1.dll").is_file()
+    for runner in ("cuda", "unknown"):
+        assert all((root / runner / dll).is_file() for dll in names)

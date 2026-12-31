@@ -1,0 +1,90 @@
+# ggml compiles the flash-attention tile (simd-gemm.h) out of SVE builds, because SVE vectors cannot form an array,
+# and falls back to a scalar triple loop (upstream still does, 28 Dec 2026). The CPU library picked on a Neoverse
+# server has SVE. Every SVE CPU has NEON, so build the tile on NEON there: the same sums in the same order.
+# Z-Image Turbo q4_k 256x256, 8-core Neoverse V3: 90.5 s -> 78.6 s, same PNG.
+--- a/src/ggml-cpu/simd-gemm.h
++++ b/src/ggml-cpu/simd-gemm.h
+@@ -4,8 +4,9 @@
+ 
+ #include "simd-mappings.h"
+ 
+-// TODO: add support for sizeless vector types
+-#if defined(GGML_SIMD) && !defined(__ARM_FEATURE_SVE) && !defined(__riscv_v)
++// SVE vectors are sizeless, so they cannot form the tile's register block. Every SVE CPU also has NEON, and the
++// tile runs on that instead of the scalar loop below.
++#if defined(GGML_SIMD) && !defined(__riscv_v)
+ 
+ // TODO: untested on avx512
+ // These are in units of GGML_F32_EPR
+@@ -20,6 +21,22 @@
+     static constexpr int GEMM_RN = 2;
+ #endif
+ 
++#if defined(__ARM_FEATURE_SVE)
++    #define GEMM_EPR          4
++    #define GEMM_VEC          float32x4_t
++    #define GEMM_LOAD         vld1q_f32
++    #define GEMM_SET1         vdupq_n_f32
++    #define GEMM_FMA(a, b, c) vfmaq_f32(a, b, c)
++    #define GEMM_STORE        vst1q_f32
++#else
++    #define GEMM_EPR          GGML_F32_EPR
++    #define GEMM_VEC          GGML_F32_VEC
++    #define GEMM_LOAD         GGML_F32_VEC_LOAD
++    #define GEMM_SET1         GGML_F32_VEC_SET1
++    #define GEMM_FMA(a, b, c) GGML_F32_VEC_FMA(a, b, c)
++    #define GEMM_STORE        GGML_F32_VEC_STORE
++#endif
++
+ template <int RM, int RN>
+ static inline void simd_gemm_ukernel(
+     float       * GGML_RESTRICT C,
+@@ -27,31 +44,31 @@
+     const float * GGML_RESTRICT B,
+     int K, int N)
+ {
+-    static constexpr int KN = GGML_F32_EPR;
++    static constexpr int KN = GEMM_EPR;
+ 
+-    GGML_F32_VEC acc[RM][RN];
++    GEMM_VEC acc[RM][RN];
+     for (int64_t i = 0; i < RM; i++) {
+         for (int r = 0; r < RN; r++) {
+-            acc[i][r] = GGML_F32_VEC_LOAD(C + i * N + r * KN);
++            acc[i][r] = GEMM_LOAD(C + i * N + r * KN);
+         }
+     }
+ 
+     for (int64_t kk = 0; kk < K; kk++) {
+-        GGML_F32_VEC Bv[RN];
++        GEMM_VEC Bv[RN];
+         for (int r = 0; r < RN; r++) {
+-            Bv[r] = GGML_F32_VEC_LOAD(B + kk * N + r * KN);
++            Bv[r] = GEMM_LOAD(B + kk * N + r * KN);
+         }
+         for (int64_t i = 0; i < RM; i++) {
+-            GGML_F32_VEC p = GGML_F32_VEC_SET1(A[i * K + kk]);
++            GEMM_VEC p = GEMM_SET1(A[i * K + kk]);
+             for (int r = 0; r < RN; r++) {
+-                acc[i][r] = GGML_F32_VEC_FMA(acc[i][r], Bv[r], p);
++                acc[i][r] = GEMM_FMA(acc[i][r], Bv[r], p);
+             }
+         }
+     }
+ 
+     for (int64_t i = 0; i < RM; i++) {
+         for (int r = 0; r < RN; r++) {
+-            GGML_F32_VEC_STORE(C + i * N + r * KN, acc[i][r]);
++            GEMM_STORE(C + i * N + r * KN, acc[i][r]);
+         }
+     }
+ }
+@@ -113,7 +130,7 @@
+     const float * GGML_RESTRICT B,
+     int M, int K, int N)
+ {
+-    static constexpr int KN = GGML_F32_EPR;
++    static constexpr int KN = GEMM_EPR;
+ 
+     int64_t ii = 0;
+     for (; ii + GEMM_RM <= M; ii += GEMM_RM) {

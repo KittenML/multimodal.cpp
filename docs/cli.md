@@ -5,7 +5,7 @@ multimodal pull <model[:precision]>
 multimodal run <model[:precision]> ["prompt" | input-file ... | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
 multimodal listen <model[:precision]> [--mic NAME] [--set key=value ...] [flags]
 multimodal listen --list-mics
-multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui] [--allow-origin ORIGIN]
+multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui] [--allow-origin ORIGIN] [--set key=value ...]
 multimodal list [--all]
 multimodal show <model>
 multimodal rm <model[:precision]>
@@ -35,10 +35,11 @@ The `.wav` file is written at the end and holds all of it. With `--json`, `run` 
 
 | Flag | Use |
 | --- | --- |
-| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |
+| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted: the GPU, or the CPU for a model or precision that this GPU cannot run, if main memory is large enough. |
 | `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `none` turns off streaming from system memory, `auto` streams weights to save GPU memory, and a size such as `12GB` sets a budget. What moves depends on the model. Without this flag, each model uses its own default. |
+| `--text-encoder NAME` | Load another of the model's text encoders, for models that list some in `multimodal show`, such as `q8_0` in place of `bf16`. For `run`, `pull` and `serve`. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
-| `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
+| `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. For `serve`, only settings that a model is loaded with, such as `lanes`; a request's own value wins. |
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
 | `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it, also with `--quiet`. For images, `--size auto` leaves the size to the model. A PNG keeps its model, prompt, seed and settings inside; `--set embed_settings=false` leaves them out. |
 | `-n N` | For images, make 1 to 10 at once, each with the next seed. `-o kite.png` writes `kite.png`, `kite-2.png`, `kite-3.png` and so on. |
@@ -59,6 +60,8 @@ Raw `.pcm` output is mono signed 16-bit little-endian (`s16le`) at the model's n
 ## What you see
 
 Stage timings go to standard error. Progress displays appear in a terminal. The output path or transcript goes to standard output.
+
+A request stops after four hours, or for a recording after its own length if that is longer. To set another limit, give `MULTIMODAL_REQUEST_TIMEOUT` in seconds to `run` or `serve`.
 
 ```sh
 multimodal run kokoro "Hello" -o hello.wav
@@ -113,7 +116,7 @@ multimodal run flux "A red kite over a grassy field" -n 4 -o kite.png
 
 ## Silence and noise in a recording
 
-A speech recognition model can write words where nobody speaks, such as "Thank you." for the hum of a fan. `--set vad=true` gives it only the parts with speech.
+A speech recognition model can write words where nobody speaks, such as "Thank you." for the hum of a fan. `--set vad=true` gives it only the parts with speech. With it, `--set vad_threshold=0.6` changes the speech threshold (0 to 1; default 0.5).
 
 ```sh
 multimodal run whisper-turbo meeting.m4a --set vad=true
@@ -133,7 +136,7 @@ speaker_0: Shall we start?
 speaker_1: Yes, go ahead.
 ```
 
-The words are still the speech model's. The [diarization model](models/nemotron-diar.md) tells up to eight speakers apart and runs on Linux x86-64 only. Times of words are not exact, so a word next to a change of speaker can get the other speaker.
+The words are still the speech model's. The [diarization model](models/nemotron-diar.md) tells up to eight speakers apart and runs on Linux x86-64 and ARM64, Android, Apple silicon Macs and Windows. Times of words are not exact, so a word next to a change of speaker can get the other speaker.
 
 ## Your microphone
 
@@ -170,6 +173,12 @@ multimodal run whisper-turbo talks/*.mp3 -o subtitles/.srt
 In PowerShell, write `(dir talks\*.mp3).FullName` in place of `talks/*.mp3`.
 
 Without `-o`, the texts go to standard output, each under a line with the name of its file. With `--json`, each recording is one line with its name in `input`. A recording that fails does not stop the others. The last line on standard error names it, and the exit code is that of the first failure.
+
+The recordings can also come from a list, in the two forms that the publishers' tools read. A `.scp` file, as Kaldi and WeSpeaker write it, has a name and a file on each line. A `.json` or `.jsonl` file, a NeMo manifest, has one JSON object on each line with `audio_filepath`, and optionally `uniq_id` for the name and `offset` and `duration` in seconds for a part of the file (a part needs ffmpeg). Each result takes its recording's name (`name` in `--json`), with `_` for a character that a file name cannot have. A part's times are those of the whole file, as NeMo's diarizer gives them. A relative path is looked for from the current folder, then beside the list. A missing file stops the run before it starts, and a Kaldi command in place of a file is not run.
+
+```sh
+multimodal run nemotron-3-diarization meetings.jsonl -o results/.srt
+```
 
 ## Errors and exit codes
 
@@ -215,10 +224,10 @@ multimodal run ltx-2.5 "A red kite sways over a grassy field" --device cuda:0 --
 
 ```text
 error: --set frames=9999 is out of range (1-625) for ltx-2.5
-hint: valid --set keys: audio, audio_start_time, flow_shift, fps, frames, guidance, height, negative, seed, size, steps, strength, width
+hint: valid --set keys: audio, audio_start_time, flow_shift, fps, frames, guidance, height, negative, retake_audio, retake_end_time, retake_keep_source, retake_start_time, retake_video, seed, size, steps, strength, width
 ```
 
-When a model's CUDA or ROCm memory estimate exceeds free GPU memory, `run` warns and continues.
+When a model's CUDA or ROCm memory estimate exceeds free GPU memory, `run` warns and continues. On a CPU or a Mac, `run` warns when the estimate exceeds the computer's memory. `pull` warns too, against the computer's or the GPU's whole memory. These CPU, Mac and `pull` warnings are left out for a model that by default streams its weights, or reads them from the file, on that hardware, unless a measured CPU figure says what it needs.
 
 ```sh
 multimodal run ltx-2.5:q8_0 "A red kite sways over a grassy field" --device cuda:0
@@ -265,7 +274,7 @@ multimodal run kokoro "Hello" -o hello.wav
 multimodal run kokoro "Hello again" -o again.wav
 ```
 
-`run` loads the model itself, as without a server, when the server cannot do exactly what you asked: it was started with another `--device`, `--offload` or `--threads`, it is another version, or its GPU settings such as `CUDA_VISIBLE_DEVICES` differ from your terminal's. The same goes for `--verbose`, `--device iphone` and a server that listens on a network address. If the server is busy with that model, `run` waits its turn. Ctrl-C cancels your command and leaves the server running.
+`run` loads the model itself, as without a server, when the server cannot do exactly what you asked: it was started with another `--device`, `--offload`, `--threads` or `--text-encoder`, it is another version, or its GPU settings such as `CUDA_VISIBLE_DEVICES` differ from your terminal's. The same goes for `--verbose`, `--device iphone` and a server that listens on a network address. If the server is busy with that model, or with others that leave no memory for it, `run` waits its turn. Ctrl-C cancels your command and leaves the server running.
 
 ## Pauses in speech
 

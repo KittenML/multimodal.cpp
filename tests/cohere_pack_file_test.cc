@@ -115,6 +115,73 @@ bool places(const std::filesystem::path& path, const std::filesystem::path& meta
   return true;
 }
 
+// BF16 tensors held as F16 (the Arm CPU path of the diarization model). From a mapped pack the converted tensors get a
+// buffer of their own; a pack read through the descriptor is one buffer for everything, with no second one to ask for.
+bool holds_bf16_as_f16(const std::filesystem::path& path, ggml_backend_t backend) {
+  // Values that BF16 and F16 both hold exactly, and F32 bytes to compare beside them.
+  const auto value = [](size_t i) { return (static_cast<int>(i % 251) - 125) * 0.25f; };
+  const std::vector<std::pair<std::string, std::pair<ggml_type, int64_t>>> tensors = {
+      {"first", {GGML_TYPE_BF16, 4096 + 3}}, {"bias", {GGML_TYPE_F32, 37}}, {"second", {GGML_TYPE_BF16, 5}}};
+  {
+    const Context ctx(ggml_init({1 << 20, nullptr, false}), ggml_free);
+    const std::unique_ptr<gguf_context, decltype(&gguf_free)> pack(gguf_init_empty(), gguf_free);
+    for (const auto& [name_, shape] : tensors) {
+      const auto [type, n] = shape;
+      auto* tensor = ggml_new_tensor_1d(ctx.get(), type, n);
+      ggml_set_name(tensor, name_.c_str());
+      std::vector<float> values(n);
+      for (size_t i = 0; i < values.size(); ++i) values[i] = value(i);
+      if (type == GGML_TYPE_BF16) {
+        ggml_fp32_to_bf16_row(values.data(), static_cast<ggml_bf16_t*>(tensor->data), n);
+      } else {
+        std::memcpy(tensor->data, values.data(), ggml_nbytes(tensor));
+      }
+      gguf_add_tensor(pack.get(), tensor);
+    }
+    if (!gguf_write_to_file(pack.get(), path.string().c_str(), false)) throw std::runtime_error("cannot write test pack");
+  }
+  for (const bool map : {true, false}) {
+    mm_cohere_asr::PackFile pack(path, map);
+    ggml_context* raw = nullptr;
+    const std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(
+        gguf_init_from_file(path.string().c_str(), {true, &raw}), gguf_free);
+    if (!metadata) throw std::runtime_error("cannot read test pack");
+    const Context weights(raw, ggml_free);
+    std::vector<mm_cohere_asr::PackTensor> placed;
+    for (int64_t i = 0; i < gguf_get_n_tensors(metadata.get()); ++i) {
+      placed.push_back({ggml_get_tensor(raw, gguf_get_tensor_name(metadata.get(), i)),
+                        gguf_get_data_offset(metadata.get()) + gguf_get_tensor_offset(metadata.get(), i)});
+    }
+    ggml_backend_buffer_t half = nullptr;
+    const Buffer buffer(mm_cohere_asr::place_weights_bf16_as_f16(pack, placed, raw, backend, half),
+                        ggml_backend_buffer_free);
+    const Buffer converted(half, ggml_backend_buffer_free);
+    for (const auto& [name_, shape] : tensors) {
+      const auto [type, n] = shape;
+      const auto* tensor = ggml_get_tensor(raw, name_.c_str());
+      std::vector<float> got(n);
+      if (type == GGML_TYPE_BF16) {
+        std::vector<ggml_fp16_t> half_values(n);
+        if (tensor->type != GGML_TYPE_F16) {
+          std::cerr << "BF16 tensor " << name_ << " is not held as F16, mapped=" << map << '\n';
+          return false;
+        }
+        ggml_backend_tensor_get(tensor, half_values.data(), 0, ggml_nbytes(tensor));
+        ggml_fp16_to_fp32_row(half_values.data(), got.data(), n);
+      } else {
+        ggml_backend_tensor_get(tensor, got.data(), 0, ggml_nbytes(tensor));
+      }
+      for (size_t i = 0; i < got.size(); ++i) {
+        if (got[i] != value(i)) {
+          std::cerr << "Tensor " << name_ << " differs at " << i << ", mapped=" << map << '\n';
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -136,6 +203,7 @@ int main() {
   for (const bool map : {true, false}) {
     if (!places(path, path, map, backend.get(), bytes)) return 1;
   }
+  if (!holds_bf16_as_f16(directory / "bf16.gguf", backend.get())) return 1;
   // A pack cut short inside its last tensor is refused.
   const auto truncated = directory / "truncated.gguf";
   std::filesystem::copy_file(path, truncated);

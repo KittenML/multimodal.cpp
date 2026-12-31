@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "vc/wav_scan.h"
+
 namespace vc {
 
 inline bool decode_reference_base64(std::string_view input, std::string& bytes) {
@@ -89,77 +91,69 @@ inline std::vector<float> resample(const std::vector<float>& in, int from, int t
   return out;
 }
 
+namespace detail {
+// The sample loop of decode_wav, built once for each format vc_wav_scan accepts: with the format and the sample size
+// constant, the compiler does not choose between them again for every sample. Mono and stereo float also get the channel
+// count as a constant (kChannels, 0 otherwise); without it clang on Arm decodes them slower.
+template <int kFormat, int kBits, int kChannels = 0>
+inline void wav_samples(const unsigned char* bytes, vc_wav w, size_t frames, float* out, bool keep) {
+  w.format = kFormat;
+  w.bits = kBits;
+  if constexpr (kChannels != 0) w.channels = kChannels;
+  const int ch = w.channels;
+  size_t at = 0;
+  const unsigned char* frame;
+  for (size_t f = 0; f < frames && (frame = vc_wav_next(bytes, &w, &at)) != nullptr; ++f) {
+    double acc = 0;
+    for (int c = 0; c < ch; ++c) {
+      const double v = vc_wav_sample(frame, &w, c);
+      if (keep) out[f * ch + c] = float(v);
+      acc += v;
+    }
+    if (!keep) out[f] = float(acc / ch);
+  }
+}
+}  // namespace detail
+
 // RIFF/WAVE PCM 8/16/24/32-bit int or 32-bit float, any channel count -> mono float. Returns false if not WAV.
 // With `channels` set, keeps every channel interleaved instead of averaging them and reports the count. `pcm16`, when
 // given, says whether the file holds 16-bit integer samples.
 inline bool decode_wav(std::string_view d, std::vector<float>* out, int* rate, std::string* err,
                        int* channels = nullptr, bool* pcm16 = nullptr) {
   err->clear();
-  if (d.size() < 12 || d.substr(0, 4) != "RIFF" || d.substr(8, 4) != "WAVE") return false;
-  auto u16 = [&](size_t o) { return uint16_t(uint8_t(d[o]) | (uint8_t(d[o + 1]) << 8)); };
-  auto u32 = [&](size_t o) { return uint32_t(u16(o) | (uint32_t(u16(o + 2)) << 16)); };
-  size_t p = 12;
-  int fmt = 0, ch = 0, bits = 0;
-  *rate = 0;
-  while (p + 8 <= d.size()) {
-    const std::string_view id = d.substr(p, 4);
-    size_t len = u32(p + 4);
-    const size_t body = p + 8;
-    if (id == "fmt " && body + 16 <= d.size()) {
-      fmt = u16(body);
-      ch = u16(body + 2);
-      *rate = int(u32(body + 4));
-      bits = u16(body + 14);
-      if (fmt == 0xFFFE && len >= 40 && body + 26 <= d.size()) fmt = u16(body + 24);  // WAVE_FORMAT_EXTENSIBLE
-    } else if (id == "data") {
-      if (len == 0xFFFFFFFFu || body + len > d.size()) len = d.size() - body;  // streaming / truncated
-      if (ch <= 0 || *rate <= 0 || !(fmt == 1 || fmt == 3)) {
-        *err = "unsupported WAV encoding (PCM or float only)";
-        out->clear();
-        return true;
-      }
-      const int bps = bits / 8;
-      // Only whole-byte sizes the sample reader below implements (found by libFuzzer: 12/20-bit PCM read past
-      // the buffer through the 32-bit branch).
-      if (fmt == 3 ? bits != 32 : (bits != 8 && bits != 16 && bits != 24 && bits != 32)) {
-        *err = "unsupported WAV sample size";
-        return true;
-      }
-      if (pcm16) *pcm16 = fmt == 1 && bits == 16;
-      const size_t frames = len / size_t(bps * ch);
-      const int kept = channels ? ch : 1;
-      if (channels) *channels = ch;
-      out->resize(frames * kept);
-      for (size_t f = 0; f < frames; ++f) {
-        double acc = 0;
-        for (int c = 0; c < ch; ++c) {
-          const size_t o = body + (f * ch + c) * bps;
-          double v;
-          if (fmt == 3) {
-            float x;
-            std::memcpy(&x, d.data() + o, 4);
-            v = x;
-          } else if (bits == 8) {
-            v = (int(uint8_t(d[o])) - 128) / 128.0;
-          } else if (bits == 16) {
-            v = int16_t(u16(o)) / 32768.0;
-          } else if (bits == 24) {
-            int32_t x = int32_t(uint32_t(uint8_t(d[o])) << 8 | uint32_t(uint8_t(d[o + 1])) << 16 |
-                                uint32_t(uint8_t(d[o + 2])) << 24) >> 8;
-            v = x / 8388608.0;
-          } else {
-            v = int32_t(u32(o)) / 2147483648.0;
-          }
-          if (channels) (*out)[f * ch + c] = float(v);
-          acc += v;
-        }
-        if (!channels) (*out)[f] = float(acc / ch);
-      }
-      return true;
-    }
-    p = body + len + (len & 1);
+  const auto* bytes = reinterpret_cast<const unsigned char*>(d.data());
+  vc_wav w;
+  const vc_wav_status status = vc_wav_scan(bytes, d.size(), &w);
+  if (status == VC_WAV_NOT_WAV) return false;
+  *rate = w.rate;
+  if (status == VC_WAV_ENCODING) {
+    *err = "unsupported WAV encoding (PCM or float only)";
+    out->clear();
+    return true;
   }
-  *err = "WAV file has no data chunk";
+  if (status == VC_WAV_SAMPLE_SIZE) {
+    *err = "unsupported WAV sample size";
+    return true;
+  }
+  if (status == VC_WAV_NO_DATA) {
+    *err = "WAV file has no data chunk";
+    return true;
+  }
+  const int ch = w.channels;
+  if (pcm16) *pcm16 = w.format == 1 && w.bits == 16;
+  const size_t frames = vc_wav_frames(&w);
+  const int kept = channels ? ch : 1;
+  if (channels) *channels = ch;
+  out->resize(frames * kept);
+  float* const dst = out->data();
+  const bool keep = channels != nullptr;
+  if (w.format == 3 && ch == 1) detail::wav_samples<3, 32, 1>(bytes, w, frames, dst, keep);
+  else if (w.format == 3 && ch == 2) detail::wav_samples<3, 32, 2>(bytes, w, frames, dst, keep);
+  else if (w.format == 3) detail::wav_samples<3, 32>(bytes, w, frames, dst, keep);
+  else if (w.bits == 8) detail::wav_samples<1, 8>(bytes, w, frames, dst, keep);
+  else if (w.bits == 16) detail::wav_samples<1, 16>(bytes, w, frames, dst, keep);
+  else if (w.bits == 24) detail::wav_samples<1, 24>(bytes, w, frames, dst, keep);
+  else detail::wav_samples<1, 32>(bytes, w, frames, dst, keep);
   return true;
 }
 

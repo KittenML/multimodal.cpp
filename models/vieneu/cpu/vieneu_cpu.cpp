@@ -18,6 +18,11 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#if defined(__APPLE__) && defined(__aarch64__)
+#define VN_ACCEL 1
+#else
+#define VN_ACCEL 0
+#endif
 
 #if defined(__aarch64__)
 #include "../../../kernels/cpu/vieneu/vn_kernels_neon.h"
@@ -241,6 +246,11 @@ struct vcvn_engine {
   int pf_widen = VN_NEON;
   std::vector<float> apk;
   std::atomic<int> claim{0};
+  // Apple SME2 (M4 / A19 class): prefill GEMMs of M >= 48 rows go to Accelerate, which runs them on the SME units, one
+  // caller per unit. Same per-element FMA order as the NEON kernel. VCVN_PF_ACCEL=0 reverts.
+  int pf_accel = 0;
+  bool accel = false;  // this backbone call
+  static constexpr int kAccelThreads = 3, kAccelPanels = 16;
   template <class F> static void for_panels(std::atomic<int>& ctr, int t, int nt, int P, int ch, bool dyn, F&& f) {
     if (!dyn) {
       int p0, p1;
@@ -269,6 +279,9 @@ struct vcvn_engine {
   }
   inline void gemm_pf(bool pk, const float* A, size_t lda, int M, const uint16_t* Wb, const std::vector<float>& Wf,
                       int K, int p0, int p1, float* C, size_t ldc) {
+#if VN_ACCEL
+    if (accel) { gemm_accel(A, lda, M, Wb, K, p0, p1, C, ldc); return; }
+#endif
 #if VN_NEON
     if (pk && pf_widen) {
       static thread_local std::vector<float> wsc;
@@ -294,6 +307,12 @@ struct vcvn_engine {
     run();
     ph[id] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     phn[id] += 1;
+  }
+
+  // A phase that splits n rows: with one row only one thread has work, so run it here without waking the pool.
+  template <class F> void rows_run(int n, int id, F&& f) {
+    if (VN_NEON && n == 1) f(0, 1);
+    else prun(id, f);
   }
 
   float* K(int row, int l, int h) { return kc.data() + ((((size_t)row * L + l) * NKV + h) * max_pos) * HD; }
@@ -421,12 +440,13 @@ struct vcvn_engine {
   // tokens of this call + cache. X: [M][H] input embeddings (overwritten with residual stream).
   void backbone(int M, const int* row_of, const int* pos_of, bool prefill, float* hidden_last) {
     active = M >= 16 ? 0 : dec_threads;
-    const bool pk = VN_NEON && M >= 16 && pf_pack, dyn = VN_NEON && M >= 16 && pf_dyn;
+    accel = VN_ACCEL && pf_accel && M >= 48;
+    const bool pk = VN_NEON && M >= 16 && pf_pack && !accel, dyn = accel || (VN_NEON && M >= 16 && pf_dyn);
     float* X = x.data();
     for (int l = 0; l < L; ++l) {
       const Layer& Lw = w.l[l];
       // qkv
-      prun(0, [&](int t, int nt) {
+      rows_run(M, 0, [&](int t, int nt) {
         int m0, m1;
         split(M, nt, t, m0, m1);
         for (int m = m0; m < m1; ++m) rmsnorm(X + (size_t)m * H, Lw.ln1, xn.data() + (size_t)m * H, H);
@@ -434,12 +454,13 @@ struct vcvn_engine {
       if (pk) pack_phase(8, xn.data(), H, M, H);
       claim.store(0, std::memory_order_relaxed);
       prun(1, [&](int t, int nt) {
-        for_panels(claim, t, nt, QKV_N / 16, 2, dyn, [&](int p0, int p1) {
+        if (accel && t >= kAccelThreads) return;
+        for_panels(claim, t, nt, QKV_N / 16, accel ? kAccelPanels : 2, dyn, [&](int p0, int p1) {
           gemm_pf(pk, xn.data(), H, M, Lw.qkv, Lw.fqkv, H, p0, p1, qkv.data(), QKV_N);
         });
       });
       // q/k norm + rope + cache write
-      prun(2, [&](int t, int nt) {
+      rows_run(M, 2, [&](int t, int nt) {
         int m0, m1;
         split(M, nt, t, m0, m1);
         for (int m = m0; m < m1; ++m) {
@@ -482,13 +503,14 @@ struct vcvn_engine {
       if (pk) pack_phase(8, att.data(), H, M, H);
       claim.store(0, std::memory_order_relaxed);
       prun(4, [&](int t, int nt) {
-        for_panels(claim, t, nt, H / 16, 1, dyn, [&](int p0, int p1) {
+        if (accel && t >= kAccelThreads) return;
+        for_panels(claim, t, nt, H / 16, accel ? kAccelPanels : 1, dyn, [&](int p0, int p1) {
           gemm_pf(pk, att.data(), H, M, Lw.o, Lw.fo, H, p0, p1, tmp.data(), H);
           for (int m = 0; m < M; ++m)
             for (int c = p0 * 16; c < p1 * 16; ++c) X[(size_t)m * H + c] = X[(size_t)m * H + c] + tmp[(size_t)m * H + c];
         });
       });
-      prun(5, [&](int t, int nt) {
+      rows_run(M, 5, [&](int t, int nt) {
         int m0, m1;
         split(M, nt, t, m0, m1);
         for (int m = m0; m < m1; ++m) rmsnorm(X + (size_t)m * H, Lw.ln2, xn.data() + (size_t)m * H, H);
@@ -497,7 +519,8 @@ struct vcvn_engine {
       if (pk) pack_phase(8, xn.data(), H, M, H);
       claim.store(0, std::memory_order_relaxed);
       prun(6, [&](int t, int nt) {
-        for_panels(claim, t, nt, FF / 16, 4, dyn, [&](int p0, int p1) {
+        if (accel && t >= kAccelThreads) return;
+        for_panels(claim, t, nt, FF / 16, accel ? kAccelPanels : 4, dyn, [&](int p0, int p1) {
           gemm_pf(pk, xn.data(), H, M, Lw.gu, Lw.fgu, H, p0, p1, gu.data(), 2 * FF);
           gemm_pf(pk, xn.data(), H, M, Lw.gu, Lw.fgu, H, p0 + FF / 16, p1 + FF / 16, gu.data(), 2 * FF);
           for (int m = 0; m < M; ++m)
@@ -508,7 +531,8 @@ struct vcvn_engine {
       if (pk) pack_phase(8, hbuf.data(), FF, M, FF);
       claim.store(0, std::memory_order_relaxed);
       prun(7, [&](int t, int nt) {
-        for_panels(claim, t, nt, H / 16, 1, dyn, [&](int p0, int p1) {
+        if (accel && t >= kAccelThreads) return;
+        for_panels(claim, t, nt, H / 16, accel ? kAccelPanels : 1, dyn, [&](int p0, int p1) {
           gemm_pf(pk, hbuf.data(), FF, M, Lw.down, Lw.fdown, FF, p0, p1, tmp.data(), H);
           for (int m = 0; m < M; ++m)
             for (int c = p0 * 16; c < p1 * 16; ++c) X[(size_t)m * H + c] = X[(size_t)m * H + c] + tmp[(size_t)m * H + c];
@@ -572,7 +596,7 @@ struct vcvn_engine {
         for (int c = 0; c < H; ++c) xr[c] = xr[c] + pe[c];
       }
     // norm1 + dynquant per row-call (over S tokens) -- small, every thread does its rows
-    prun(10, [&](int t, int nt) {
+    rows_run(nr, 10, [&](int t, int nt) {
       int r0, r1;
       split(nr, nt, t, r0, r1);
       for (int r = r0; r < r1; ++r) {
@@ -635,7 +659,7 @@ struct vcvn_engine {
       }
     });
     // o proj (dynquant of attention output per row-call) + residual
-    if (!bf16) prun(13, [&](int t, int nt) {
+    if (!bf16) rows_run(nr, 13, [&](int t, int nt) {
       int r0, r1;
       split(nr, nt, t, r0, r1);
       for (int r = r0; r < r1; ++r) ascale[r] = dq(att.data() + (size_t)r * S * H, S * H, (size_t)r * S * H, r);
@@ -658,7 +682,7 @@ struct vcvn_engine {
         }
       }
     });
-    prun(15, [&](int t, int nt) {
+    rows_run(nr, 15, [&](int t, int nt) {
       int r0, r1;
       split(nr, nt, t, r0, r1);
       for (int r = r0; r < r1; ++r) {
@@ -690,7 +714,7 @@ struct vcvn_engine {
         }
       }
     });
-    if (!bf16) prun(17, [&](int t, int nt) {
+    if (!bf16) rows_run(nr, 17, [&](int t, int nt) {
       int r0, r1;
       split(nr, nt, t, r0, r1);
       for (int r = r0; r < r1; ++r)
@@ -829,7 +853,7 @@ struct vcvn_engine {
         }
       }
       heads(nr, s, hid.data(), logits.data());
-      prun(21, [&](int t, int nt) {
+      rows_run(nr, 21, [&](int t, int nt) {
         int r0, r1;
         split(nr, nt, t, r0, r1);
         for (int i = r0; i < r1; ++i) {
@@ -999,6 +1023,10 @@ vcvn_engine* vcvn_create(const char* pack_path, const int* cpus, int n_cpus, int
   if (const char* v = getenv("VCVN_PF_PACK")) e->pf_pack = atoi(v);
   if (const char* v = getenv("VCVN_PF_DYN")) e->pf_dyn = atoi(v);
   if (const char* v = getenv("VCVN_PF_WIDEN")) e->pf_widen = atoi(v);
+#if VN_ACCEL
+  e->pf_accel = apple_sme2();
+  if (const char* v = getenv("VCVN_PF_ACCEL")) e->pf_accel = atoi(v);
+#endif
   (void)env_int;
   e->sched = std::thread([e] { e->loop(); });
   return e;

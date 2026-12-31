@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -50,6 +51,15 @@ struct Job {
   DoneFn done;
 };
 
+// The pack's own copy of the GPL G2P helper, else the one the release package installs beside the server.
+std::string default_gpl_helper(const std::string& pack) {
+  const std::string own = pack + "/multimodal-gpl-g2p";
+  std::error_code ec;
+  if (std::filesystem::exists(own, ec)) return own;
+  const auto server = std::filesystem::read_symlink("/proc/self/exe", ec);
+  return ec ? own : (server.parent_path() / "multimodal-gpl-g2p").string();
+}
+
 class PhoneEngine final : public Engine {
  public:
   bool init(const EngineConfig& cfg, const json& opt, std::string* err) {
@@ -79,7 +89,7 @@ class PhoneEngine final : public Engine {
       for (size_t i = 0; i < cfg.cpus.size(); ++i) cpus_ += (i ? "," : "") + std::to_string(cfg.cpus[i]);
     }
     auto_ = opt.value("auto", true);
-    mfe::FrontEndConfig fc{P + "/fe_assets", P + "/mithi_fe_data", opt.value("gpl_helper", P + "/multimodal-gpl-g2p"),
+    mfe::FrontEndConfig fc{P + "/fe_assets", P + "/mithi_fe_data", opt.value("gpl_helper", default_gpl_helper(P)),
                            P + "/espeak-ng-data"};
     // Front end first: its init parses ~20 MB of JSON tables; the parse DOMs are freed before the model weights are
     // allocated, so the two peaks do not stack (s010 VmHWM 692 MiB with the opposite order).

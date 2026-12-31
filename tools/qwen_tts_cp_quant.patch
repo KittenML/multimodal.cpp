@@ -2,7 +2,7 @@ diff --git a/src/code-predictor-weights.h b/src/code-predictor-weights.h
 index d6dca51..2945c6f 100644
 --- a/src/code-predictor-weights.h
 +++ b/src/code-predictor-weights.h
-@@ -22,6 +22,15 @@
+@@ -22,6 +22,18 @@
  //   code_predictor.layers.{0..N-1}.attn.{q,k}_norm.weight     [head_dim]
  //   code_predictor.layers.{0..N-1}.mlp.{gate,up,down}_proj.weight
  
@@ -15,10 +15,13 @@ index d6dca51..2945c6f 100644
 +#include <sys/mman.h>
 +#include <unistd.h>
 +#endif
++#ifdef _WIN32
++#define strcasecmp _stricmp
++#endif
  #include "ggml-backend.h"
  #include "ggml.h"
  #include "gguf-weights.h"
-@@ -67,6 +76,84 @@ struct CodePredictorWeights {
+@@ -67,6 +79,84 @@ struct CodePredictorWeights {
      ggml_backend_buffer_t weight_buf;
  };
  

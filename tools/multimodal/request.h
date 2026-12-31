@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <stdexcept>
 #include <string>
@@ -49,7 +50,10 @@ struct GenerationResult {
 
 // The session.config of live transcription: a recording's parameters, under the names that the WebSocket takes.
 json live_session(const Model& model, const json& params);
-std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream);
+// turns: the request is for speaker turns, which are then written as subtitles unless the output says otherwise.
+std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream,
+                          bool turns = false);
+bool wants_turns(const json& params);
 void probe_output(const std::string& output);
 // The file of image number `index`, from 0, of several: kite.png, then kite-2.png, kite-3.png.
 std::string numbered_output(const std::string& output, int index);
@@ -72,6 +76,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           // Images only: how many to make. Each goes to its numbered_output().
                           int count = 1,
                           // Set when `port` is a `multimodal serve` and not a runner.
-                          const ServeTarget* server = nullptr);
+                          const ServeTarget* server = nullptr,
+                          // Keep one truncation notice per input when the command retries.
+                          std::set<std::string>* warned_wavs = nullptr);
 
 }  // namespace mm

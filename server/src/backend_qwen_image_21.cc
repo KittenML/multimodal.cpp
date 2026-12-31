@@ -59,7 +59,11 @@ class Placement {
     // shortcut: resident need = the whole transformer file + the measured rest of the largest 1024x1024 phase: 8,017 MiB for
     // an edit on an RX 7900 XTX with the direct VAE convolution; without it the im2col buffer needs the 16,204 MiB streamed
     // peak of an RTX 4090 + 2 GiB for edit references. Re-measure if the pack changes.
-    const size_t rest_mib = options.value("direct_vae_convolution", false) ? 8'192 : 16'204 + 2'048;
+    // Metal keeps the larger figure, which streams the blocks on the same Macs as before the direct VAE convolution: the
+    // smaller one was measured on ROCm with flash attention, and Metal computes the attention scores in parts only for
+    // streamed blocks.
+    const bool direct_vae = options.value("direct_vae_convolution", false) && !device.starts_with("MTL");
+    const size_t rest_mib = direct_vae ? 8'192 : 16'204 + 2'048;
     transformer_ = missing ? size_t(15) << 30 : size_t(gguf);
     resident_ = (rest_mib << 20) + transformer_;
   }
@@ -94,15 +98,26 @@ class Placement {
     return streamed_within(available_ > used ? available_ - used : 0, needed > idle_ ? needed - idle_ : 0);
   }
 
+  // Call it first for each request, with its picture and reference tokens. After a request for which the resident model had
+  // no room, only smaller ones try it again: a large edit must not slow every later picture.
+  void start_request(size_t tokens) {
+    tokens_ = tokens;
+    available_ = tokens < too_large_ ? measured_ : 0;
+  }
+
   // The resident model or its request did not fit after all, for example because another program took memory. False: nothing to change.
   bool give_up_resident() {
     if (!offload_.streams() || available_ == 0) return false;
     available_ = 0;
+    too_large_ = tokens_;
     return true;
   }
 
   // The streamed model did not load either: let the next request try the resident one again.
-  void allow_resident() { available_ = measured_; }
+  void allow_resident() {
+    available_ = measured_;
+    too_large_ = std::numeric_limits<size_t>::max();
+  }
 
  private:
   static constexpr int kBlocks = media::QwenImage21Pipeline::kDenoiseBlocks;
@@ -132,6 +147,7 @@ class Placement {
   ggml_backend_dev_t device_ = nullptr;
   size_t transformer_ = 0, resident_ = 0, available_ = 0, measured_ = 0;
   size_t free_at_start_ = 0, others_ = 0, idle_ = 0;
+  size_t tokens_ = 0, too_large_ = std::numeric_limits<size_t>::max();
 };
 
 // The option resident_text: true keeps as many text encoder layers on the device as free memory allows, a number at most
@@ -148,6 +164,7 @@ class QwenImageBackend final : public Backend {
       : name_(name), identity_(config.at("identity")),
         noise_path_(config.value("options", json::object()).value("benchmark_noise", "")),
         device_(config.value("options", json::object()).value("device", "CPU")),
+        limits_(media::qwen_image_21_limits(device_)),
         config_(config),
         placement_(options(), device_, config.at("assets").at("root").get<std::string>()),
         streams_(placement_.streamed_blocks(0, true) > 0), runtime_(load()),
@@ -183,6 +200,7 @@ class QwenImageBackend final : public Backend {
         return invalid(key, "this Qwen Image backend does not accept this setting");
       }
     }
+    if (auto error = check_resolution(settings)) return error;  // the references are scaled by it
     if (!request.reference.empty()) request.image_references.push_back(std::move(request.reference));
     if (request.image_references.size() > 10) return invalid("image", "Qwen Image accepts up to ten references");
     std::vector<media::QwenImage21Reference> references;
@@ -194,15 +212,18 @@ class QwenImageBackend final : public Backend {
         for (const auto& bytes : request.image_references) {
           auto reference = decode_reference(bytes);
           last = media::qwen_image_21_reference_extent(reference.extent, resolution);
+          if (std::max(last.width, last.height) > 2 * limits_.output_resolution)
+            return invalid("image", "Qwen Image reference aspect ratio is too large for this device");
           reference_tokens += size_t(last.width / 16) * (last.height / 16);
-          if (reference_tokens >= media::kQwenImage21MaxLatentTokens)
-            return invalid("image", "Qwen Image edit exceeds the combined latent token limit");
+          if (reference_tokens >= limits_.latent_tokens)
+            return invalid("image", "Qwen Image edit exceeds the combined latent token limit" + beyond_base_limits());
           references.push_back(std::move(reference));
         }
-        // The picture follows the shape of the last reference. A long shape shrinks to the 1024 pixels a side may have;
+        // The picture follows the shape of the last reference. A side above the largest one shrinks the shape to it;
         // a side that the request sets stays as it is and does not shrink the other one.
         const bool free_width = !request.settings.contains("width"), free_height = !request.settings.contains("height");
-        const auto output = media::qwen_image_21_output_extent({free_width ? last.width : 0, free_height ? last.height : 0});
+        const auto output = media::qwen_image_21_output_extent({free_width ? last.width : 0, free_height ? last.height : 0},
+                                                              limits_.side);
         if (free_width) settings["width"] = output.width;
         if (free_height) settings["height"] = output.height;
       } catch (const std::invalid_argument& error) {
@@ -223,8 +244,8 @@ class QwenImageBackend final : public Backend {
       settings["steps"] = sigmas.size();
     }
     const size_t target_tokens = size_t(settings.at("width").get<int>() / 16) * (settings.at("height").get<int>() / 16);
-    if (target_tokens + reference_tokens > media::kQwenImage21MaxLatentTokens)
-      return invalid("image", "Qwen Image edit exceeds the combined latent token limit");
+    if (target_tokens + reference_tokens > limits_.latent_tokens)
+      return invalid("image", "Qwen Image edit exceeds the combined latent token limit" + beyond_base_limits());
     const auto deadline = request.deadline_ns;
     const auto prepared = std::make_shared<media::QwenImage21Prompt>();
     BufferedMediaQueue::Prepare prepare;
@@ -264,12 +285,26 @@ class QwenImageBackend final : public Backend {
     return pipeline;
   }
 
-  static Error check(const json& settings) {
+  // Why a request that the publisher's pipeline takes is refused here; empty where the full limits apply.
+  std::string beyond_base_limits() const {
+    return limits_.side == media::kQwenImage21FullLimits.side ? "" : " (larger requests need an NVIDIA GPU under Linux x86-64)";
+  }
+
+  Error check_resolution(const json& settings) const {
+    const auto& resolution = settings.at("output_resolution");
+    if (!resolution.is_number_integer() || resolution < 32 || resolution > limits_.output_resolution)
+      return invalid("output_resolution", "expected an integer between 32 and " + std::to_string(limits_.output_resolution) +
+                                              beyond_base_limits());
+    return {};
+  }
+
+  Error check(const json& settings) const {
     for (const char* axis : {"width", "height"}) {
       const auto& value = settings.at(axis);
       if (!value.is_number_integer()) return invalid(axis, "dimensions must be integers");
       const auto size = value.get<int64_t>();
-      if (size < 32 || size > 1024 || size % 32) return invalid(axis, "dimensions must be multiples of 32 from 32 to 1024");
+      if (size < 32 || size > limits_.side || size % 32)
+        return invalid(axis, "dimensions must be multiples of 32 from 32 to " + std::to_string(limits_.side) + beyond_base_limits());
     }
     const auto& steps = settings.at("steps");
     if (!steps.is_number_integer() || steps.get<int64_t>() < 1 || steps.get<int64_t>() > 100)
@@ -279,9 +314,7 @@ class QwenImageBackend final : public Backend {
       return invalid("guidance_scale", "expected a positive number no greater than 100");
     const auto& negative = settings.at("negative_prompt");
     if (!negative.is_null() && !negative.is_string()) return invalid("negative_prompt", "expected a text value");
-    const auto& resolution = settings.at("output_resolution");
-    if (!resolution.is_number_integer() || resolution < 32 || resolution > 1024)
-      return invalid("output_resolution", "expected an integer between 32 and 1024");
+    if (auto error = check_resolution(settings)) return error;
     if (const auto& sigmas = settings.at("sigmas"); !sigmas.is_null()) {
       bool valid = sigmas.is_array() && !sigmas.empty() && sigmas.size() <= 100;
       float previous = 1.0f;
@@ -332,11 +365,16 @@ class QwenImageBackend final : public Backend {
     if (settings.at("sigmas").is_array()) sigmas = settings.at("sigmas").get<std::vector<float>>();
     const auto guidance = negative_prompt ? settings.at("guidance_scale").get<float>() : 1.0f;
     const auto render = [&] {
-      return runtime_->generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel, noise,
-                                references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas, prepared,
-                                [&](int step) { queue_.progress(step, steps); });
+      try {
+        return runtime_->generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel, noise,
+                                  references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas,
+                                  prepared, [&](int step) { queue_.progress(step, steps); });
+      } catch (const media::QwenImage21PromptTooLong& error) {  // only the pipeline can count the tokens
+        throw MediaRejected(invalid("prompt", error.what() + beyond_base_limits()));
+      }
     };
     const size_t cached_tokens = reference_tokens * (negative_prompt && guidance > 1.0f ? 2 : 1);  // guidance caches them per prompt
+    placement_.start_request(size_t(width / 16) * size_t(height / 16) + cached_tokens);
     constexpr int all = media::QwenImage21Pipeline::kDenoiseBlocks;
     const auto reload = [&](bool streams) {
       std::lock_guard lock(runtime_mutex_);
@@ -402,6 +440,7 @@ class QwenImageBackend final : public Backend {
                  {"output_resolution", 1024}, {"negative_prompt", nullptr}, {"sigmas", nullptr}};
   std::string noise_path_;
   std::string device_;
+  media::QwenImage21Limits limits_;  // on this device
   json config_;
   Placement placement_;
   bool streams_;  // the loaded model has its denoising blocks in host memory

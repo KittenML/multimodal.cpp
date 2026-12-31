@@ -2,6 +2,8 @@
   <img src="docs/multimodal-banner.png" alt="KittenML Multimodal.cpp" width="800">
 </p>
 
+<h1 align="center">Multimodal.cpp by KittenML</h1>
+
 <p align="center">
   <a href="https://huggingface.co/KittenML/multimodal.cpp-ggufs"><img src="https://img.shields.io/badge/Hugging%20Face-GGUF%20models-orange" alt="Hugging Face GGUF models"></a>
   <a href="https://discord.com/invite/VJ86W4SURW"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
@@ -12,7 +14,7 @@
 
 <h3 align="center">The fastest engine for local speech, transcription, image and video models, with the least memory.</h3>
 
-<p align="center">Written in C++. One CLI. One production-ready, OpenAI-compatible server for many users at once. No Python.</p>
+<p align="center">One CLI. One production-ready server for many users at once.</p>
 
 <p align="center">
   <a href="#quickstart"><strong>Quickstart</strong></a> ·
@@ -29,36 +31,43 @@
 
 ---
 
-Multimodal.cpp runs speech synthesis, transcription, image generation and video generation locally in native C++. Run a model from the command line or serve it over an OpenAI-compatible HTTP API.
+Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech, speech-to-text, image generation and video generation models locally. Use it from the command line or as an OpenAI-compatible API server, on CPUs, NVIDIA and AMD GPUs, Apple silicon, Android and iPhone. No Python.
 
 ## Features
 
-**Speech**
+### Text-to-speech
+
 - **Voice cloning** from a short clip (Qwen3-TTS Base, OmniVoice, BreezeTTS 2, Chatterbox Turbo). Save a voice and use it by name.
 - **Preset voices and speed control.** Several voices in one text with `[voice:NAME]`, pauses with `[pause:1s]`.
 - **Streaming** as PCM, server-sent events or WebSocket.
 - **WAV, MP3, Opus, AAC, FLAC or PCM** output.
-- **Pipe text in:** `echo "Hello" | multimodal run kokoro -o hello.wav`
+- **Pipe text in** from your favourite LLM engine, or any program, to turn its answer into speech: `ollama run llama3.2 "Tell me a joke" | multimodal run kokoro -o joke.wav`. Use [`--play`](docs/cli.md) instead of `-o joke.wav` to hear it while it is still being written.
 
-**Transcription**
+### Speech-to-text
+
 - **Live**, from your microphone (`multimodal listen`, Linux, macOS and Windows), over WebSocket or as an [OpenAI Realtime session](docs/server.md#openai-realtime-transcription).
 - **Audio and video files**, several at once, with SRT or WebVTT subtitles from models that give times.
+- **[Speaker diarization](docs/cli.md#who-said-what)** adds speaker labels when transcribing a recording with a model that provides word timestamps.
 - **Skip silence and noise** with `--set vad=true`.
 
-**Images and video**
+### Image and video generation
+
 - **Make and edit pictures**, up to 10 per request, from text or your own images.
 - **Video** from text or a first frame.
 
-**Server and apps**
+### Server and apps
+
 - **OpenAI-compatible API** for speech, transcription, images and video.
 - **Works with [Open WebUI and llama-swap](docs/apps.md)**, and with Claude and Cursor through [`multimodal mcp`](docs/cli.md#use-from-an-assistant).
+- **Voice for [Home Assistant](docs/home-assistant.md)**, through the Wyoming protocol proxy wyoming_openai.
 - **[Built-in web page](docs/ui.md)** served by `multimodal serve`.
 - **Models load on demand** and unload when idle.
 
-**Install and hardware**
+### Install and hardware
+
 - **CPU, NVIDIA, AMD and Apple GPUs**, on Linux, macOS, Windows, Android and iPhone.
 - **Several precisions**, from `f32` to `q4_k`: pick one with `model:precision`.
-- **No Python** at run time, except Mithi's text frontend.
+- **No Python**.
 - **Works offline** once a model is downloaded; downloads resume and are checked.
 - **[Smaller builds](docs/build.md#smaller-builds)** with only the models you need.
 
@@ -99,7 +108,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
-The downloads include engines for many models. To build a smaller package with only the runners you need, see [Smaller builds](docs/build.md#smaller-builds).
+The downloads include engines for many models. To build and install only what you need, end the install line with `sh -s -- --only kokoro` (Windows: set `$env:MULTIMODAL_ONLY='kokoro'` first); see [Smaller builds](docs/build.md#smaller-builds).
 
 ## Run on your hardware
 
@@ -129,7 +138,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 |---|---|---|---|
 | Speech | [`breeze`](docs/models/breeze.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`chatterbox-turbo`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU; Metal (iPhone) |
+| Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA (Linux); Metal (iPhone) |
 | Speech | [`drama`](docs/models/drama.md) | iq3_xxs | CPU, CUDA, ROCm, Metal |
 | Speech | [`kitten-tts-2-gguf`](docs/models/kittentts.md) | q8_0, ternary | CPU, CUDA, ROCm, Metal |
 | Speech | [`kitten-tts-2-mini`](docs/models/kittentts.md) | f32, int8, int4 | CPU, CUDA (Linux) |
@@ -154,22 +163,23 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`kitten-asr-small-enhanced`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`kitten-asr-tiny`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`nemotron-3.5-asr-streaming`](docs/models/nemotron-asr.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm, Metal |
-| Transcription | [`moonshine-streaming-tiny`, `-small`, `-medium`](docs/models/moonshine.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm |
+| Transcription | [`moonshine-streaming-tiny`, `-small`, `-medium`](docs/models/moonshine.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`parakeet`](docs/models/parakeet.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`qwen3-asr`](docs/models/qwen3-asr.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux), ROCm, Metal |
-| Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm (Linux x86-64) |
-| Speaker embedding | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md) | f32, f16, bf16 | CPU, CUDA (Linux), ROCm (Linux) |
+| Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux, Windows), ROCm, Metal |
+| Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA (Linux x86-64, Windows), ROCm (Linux x86-64), Metal |
+| Diarization | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md#diarization) | f32, f16, bf16 | CPU, CUDA (Linux, Windows) |
+| Speaker embedding | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md) | f32, f16, bf16 | CPU, CUDA (Linux, Windows), ROCm (Linux), Metal |
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Image | [`flux2`](docs/models/flux2.md) | f32, bf16, f16, fp8, nvfp4, q8_0, q6_k, q5_k, q5_1, q5_0, q4_k, q4_1, q4_0, q3_k, q2_k | CPU, CUDA, ROCm |
-| Image | [`z-image`](docs/models/z-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm (not `f32`) |
+| Image | [`flux2`](docs/models/flux2.md) | f32, bf16, f16, fp8, nvfp4, q8_0, q6_k, q5_k, q5_1, q5_0, q4_k, q4_1, q4_0, q3_k, q2_k | CPU, CUDA, ROCm, Metal |
+| Image | [`z-image`](docs/models/z-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`minimax-h3-image`](docs/models/minimax-h3.md) † | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
 | Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Image | [`qwen-image-2.1-turbo`](docs/models/qwen-image.md#turbo) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm (x86-64 Linux) |
-| Upscaling | [`real-esrgan`](docs/models/real-esrgan.md) | f16, f32 | CPU, CUDA (x86-64 Linux) |
+| Image | [`qwen-image-2.1-turbo`](docs/models/qwen-image.md#turbo) | f32, bf16, f16, q8_0, q4_k | CPU (Linux, Windows, Android, macOS), CUDA (x86-64 Linux, Windows), ROCm (x86-64 Linux), Metal |
+| Upscaling | [`real-esrgan`](docs/models/real-esrgan.md) | f16, f32 | CPU (Linux, Windows, macOS), CUDA (x86-64 Linux), ROCm (x86-64 Linux), Metal (macOS) |
 | Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal (`q4_k` only) |
-| Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CPU (Linux), CUDA, ROCm |
+| Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CPU (Linux, Windows), CUDA, ROCm |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 
 † Requires [local model setup](docs/build.md#model-builds).
@@ -217,7 +227,7 @@ Image:
 multimodal pull qwen-image-2.1
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
-  -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","size":"128x128","steps":4,"seed":42}' \
+  -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","seed":42}' \
   | jq -r .image_b64 | base64 -d > kite.png
 ```
 
@@ -250,3 +260,13 @@ See the [HTTP API reference](docs/server.md) for every route, field and streamin
 Multimodal.cpp builds on these projects. See [NOTICE](NOTICE) and [Licences](docs/licences.md) for their licences.
 
 [ggml](https://github.com/ggml-org/ggml) · [llama.cpp](https://github.com/ggml-org/llama.cpp) · [whisper.cpp](https://github.com/ggml-org/whisper.cpp) · [audio.cpp](https://github.com/0xShug0/audio.cpp) · [edge-dit.cpp](https://github.com/THU-MIG/edge-dit.cpp) · [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) · [speech.cpp](https://github.com/nyosegawa/speech.cpp) · [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) · [kitten-inference](https://github.com/KittenML/kitten-inference) · [ONNX Runtime](https://github.com/microsoft/onnxruntime) · [eSpeak NG](https://github.com/espeak-ng/espeak-ng) · [FFmpeg](https://ffmpeg.org) · [go-ios](https://github.com/danielpaulus/go-ios)
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=kittenml%2Fmultimodal.cpp&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=kittenml/multimodal.cpp&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=kittenml/multimodal.cpp&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=kittenml/multimodal.cpp&type=date&legend=top-left" />
+ </picture>
+</a>

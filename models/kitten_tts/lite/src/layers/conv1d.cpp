@@ -118,7 +118,6 @@ static std::atomic<bool> g_conv1d_tiny_hint{false};
 void kitten_conv1d_set_tiny_hint(bool tiny)
 {
     g_conv1d_tiny_hint.store(tiny);
-    kt_x86_isa_set_tiny(tiny);  // x86_64: the int8 weights packed from now on use the AVX-512 + VNNI kernels when the CPU has them
 }
 static std::atomic<bool> g_conv1d_extreme_hint{false};
 void kitten_conv1d_set_extreme_memory_hint(bool extreme) { g_conv1d_extreme_hint.store(extreme); }
@@ -925,15 +924,22 @@ Shape Conv1dInt8::forward(const TensorView* inputs, int n_inputs,
             const int8_t* k_ptrs_stack[32];
             std::vector<const int8_t*> k_ptrs_heap;
             const int8_t** k_ptrs = k_ptrs_stack;
+            const int32_t* sum_ptrs_stack[32];
+            std::vector<const int32_t*> sum_ptrs_heap;
+            const int32_t** sum_ptrs = sum_ptrs_stack;
             if (kernel_size > (int)(sizeof(k_ptrs_stack) / sizeof(k_ptrs_stack[0]))) {
                 k_ptrs_heap.resize(kernel_size);
                 k_ptrs = k_ptrs_heap.data();
+                sum_ptrs_heap.resize(kernel_size);
+                sum_ptrs = sum_ptrs_heap.data();
             }
-            for (int k = 0; k < kernel_size; ++k)
+            for (int k = 0; k < kernel_size; ++k) {
                 k_ptrs[k] = w_per_k_packed_[k].as<int8_t>();
+                sum_ptrs[k] = w_per_k_row_sums_[k].empty() ? nullptr : w_per_k_row_sums_[k].data();
+            }
             const float* bias_ptr = bias_fp32.empty() ? nullptr : bias_fp32.data();
             conv1d_int8_ksplit(
-                A_base, k_ptrs, eff_zeros.data(), req_scale,
+                A_base, k_ptrs, sum_ptrs, eff_zeros.data(), req_scale,
                 bias_ptr, out_buf, tmp_buf,
                 inp_scratch, row_scale,
                 T_out, C_in_g, C_out, kernel_size, dilation, nthreads);

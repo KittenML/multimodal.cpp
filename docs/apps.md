@@ -38,19 +38,19 @@ In Windows PowerShell, write `$env:NAME="value"` for each `export NAME=value`.
 
 Open WebUI saves them on its first start. After that, change them in its admin panel, under Audio and Images.
 
-Pictures need a GPU; see [FLUX memory](models/flux.md#precision-and-memory). Leave out the last six settings if you don't want them. Name the image model with its precision, as above, when you pulled one other than the default.
+Pictures really want a GPU (on a 4-vCPU machine without one, a 512x512 picture took about 2 minutes); see [FLUX memory](models/flux.md#precision-and-memory). Leave out the last six settings if you don't want them. Name the image model with its precision, as above, when you pulled one other than the default.
 
 ### Open WebUI in Docker
 
 Run `multimodal serve` on your computer as usual; only Open WebUI runs in Docker. Speech and transcription were tried with Docker on Linux, not yet with Docker Desktop.
 
-With Docker Desktop on Mac or Windows (needs Multimodal.cpp 0.1.5 or later), this starts Open WebUI with speech:
+With Docker Desktop on Mac or Windows (needs Multimodal.cpp 0.1.5 or later), this starts Open WebUI with speech. For transcription and pictures too, add their settings before you first run it, as described below.
 
 ```sh
 docker run -d -p 3000:8080 -v open-webui:/app/backend/data --name open-webui -e AUDIO_TTS_ENGINE=openai -e AUDIO_TTS_OPENAI_API_BASE_URL=http://host.docker.internal:8000/v1 -e AUDIO_TTS_OPENAI_API_KEY=none -e AUDIO_TTS_MODEL=kitten-tts-nano-0.8 -e AUDIO_TTS_VOICE=Bella ghcr.io/open-webui/open-webui:main
 ```
 
-Then open <http://localhost:3000>. `host.docker.internal` is what your computer is called from inside Docker. For transcription and pictures, add the settings above with `-e`, writing `host.docker.internal` wherever they say `127.0.0.1`. If you already run Open WebUI in Docker, enter the address in its admin panel instead, under Audio. An app that connects this way can use models, but cannot download or delete them or use your saved voices.
+Then open <http://localhost:3000>. `host.docker.internal` is what your computer is called from inside Docker. For transcription and pictures, add the settings above with `-e` before the image name, writing `host.docker.internal` wherever they say `127.0.0.1`. Open WebUI saves these on its first start and ignores them later, even in a new container that keeps the `open-webui` volume. After the first start, or if you already run Open WebUI in Docker, enter the addresses and model names in its admin panel instead, under Audio and Images. An app that connects this way can use models, but cannot download or delete them or use your saved voices.
 
 On Linux, add `--network=host` to that command, leave out `-p 3000:8080`, write `127.0.0.1` wherever it says `host.docker.internal`, and open <http://localhost:8080>.
 
@@ -71,6 +71,28 @@ llama-swap --config config.yaml --listen 127.0.0.1:9292
 ```
 
 Apps then use `http://127.0.0.1:9292/v1`.
+
+## LocalAI
+
+File transcription through [LocalAI's `localai-proxy` backend](https://github.com/mudler/LocalAI/tree/v5.3.1/backend/go/localai-proxy) passed on Debian 12 x86-64 with LocalAI 5.3.1 and a transparent loopback relay. To connect the backend directly on the same machine, start Multimodal.cpp:
+
+```sh
+multimodal pull whisper-turbo:f16 --device cpu
+multimodal serve --host 127.0.0.1 --port 8000 --device cpu --models whisper-turbo --no-ui
+```
+
+Add `whisper-turbo-local.yaml` to LocalAI's models directory and use `whisper-turbo-local` on LocalAI's `/v1/audio/transcriptions` endpoint.
+
+```yaml
+name: whisper-turbo-local
+backend: localai-proxy
+known_usecases: [transcript]
+proxy:
+  upstream_url: http://127.0.0.1:8000
+  upstream_model: whisper-turbo:f16
+```
+
+For speech generation, call Multimodal.cpp's `/v1/audio/speech` directly. LocalAI 5.3.1's proxy sends speech requests to `/tts`, which returns 404 on Multimodal.cpp.
 
 ## Web pages
 

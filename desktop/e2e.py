@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Checks the built desktop app the way a user meets it, on a computer it may change. Run by
+.github/workflows/desktop.yml.
+
+  python3 e2e.py installed APP  an installed app where the engine is not: it installs it and shows the page, quitting
+                                stops the server, the second start is timed, and ending the app by force stops the
+                                server too
+  python3 e2e.py hooked APP     a build with the e2e feature, a test token and POSTHOG_HOST=http://127.0.0.1:8765:
+                                what is sent and that other programs' requests are not, the off switch, the
+                                microphone, saving a file, reusing a running server, a server that stops
+"""
+import atexit
+import getpass
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import psutil
+
+HERE = pathlib.Path(__file__).resolve().parent
+OUT = pathlib.Path(os.environ.get("E2E_OUT", "e2e-out")).resolve()
+HOME = pathlib.Path.home()
+WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
+if WINDOWS:
+    DATA = pathlib.Path(os.environ["APPDATA"]) / "com.kittenml.multimodal"
+    PREFIX = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Multimodal.cpp"
+    ENGINE = PREFIX / "bin" / "multimodal.exe"
+else:
+    DATA = HOME / ("Library/Application Support" if MAC else ".local/share") / "com.kittenml.multimodal"
+    PREFIX = HOME / ".local" / "lib" / "multimodal"
+    ENGINE = HOME / ".local" / "bin" / "multimodal"
+ENGINE_NAMES = {"multimodal", "multimodal.exe", "multimodal-server", "multimodal-server.exe"}
+BEGAN = time.time()  # processes older than this check are not the app's
+
+
+def get(url):
+    try:
+        return urllib.request.urlopen(url, timeout=2).read()
+    except OSError:
+        return None
+
+
+def server_up():
+    return get("http://127.0.0.1:8000/health") is not None
+
+
+def engine_processes():
+    return [p for p in psutil.process_iter(["name", "create_time"])
+            if p.info["name"] in ENGINE_NAMES and (p.info["create_time"] or 0) >= BEGAN]
+
+
+def wait(what, seconds, check):
+    end = time.time() + seconds
+    while time.time() < end:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.5)
+    screenshot("timeout")
+    raise AssertionError(f"timed out: {what}")
+
+
+def clean_up():
+    """A failed check must not leave the app running: the workflow step would wait for it."""
+    for process in psutil.Process().children(recursive=True):
+        try:
+            process.kill()
+        except psutil.Error:
+            pass
+    log = DATA / "server.log"
+    if log.exists():
+        print("server.log, last lines:", *log.read_text(errors="replace").splitlines()[-20:], sep="\n")
+
+
+def fresh():
+    """A computer where neither the app nor the engine has run."""
+    shutil.rmtree(DATA, ignore_errors=True)
+    shutil.rmtree(PREFIX, ignore_errors=True)
+    if not WINDOWS:
+        ENGINE.unlink(missing_ok=True)
+
+
+def screenshot(name):
+    path = str(OUT / f"{name}.png")
+    if MAC:
+        command = ["screencapture", "-x", path]
+    elif WINDOWS:
+        command = ["powershell", "-NoProfile", "-Command",
+                   "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+                   "$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "
+                   "$p = New-Object System.Drawing.Bitmap $b.Width, $b.Height; "
+                   "[System.Drawing.Graphics]::FromImage($p).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); "
+                   f"$p.Save('{path}')"]
+    else:
+        command = ["import", "-window", "root", path]
+    subprocess.run(command, check=False)
+
+
+class App:
+    def __init__(self, path, name, env=None):
+        self.lines, self.times = [], []
+        self.started = time.time()
+        self.process = subprocess.Popen([path], env={**os.environ, **(env or {})}, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+        threading.Thread(target=self.read, args=(OUT / f"{name}.log",), daemon=True).start()
+
+    def read(self, log):
+        with open(log, "w", encoding="utf-8") as file:
+            for line in self.process.stdout:
+                self.times.append(time.time())
+                self.lines.append(line.rstrip())
+                file.write(f"{time.time() - self.started:7.1f} {line}")
+                file.flush()
+                print(f"  {log.stem} {time.time() - self.started:7.1f} {line.rstrip()}", flush=True)
+
+    def heard(self, start):
+        """When the app first said this, also after it has shown an error."""
+        return next((when for when, line in zip(self.times, self.lines) if line.startswith(start)), None)
+
+    def alive(self):
+        assert self.process.poll() is None, f"the app ended with {self.process.returncode}: {self.lines[-20:]}"
+        failed = next((line for line in self.lines if line.startswith("failed: ")), None)
+        assert not failed, f"the app shows an error: {self.lines[-20:]}"
+
+    def said(self, start):
+        self.alive()
+        return next((line for line in self.lines if line.startswith(start)), None)
+
+    def page_loaded(self):
+        """The server's log shows what the page in the window asked for."""
+        self.alive()
+        log = DATA / "server.log"
+        return log.exists() and log.stat().st_mtime >= self.started and "GET /v1/models " in log.read_text(errors="replace")
+
+    def quit(self):
+        """As the user closes it, so that the app gets to stop what it started."""
+        if WINDOWS:
+            subprocess.run(["taskkill", "/PID", str(self.process.pid)], check=True)
+        elif MAC:
+            swift = f"import AppKit; NSRunningApplication(processIdentifier: {self.process.pid})!.terminate()"
+            subprocess.run(["swift", "-e", swift], check=True)
+        else:
+            subprocess.run(["wmctrl", "-c", "Multimodal.cpp"], check=True)
+        self.process.wait(timeout=60)
+
+
+def memory(app):
+    """MB of the app's own processes (PSS on Linux, resident elsewhere) and of the idle engine."""
+    root = psutil.Process(app.process.pid)
+    family = [root, *root.children(recursive=True)]
+    if MAC:  # WebKit's processes are started by the system, not by the app
+        family += [p for p in psutil.process_iter(["name", "create_time"])
+                   if (p.info["name"] or "").startswith("com.apple.WebKit") and p.info["create_time"] >= app.started - 1]
+    totals, each = {"app": 0.0, "engine": 0.0}, []
+    for process in family:
+        try:
+            linux = sys.platform.startswith("linux")
+            size = (process.memory_full_info().pss if linux else process.memory_info().rss) / 1e6
+            private = process.memory_full_info().uss / 1e6 if WINDOWS else None
+            name = process.name()
+        except psutil.Error:
+            continue
+        totals["engine" if name in ENGINE_NAMES else "app"] += size
+        each.append({"name": name, "mb": round(size, 1), **({"private_mb": round(private, 1)} if private else {})})
+    return {**{key: round(value) for key, value in totals.items()}, "processes": each}
+
+
+def force_quit(app):
+    """As a crash or the task manager would: the app gets no say."""
+    root = psutil.Process(app.process.pid)
+    if not root.name().startswith("multimodal-desk"):  # an AppImage's launcher
+        root = next(p for p in root.children() if p.name().startswith("multimodal-desk"))
+    root.kill()
+
+
+def installed(path):
+    if WINDOWS:  # the engine's own folder, the same whatever the case: clearing its models must not take the app
+        home = os.path.normcase(os.path.join(os.environ["LOCALAPPDATA"], "multimodal")) + os.sep
+        assert not os.path.normcase(path).startswith(home), f"the app is installed in the engine's folder: {path}"
+    fresh()
+    app = App(path, "first-run")
+
+    def pictures():  # beside the wait, so that they do not count in its time
+        for seconds in (3, 8, 20):
+            time.sleep(max(0, app.started + seconds - time.time()))
+            screenshot(f"starting-{seconds}s")
+
+    threading.Thread(target=pictures, daemon=True).start()
+    wait("the page in the window", 900, app.page_loaded)
+    first = time.time() - app.started
+    time.sleep(10)
+    screenshot("page")
+    used = memory(app)
+    app.quit()
+    wait("the server gone after quitting", 30, lambda: not server_up() and not engine_processes())
+    app = App(path, "second-run")
+    wait("the page on the second start", 120, app.page_loaded)
+    second = time.time() - app.started
+    app.quit()
+    wait("the server gone after quitting", 30, lambda: not server_up() and not engine_processes())
+    app = App(path, "forced")
+    wait("the page before the app is ended by force", 120, app.page_loaded)
+    force_quit(app)
+    wait("the server gone after the app was ended by force", 30, lambda: not server_up() and not engine_processes())
+    return {"first_start_s": round(first, 1), "second_start_s": round(second, 1), "memory": used}
+
+
+def mock_posthog():
+    events = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"])).decode()
+            assert self.path == "/i/v0/e/", self.path
+            events.append(raw)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":1}')
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return events
+
+
+def another_program():
+    """Uses the app's server as a terminal or another app would: none of it is the person's use of this app."""
+    def post(path, body):
+        request = urllib.request.Request("http://127.0.0.1:8000" + path, json.dumps(body).encode(),
+                                         {"Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(request, timeout=60).read()
+        except urllib.error.HTTPError:
+            pass  # a refused request is listed by the server too
+
+    post("/v1/audio/translations", {})
+    post("/v1/models/pull", {"model": "kitten-tts-nano-0.8:int8"})
+    wait("the other program's download", 600, lambda: "int8" in next(
+        model for model in json.loads(get("http://127.0.0.1:8000/v1/models") or b'{"data": []}')["data"]
+        if model["id"] == "kitten-tts-nano-0.8").get("pulled_precisions", []))
+
+
+def check_events(events):
+    for raw in events:
+        for private in ("xyzzyplugh", "secret", str(HOME), "/home/", "/Users/", "Users\\", getpass.getuser() + "/"):
+            assert private not in raw, f"{private!r} was sent: {raw}"
+    bodies = [json.loads(raw) for raw in events]
+    for body in bodies:
+        assert body["api_key"] == "phc_e2e" and len(body["distinct_id"]) == 36
+        assert body["properties"]["$ip"] == "0.0.0.0" and body["properties"]["$process_person_profile"] is False
+    by_name = {}
+    for body in bodies:
+        by_name.setdefault(body["event"], []).append({k: v for k, v in body["properties"].items() if not k.startswith("$")})
+    assert set(by_name) == {"app_opened", "engine_installed", "model_downloaded", "request"}, by_name
+    requests = by_name["request"]
+    assert all(r["route"] != "/v1/audio/translations" for r in requests), f"another program's request was counted: {requests}"
+    downloads = [d["model"] for d in by_name["model_downloaded"]]
+    assert downloads == ["kitten-tts-nano-0.8:f32"], f"another program's download was counted: {downloads}"
+    assert all(set(r) == {"route", "model", "status", "duration_ms", "app_version", "os", "arch"} for r in requests)
+    assert {(r["route"], r["model"], r["status"] < 400) for r in requests} >= {
+        ("/v1/audio/speech", "kitten-tts-nano-0.8:f32", True), ("/v1/audio/speech", "other", False),
+        ("/v1/audio/transcriptions/stream", "other", True)}, requests
+    assert by_name["app_opened"][0]["ram_gb"] > 0, by_name
+    return by_name
+
+
+def hooked(path):
+    events = mock_posthog()
+    env = {"E2E_SCRIPT": str(HERE / "e2e.js")}
+    downloads = HOME / "Downloads"
+    downloads.mkdir(exist_ok=True)
+    if not WINDOWS and not MAC:  # a desktop session has this; a build machine may not
+        (HOME / ".config").mkdir(exist_ok=True)
+        (HOME / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+    for old in downloads.glob("multimodal-e2e*"):
+        old.unlink()
+
+    fresh()
+    app = App(path, "tracking", env)
+    wait("the first-run notice", 60, lambda: app.said("TITLE E2E notice"))
+    time.sleep(2)
+    screenshot("notice")
+    assert not events, f"sent before the notice was answered: {events}"
+    probe = wait("the microphone check", 900, lambda: app.said("TITLE E2E probe "))
+    done = wait("the requests", 600, lambda: app.said("TITLE E2E done") or app.said("TITLE E2E error"))
+    assert done == "TITLE E2E done", done
+    wait("the events", 30, lambda: len(events) >= 5)
+    another_program()
+    time.sleep(8)
+    screenshot("after-requests")
+    sent = check_events(events)
+    heard = json.loads(probe.removeprefix("TITLE E2E probe "))
+    assert heard["secure"] and heard["media"] and heard["worklet"], f"the page cannot record: {heard}"
+    if not WINDOWS and not MAC:  # the only build machine with a microphone, a pretend one
+        assert heard.get("samples", 0) > 0, f"no sound reached the page: {heard}"
+    saved = [file.name for file in downloads.glob("multimodal-e2e*")]
+    app.quit()
+    wait("the server gone after quitting", 30, lambda: not server_up() and not engine_processes())
+
+    settings = json.loads((DATA / "settings.json").read_text())
+    (DATA / "settings.json").write_text(json.dumps({**settings, "telemetry": False}))
+    count = len(events)
+    app = App(path, "switched-off", env)
+    wait("the requests", 600, lambda: app.said("TITLE E2E done"))
+    time.sleep(8)
+    assert len(events) == count, f"sent while switched off: {events[count:]}"
+    app.quit()
+    wait("the server gone after quitting", 30, lambda: not server_up() and not engine_processes())
+
+    server = subprocess.Popen([str(ENGINE), "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait("our own server", 60, server_up)
+    before = (DATA / "server.log").stat().st_mtime
+    app = App(path, "reuse", env)
+    wait("the requests", 600, lambda: app.said("TITLE E2E done"))
+    app.quit()
+    time.sleep(3)
+    assert server_up() and server.poll() is None, "quitting stopped a server the app did not start"
+    assert (DATA / "server.log").stat().st_mtime == before, "the app started a second server"
+    # A server that stops under the app: its page must not go on talking to whoever takes the port next.
+    app = App(path, "server-gone", env)
+    wait("the requests", 600, lambda: app.said("TITLE E2E done"))
+    # An app that only looks now and then would be late here, if it looked when its page came and every 2 s after.
+    time.sleep((0.3 - (time.time() - app.heard("TITLE Speech"))) % 2)
+    server.terminate()
+    server.wait(timeout=30)
+    ended = time.time()
+    left = wait("the app saying that the engine stopped", 30, lambda: app.heard("failed: The engine stopped"))
+    wait("the app's own page with Try again", 30, lambda: app.heard("TITLE E2E shows Something went wrong, Try again"))
+    assert left - ended < 0.5, f"the server's page stayed for {left - ended:.1f} s after its server"
+    app.quit()
+    return {"probe": heard, "saved": saved, "events": sent}
+
+
+if __name__ == "__main__":
+    OUT.mkdir(parents=True, exist_ok=True)
+    atexit.register(clean_up)
+    mode, app_path = sys.argv[1:]
+    result = {"installed": installed, "hooked": hooked}[mode](app_path)
+    print(json.dumps(result, indent=1))
+    name = f"{mode}-{pathlib.Path(app_path).suffix.lstrip('.') or 'app'}.json"
+    (OUT / name).write_text(json.dumps(result, indent=1))
+    if mode == "hooked" and not result["saved"]:
+        sys.exit("the file the page saved did not reach the Downloads folder")

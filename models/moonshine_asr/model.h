@@ -22,7 +22,10 @@ constexpr int kTokensPerSecondX10 = 65;  // the publisher's limit of 6.5 tokens 
 class Model {
  public:
   Model(const std::filesystem::path& pack, int threads, int slots, ggml_backend_t backend);  // takes the backend
+  // Another compute lane over the same weights, with its own backend (which it takes), caches and graphs.
+  Model(const Model& other, ggml_backend_t backend);
   ~Model();
+  void set_threads(int threads);  // of the CPU backend; no effect on a GPU
 
   int max_positions() const;
   int eos() const;

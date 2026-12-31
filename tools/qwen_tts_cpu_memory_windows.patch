@@ -1,0 +1,55 @@
+diff --git a/src/kv-cache.h b/src/kv-cache.h
+index 2d88c25..16ee2fd 100644
+--- a/src/kv-cache.h
++++ b/src/kv-cache.h
+@@ -30,6 +30,11 @@
+ #if defined(__linux__)
+ #    include <sys/mman.h>
+ #    include <unistd.h>
++#elif defined(_WIN32)
++#    ifndef NOMINMAX
++#        define NOMINMAX
++#    endif
++#    include <windows.h>
+ #endif
+ 
+ struct KVCache {
+@@ -82,6 +87,21 @@ static void kv_cache_zero(ggml_backend_buffer_t buffer) {
+             return;
+         }
+     }
++#elif defined(_WIN32)
++    // Pages that are decommitted and committed again read as zero and become resident on first touch.
++    if (ggml_backend_buffer_is_host(buffer)) {
++        uint8_t *       base  = (uint8_t *) ggml_backend_buffer_get_base(buffer);
++        const size_t    size  = ggml_backend_buffer_get_size(buffer);
++        const uintptr_t page  = 4096;
++        uint8_t *       first = (uint8_t *) (((uintptr_t) base + page - 1) & ~(page - 1));
++        uint8_t *       last  = (uint8_t *) (((uintptr_t) base + size) & ~(page - 1));
++        if (last > first && VirtualFree(first, (size_t) (last - first), MEM_DECOMMIT)) {
++            GGML_ASSERT(VirtualAlloc(first, (size_t) (last - first), MEM_COMMIT, PAGE_READWRITE));
++            std::memset(base, 0, (size_t) (first - base));
++            std::memset(last, 0, (size_t) (base + size - last));
++            return;
++        }
++    }
+ #endif
+     ggml_backend_buffer_clear(buffer, 0);
+ }
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+index 5b689ca..645901c 100644
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -59,6 +59,12 @@ static void wctx_init(WeightCtx * wctx, int n_tensors) {
+ 
+ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+     const auto * option = std::getenv("MM_QWEN_TTS_MAPPED_WEIGHTS");
++#if defined(_WIN32)
++    // Windows maps by default: a copy keeps the file pages it read resident beside it. MM_QWEN_TTS_MAPPED_WEIGHTS=0 copies.
++    if (!option) {
++        option = "1";
++    }
++#endif
+     if (!option || option[0] != '1' || option[1] != '\0' ||
+         ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+         return 0;

@@ -1,4 +1,4 @@
-# Sano
+# Sano text-to-speech
 
 ## Run it
 

@@ -1,4 +1,4 @@
-# Moonshine Streaming
+# Moonshine Streaming speech-to-text
 
 Moonshine Streaming transcribes English speech, from recordings or from live audio. It comes in three sizes: `moonshine-streaming-tiny`, `moonshine-streaming-small` and `moonshine-streaming-medium`. Bigger is more accurate and slower.
 
@@ -19,7 +19,7 @@ multimodal serve
 
 ### Transcription
 
-A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. Recordings over 30 seconds are split into parts.
+A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. Recordings over 30 seconds are split into parts. `max_chunk_sec`, from 1 to 30, makes the parts shorter; each is cut at its quietest point, and very short parts can split a word. `max_tokens` caps the words of each part, in tokens of the model; without it a part gets up to 6.5 tokens for each second of audio, as the publisher sets it. On the command line use `--set`; over HTTP, `control={"max_chunk_sec":10}`.
 
 ```sh
 multimodal run moonshine-streaming-tiny speech.wav
@@ -55,9 +55,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several requests at once
 
-`multimodal serve` transcribes up to 16 requests at the same time on a GPU and 4 on a CPU, and lets further ones wait. Send them in parallel; there is nothing to set. Requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
+`multimodal serve` transcribes up to 16 requests at the same time on a GPU and 8 on a CPU on Linux x86-64, and lets further ones wait. Other CPUs take one at a time. Send them in parallel; there is nothing to set. On a GPU, requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
 
 On a CPU the model computes on one thread per physical core, up to 8, unless `--threads` says otherwise. The [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`.
+
+### Many requests on a many-core server
+
+The `lanes` setting is for a server that transcribes many recordings at once on a processor with more than 8 L3 caches, such as an AMD EPYC with 12 or 16 of them (`lscpu` shows the number; Linux x86-64). Recordings that arrive together are then worked on by up to that many workers, which share the threads. Raise it to 8 there to get more uploaded recordings through, and leave it at 1 everywhere else: with 8 caches or fewer it can make a server slower.
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=moonshine-streaming-small -F file=@speech.wav -F lanes=8
+```
+
+It is read when the model loads: start the server with `multimodal serve --set lanes=8`, or send it with every request, over HTTP as `lanes` or with `multimodal run ... --set lanes=8`. It costs memory (about 0.5 to 0.7 GB more under load with recordings of a few seconds), kept until the model unloads and not counted by `--max-memory`. The slowest requests can take longer than without it, and live streams gain little (Medium F32 streams get later), so keep it only if it helps your own load.
 
 ### Streaming
 
@@ -83,6 +94,6 @@ Text arrives each time the speaker pauses for over half a second, or after 20 se
 
 ## Precisions and memory
 
-Each size comes as `f32` (the default), `bf16`, `f16` and `q8_0`. It runs on Linux x86-64, on a CPU, an NVIDIA card (CUDA) or an AMD card (ROCm). The weights are [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny). [Licences](../licences.md)
+Each size comes as `f32` (the default), `bf16`, `f16` and `q8_0`. It runs on Linux x86-64, on a CPU, an NVIDIA card (CUDA) or an AMD card (ROCm), on Linux ARM64 CPUs, on the CPU of Android phones, and on Apple silicon Macs, on the CPU or with Metal, and on Windows on a CPU or with CUDA. On an iPhone it runs with Metal: add `--device iphone`. The weights are [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny). [Licences](../licences.md)
 
 [Build from source](../build.md)

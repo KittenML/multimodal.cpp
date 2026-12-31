@@ -1,0 +1,61 @@
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index d2d754b..1d9be45 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -346,6 +346,44 @@ static ed_image_t tensor_frame_to_image(const sd::Tensor<float>& tensor, int fra
+     return image;
+ }
+ 
++// Releases weights kept on the GPU for one sampling run, on every way out of it.
++struct KeptWeights {
++    GGMLRunner* runner = nullptr;
++    ~KeptWeights() {
++        if (runner != nullptr) {
++            runner->release_params_after_phase();
++        }
++    }
++};
++
++// A DiT that the load-time plan streams can still fit while it samples: the text encoder is done and the VAE is not on the
++// GPU yet. Wan2.2 TI2V-5B on 12 GB is 9.3 GB of weights and a 0.7 GB compute buffer in 11.3 GB free. Then it is uploaded
++// once and stays for all passes, not in segments on every pass (40 times 9.3 GB for a 20-step clip), and leaves before the
++// VAE decodes. ED_WAN_KEEP_DIT=0 streams every pass.
++static GGMLRunner* keep_weights_for_sampling(ModelRuntime& runtime, DiffusionModel& model, const sd::Tensor<float>& latent) {
++    GGMLRunner* runner = model.weights_runner();
++    const char* env    = std::getenv("ED_WAN_KEEP_DIT");
++    if ((env != nullptr && std::strcmp(env, "0") == 0) || runner == nullptr || latent.shape().size() < 3 ||
++        runner->get_params_backend() == runner->get_runtime_backend()) {  // resident already
++        return nullptr;
++    }
++    const auto* parallel_context = runtime.parallel_context();
++    if (parallel_context != nullptr && parallel_context->enabled()) {
++        return nullptr;
++    }
++    const size_t compute = model.measure_compute_buffer_at(static_cast<int>(latent.shape()[0]),
++                                                           static_cast<int>(latent.shape()[1]),
++                                                           static_cast<int>(latent.shape()[2] - 1) * 4 + 1);
++    const size_t weights = model.get_params_buffer_size();
++    const size_t free    = runtime.phase_staging_budget_bytes();
++    const bool fits = compute > 0 && weights + runtime.phase_staging_headroom_bytes(compute) <= free &&
++                      runner->stage_params_for_phase();
++    LOG_INFO("wan denoiser %s: %.2f GB weights, %.2f GB compute buffer, %.2f GB free",
++             fits ? "stays on the GPU while sampling" : "is streamed in segments", weights / (1024.0 * 1024.0 * 1024.0),
++             compute / (1024.0 * 1024.0 * 1024.0), free / (1024.0 * 1024.0 * 1024.0));
++    return fits ? runner : nullptr;
++}
++
+ }  // namespace
+ 
+ WanPipeline::WanPipeline(SDVersion version)
+@@ -1252,6 +1290,11 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+ 
+     sd::Tensor<float> x = x_start;
+     GenerationControl* control = runtime_ != nullptr ? runtime_->generation_control() : nullptr;
++    // Step caches and VACE use GPU memory that the measurement does not count: they keep the streamed weights.
++    KeptWeights kept;
++    if (runtime_ != nullptr && !cache_enabled && vace_context.empty()) {
++        kept.runner = keep_weights_for_sampling(*runtime_, *model, x_start);
++    }
+     for (size_t i = 0; i + 1 < sigmas.size(); ++i) {
+         if (control != nullptr && control->should_cancel()) {
+             control->mark_cancelled();

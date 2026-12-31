@@ -5,18 +5,20 @@
 // Load: mm_model_desc.pack = the weight pack (published `.gguf`, or `*.bin` from tools/convert_pack.py). Options (options_json):
 //   "bmax": 64          decode slots (largest row bucket)          "maxlen": 1024   backbone KV positions per slot
 //   "max_admit": 8      admissions per tick while rows generate     "graphs": true
-//   "g2p_library": "libsea_g2p_rs.so" (sea-g2p C ABI)   "g2p_dict": "sea_g2p.bin"   "perth_dir": ""
+//   "g2p_library": "libsea_g2p_rs.so" or "sea_g2p_rs.dll" (sea-g2p C ABI)   "g2p_dict": "sea_g2p.bin"   "perth_dir": ""
 //   "frontends": 4      concurrent front-end workers (sea-g2p handles are per thread)
 //   "output_threads": 4 Perth + PCM workers (requests sharded by id; in order within a request)
 //   "codec_align": 4    steady codec blocks of all rows are decoded together every this many ticks
 //   "perth_dir": dir with perth.gguf or perth.bin (tools/convert_perth.py) + libsoxr.so.0 (python-soxr's bundled libsoxr)
 // Request controls: vendor sampler (temperature, top_k, top_p, repetition_penalty; defaults = vendor pins
 // 0.8 / 25 / 0.95 / 1.2), max_new_tokens = frame budget per chunk (default 300), seed (MM_REQ_SEED).
+#ifndef _WIN32
 #include <execinfo.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -35,6 +37,7 @@
 #include "../backend.h"
 #include "vc/registry.h"
 #include "vn_conductor.h"
+#include "vn_dl.h"
 #include "vn_engine.h"
 #include "vn_frontend.h"
 #include "vn_perth.h"
@@ -44,6 +47,7 @@ namespace {
 
 constexpr int kRate = 48000;
 
+#ifndef _WIN32
 // Diagnostics only (env VN_CRASH_TRACE=1): on SIGSEGV/SIGBUS/SIGABRT print the faulting thread's backtrace, the fault
 // address and the process map to stderr, then re-raise with the default action. Off by default: a plugin must not own
 // the process's signal handlers in production.
@@ -85,6 +89,7 @@ void install_crash_trace() {
     sigaction(SIGABRT, &sa, nullptr);
   });
 }
+#endif
 
 std::string env_or(const char* k, const std::string& d) {
   const char* v = std::getenv(k);
@@ -97,7 +102,9 @@ class VieneuCuda final : public vc::ModelInstance, public vn::OutputSink {
   ~VieneuCuda() override { shutdown(); }
 
   Status init(const LoadContext& ctx) {
+#ifndef _WIN32
     install_crash_trace();
+#endif
     vc::json::Value opt;
     std::string err;
     if (!vc::json::parse(ctx.options_json.empty() ? "{}" : ctx.options_json, &opt, &err))
@@ -113,7 +120,7 @@ class VieneuCuda final : public vc::ModelInstance, public vn::OutputSink {
     err = engine_.load(ctx.desc->pack, eo, ctx.device);
     if (!err.empty()) return Status::Error(MM_ERR_INVALID_REQUEST, "vieneu-cuda load: " + err, "pack");
     const auto* cfg = engine_.header().get("config");
-    const std::string lib = opt.string_or("g2p_library", env_or("VN_G2P_LIBRARY", "libsea_g2p_rs.so"));
+    const std::string lib = opt.string_or("g2p_library", env_or("VN_G2P_LIBRARY", vn::kSeaG2pLibrary));
     const std::string dict = opt.string_or("g2p_dict", env_or("VN_G2P_DICT", "sea_g2p.bin"));
     const int nfe = std::max(1, (int)opt.number_or("frontends", 4));
     for (int i = 0; i < nfe; ++i) {

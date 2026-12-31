@@ -8,16 +8,13 @@
 //   - Groups are joined with ", ", except that the units group is joined with " and " when it is below 100.
 #include "num_words.hpp"
 
-#include <vector>
-
 namespace kt_tinyen {
 namespace {
 
+// Keep the existing input limits while spelling the number directly from its digits.
 #if defined(__SIZEOF_INT128__)
-using uint_big = unsigned __int128;  // up to 36 digits
 constexpr size_t kMaxDigits = 36;
 #else
-using uint_big = unsigned long long;  // compilers without a 128-bit integer (MSVC): up to 19 digits
 constexpr size_t kMaxDigits = 19;
 #endif
 
@@ -46,34 +43,28 @@ void say_group(unsigned n, std::string& out) {  // 1 <= n <= 999
     if (r) say_below_100(r, out);
 }
 
-bool read_digits(std::string_view s, uint_big& value) {
-    if (s.empty()) return false;
-    size_t first = s.find_first_not_of('0');
-    size_t significant = first == std::string_view::npos ? 0 : s.size() - first;
-    if (significant > kMaxDigits) return false;
-    value = 0;
-    for (char c : s) {
-        if (c < '0' || c > '9') return false;
-        value = value * 10 + (unsigned)(c - '0');
-    }
-    return true;
+bool trim_number(std::string_view& digits) {
+    if (digits.empty()) return false;
+    const size_t first = digits.find_first_not_of('0');
+    digits.remove_prefix(first == std::string_view::npos ? digits.size() : first);
+    return digits.size() <= kMaxDigits && digits.find_first_not_of("0123456789") == std::string_view::npos;
 }
 
-std::string say_cardinal(uint_big v) {
-    if (v == 0) return "zero";
-    unsigned groups[12] = {};
-    int top = -1;
-    for (int g = 0; v != 0 && g < 12; ++g, v /= 1000) {
-        groups[g] = (unsigned)(v % 1000);
-        top = g;
-    }
+unsigned read_group(std::string_view digits) {  // one to three validated decimal digits
+    unsigned value = 0;
+    for (char digit : digits) value = value * 10 + static_cast<unsigned>(digit - '0');
+    return value;
+}
+
+std::string say_cardinal(std::string_view digits) {
+    if (digits.empty()) return "zero";
     std::string out;
-    bool first = true;
-    for (int g = top; g >= 0; --g) {
-        unsigned n = groups[g];
+    size_t end = (digits.size() - 1) % 3 + 1;
+    for (size_t start = 0; start < digits.size(); start = end, end += 3) {
+        const unsigned n = read_group(digits.substr(start, end - start));
         if (!n) continue;
-        if (!first) out += (g == 0 && n < 100) ? " and " : ", ";
-        first = false;
+        const size_t g = (digits.size() - end) / 3;
+        if (!out.empty()) out += (g == 0 && n < 100) ? " and " : ", ";
         say_group(n, out);
         if (g) { out += ' '; out += kScale[g]; }
     }
@@ -96,8 +87,8 @@ std::string ordinal_word(const std::string& w) {
 }  // namespace
 
 std::string num_cardinal(std::string_view digits) {
-    uint_big v;
-    return read_digits(digits, v) ? say_cardinal(v) : std::string(digits);
+    auto number = digits;
+    return trim_number(number) ? say_cardinal(number) : std::string(digits);
 }
 
 std::string num_cardinal(long long v) {
@@ -116,13 +107,14 @@ std::string num_ordinal(std::string_view digits) {
 std::string num_year(std::string_view digits) {
     // A year is said in two halves ("nineteen eighty-four", "nineteen hundred", "nineteen oh-five"), except when the
     // first half is 0 or 100+, or a whole ten with a second half below 10 ("two thousand and five", "one thousand").
-    uint_big v;
-    if (!read_digits(digits, v)) return std::string(digits);
-    uint_big century = v / 100;
-    unsigned rest = (unsigned)(v % 100);
-    bool whole = century == 0 || century >= 100 || (century % 10 == 0 && rest < 10);
-    if (whole) return say_cardinal(v);
-    std::string out = say_cardinal(century);
+    auto number = digits;
+    if (!trim_number(number)) return std::string(digits);
+    if (number.size() < 3 || number.size() > 4) return say_cardinal(number);
+    const auto first = number.substr(0, number.size() - 2);
+    const unsigned century = read_group(first);
+    const unsigned rest = read_group(number.substr(first.size()));
+    if (century % 10 == 0 && rest < 10) return say_cardinal(number);
+    std::string out = say_cardinal(first);
     out += ' ';
     if (rest == 0) out += "hundred";
     else if (rest < 10) { out += "oh-"; out += kUnder20[rest]; }

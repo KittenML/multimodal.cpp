@@ -15,6 +15,7 @@ usage: export_mithi_pack.py --assets assets/mithi --out path/to/pack
 import argparse
 import hashlib
 import json
+import locale
 import os
 import struct
 import subprocess
@@ -54,6 +55,8 @@ def sha256(path):
 
 
 def main():
+    if sys.platform == "win32":
+        locale.setlocale(locale.LC_CTYPE, ".UTF8")  # sentencepiece opens narrow paths, as under C:\\Users\\jörg
     ap = argparse.ArgumentParser()
     ap.add_argument("--assets", required=True)
     ap.add_argument("--out", required=True)

@@ -1,4 +1,4 @@
-# Wan2.2 TI2V-5B
+# Wan2.2 TI2V-5B video generation
 
 ## Run it
 

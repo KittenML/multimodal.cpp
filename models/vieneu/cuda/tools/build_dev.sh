@@ -7,7 +7,7 @@ mkdir -p "$OUT"
 NV="nvcc -O3 -std=c++17 -arch=$ARCH -lineinfo -I$SRC/core/include -I$SRC"
 $NV -c "$SRC/kernels/gpu/vieneu/vn_lm.cu" -o "$OUT/vn_lm.o" &
 $NV -fmad=false -c "$SRC/kernels/gpu/vieneu/vn_codec.cu" -o "$OUT/vn_codec.o" &
-CXX="g++ -O2 -std=c++17 -I/usr/local/cuda/include -I$SRC/core/include -I$SRC"
+CXX="g++ -O2 -std=c++20 -I/usr/local/cuda/include -I$SRC/core/include -I$SRC"
 $CXX -c "$SRC/models/vieneu/cuda/vn_engine.cc" -o "$OUT/vn_engine.o" &
 $CXX -c "$SRC/core/src/registry/json_lite.cc" -o "$OUT/json_lite.o" &
 $CXX -c "$SRC/models/vieneu/cuda/tools/vn_cli.cc" -o "$OUT/vn_cli.o" &

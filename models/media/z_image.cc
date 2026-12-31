@@ -11,6 +11,13 @@
 #include "parallel_load.h"
 #include "qwen3_vl_text.h"
 #include "qwen_image_tokenizer.h"
+#include "registered_memory.h"
+#include "shared_layers.h"
+
+#if defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include <ggml-alloc.h>
 #include <ggml.h>
@@ -24,6 +31,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <random>
 #include <stdexcept>
@@ -36,12 +44,15 @@ constexpr int64_t kTextWidth = 2560, kTime = 256, kMultiple = 32;
 constexpr size_t kStaging = size_t(32) << 20;
 constexpr int kLayers = 30, kRefiners = 2, kTextLayers = 35;  // the pipeline takes hidden_states[-2] of the 36 layers
 constexpr std::array<int, 3> kAxes{32, 48, 48};
-// What a 1024 picture needs on the card beside the weights: measured 1.75 GiB on NVIDIA and 3.9 GiB on AMD (ROCm's decode
-// keeps FP32 activations).
+// What a 1024 picture needs on the card beside the weights: measured 1.75 GiB on NVIDIA and, with 16-bit maps in the decoder,
+// 1.5 GiB on AMD. AMD cards without those kernels decode with FP32 activations: 3.9 GiB.
 constexpr size_t kWorkspace = size_t(2) << 30, kWorkspaceHip = size_t(4) << 30;
+// The same when layers take turns, without a margin: a size that the model fits in must not cost more turns than it needs.
+constexpr size_t kWorkspaceTurns = size_t(1600) << 20;
 // With offload, the last layers are on the card only while it denoises, which makes room for the decode, the peak of the
-// request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's decode keeps FP32 activations and needs more room.
-constexpr int kOffloadedLayers = 2, kOffloadedLayersHip = 8;
+// request. Each is 0.36 GB and takes about 15 ms to copy in. ROCm's FP32 decode needs more room. On the AMD cards of radeon.h
+// some layers take turns in one place instead (shared_layers.h): kSharedLayers, or more when the rest would not fit.
+constexpr int kOffloadedLayers = 2, kOffloadedLayersHip = 8, kSharedLayers = 6;
 using Axes = std::array<ggml_tensor*, 3>;
 constexpr double kRopeTheta = 256.0, kTextRopeTheta = 1e6;
 constexpr float kNormEpsilon = 1e-5f, kFinalEpsilon = 1e-6f;
@@ -60,6 +71,11 @@ Context context(size_t tensors) {
                  &ggml_free);
   if (!result) throw std::runtime_error("Z-Image graph context allocation failed");
   return result;
+}
+
+bool is_metal(ggml_backend* backend) {
+  auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+  return registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL";
 }
 
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -109,12 +125,16 @@ class Weights {
 
   // host: keep the declared tensors in host memory of this type instead of on the device.
   void load(ggml_backend_buffer_type_t host = nullptr) {
-    buffer_.reset(host ? ggml_backend_alloc_ctx_tensors_from_buft(tensors_.get(), host)
-                       : ggml_backend_alloc_ctx_tensors(tensors_.get(), backend_));
-    if (!buffer_) throw std::runtime_error("Z-Image weights do not fit on the device");
-    ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    const bool gpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) != GGML_BACKEND_DEVICE_TYPE_CPU;
-    auto* pinned = gpu ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend_)) : nullptr;
+    auto* device = ggml_backend_get_device(backend_);
+    if (host && is_recent_radeon(device)) registered_ = RegisteredMemory::create(tensors_.get(), device, true);
+    if (!registered_) {
+      buffer_.reset(host ? ggml_backend_alloc_ctx_tensors_from_buft(tensors_.get(), host)
+                         : ggml_backend_alloc_ctx_tensors(tensors_.get(), backend_));
+      if (!buffer_) throw std::runtime_error("Z-Image weights do not fit on the device");
+      ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    }
+    const bool gpu = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
+    auto* pinned = gpu && !registered_ ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend_)) : nullptr;
     parallel_load(pending_.size(), 8, [&] {  // cold page faults, not the copy, take the time: on the CPU too
       Buffer staging(pinned ? ggml_backend_buft_alloc_buffer(pinned, kStaging) : nullptr, &ggml_backend_buffer_free);
       auto* data = staging ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(staging.get())) : nullptr;
@@ -137,12 +157,50 @@ class Weights {
       };
     });
     pending_.clear();
+    if (registered_) registered_->lock();  // without the lock the copies to the card still work, only slower
+  }
+
+  // Leaves every declared tensor on its bytes in the mapped file: no buffer and no copy. For weights that are only read
+  // to be copied to the device later. They are file pages, which the OS drops and reads again as it needs memory.
+  void map() {
+    for (const auto& [tensor, source, at, item] : pending_) {
+      if (at || item || ggml_nbytes(tensor) != source->bytes) throw std::logic_error("Z-Image cannot map a changed tensor");
+      tensor->data = const_cast<uint8_t*>(source->data);
+    }
+    pending_.clear();
+  }
+
+  // Declared tensors that stay out of the device: upload() copies one from the mapped file into a tensor there.
+  void keep_in_file() {
+    for (const auto& [tensor, source, at, item] : pending_) {
+      if (item) throw std::logic_error("Z-Image cannot stream a reordered tensor");
+      kept_[tensor].push_back({source->data, at, source->bytes});
+    }
+    pending_.clear();
+  }
+
+  void upload(const ggml_tensor* declared, ggml_tensor* device) const {
+    for (const auto& [data, at, bytes] : kept_.at(declared)) ggml_backend_tensor_set(device, data, at, bytes);
+  }
+
+  // Starts reading the tensor from the file. Without it the copy faults a page at a time, which reads 7x slower.
+  void prefetch(const ggml_tensor* declared) const {
+#if defined(__APPLE__)
+    const auto page = uintptr_t(getpagesize());
+    for (const auto& piece : kept_.at(declared)) {
+      const auto first = uintptr_t(piece.data) / page * page;
+      madvise(reinterpret_cast<void*>(first), uintptr_t(piece.data) + piece.bytes - first, MADV_WILLNEED);
+    }
+#else
+    (void)declared;
+#endif
   }
 
  private:
   MiniMaxH3Weights file_;
   Context tensors_;
   Buffer buffer_{nullptr, &ggml_backend_buffer_free};
+  std::unique_ptr<RegisteredMemory> registered_;  // in place of buffer_
   ggml_backend* backend_;
   struct Upload {
     ggml_tensor* tensor;
@@ -151,6 +209,11 @@ class Weights {
     size_t item;  // bytes of a row or value to reorder into adjacent rotary pairs, or 0
   };
   std::vector<Upload> pending_;
+  struct Piece {
+    const uint8_t* data;
+    size_t at, bytes;
+  };
+  std::map<const ggml_tensor*, std::vector<Piece>> kept_;
 };
 
 struct Block {
@@ -234,10 +297,18 @@ ggml_tensor* rms(ggml_context* c, ggml_tensor* x, ggml_tensor* scale, float rang
 
 // One transformer block on [width, tokens]. cosine and sine are [kHead / 2, 1, tokens] in the half-split layout of the
 // converted query and key weights. With hip (ROCm) they are null, `at` holds the tokens' positions and the q and k
-// weights were loaded with adjacent pairs. time is null for the unmodulated context refiner.
+// weights were loaded with adjacent pairs. time is null for the unmodulated context refiner. halves (Metal): the matmuls
+// read 16-bit activations, except for FP32 weights and publisher_precision.
 ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_tensor* x, ggml_tensor* cosine,
-                       ggml_tensor* sine, ggml_tensor* time, bool hip, ggml_tensor* rows, const Axes& at = {}) {
+                       ggml_tensor* sine, ggml_tensor* time, bool hip, ggml_tensor* rows, const Axes& at = {},
+                       bool halves = false) {
   const bool exact = rows != nullptr;
+  // Metal's matrix units then read half the bytes, and reading them is most of the wide products (w2 reads 10,240 values
+  // a token). BF16 weights take BF16, as their kernels have no F16 form.
+  const auto narrow = [&](ggml_tensor* value, const ggml_tensor* weight) {
+    if (!halves || exact || weight->type == GGML_TYPE_F32) return value;
+    return ggml_cast(c, value, weight->type == GGML_TYPE_BF16 ? GGML_TYPE_BF16 : GGML_TYPE_F16);
+  };
   const auto mul_mat = [&](ggml_tensor* weight, ggml_tensor* input) {
     // ROCm's matmuls of quantized weights take F16 activations already, and the CPU kernels BF16 ones (product()).
     if (!hip && kernel == CpuGemm::none) weight = dense(c, weight, rows);
@@ -263,7 +334,7 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     if (!scale) return rms(c, value, weight);
     return hip ? rms(c, value, ggml_mul(c, weight, scale)) : ggml_mul(c, rms(c, value, weight), scale);
   };
-  auto* input = modulated(x, b.norm1, scale_msa);
+  auto* input = narrow(modulated(x, b.norm1, scale_msa), b.q);
   const auto heads = [&](ggml_tensor* weight) {
     return ggml_reshape_3d(c, mul_mat(weight, input), kHead, kHeads, tokens);
   };
@@ -304,17 +375,17 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     attended = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(kHead)), 0.0f, 0.0f);
     ggml_prec_set_acc(attended, GGML_PREC_F32);
   }
-  attended = ggml_reshape_2d(c, attended, kWidth, tokens);
+  attended = narrow(ggml_reshape_2d(c, attended, kWidth, tokens), b.out);
   auto* added = rms(c, mul_mat(b.out, attended), b.norm2, kernel != CpuGemm::none ? 1.0f : kRange);  // the values were scaled
   if (time) added = ggml_mul(c, added, gate_msa);
   x = ggml_add(c, x, added);
 
-  auto* both = mul_mat(b.w13, modulated(x, b.ffn_norm1, scale_mlp));
+  auto* both = mul_mat(b.w13, narrow(modulated(x, b.ffn_norm1, scale_mlp), b.w13));
   const auto half_of = [&](int i) {
     return ggml_view_2d(c, both, b.w2->ne[0], tokens, both->nb[1], i * b.w2->ne[0] * both->nb[0]);
   };
   auto* gated = ggml_scale(c, hip ? ggml_swiglu(c, both) : ggml_mul(c, ggml_silu(c, half_of(0)), half_of(1)), kRange);
-  added = rms(c, mul_mat(b.w2, gated), b.ffn_norm2, kRange);
+  added = rms(c, mul_mat(b.w2, narrow(gated, b.w2)), b.ffn_norm2, kRange);
   if (time) added = ggml_mul(c, added, gate_mlp);
   return ggml_add(c, x, added);
 }
@@ -439,31 +510,77 @@ struct ZImage::Impl {
         tokenizer(tokenizer_path),
         scratch(device), trace(std::getenv("MM_ZIMAGE_TRACE") != nullptr) {
     hip = std::string_view(ggml_backend_name(device)).starts_with("ROCm");
+    metal = is_metal(device);
+    const char* cache_option = std::getenv("MM_ZIMAGE_CAPTION_CACHE");
+    cache_captions = hip && cache_option && std::string_view(cache_option) == "1";
     // Offload: the text encoder's layers stay in host memory and pass over the card one at a time, and
-    // the last transformer layers are copied in for the denoising steps, when the three parts
+    // the last transformer layers are copied in for the denoising steps (or some take turns), when the three parts
     // and their working memory do not fit in the budget together. The embedding rows are always read on the host.
+    // Metal has no host buffers, as its memory is the host's: there each text layer is copied straight from the mapped
+    // file, and the transformer stays as it is, because moving its layers within one memory would free nothing.
     auto* host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(device));
-    if (offload_budget_mib >= 0 && host &&
+    size_t cuda_room = 0;
+    const size_t workspace = hip && !is_recent_radeon(ggml_backend_get_device(device)) ? kWorkspaceHip : kWorkspace;
+    size_t room = 0;  // what the card may hold, with offload
+    if (offload_budget_mib >= 0 && (host || metal) &&
         ggml_backend_dev_type(ggml_backend_get_device(device)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
       size_t free = 0, total = 0;
       ggml_backend_dev_memory(ggml_backend_get_device(device), &free, &total);
       const size_t budget = offload_budget_mib ? size_t(offload_budget_mib) << 20 : free;
+      cuda_room = std::min(budget, free);
       // The text encoder without the embedding table, which stays in its file, and without its last layer, which is not loaded.
       const size_t encoder = (std::filesystem::file_size(text_encoder) - text.source("embed_tokens.weight").bytes) *
                              kTextLayers / (kTextLayers + 1);
       const size_t resident = std::filesystem::file_size(transformer) + encoder + std::filesystem::file_size(vae_path) +
-                              (hip ? kWorkspaceHip : kWorkspace);
+                              workspace;
+      room = budget;
       if (resident > budget) {
+        streamed_text = true;
+        // Metal: when the transformer does not fit beside the working memory either, its main layers stay in the mapped
+        // file too and take turns on the device.
+        mapped_blocks = metal && std::filesystem::file_size(transformer) + std::filesystem::file_size(vae_path) +
+                                     kWorkspace > budget;
         uploads.reset(ggml_backend_dev_init(ggml_backend_get_device(device), nullptr));
         if (uploads && !create_queue(uploads.get())) uploads.reset();
-      } else {
-        host = nullptr;
       }
-    } else {
-      host = nullptr;
     }
-    streamed_text = host != nullptr;
-    offloaded = !streamed_text ? 0 : hip ? kOffloadedLayersHip : kOffloadedLayers;
+    if (!streamed_text || metal) host = nullptr;
+    mapped_text = streamed_text && metal;
+    if (host && SharedLayers::supported(device)) {
+      int count = kSharedLayers;
+      if (denoiser.source("layers.0.attention.to_q.weight").type == GGML_TYPE_F32) {
+        // Each further layer that takes turns takes its bytes off the card. Every second layer at most: the next one is copied
+        // in while the layer between them computes.
+        size_t layer = 0;
+        for (const char* part : {"attention.to_q", "attention.to_k", "attention.to_v", "attention.to_out.0", "feed_forward.w1",
+                                 "feed_forward.w2", "feed_forward.w3", "adaLN_modulation.0"})
+          layer += denoiser.source("layers.0." + std::string(part) + ".weight").bytes;
+        // The free memory gets the margin: under WSL2 the driver reports more than it can give.
+        const size_t whole = std::filesystem::file_size(transformer) + std::filesystem::file_size(vae_path) +
+                             (offload_budget_mib > 0 ? kWorkspaceTurns : workspace);
+        while (count < kLayers / 2 && whole > room + size_t(count - 1) * layer) ++count;
+      }
+      turns = SharedLayers::positions(count, kLayers);
+    }
+    // The CUDA tail path uploads all transformer weights together for denoising. F32 needs a shared slot
+    // when offload is active, while the existing lower-precision CUDA and ROCm routes keep their placement.
+    if (streamed_text && std::string_view(ggml_backend_name(device)).starts_with("CUDA") &&
+        denoiser.source("layers.0.attention.to_q.weight").type == GGML_TYPE_F32 &&
+        SharedLayers::supports_sections(device)) {
+      size_t layer_bytes = 0;
+      for (const char* name : {"attention_norm1.weight", "attention_norm2.weight", "ffn_norm1.weight", "ffn_norm2.weight",
+                               "attention.to_q.weight", "attention.to_k.weight", "attention.to_v.weight",
+                               "attention.to_out.0.weight", "attention.norm_q.weight", "attention.norm_k.weight",
+                               "feed_forward.w1.weight", "feed_forward.w2.weight", "feed_forward.w3.weight",
+                               "adaLN_modulation.0.weight", "adaLN_modulation.0.bias"})
+        layer_bytes += denoiser.source("layers.0." + std::string(name)).bytes;
+      const size_t whole = std::filesystem::file_size(transformer) + std::filesystem::file_size(vae_path) + workspace;
+      int count = kSharedLayers;
+      while (count < kLayers / 2 && whole - size_t(count - 1) * layer_bytes > cuda_room) ++count;
+      turns = SharedLayers::positions(count, kLayers);
+      if (trace) std::fprintf(stderr, "z-image CUDA F32 offload: %d shared layers, budget %zu MiB\n", count, cuda_room >> 20);
+    }
+    offloaded = !host || !turns.empty() ? 0 : hip ? kOffloadedLayersHip : kOffloadedLayers;
     time_in = denoiser.at("t_embedder.mlp.0.weight");
     time_in_bias = denoiser.at("t_embedder.mlp.0.bias");
     time_out = denoiser.at("t_embedder.mlp.2.weight");
@@ -484,9 +601,10 @@ struct ZImage::Impl {
       context_refiner.push_back(block(denoiser, "context_refiner." + std::to_string(i) + '.', false, hip));
     }
     for (int i = 0; i < kLayers; ++i) {
-      const bool in_tail = i >= kLayers - offloaded;
+      const bool in_tail = mapped_blocks || i >= kLayers - offloaded ||
+                           std::find(turns.begin(), turns.end(), i) != turns.end();
       layers.push_back(block(in_tail ? tail : denoiser, "layers." + std::to_string(i) + '.', true, hip));
-      if (in_tail) host_layers.push_back(layers.back());
+      if (in_tail && !mapped_blocks) host_layers.push_back(layers.back());
     }
     for (int i = 0; i < kTextLayers; ++i) {
       const auto p = "layers." + std::to_string(i) + '.';
@@ -507,14 +625,15 @@ struct ZImage::Impl {
             throw std::runtime_error("Z-Image offload needs text encoder layers of one type and size");
       }
     }
-    if (offloaded && offload_budget_mib > 0) {
+    if (!host_layers.empty() && offload_budget_mib > 0) {
       // A size only decides whether to offload: say so when what stays on the card is more than it.
       size_t tail_bytes = 0;
       for (auto& layer : host_layers)
         for (auto** field : fields(layer))
           if (*field) tail_bytes += ggml_nbytes(*field);
+      if (!turns.empty()) tail_bytes -= tail_bytes / turns.size();  // one place stays
       const size_t stays = std::filesystem::file_size(transformer) - tail_bytes + std::filesystem::file_size(vae_path) +
-                           (hip ? kWorkspaceHip : kWorkspace);
+                           (hip && !turns.empty() ? kWorkspaceTurns : workspace);
       if (stays > size_t(offload_budget_mib) << 20)
         std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"z-image\",\"detail\":\"offload keeps most of the transformer on "
                              "the card: about %.1f GB stays there, more than the %.1f GB asked for\"}\n",
@@ -530,17 +649,31 @@ struct ZImage::Impl {
             ggml_backend_supports_op(device, dit_op(probe.get(), "ggml_internal_dit_modnorm", GGML_TYPE_BF16,
                                                     {kHead, 1, 1}, {row, weight}));
     double start = now();
-    text.load(host);
+    if (mapped_text) text.map();
+    else text.load(host);
     log("load text", start);
     start = now();
     denoiser.load();
-    if (offloaded) tail.load(host);
+    if (offloaded || !turns.empty()) tail.load(host);
+    if (mapped_blocks) {
+      tail.keep_in_file();
+      make_slot();
+      std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"z-image\",\"detail\":\"Metal streams transformer "
+                           "layers from mapped weights\"}\n");
+    } else if (!turns.empty()) {
+      std::vector<std::vector<ggml_tensor**>> places;
+      for (const int i : turns) {
+        const auto all = fields(layers[size_t(i)]);
+        places.emplace_back(all.begin(), all.end());
+      }
+      shared = std::make_unique<SharedLayers>(device, places, uploads.get());
+    }
     indices.resize(kMaxRows);
     std::iota(indices.begin(), indices.end(), 0);
     for (auto* blocks : {&noise_refiner, &layers})
       for (const auto& b : *blocks)
         for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2})
-          if (weight->type == GGML_TYPE_BF16 && !(blocks == &layers && &b - blocks->data() >= kLayers - offloaded))
+          if (weight->type == GGML_TYPE_BF16 && !(blocks == &layers && (mapped_blocks || &b - blocks->data() >= kLayers - offloaded)))
             bf16_weights.push_back(weight);
     set_sums16(true);
     log("load transformer", start);
@@ -553,7 +686,7 @@ struct ZImage::Impl {
           for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2}) cpu_gemm_pack_weight(kernel, weight);
     }
     start = now();
-    vae = std::make_unique<FluxImage3Vae>(vae_path, device, true, false, fused, true);  // decoder only
+    vae = std::make_unique<FluxImage3Vae>(vae_path, device, true, true, fused);
     log("load vae", start);
   }
 
@@ -594,6 +727,12 @@ struct ZImage::Impl {
     scratch.ran(graph);
   }
 
+  void run(ggml_cgraph* graph, const std::vector<SharedLayers::Nodes>& nodes) {
+    if (!shared) return run(graph);
+    if (!shared->compute(graph, nodes)) throw std::runtime_error("Z-Image graph execution failed");
+    scratch.ran(graph);
+  }
+
   Allocator allocator() {
     return Allocator(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free);
   }
@@ -605,6 +744,14 @@ struct ZImage::Impl {
     if (ids.size() > size_t(max_length)) ids.resize(size_t(max_length));
     const int64_t tokens = int64_t(ids.size());
     *padded = (tokens + kMultiple - 1) / kMultiple * kMultiple;
+    if (cache_captions) {
+      for (auto& entry : caption_cache) {
+        if (entry.values.empty() || entry.exact != exact || entry.ids != ids) continue;
+        if (&entry != &caption_cache.front()) std::swap(entry, caption_cache.front());
+        if (trace) std::fputs("z-image caption cache hit\n", stderr);
+        return caption_cache.front().values;
+      }
+    }
     constexpr int64_t half = kHead / 2;
     std::vector<float> cosine(size_t(half * tokens)), sine(cosine.size()), mask(size_t(tokens * tokens), 0.0f);
     for (int64_t n = 0; n < tokens; ++n) {
@@ -648,7 +795,7 @@ struct ZImage::Impl {
       caption = ggml_concat(c.get(), caption,
                             ggml_repeat_4d(c.get(), caption_pad, kWidth, *padded - tokens, 1, 1), 1);
     for (const auto& b : context_refiner)
-      caption = run_block(c.get(), kernel, b, caption, cap_cos, cap_sin, nullptr, hip, rows, cap_at);
+      caption = run_block(c.get(), kernel, b, caption, cap_cos, cap_sin, nullptr, hip, rows, cap_at, metal);
     ggml_set_output(caption);
     auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
     ggml_build_forward_expand(graph, caption);
@@ -660,7 +807,20 @@ struct ZImage::Impl {
     else set(cap_cos, rope_cos.data()), set(cap_sin, rope_sin.data());
     if (rows && rows->data) set(rows, indices.data());  // unused without quantized weights: not allocated
     run(graph);
-    return get(caption);
+    auto values = get(caption);
+    constexpr size_t entry_limit = size_t(1) << 20;
+    if (cache_captions && !values.empty() &&
+        ids.size() * sizeof(ids.front()) + values.size() * sizeof(values.front()) <= entry_limit &&
+        std::all_of(values.begin(), values.end(), [](float value) { return std::isfinite(value); })) {
+      try {
+        CaptionCacheEntry entry{ids, values, exact};
+        caption_cache.back() = std::move(caption_cache.front());
+        caption_cache.front() = std::move(entry);
+      } catch (const std::bad_alloc&) {
+        // Reuse is optional. The current caption is already available.
+      }
+    }
+    return values;
   }
 
   // The text layers with one layer's weights on the card at a time: each layer's weights are copied into the same
@@ -692,7 +852,8 @@ struct ZImage::Impl {
       for (auto* tensor : tensors_of(text_layers[layer])) result.push_back(tensor->data);
       return result;
     };
-    vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get());
+    vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get(), hip && !turns.empty());
+    if (mapped_text) stream.drop_staging();  // one memory: a second copy of the layer would gain nothing
     stream.prefetch(sources(0));
     for (size_t layer = 0; layer < text_layers.size(); ++layer) {
       stream.take();
@@ -703,6 +864,29 @@ struct ZImage::Impl {
     ggml_backend_synchronize(backend);
     scratch.ran(graph);
     return get(hidden);
+  }
+
+  // One set of tensors on the device takes each streamed transformer layer in turn.
+  void make_slot() {
+    slot_tensors = context(16);
+    slot = layers.front();
+    for (auto** field : fields(slot)) *field = ggml_dup_tensor(slot_tensors.get(), *field);
+    for (auto& layer : layers) {
+      const auto parts = fields(layer), card = fields(slot);
+      for (size_t i = 0; i < parts.size(); ++i)
+        if ((*parts[i])->type != (*card[i])->type || ggml_nbytes(*parts[i]) != ggml_nbytes(*card[i]))
+          throw std::runtime_error("Z-Image streaming needs transformer layers of one type and size");
+    }
+    slot_buffer.reset(ggml_backend_alloc_ctx_tensors(slot_tensors.get(), backend));
+    if (!slot_buffer) throw std::runtime_error("Z-Image transformer layer does not fit on the device");
+    ggml_backend_buffer_set_usage(slot_buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  }
+
+  // The next layer is read while this one is copied and computed; after the last comes the next step's first.
+  void upload_layer(int index) {
+    const auto parts = fields(layers[size_t(index)]), card = fields(slot);
+    for (auto** field : fields(layers[size_t((index + 1) % kLayers)])) tail.prefetch(*field);
+    for (size_t i = 0; i < card.size(); ++i) tail.upload(*parts[i], *card[i]);
   }
 
   // Copies the offloaded layers onto the card, in the matmul type the other layers have now.
@@ -731,6 +915,43 @@ struct ZImage::Impl {
     bfloat16_to_float16_in_place(backend, narrow, false);
   }
 
+  // Runs a VAE graph in memory of its own. With offload it also has a backend of its own: ggml keeps a backend's scratch
+  // blocks until it is freed, and the VAE's would otherwise sit on the card through the denoising that follows.
+  std::vector<float> run_vae(ggml_cgraph* graph, ggml_tensor* input, const std::vector<float>& values, ggml_tensor* output) {
+    auto alloc = allocator();
+    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> own{
+        offloaded ? ggml_backend_dev_init(ggml_backend_get_device(backend), nullptr) : nullptr, &ggml_backend_free};
+    // Its queue and matrix library are set up now, while there is room: ggml ends the process when a full card has none.
+    if (offloaded && (!own || !media::create_compute_queue(own.get())))
+      throw std::runtime_error("Z-Image VAE does not fit on the device");
+    GpuScratch fresh(own ? own.get() : backend);
+    if (!ggml_gallocr_alloc_graph(alloc.get(), graph) || !(own ? fresh.fits(graph) : scratch.fits(graph)))
+      throw std::runtime_error("Z-Image VAE does not fit on the device");
+    set(input, values.data());
+    if (ggml_backend_graph_compute(own ? own.get() : backend, graph) != GGML_STATUS_SUCCESS)
+      throw std::runtime_error("Z-Image graph execution failed");
+    if (!own) scratch.ran(graph);
+    return get(output);
+  }
+
+  // The latent of the picture to repaint: the posterior's mean, shifted and scaled as the publisher's pipeline does.
+  std::vector<float> encode_picture(const std::vector<uint8_t>& rgb, int width, int height) {
+    const size_t plane = size_t(width) * height;
+    std::vector<float> pixels(3 * plane);
+    for (size_t i = 0; i < plane; ++i)
+      for (size_t channel = 0; channel < 3; ++channel) pixels[channel * plane + i] = float(rgb[i * 3 + channel]) / 127.5f - 1.0f;
+    auto c = context(2048);
+    auto* input = input_tensor(c.get(), GGML_TYPE_F32, width, height, 3);
+    auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
+    auto* moments = vae->encode(c.get(), input, graph);  // mean, then log variance
+    ggml_set_output(moments);
+    ggml_build_forward_expand(graph, moments);
+    auto latent = run_vae(graph, input, pixels, moments);
+    latent.resize(size_t(width / 8) * size_t(height / 8) * kLatent);
+    for (auto& value : latent) value = (value - 0.1159f) * 0.3611f;
+    return latent;
+  }
+
   ZImageOutput generate(const ZImageRequest& r, const std::function<void()>& cancel, const std::function<void(int)>& progress) {
     if (r.width < 16 || r.height < 16 || r.width % 16 || r.height % 16)
       throw std::invalid_argument("Z-Image sides must be divisible by 16");
@@ -753,6 +974,18 @@ struct ZImage::Impl {
     const int steps = int(sigmas.size());
     sigmas.push_back(0.0f);
 
+    // A picture to repaint: the schedule starts part of the way in, from the picture's latent with that much noise.
+    std::vector<float> picture, noise;
+    std::vector<uint8_t> repaint;  // one per latent pixel; empty: every one
+    int first = 0;
+    if (!r.image.empty()) {
+      if (r.image.size() != size_t(r.width) * r.height * 3 ||
+          (!r.mask.empty() && r.mask.size() != size_t(r.width) * r.height))
+        throw std::invalid_argument("Z-Image picture and mask must have the request's size");
+      first = z_image_first_step(steps, r.strength);
+      if (first >= steps) throw std::invalid_argument("Z-Image strength leaves no denoising step");
+    }
+
     const bool guided = r.guidance_scale > 0, exact = r.publisher_precision;
     set_sums16(!exact);
     vae->float16_sums(!exact && has_fast_f16_sums(backend));
@@ -764,6 +997,20 @@ struct ZImage::Impl {
     if (cancel) cancel();
     log("text", start);
 
+    if (!r.image.empty()) {
+      start = now();
+      picture = encode_picture(r.image, r.width, r.height);
+      noise = latent;
+      for (size_t i = 0; i < latent.size(); ++i) latent[i] = sigmas[first] * noise[i] + (1.0f - sigmas[first]) * picture[i];
+      if (!r.mask.empty()) {  // nearest neighbour, as the publisher's interpolate
+        repaint.resize(size_t(lw * lh));
+        for (int64_t y = 0; y < lh; ++y)
+          for (int64_t x = 0; x < lw; ++x) repaint[size_t(y * lw + x)] = r.mask[size_t(y * 8 * r.width + x * 8)];
+      }
+      if (cancel) cancel();
+      log("picture", start);
+    }
+
     // One denoiser graph per caption: noise refiner, then the 30 layers over [image, caption].
     struct Denoiser {
       Context c{nullptr, &ggml_free};
@@ -773,11 +1020,19 @@ struct ZImage::Impl {
       std::vector<float> rope_cos, rope_sin, table_values;
       Axes at{}, image_at{};  // ROCm: positions of every token, and of the image tokens for the noise refiner
       std::vector<Position> positions;
+      // Streamed layers (mapped_blocks): `head` runs what is before them, `block` each of them on the slot's weights, and
+      // `graph` what is after. What one graph hands the next is in tensors of its own.
+      Context carried{nullptr, &ggml_free};
+      Buffer carried_buffer{nullptr, &ggml_backend_buffer_free};
+      ggml_cgraph *head = nullptr, *block = nullptr;
+      ggml_tensor *block_cosine = nullptr, *block_sine = nullptr, *block_rows = nullptr;
+      std::vector<SharedLayers::Nodes> turns;  // the nodes of the layers that share a place
     };
     const auto build = [&](int64_t cap_tokens) {
       Denoiser d;
       d.c = context(8192);
       auto* c = d.c.get();
+      d.graph = ggml_new_graph_custom(c, 16384, false);
       constexpr int64_t half = kHead / 2;
       const int64_t tokens = image_padded + cap_tokens;
       std::vector<Position> positions;
@@ -820,17 +1075,45 @@ struct ZImage::Impl {
       } else {
         auto *image_cos = part(d.cosine, 0, image_padded), *image_sin = part(d.sine, 0, image_padded);
         for (const auto& b : noise_refiner)
-          hidden = run_block(c, kernel, b, hidden, image_cos, image_sin, time, hip, d.rows, d.image_at);
+          hidden = run_block(c, kernel, b, hidden, image_cos, image_sin, time, hip, d.rows, d.image_at, metal);
         hidden = ggml_concat(c, hidden, d.caption, 1);
-        for (const auto& b : layers) hidden = run_block(c, kernel, b, hidden, d.cosine, d.sine, time, hip, d.rows, d.at);
+        if (!mapped_blocks) {
+          const auto nodes_until = [&](ggml_tensor* tensor) {
+            ggml_build_forward_expand(d.graph, tensor);
+            return ggml_graph_n_nodes(d.graph);
+          };
+          for (int i = 0; i < kLayers; ++i) {
+            const bool turn = std::find(turns.begin(), turns.end(), i) != turns.end();
+            const int first = turn ? nodes_until(hidden) : 0;
+            hidden = run_block(c, kernel, layers[size_t(i)], hidden, d.cosine, d.sine, time, hip, d.rows, d.at, metal);
+            if (turn) d.turns.push_back({first, nodes_until(hidden)});
+          }
+        }
+      }
+      if (mapped_blocks) {
+        d.carried = context(8);
+        auto* t = d.carried.get();
+        auto *held = ggml_dup_tensor(t, hidden), *held_time = ggml_dup_tensor(t, time);
+        d.block_cosine = ggml_dup_tensor(t, d.cosine), d.block_sine = ggml_dup_tensor(t, d.sine);
+        if (d.rows) d.block_rows = ggml_dup_tensor(t, d.rows);
+        d.carried_buffer.reset(ggml_backend_alloc_ctx_tensors(t, backend));
+        if (!d.carried_buffer) throw std::runtime_error("Z-Image graph does not fit on the device");
+        d.head = ggml_new_graph_custom(c, 16384, false);
+        ggml_build_forward_expand(d.head, ggml_cpy(c, hidden, held));
+        ggml_build_forward_expand(d.head, ggml_cpy(c, time, held_time));
+        d.block = ggml_new_graph_custom(c, 16384, false);
+        ggml_build_forward_expand(d.block, ggml_cpy(c, run_block(c, kernel, slot, held, d.block_cosine, d.block_sine,
+                                                                 held_time, hip, d.block_rows, d.at, metal), held));
+        hidden = held, time = held_time;
       }
       auto* kept = ggml_view_2d(c, hidden, kWidth, image_tokens, hidden->nb[1], 0);
       if (fused) kept = ggml_cast(c, kept, GGML_TYPE_F32);
-      auto* scale = linear(c, final_modulation, final_modulation_bias, ggml_silu(c, time), d.rows);
+      // Graphs must not share an input of their allocator, so what is after the streamed layers takes the carried rows.
+      auto* last_rows = mapped_blocks ? d.block_rows : d.rows;
+      auto* scale = linear(c, final_modulation, final_modulation_bias, ggml_silu(c, time), last_rows);
       auto* normed = ggml_mul(c, ggml_norm(c, kept, kFinalEpsilon), ggml_scale_bias(c, scale, 1.0f, 1.0f));
-      d.output = linear(c, final_out, final_bias, normed, d.rows);
+      d.output = linear(c, final_out, final_bias, normed, last_rows);
       ggml_set_output(d.output);
-      d.graph = ggml_new_graph_custom(c, 16384, false);
       ggml_build_forward_expand(d.graph, d.output);
       return d;
     };
@@ -840,10 +1123,12 @@ struct ZImage::Impl {
     std::vector<Denoiser> denoisers;
     for (int i = 0; i < (guided ? 2 : 1); ++i) denoisers.push_back(build(captions[i]));
     auto shared = allocator();  // the graphs run one after another, so they share their memory
-    // Sized for the largest graph before either is placed: growing the buffer later frees the one that the first graph's
+    // Sized for the largest graph before any is placed: growing the buffer later frees the one that the earlier graphs'
     // tensors are in (a guided request whose negative prompt is longer than its prompt).
     for (auto& d : denoisers)
-      if (!ggml_gallocr_reserve(shared.get(), d.graph)) throw std::runtime_error("Z-Image graph does not fit on the device");
+      for (auto* graph : {d.head, d.block, d.graph})
+        if (graph && !ggml_gallocr_reserve(shared.get(), graph))
+          throw std::runtime_error("Z-Image graph does not fit on the device");
 
     std::vector<float> patches(size_t(kPatch * image_tokens)), prediction(latent.size());
     const auto each_value = [&](const auto& visit) {  // patch vector order: (row in patch, column in patch, channel)
@@ -855,7 +1140,7 @@ struct ZImage::Impl {
                 visit(size_t((y * pw + x) * kPatch + (dy * 2 + dx) * kLatent + ch),
                       size_t(ch * lw * lh + (y * 2 + dy) * lw + x * 2 + dx));
     };
-    for (int step = 0; step < steps; ++step) {
+    for (int step = first; step < steps; ++step) {
       if (cancel) cancel();
       start = now();
       each_value([&](size_t patch, size_t at) { patches[patch] = latent[at]; });
@@ -869,13 +1154,25 @@ struct ZImage::Impl {
       std::array<std::vector<float>, 2> output;
       for (int i = 0; i < (apply ? 2 : 1); ++i) {
         auto& d = denoisers[i];
-        compute(d.graph, shared);
+        compute(d.head ? d.head : d.graph, shared);
         set(d.patches, patches.data()), set(d.time, embedding.data()), set(d.caption, encoded[i].data());
         if (d.rows && d.rows->data) set(d.rows, indices.data());
         if (d.table) set(d.table, d.table_values.data());
         else if (hip) set_axes(d.at, d.positions), set_axes(d.image_at, d.positions);
         else set(d.cosine, d.rope_cos.data()), set(d.sine, d.rope_sin.data());
-        run(d.graph);
+        if (d.head) {
+          set(d.block_cosine, d.rope_cos.data()), set(d.block_sine, d.rope_sin.data());
+          if (d.block_rows) set(d.block_rows, indices.data());
+          run(d.head);
+          for (int layer = 0; layer < kLayers; ++layer) {
+            if (cancel) cancel();
+            upload_layer(layer);
+            compute(d.block, shared);
+            run(d.block);
+          }
+          compute(d.graph, shared);
+        }
+        run(d.graph, d.turns);
         output[i] = get(d.output);
       }
       if (apply) {
@@ -891,8 +1188,14 @@ struct ZImage::Impl {
       }
       const float delta = sigmas[step + 1] - sigmas[step];
       each_value([&](size_t patch, size_t at) { latent[at] -= delta * output[0][patch]; });  // the model predicts -velocity
+      // Inpainting: what is not repainted follows the picture, noised to the level of the next step.
+      if (!repaint.empty()) {
+        const float level = sigmas[step + 1];
+        for (size_t i = 0; i < latent.size(); ++i)
+          if (!repaint[i % repaint.size()]) latent[i] = level * noise[i] + (1.0f - level) * picture[i];
+      }
       log("step", start);
-      if (progress) progress(step + 1);
+      if (progress) progress(step - first + 1);
     }
     denoisers.clear();
     shared.reset();
@@ -906,25 +1209,11 @@ struct ZImage::Impl {
     auto* decoded = vae->decode(c.get(), input, graph);
     ggml_set_output(decoded);
     ggml_build_forward_expand(graph, decoded);
-    auto alloc = allocator();
-    // With offload the decode has a backend of its own: ggml keeps a backend's scratch blocks until it is freed, and the
-    // decode's would otherwise sit on the card through the next request's denoising.
-    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> decoder{
-        offloaded ? ggml_backend_dev_init(ggml_backend_get_device(backend), nullptr) : nullptr, &ggml_backend_free};
-    // Its queue and matrix library are set up now, while there is room: ggml ends the process when a full card has none.
-    if (offloaded && (!decoder || !media::create_compute_queue(decoder.get())))
-      throw std::runtime_error("Z-Image decode does not fit on the device");
-    GpuScratch fresh(decoder ? decoder.get() : backend);
-    if (!ggml_gallocr_alloc_graph(alloc.get(), graph) || !(decoder ? fresh.fits(graph) : scratch.fits(graph)))
-      throw std::runtime_error("Z-Image decode does not fit on the device");
     std::vector<float> scaled(latent.size());
     for (size_t i = 0; i < latent.size(); ++i) scaled[i] = latent[i] / 0.3611f + 0.1159f;
-    set(input, scaled.data());
-    if (ggml_backend_graph_compute(decoder ? decoder.get() : backend, graph) != GGML_STATUS_SUCCESS)
-      throw std::runtime_error("Z-Image graph execution failed");
-    if (!decoder) scratch.ran(graph);
-    const auto pixels = get(decoded);  // [width, height, 3] in [-1, 1]
-    ZImageOutput result{std::vector<uint8_t>(size_t(r.width) * r.height * 3), std::move(latent), r.width, r.height, steps};
+    const auto pixels = run_vae(graph, input, scaled, decoded);  // [width, height, 3] in [-1, 1]
+    ZImageOutput result{std::vector<uint8_t>(size_t(r.width) * r.height * 3), std::move(latent), r.width, r.height,
+                        steps - first};
     const size_t plane = size_t(r.width) * r.height;
     for (size_t channel = 0; channel < 3; ++channel)
       for (size_t i = 0; i < plane; ++i) {
@@ -940,17 +1229,32 @@ struct ZImage::Impl {
   QwenImageTokenizer tokenizer;
   GpuScratch scratch;
   bool trace, fused, sums16 = false;
+  bool cache_captions = false;
+  struct CaptionCacheEntry {
+    std::vector<int32_t> ids;
+    std::vector<float> values;
+    bool exact = false;
+  };
+  std::array<CaptionCacheEntry, 2> caption_cache;  // most recent first, owned by this serial runner
   bool hip = false;  // ROCm: build the chains ggml-hip's fused kernels match, and ask for its WMMA matmuls
+  bool metal = false;
   CpuGemm kernel = CpuGemm::none;
   std::unique_ptr<FluxImage3Vae> vae;
   std::vector<Block> noise_refiner, context_refiner, layers;
-  std::vector<Block> host_layers;          // the offloaded ones of `layers`, in host memory
+  std::vector<Block> host_layers;          // the offloaded ones of `layers`, in a host buffer
   std::vector<ggml_tensor*> bf16_weights;  // the fused blocks' matmul weights of a BF16 checkpoint
   std::vector<int32_t> indices;            // 0, 1, 2, ..., kMaxRows - 1
   std::vector<Qwen3VLTextWeights> text_layers;
   bool streamed_text = false;
+  bool mapped_text = false;  // Metal: the streamed layers are read from the mapped file
+  bool mapped_blocks = false;  // Metal: so are the transformer's main layers, one in `slot` at a time
+  Block slot{};
+  Context slot_tensors{nullptr, &ggml_free};
+  Buffer slot_buffer{nullptr, &ggml_backend_buffer_free};
   int offloaded = 0;  // the last layers that are copied in for each request
-  std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> uploads{nullptr, &ggml_backend_free};  // copies text layers
+  std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> uploads{nullptr, &ggml_backend_free};  // copies weights
+  std::vector<int> turns;  // the layers that share a place on the card, and what moves them
+  std::unique_ptr<SharedLayers> shared;
   ggml_tensor *time_in, *time_in_bias, *time_out, *time_out_bias, *caption_norm, *caption_in, *caption_bias, *image_in,
       *image_bias, *image_pad, *caption_pad, *final_modulation, *final_modulation_bias, *final_out, *final_bias;
 };

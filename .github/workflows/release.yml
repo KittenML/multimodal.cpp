@@ -1,7 +1,5 @@
 name: Release packages
 
-# In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
-
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +14,10 @@ on:
         default: false
       ios_runners:
         description: Runner frameworks for the iPhone app (space separated; empty = every macOS runner)
+        type: string
+        default: ''
+      apple_draft:
+        description: Draft release holding the iPhone app and macOS package built elsewhere (tags only; uses no Mac)
         type: string
         default: ''
   push:
@@ -33,10 +35,84 @@ env:
   ROCM_IMAGE: rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054
 
 jobs:
+  apple-draft:
+    # Takes the iPhone app and the macOS package from a draft release. Without apple_draft every step is skipped, but
+    # the job still runs: a skipped job here would also skip publish.
+    name: Apple files from a draft release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # GitHub shows drafts only to a token that can write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        if: inputs.apple_draft != ''
+        with:
+          persist-credentials: false
+      - name: Download and check the files
+        if: inputs.apple_draft != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.apple_draft }}
+          ONLY_IOS: ${{ inputs.only_ios }}
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          if [[ $GITHUB_REF_TYPE != tag || $ONLY_IOS != false || $PACKAGES != all || $DRAFT == "$GITHUB_REF_NAME" ]]; then
+            echo "::error::apple_draft needs a tag, packages=all, only_ios off and a draft not named like the tag"
+            exit 1
+          fi
+          set -x
+          test "$(gh release view "$DRAFT" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          gh release download "$DRAFT" --repo "$GITHUB_REPOSITORY" --dir dist-ios
+          cd dist-ios
+          mac=multimodal-$GITHUB_REF_NAME-macos-arm64-metal
+          diff <(printf '%s\n' MultimodalRunner.ipa MultimodalRunner.json SHA256SUMS espeak-ng-COPYING "$mac".tar.{gz,xz}) \
+            <(LC_ALL=C ls -A)
+          diff <(printf '%s\n' "$mac".tar.{gz,xz}) <(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)
+          sha256sum --check --strict SHA256SUMS
+          test "$(jq -r .source MultimodalRunner.json)" = "${GITHUB_SHA:0:12}"
+          # The app must hold every runner this commit would put in it.
+          runners=$(PYTHONPATH=../tools python3 -c 'import json, package_release as p
+          for n, _, _ in p.ios_runners(json.load(open("../packaging/runners.json"))["platforms"]): print(n)')
+          diff <(echo "$runners" | LC_ALL=C sort) <(jq -r '.runners[]' MultimodalRunner.json | LC_ALL=C sort)
+          # The macOS package must be built from this commit and pin the iPhone app that publish attaches.
+          url=https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/multimodal-$GITHUB_REF_NAME-ios-arm64.ipa
+          app=$(jq -S --arg url "$url" --arg sha256 "$(sha256sum MultimodalRunner.ipa | cut -d' ' -f1)" \
+            '.download = {url: $url, sha256: $sha256}' MultimodalRunner.json)
+          for archive in "$mac".tar.{gz,xz}; do
+            test "$(tar -xOf "$archive" ./share/multimodal/ios/MultimodalRunner.json | jq -S .)" = "$app"
+            tar -xOf "$archive" ./share/licenses/iphone-runner/espeak-ng-COPYING | cmp - espeak-ng-COPYING
+            tar -xOf "$archive" ./share/licenses/sano/source.txt | grep -F "/archive/$GITHUB_SHA.tar.gz"
+          done
+          mkdir ../dist
+          mv "$mac".tar.* SHA256SUMS ../dist/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.apple_draft != ''
+        with:
+          name: ios-runner-app
+          path: |
+            dist-ios/MultimodalRunner.ipa
+            dist-ios/MultimodalRunner.json
+            dist-ios/espeak-ng-COPYING
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.apple_draft != ''
+        with:
+          name: multimodal-macos-arm64-metal
+          path: |
+            dist/multimodal-*.tar.*
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
   ios-app:
     # Build the iPhone runner app once for the release and read its metadata in each desktop package.
+    # With apple_draft the app is already uploaded: this job does nothing and needs no Mac.
+    if: ${{ github.ref_type == 'tag' || inputs.only_ios || inputs.packages != 'windows-x64-cuda' }}
     name: iPhone runner app
-    runs-on: macos-15
+    needs: apple-draft
+    runs-on: ${{ inputs.apple_draft == '' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 300
     env:
       JOBS: 3
@@ -45,12 +121,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the iPhone build tools
+        if: inputs.apple_draft == ''
         shell: bash
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           brew install bash ninja llvm@19 lld@19 boost nlohmann-json
       - name: Build MultimodalRunner.ipa
+        if: inputs.apple_draft == ''
         shell: bash
         env:
           IOS_RUNNERS: ${{ inputs.ios_runners }}
@@ -61,6 +139,7 @@ jobs:
             "$(brew --prefix)/bin/bash" tools/package_ios_release.sh dist-ios "${runners[@]}"
           ls -la dist-ios/MultimodalRunner.ipa dist-ios/MultimodalRunner.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.apple_draft == ''
         with:
           name: ios-runner-app
           path: |
@@ -89,7 +168,8 @@ jobs:
             runner: ubuntu-24.04
           - platform: macos-arm64
             backend: metal
-            runner: macos-15
+            # With apple_draft this package comes from the draft and this leg builds nothing.
+            runner: ${{ inputs.apple_draft == '' && 'macos-15' || 'ubuntu-24.04' }}
           - platform: android-arm64
             backend: cpu
             runner: ubuntu-24.04
@@ -141,6 +221,7 @@ jobs:
           printf 'CMAKE_PREFIX_PATH=%s\n' "$(brew --prefix libomp)" >> "$GITHUB_ENV"
           printf '%s\n' MACOSX_DEPLOYMENT_TARGET=15.0 >> "$GITHUB_ENV"
       - name: Build Unix archive
+        if: inputs.apple_draft == '' || matrix.platform != 'macos-arm64'
         shell: bash
         run: |
           options=()
@@ -165,6 +246,7 @@ jobs:
           bytes=$(wc -c < "dist/$archive" | tr -d '[:space:]')
           printf '%s · %s bytes\n' "$archive" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.apple_draft == '' || matrix.platform != 'macos-arm64'
         with:
           name: multimodal-${{ matrix.platform }}-${{ matrix.backend }}
           path: |
@@ -255,6 +337,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download the iPhone runner app
+        if: needs.ios-app.result == 'success'
         id: ios-app
         continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -646,6 +729,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download the iPhone runner app
+        if: needs.ios-app.result == 'success'
         id: ios-app
         continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -700,7 +784,7 @@ jobs:
 
   publish:
     name: Draft release from the tagged archives
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: (github.event_name == 'push' || inputs.apple_draft != '') && github.ref_type == 'tag'
     needs: [package, linux-x64-cpu, windows-x64-cpu, gpu-runner, gpu-assemble, windows-gpu-runner, windows-gpu-assemble]
     runs-on: ubuntu-24.04
     permissions:

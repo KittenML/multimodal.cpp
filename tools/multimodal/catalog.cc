@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -21,6 +22,7 @@
 #endif
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
+#include <sys/sysctl.h>
 #endif
 
 namespace mm {
@@ -30,6 +32,11 @@ const char* cpu_platform();
 
 bool contains(const std::vector<std::string>& values, std::string_view value) {
   return std::find(values.begin(), values.end(), value) != values.end();
+}
+
+bool phone_files_cached(const Precision& precision, const std::set<std::string>& files) {
+  return !precision.files.empty() &&
+         std::ranges::all_of(precision.files, [&](const auto& file) { return files.contains(file); });
 }
 
 std::string join(const std::vector<std::string>& values, std::string_view separator = ", ") {
@@ -61,6 +68,21 @@ std::string number(double value) {
   return out.str();
 }
 
+// On Windows, also under WSL, the driver moves GPU memory to system memory before it refuses an allocation.
+bool gpu_memory_pages() {
+#ifdef _WIN32
+  return true;
+#else
+  static const bool wsl = [] {
+    std::ifstream file("/proc/sys/kernel/osrelease");
+    std::string release;
+    file >> release;
+    return release.find("icrosoft") != std::string::npos;  // "Microsoft" (WSL 1) or "microsoft" (WSL 2)
+  }();
+  return wsl;
+#endif
+}
+
 // The python.org installer for Windows provides python, not python3.
 std::string host_python(std::string command) {
 #ifdef _WIN32
@@ -69,10 +91,60 @@ std::string host_python(std::string command) {
   return command;
 }
 
+void replace_string(json& value, const std::string& from, const std::string& to) {
+  if (value.is_object() || value.is_array()) {
+    for (auto& item : value) replace_string(item, from, to);
+  } else if (value.is_string() && value.get_ref<const std::string&>() == from) {
+    value = to;
+  }
+}
+
+// text_encoders: {name: {file, memory_gb of its weights}}. A precision's own is the one whose file it lists; a copy of
+// the precision lists another file instead, and needs that much more or less memory.
+void add_text_encoders(Model& model, const json& encoders) {
+  if (!encoders.is_object()) throw std::runtime_error("text_encoders must be an object");
+  for (const auto& [name, encoder] : encoders.items()) model.text_encoders.push_back(name);
+  for (auto& [tag, precision] : model.precisions) {
+    for (const auto& [own, mine] : encoders.items()) {
+      const auto file = mine.at("file").get<std::string>();
+      if (!contains(precision.files, file)) continue;
+      std::map<std::string, std::shared_ptr<const Precision>, std::less<>> others;
+      precision.default_encoder = own;
+      for (const auto& [name, theirs] : encoders.items()) {
+        if (name == own) continue;
+        const auto other = theirs.at("file").get<std::string>();
+        const double more = theirs.at("memory_gb").get<double>() - mine.at("memory_gb").get<double>();
+        auto copy = std::make_shared<Precision>(precision);
+        copy->text_encoder = name;
+        std::replace(copy->files.begin(), copy->files.end(), file, other);
+        replace_string(copy->server_config, "$file:" + file, "$file:" + other);
+        if (copy->memory_gb > 0) {
+          if (copy->memory_gb + more > 0) copy->memory_gb += more;
+          copy->memory_gb_source = "estimate";
+        }
+        for (auto& [backend, peak] : copy->memory_by_backend) {
+          // Metal's measured process footprint uses mapped text weights; subtracting their file size can make it negative.
+          // Retain the baseline when a file-size delta cannot estimate both the peak and any minimum.
+          if (backend != "metal" && peak.gb + more > 0 && (peak.minimum_gb <= 0 || peak.minimum_gb + more > 0)) {
+            peak.gb += more;
+            if (peak.minimum_gb > 0) peak.minimum_gb += more;
+          }
+          peak.source = "estimate";
+        }
+        others.emplace(name, std::move(copy));
+      }
+      precision.other_encoders = std::move(others);
+    }
+  }
+}
+
 Model load_model(const std::filesystem::path& path) {
-  std::ifstream stream(path);
+  std::ifstream stream(path, std::ios::binary);
   if (!stream) throw std::runtime_error("cannot open manifest");
-  auto doc = json::parse(stream);
+  // Every command reads all manifests before it does anything: from one block of memory, not character by character.
+  std::string text(std::filesystem::file_size(path), '\0');
+  stream.read(text.data(), static_cast<std::streamsize>(text.size()));
+  auto doc = json::parse(text);
   if (doc.value("schema", "") != "multimodal.model.v1")
     throw std::runtime_error("expected schema multimodal.model.v1");
 
@@ -114,6 +186,7 @@ Model load_model(const std::filesystem::path& path) {
     if (entry.contains("step")) param.step = entry.at("step").get<double>();
     param.values = entry.value("values", std::vector<std::string>{});
     param.status = entry.value("status", "");
+    param.load = entry.value("load", false);
     model.params.emplace(name, std::move(param));
   }
   std::vector<std::string> own_cpu_default;  // platforms that already have a cpu_default_platforms precision
@@ -145,11 +218,18 @@ Model load_model(const std::filesystem::path& path) {
     precision.files = entry.at("files").get<std::vector<std::string>>();
     precision.memory_gb = entry.value("memory_gb", 0.0);
     precision.memory_gb_source = entry.value("memory_gb_source", "");
+    const auto memory_peak = [](const json& peak) {
+      return MemoryPeak{peak.at("memory_gb").get<double>(), peak.at("memory_gb_source").get<std::string>(),
+                        peak.value("memory_gb_scope", ""), peak.value("minimum_gb", 0.0),
+                        peak.value("minimum_gb_linux_only", false)};
+    };
     if (const auto peaks = entry.find("memory_by_backend"); peaks != entry.end()) {
       for (const auto& [backend, peak] : peaks->items())
-        precision.memory_by_backend.emplace(backend, MemoryPeak{
-            peak.at("memory_gb").get<double>(), peak.at("memory_gb_source").get<std::string>(),
-            peak.value("memory_gb_scope", ""), peak.value("minimum_gb", 0.0)});
+        precision.memory_by_backend.emplace(backend, memory_peak(peak));
+    }
+    if (const auto peaks = entry.find("cpu_memory_by_platform"); peaks != entry.end() && contains(precision.backends, "cpu")) {
+      if (const auto peak = peaks->find(cpu_platform()); peak != peaks->end())
+        precision.memory_by_backend.insert_or_assign("cpu", memory_peak(*peak));
     }
     precision.server_config = entry.value("server_config", json::object());
     if (!precision.server_config.is_object())
@@ -226,6 +306,7 @@ Model load_model(const std::filesystem::path& path) {
     }
     model.precisions.emplace(tag, std::move(precision));
   }
+  add_text_encoders(model, doc.value("text_encoders", json::object()));
   model.manifest = std::move(doc);
   return model;
 }
@@ -335,6 +416,23 @@ std::string& cpu_platform_override() {
   return platform;
 }
 
+bool& sme2_override() {
+  static bool present = false;
+  return present;
+}
+
+// Apple's matrix unit, in M4 and later chips.
+bool has_sme2() {
+  if (!cpu_platform_override().empty()) return sme2_override();
+#if defined(__APPLE__)
+  int value = 0;
+  std::size_t size = sizeof value;
+  return sysctlbyname("hw.optional.arm.FEAT_SME2", &value, &size, nullptr, 0) == 0 && value != 0;
+#else
+  return false;
+#endif
+}
+
 // The platform of the package this CLI ships in. Phones get their own names, so a runner built for desktop Arm
 // (linux-arm64, darwin-arm64) is not offered on Android or iOS. $cpu_platform patches fall back to "other".
 const char* cpu_platform() {
@@ -364,6 +462,8 @@ void patch_cpu_platform(json& config, const json& patches) {
 #endif
   const auto* platform = cpu_platform();
   apply_patch(config, patches, patches.contains(platform) ? platform : "other");
+  // On top, for a Mac whose chip has SME2: what was measured there and does not hold without it.
+  if (std::string_view(platform) == "darwin-arm64" && has_sme2()) apply_patch(config, patches, "darwin-arm64-sme2");
 }
 
 std::optional<int> dimension(std::string_view text) {
@@ -569,6 +669,83 @@ unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root) {
   return cpus;
 }
 
+const Precision* with_text_encoder(const Precision& precision, std::string_view name) {
+  if (name.empty() || name == precision.default_encoder) return &precision;
+  const auto found = precision.other_encoders.find(name);
+  return found == precision.other_encoders.end() ? nullptr : found->second.get();
+}
+
+bool phone_precision_cached(const Precision& precision, const std::set<std::string>& files) {
+  return phone_files_cached(precision, files) || std::ranges::any_of(precision.other_encoders, [&](const auto& other) {
+    return phone_files_cached(*other.second, files);
+  });
+}
+
+std::vector<std::string> unshared_phone_files(const Catalog& catalog, const Model& model, const Precision& precision,
+                                             const std::set<std::string>& files) {
+  std::set<std::string> removable;
+  const auto collect = [&](const Precision& pack) {
+    for (const auto& file : pack.files)
+      if (files.contains(file)) removable.insert(file);
+  };
+  collect(precision);
+  for (const auto& [name, other] : precision.other_encoders) collect(*other);
+
+  // One complete pack is enough to keep its files, even if that precision's default encoder is absent.
+  const auto protect = [&](const Precision& pack) {
+    if (phone_files_cached(pack, files))
+      for (const auto& file : pack.files) removable.erase(file);
+  };
+  for (const auto* other : catalog.all()) {
+    for (const auto& [tag, pack] : other->precisions) {
+      if (other == &model && tag == precision.tag) continue;
+      protect(pack);
+      for (const auto& [name, variant] : pack.other_encoders) protect(*variant);
+    }
+  }
+  return {removable.begin(), removable.end()};
+}
+
+std::uint64_t cgroup_ram(std::uint64_t bytes, const std::filesystem::path& system_root) {
+  const auto v2_root = system_root / "sys/fs/cgroup";
+  const auto v1_root = v2_root / "memory";
+  const auto read_limit = [&](const std::filesystem::path& file, bool v2) {
+    std::ifstream input(file);
+    std::string value, trailing;
+    if (!(input >> value) || input >> trailing) return;
+    std::uint64_t limit = 0;
+    const auto end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, limit);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || limit == 0) return;
+    // v1 reports the unlimited value as LONG_MAX rounded down to a page on 64-bit kernels.
+    constexpr auto unlimited = std::uint64_t{std::numeric_limits<std::int64_t>::max()} - 65535;
+    if (!v2 && limit >= unlimited) return;
+    bytes = bytes ? std::min(bytes, limit) : limit;
+  };
+
+  // In a container the visible mount root can itself be the constrained group.
+  read_limit(v2_root / "memory.max", true);
+  read_limit(v1_root / "memory.limit_in_bytes", false);
+  std::ifstream groups(system_root / "proc/self/cgroup");
+  std::string line;
+  while (std::getline(groups, line)) {
+    const auto controllers = line.find(':') + 1, group = line.find(':', controllers) + 1;
+    if (!controllers || !group) continue;
+    const bool v2 = group == controllers + 1;
+    if (v2 ? line.substr(0, group) != "0::" :
+             ("," + line.substr(controllers, group - controllers - 1) + ",").find(",memory,") == std::string::npos)
+      continue;
+    if (group >= line.size() || line[group] != '/') continue;
+    const std::filesystem::path member(line.substr(group + 1));
+    if (member.has_root_path() || std::find(member.begin(), member.end(), "..") != member.end()) continue;
+    const auto& top = v2 ? v2_root : v1_root;
+    const auto* file = v2 ? "memory.max" : "memory.limit_in_bytes";
+    for (auto path = member; !path.empty(); path = path.parent_path())
+      read_limit(top / path / file, v2);
+  }
+  return bytes;
+}
+
 std::string default_precision(const Model& model, std::string_view backend) {
   std::string general;
   for (const auto& [tag, precision] : model.precisions) {
@@ -588,8 +765,16 @@ double memory_gb(const Precision& precision, std::string_view backend) {
 
 double minimum_memory_gb(const Precision& precision, std::string_view backend) {
   const auto peak = precision.memory_by_backend.find(backend);
-  return peak != precision.memory_by_backend.end() && peak->second.minimum_gb > 0 ? peak->second.minimum_gb
-                                                                                  : memory_gb(precision, backend);
+  if (peak == precision.memory_by_backend.end() || peak->second.minimum_gb <= 0 ||
+      (peak->second.minimum_gb_linux_only && gpu_memory_pages()))
+    return memory_gb(precision, backend);
+  return peak->second.minimum_gb;
+}
+
+double default_max_memory_gib(std::uint64_t ram, double cards_gib) {
+  const double most = 24 / gib_in_gb;
+  const double have = std::max(static_cast<double>(ram) / (std::uint64_t{1} << 30), cards_gib);
+  return ram > 0 ? std::min(most, have) : most;
 }
 
 std::string format_memory_gb(double gib) {
@@ -617,6 +802,8 @@ std::filesystem::path converted_dir(const std::filesystem::path& home, const Mod
 std::string convert_command(const Precision& precision, std::string_view backend) {
   auto command = precision.convert_command;
   constexpr std::string_view token = "$backend";
+  // Android's CPU engine reads a pack of its own (Mithi), which the converter calls "android".
+  if (backend == "cpu" && std::string_view(cpu_platform()) == "android-arm64") backend = "android";
   if (const auto at = command.find(token); at != std::string::npos) command.replace(at, token.size(), backend);
   return command;
 }
@@ -624,9 +811,11 @@ std::string convert_command(const Precision& precision, std::string_view backend
 std::vector<std::filesystem::path> conversion_extras(const Precision& precision, std::string_view backend) {
   auto entry = precision.server_config;
   const auto patches = entry.value("$backend", json::object());
+  const auto cpu_patches = entry.value("$cpu_platform", json::object());
   entry.erase("$backend");
   entry.erase("$cpu_platform");
   apply_patch(entry, patches, backend);
+  if (backend == "cpu") patch_cpu_platform(entry, cpu_patches);
   std::vector<std::filesystem::path> extras;
   const std::function<void(const json&)> walk = [&](const json& value) {
     if (value.is_object() || value.is_array()) {
@@ -748,6 +937,13 @@ void set_threads(json& model_config, int threads) {
   if (options.contains("text_threads")) options["text_threads"] = threads;
 }
 
+json load_options(const Model& model, const json& request) {
+  auto options = json::object();
+  for (const auto& [name, param] : model.params)
+    if (const auto value = param.load ? request.find(param.server) : request.end(); value != request.end()) options[param.server] = *value;
+  return options;
+}
+
 std::string validate_request(const Model& model, const json& params, const json& inputs,
                              std::string_view task) {
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
@@ -808,7 +1004,7 @@ std::string validate_request(const Model& model, const json& params, const json&
 }
 
 std::string render_list(const Catalog& catalog, const std::vector<std::string>& pulled, bool show_all,
-                        const std::function<bool(const Precision&)>& runnable) {
+                        const std::function<bool(const Model&, const Precision&)>& runnable) {
   std::map<std::string, std::vector<std::string>> installed;
   for (const auto& entry : pulled) {
     const auto colon = entry.find(':');
@@ -827,7 +1023,7 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
       tags.push_back(tag + (precision.source == "convert" && model->source != "convert" ? " (convert)" : ""));
     }
     const auto runs = [&](const auto& entry) {
-      return !entry.second.backends.empty() && (!runnable || runnable(entry.second));
+      return !entry.second.backends.empty() && (!runnable || runnable(*model, entry.second));
     };
     const bool here = std::any_of(model->precisions.begin(), model->precisions.end(), runs);
     std::string status = !here ? "other platforms" : model->source == "convert" ? "convert"
@@ -878,6 +1074,7 @@ std::string render_show(const Model& model) {
       {"Runner", join(runners(model))}, {"Tasks", join(model.tasks)}};
   if (!model.aliases.empty()) details.push_back({"Aliases", join(model.aliases)});
   if (!model.license_url.empty()) details.push_back({"License URL", model.license_url});
+  if (!model.text_encoders.empty()) details.push_back({"Text encoders", join(model.text_encoders) + " (--text-encoder)"});
   table(out, details);
 
   out << "\nPRECISIONS\n";
@@ -991,6 +1188,9 @@ std::string render_show(const Model& model) {
   return out.str();
 }
 
-void override_cpu_platform(std::string platform) { cpu_platform_override() = std::move(platform); }
+void override_cpu_platform(std::string platform, bool sme2) {
+  cpu_platform_override() = std::move(platform);
+  sme2_override() = sme2;
+}
 
 } // namespace mm

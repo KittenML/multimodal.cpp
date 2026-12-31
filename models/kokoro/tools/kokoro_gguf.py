@@ -11,7 +11,6 @@ all publisher voices, config/vocab, the Chinese and Japanese G2P tables when jie
 eSpeak-ng data and UniDic with --multilingual, and "multimodal/revision". Every tensor is checked equal to the
 checkpoint. Writes <out>.sha256 (the plugin's integrity check) and <out>.provenance.json.
 """
-# In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
 from argparse import ArgumentParser
 from hashlib import file_digest, sha256
 import json

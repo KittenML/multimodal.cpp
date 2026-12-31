@@ -137,11 +137,12 @@ The runner app includes these frameworks. Use the benchmark route to build a sta
 |---|---|---|
 | `turbo`, `ggml-tts`, `kokoro` | Chatterbox Turbo, BreezeTTS 2 and Kokoro | `ggml-tts` |
 | `qwen-tts` | Qwen3-TTS Base and CustomVoice | `qwen-native`, `ggml-tts` |
-| `cohere-asr` | Cohere Transcribe 2.0 and Nano, Nemotron 3.5 ASR, AST AudioSet | — |
+| `cohere-asr` | Cohere Transcribe 2.0 and Nano, Nemotron 3.5 ASR, AST AudioSet, Moonshine Streaming, Nemotron 3 Diarization, WeSpeaker ResNet34-LM | — |
 | `gguf-asr` | Qwen3-ASR and Parakeet TDT | `speech` |
 | `whisper` | Whisper large-v3-turbo | `whisper` |
 | `indic` | IndicConformer 600M | `indic` |
 | `kitten-asr` | KittenASR Tiny, Small Enhanced and Medium Enhanced | `kitten-asr` |
+| `kitten2` | KittenTTS 2 GGUF (`ternary`) | — |
 | `video` | Wan2.2 TI2V-5B | `wan` |
 
 ## Benchmarks
@@ -150,6 +151,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 
 | Model | Device | Setup | Engine | Time to finish |
 |---|---|---|---|---|
+| Kokoro | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **1.03 s**<br>1.12 s |
 | Chatterbox Turbo | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **973 ms**<br>1.71 s |
 | Qwen3-TTS Base | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **1.53 s**<br>2.18 s |
 | Whisper large-v3-turbo | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>audio.cpp | **1.07 s**<br>1.13 s |
@@ -163,8 +165,29 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | IndicConformer 600M | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>IndicConformer.cpp | **116 ms**<br>195 ms |
 | Cohere Transcribe 2.0 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **728 ms**<br>890 ms |
 | Cohere Transcribe 2.0 Nano | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **319 ms**<br>378 ms |
+| Moonshine Streaming Tiny | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **195 ms**<br>223 ms |
+| Moonshine Streaming Tiny | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | **162 ms**<br>179 ms |
+| Moonshine Streaming Tiny | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **149 ms**<br>165 ms<br>502 ms |
+| Moonshine Streaming Small | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **447 ms**<br>506 ms |
+| Moonshine Streaming Small | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | **315 ms**<br>370 ms |
+| Moonshine Streaming Small | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **257 ms**<br>310 ms<br>1.54 s |
+| Moonshine Streaming Medium | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **781 ms**<br>875 ms |
+| Moonshine Streaming Medium | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | **512 ms**<br>593 ms |
+| Moonshine Streaming Medium | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **394 ms**<br>469 ms<br>2.91 s |
 | AST AudioSet | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **130 ms**<br>172 ms<br>1.27 s |
 | AST AudioSet | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | 127 ms<br>171 ms<br>**89.9 ms** |
 | AST AudioSet | iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | **158 ms**<br>198 ms |
 | AST AudioSet | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **129 ms**<br>174 ms |
+| WeSpeaker ResNet34-LM | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **102 ms**<br>425 ms<br>988 ms |
+| Nemotron 3 Diarization | iPhone 17 Pro | 60 s, 32-bit | Multimodal.cpp<br>audio.cpp | **187 ms**<br>348 ms |
+| Nemotron 3 Diarization | iPhone 17 Pro | 60 s, 16-bit, F16 | Multimodal.cpp<br>audio.cpp | **170 ms**<br>345 ms |
+| Nemotron 3 Diarization | iPhone 17 Pro | 60 s, 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | **191 ms**<br>364 ms |
+| Nemotron 3 Diarization | iPhone 17 Pro | 60 s, 8-bit | Multimodal.cpp<br>audio.cpp | **176 ms**<br>347 ms |
 | Wan2.2 TI2V-5B | iPhone 17 Pro | tiny test clip, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **104 s**<br>549 s |
+
+`kitten-tts-2-gguf:ternary` streams faster than real time on an iPhone 17 Pro. An iPhone 15 falls behind as it warms up, so playback pauses. Making 10 seconds of speech with a running `multimodal serve --device iphone`:
+
+| | iPhone 17 Pro | iPhone 15 |
+|---|---|---|
+| Time to first audio | 0.3 s | 0.6 to 0.7 s |
+| Time to finish | 3.6 s, 4.7 s once warm | 9 to 10 s |

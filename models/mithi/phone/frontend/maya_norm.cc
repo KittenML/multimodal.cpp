@@ -3,18 +3,22 @@
 // Ported (line by line from mithi_tts/text_norm, rules=True): the normalise_text wrapper (inline [tags], ALL-CAPS name
 // fold, whitespace), Normalizer.normalize: _ascii_digits, _preclean (quotes, ellipses, parentheses, // junk, "No.",
 // written unit abbreviations, emoji, dashes), the matchers _m_int (with the street-number year rule), _m_year,
-// _m_decimal, _m_num_range, span priority resolution, the postposition merge loop (Tamil attach_postposition),
+// _m_decimal, _m_num_range, English _m_ordinal, bounded English kg/km amounts, explicit English 12-hour colon clocks,
+// standalone English dates and dollar-and-cent amounts, span priority resolution,
+// the postposition merge loop (Tamil attach_postposition),
 // _final_sweep, _digit_fallback, the Latin/Indic glue rule, tidy, the Hindi nukta fold.
 // Language number words come from the reference code itself (tools/export_maya_tables.py: cardinal(n) for n < 10,000
 // and year(y) for 1000..2199 per language, so every module's sandhi / combining forms are exact); above 10,000 the
 // LangBase Indian-system composition is used (exact for the Indo-Aryan modules; Dravidian modules override it).
 // NOT ported yet (measured by tools/mithi_fe_cli golden: `norm` identity per corpus): validate_text errors, URL/e-mail
-// identifiers, time/date/currency/percent/ordinal/fraction/ratio/unit-initialism/code/id matchers, rules.pre/post,
+// identifiers, other time forms, other date forms, other currency forms/percent/non-English ordinal/fraction/ratio/unit-initialism/code/id
+// matchers, rules.pre/post,
 // attach_postposition of bn/gu/kn/ml/mr/or/te.
 #include "maya_norm.h"
 
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <memory>
@@ -172,15 +176,13 @@ struct MayaImpl {
     return *r;
   }
 
+  const Regex32& english_written_date_regex() {
+    return R(R"((?<![\w])(?:(January|February|March|April|May|June|July|August|September|October|November|December)\s+(0?[1-9]|[12][0-9]|3[01]),?\s+([0-9]{4})|(0?[1-9]|[12][0-9]|3[01])\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+([0-9]{4}))(?![\w]))", PCRE2_CASELESS);
+  }
+
   // ---------------------------------------------------------------- Normalizer._preclean
-  U32 preclean(const LangT& L, U32 t) {
-    t = ascii_digits(t);
-    t = replace(t, U"\u2212", U"-");
-    {
-      U32 o;
-      for (char32_t c : t) if (c != 0x200B && c != 0x200E && c != 0x200F && c != 0xFEFF) o.push_back(c);
-      t = o;
-    }
+  U32 preclean(const LangT& L, U32 t, std::vector<size_t>* unit_dashes = nullptr,
+               std::vector<size_t>* date_dashes = nullptr, std::vector<size_t>* dollar_dashes = nullptr) {
     t = R("[\"\u201c\u201d\u201e]+").sub(t, U"");
     t = R("(?<=[\\s(\u0964,\u2014\u2013-])['\u2018\u2019](?![A-Za-z]['\u2018\u2019])(?=\\S)").sub(t, U"");
     t = R("^['\u2018\u2019](?![A-Za-z]['\u2018\u2019])(?=\\S)").sub(t, U"");
@@ -198,8 +200,45 @@ struct MayaImpl {
     t = emoji->sub(t, U" ");
     t = R("(?<=[\\d])\\s*[\u2013\u2014]\\s*(?=[\\d])").sub(t, U"\u2013");
     t = R("\\s+[\u2013\u2014]\\s+(?=\\d)").sub(t, U" \u2013 ");
+    std::vector<size_t> date_dash_positions, unit_dash_positions, dollar_dash_positions;
+    if (dollar_dashes && t.find(U'$') != U32::npos) {
+      for (size_t i = 0; i < t.size(); ++i)
+        if (t[i] == U'—' || t[i] == U'–') dollar_dash_positions.push_back(i);
+    }
+    if (date_dashes) {
+      const auto dates = english_written_date_regex().finditer(t);
+      for (size_t i = 1; i < dates.size(); ++i) {
+        const auto between = t.substr(dates[i - 1].e, dates[i].s - dates[i - 1].e);
+        Regex32::Match dash_match;
+        if (R(R"(^[ \t]*—[ \t]*$)").search(between, 0, &dash_match))
+          date_dash_positions.push_back(dates[i - 1].e + between.find(U'—'));
+      }
+    }
+    if (unit_dashes) {
+      for (const auto& m : R(R"([0-9][ \t]*(?:kg|km)[ \t]*[–—])", PCRE2_CASELESS).finditer(t))
+        unit_dash_positions.push_back(m.e - 1);
+    }
     t = R("[\u2014]").sub(t, U" ");
     t = R("(?<![\\d\\s])[\u2013](?![\\d\\s])").sub(t, U" ");
+    const auto map_dashes = [&](const std::vector<size_t>& positions, std::vector<size_t>* result) {
+      if (!result || positions.empty()) return;
+      size_t removed = 0, dash_index = 0;
+      for (size_t i = 0; i < t.size();) {
+        if (t[i] != U' ' && t[i] != U'\t') { ++i; continue; }
+        size_t end = i + 1;
+        while (end < t.size() && (t[end] == U' ' || t[end] == U'\t')) ++end;
+        while (dash_index < positions.size() && positions[dash_index] < i) ++dash_index;
+        while (dash_index < positions.size() && positions[dash_index] < end) {
+          if (t[positions[dash_index]] == U' ') result->push_back(i - removed);
+          ++dash_index;
+        }
+        removed += end - i - 1;
+        i = end;
+      }
+    };
+    map_dashes(unit_dash_positions, unit_dashes);
+    map_dashes(date_dash_positions, date_dashes);
+    map_dashes(dollar_dash_positions, dollar_dashes);
     t = R("[ \\t]{2,}").sub(t, U" ");
     return t;
   }
@@ -242,6 +281,231 @@ struct MayaImpl {
   }
 
   struct Span { int prio; size_t s, e; U32 rep; };
+
+  void m_english_units(const LangT& L, const U32& text, const std::vector<size_t>& dashes, int prio, std::vector<Span>* out) {
+    // Keep amounts within the exported cardinal table; don't take part of a larger number, identifier or range.
+    const auto& units = R(R"((?<![\w.,+:/–—-])([1-9],[0-9]{3}|[1-9][0-9]{0,3}|0)(?:\.([0-9]{1,4}))?[ \t]*(kg|km)(?![\w/:\-–—]|\.\w))",
+                          PCRE2_CASELESS);
+    for (const auto& m : units.finditer(text)) {
+      auto adjacent = [&](size_t lo, size_t hi) {
+        for (size_t i = lo; i < hi; ++i) if (!isspace(text[i])) return false;
+        return true;
+      };
+      auto before_dash = std::lower_bound(dashes.begin(), dashes.end(), m.s);
+      if (before_dash != dashes.begin() && adjacent(*std::prev(before_dash), m.s)) continue;
+      auto after_dash = std::lower_bound(dashes.begin(), dashes.end(), m.e);
+      if (after_dash != dashes.end() && adjacent(m.e, *after_dash + 1)) continue;
+      size_t after = m.e;
+      while (after < text.size() && (text[after] == U' ' || text[after] == U'\t')) ++after;
+      if (after < text.size() && (text[after] == U'-' || text[after] == U'–' || text[after] == U'—')) {
+        ++after;
+        while (after < text.size() && (text[after] == U' ' || text[after] == U'\t')) ++after;
+        if (after < text.size() && text[after] >= U'0' && text[after] <= U'9') continue;
+      }
+      size_t before = m.s;
+      while (before && isspace(text[before - 1])) --before;
+      if (before && (text[before - 1] == U'-' || text[before - 1] == U'+' ||
+                     text[before - 1] == U'\u2013' || text[before - 1] == U'\u2014')) continue;
+      if (keyword_before(text, m.s, L.id_keywords, 3)) continue;
+      U32 amount = m.group(text, 1), fraction = m.group(text, 2);
+      if (!fraction.empty()) amount += U"." + fraction;
+      U32 rep = number_words(L, amount);
+      rep += lower(m.group(text, 3)) == U"kg" ? U" kilograms" : U" kilometers";
+      out->push_back({prio, m.s, m.e, std::move(rep)});
+    }
+  }
+
+  void m_english_dollars(const LangT& L, const U32& text, const std::vector<size_t>& erased_dashes,
+                         int prio, std::vector<Span>* out) {
+    if (text.find(U'$') == U32::npos) return;
+    // This slice accepts ungrouped positive dollars and exactly two digits with 01–99 cents.
+    const auto& amount = R(R"((?<!\S)\$([1-9][0-9]{0,3})\.(0[1-9]|[1-9][0-9])(?=$|[\s;!?)]|,(?![0-9])|\.(?![\w.])))");
+    static const std::string endpoint = R"([+-]?[$£€₹¥]?[0-9]+(?:[.,][0-9]+)*)";
+    static const std::string other_currency =
+        R"((?:(?-i:[A-Z]{3})|CAD|AUD|NZD|HKD|SGD|TWD|BND|JMD|BSD|BBD|BMD|XCD|TTD|FJD|GYD|LRD|NAD|SBD|SRD|ZWL|MXN|ARS|CLP|COP|UYU|GBP|EUR|INR|JPY|CNY|CHF))";
+    static const std::string money = R"(\$[0-9]+\.[0-9]{2})";
+    const auto& range = R(R"((?=((?<![\w.]))" + endpoint +
+                          R"((?:\s*[-–—]\s*|\s+(?:to|through|until)\s+))" + endpoint + "))",
+                          PCRE2_CASELESS);
+    const auto& qualified = R(R"((?=((?<!\w)(?:)" + other_currency + R"(\s+)" + money + "|" +
+                              money + R"(\s+)" + other_currency + "|" +
+                              money + R"(\s+[a-z]+\s+dollars?)(?!\w))))", PCRE2_CASELESS);
+    const auto ranges = range.finditer(text);
+    const auto qualifiers = qualified.finditer(text);
+    size_t range_index = 0, qualifier_index = 0;
+    const auto touches = [](const auto& spans, size_t& index, const Regex32::Match& match) {
+      while (index < spans.size() && spans[index].g[1].second <= static_cast<long>(match.s)) ++index;
+      return index < spans.size() && spans[index].s < match.e;
+    };
+    for (const auto& m : amount.finditer(text)) {
+      if (touches(ranges, range_index, m) || touches(qualifiers, qualifier_index, m) ||
+          keyword_before(text, m.s, L.id_keywords, 3)) continue;
+      size_t left = m.s, right = m.e;
+      while (left && (text[left - 1] == U' ' || text[left - 1] == U'\t')) --left;
+      while (right < text.size() && (text[right] == U' ' || text[right] == U'\t')) ++right;
+      const auto is_marker = [](char32_t c) {
+        return c == U'+' || c == U'-' || c == U'–' || c == U'—' || c == U'$' ||
+               c == U'£' || c == U'€' || c == U'₹' || c == U'¥';
+      };
+      if ((left && is_marker(text[left - 1])) || (right < text.size() && is_marker(text[right]))) continue;
+      const auto dash = std::lower_bound(erased_dashes.begin(), erased_dashes.end(), left);
+      if (dash != erased_dashes.end() && *dash < right) continue;
+      const long long dollars = to_ll(m.group(text, 1));
+      const long long cents = to_ll(m.group(text, 2));
+      U32 spoken = L.cardinal(dollars) + (dollars == 1 ? U" dollar " : U" dollars ");
+      spoken += L.cardinal(cents) + (cents == 1 ? U" cent" : U" cents");
+      out->push_back({prio, m.s, m.e, std::move(spoken)});
+    }
+  }
+
+  void m_english_clock(const LangT& L, const U32& text, int prio, std::vector<Span>* out) {
+    const auto& clock = R(
+        R"((?<![\w:/+–-])(?<![0-9][.,])(0?[1-9]|1[0-2]):([0-5][0-9])\s*([ap])(?:m|\.m\.)(?!\w|[./:]\w))",
+        PCRE2_CASELESS);
+    const auto clocks = clock.finditer(text);
+    if (clocks.empty()) return;
+
+    // The lookahead finds overlapping ranges. Preclean can turn an em dash into whitespace.
+    static const std::string endpoint =
+        R"([0-9]{1,2}(?:[:.][0-9]{2}(?:\s*(?:[ap]m|[ap]\.m\.))?|\s*(?:[ap]m|[ap]\.m\.)))";
+    const auto& range = R("(?=((?<![\\w:])" + endpoint +
+                          R"((?:\s*(?:[-–—]|\bto\b)\s*|\s+))" + endpoint + R"((?!\w))))",
+                          PCRE2_CASELESS);
+    const auto ranges = range.finditer(text);
+    size_t next_range = 0;
+    for (const auto& m : clocks) {
+      while (next_range < ranges.size() && ranges[next_range].g[1].second <= static_cast<long>(m.s)) ++next_range;
+      if (next_range < ranges.size() && ranges[next_range].s < m.e) continue;
+
+      U32 rep = L.cardinal(to_ll(m.group(text, 1)));
+      const auto minutes = to_ll(m.group(text, 2));
+      if (minutes) rep += U" " + L.cardinal(minutes);
+      rep += lower(m.group(text, 3)) == U"a" ? U" a m" : U" p m";
+      out->push_back({prio, m.s, m.e, rep});
+    }
+  }
+
+  U32 english_ordinal(const LangT& L, long long n) {
+    static const std::map<long long, U32> irregular = {
+        {1, U"first"}, {2, U"second"}, {3, U"third"}, {5, U"fifth"},
+        {8, U"eighth"}, {9, U"ninth"}, {12, U"twelfth"}};
+    if (n >= 100) {
+      const long long scale = n >= 1000 ? 1000 : 100;
+      const U32& scale_word = scale == 1000 ? L.thousand : L.hundred;
+      U32 head = L.cardinal(n / scale) + U" " + scale_word;
+      const long long rest = n % scale;
+      return rest ? head + U" " + english_ordinal(L, rest) : head + U"th";
+    }
+    if (const auto it = irregular.find(n); it != irregular.end()) return it->second;
+    if (const auto tail = irregular.find(n % 10); n >= 20 && tail != irregular.end())
+      return L.cardinal(n - n % 10) + U" " + tail->second;
+    U32 word = L.cardinal(n);
+    if (!word.empty() && word.back() == U'y') return word.substr(0, word.size() - 1) + U"ieth";
+    return word + U"th";
+  }
+
+  void m_english_ordinal(const LangT& L, const U32& text, int prio, std::vector<Span>* out) {
+    // Read standalone ordinals within the existing cardinal table, leaving grouped and decimal numbers intact.
+    const auto& pattern = R("(?<!\\d[.,])\\b(\\d{1,4})-?(?:st|nd|rd|th)(?![A-Za-z0-9])", PCRE2_CASELESS);
+    for (const auto& m : pattern.finditer(text))
+      out->push_back({prio, m.s, m.e, english_ordinal(L, to_ll(m.group(text, 1)))});
+  }
+
+  static const std::vector<U32>& english_months() {
+    static const std::vector<U32> names = {
+        U"january", U"february", U"march", U"april", U"may", U"june",
+        U"july", U"august", U"september", U"october", U"november", U"december"};
+    return names;
+  }
+
+  static bool valid_date(long long day, size_t month, long long year) {
+    static const int month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return year != 0 && day >= 1 && day <= month_days[month] + (month == 1 && leap ? 1 : 0);
+  }
+
+  static U32 english_date_words(const LangT& L, long long day, size_t month, long long year) {
+    U32 title_month = english_months()[month];
+    title_month[0] -= U'a' - U'A';
+    return L.cardinal(day) + U" " + title_month + U" " + L.cardinal(year);
+  }
+
+  static bool date_touches_dash(const U32& text, const Regex32::Match& date, const std::vector<size_t>& removed_dashes) {
+    // PCRE2 UCP \s uses Unicode White_Space; Python's isspace additionally
+    // recognizes U+001C..U+001F, which remain valid for recorded-marker checks.
+    const auto regex_space = [](char32_t c) { return isspace(c) && !(c >= 0x1c && c <= 0x1f); };
+    const auto is_dash = [](char32_t c) { return c == U'–' || c == U'—' || c == U'-'; };
+    size_t left = date.s, right = date.e;
+    while (left && regex_space(text[left - 1])) --left;
+    while (right < text.size() && regex_space(text[right])) ++right;
+    if ((left && is_dash(text[left - 1])) || (right < text.size() && is_dash(text[right]))) return true;
+    left = date.s; right = date.e;
+    while (left && isspace(text[left - 1])) --left;
+    while (right < text.size() && isspace(text[right])) ++right;
+    const auto marker = std::lower_bound(removed_dashes.begin(), removed_dashes.end(), left);
+    return marker != removed_dashes.end() && *marker < right;
+  }
+
+  void m_english_written_date(const LangT& L, const U32& text, const std::vector<size_t>& date_dashes,
+                             int prio, std::vector<Span>* out) {
+    const auto& months = english_months();
+    const auto& date = english_written_date_regex();
+    for (const auto& m : date.finditer(text)) {
+      const bool month_first = !m.group(text, 1).empty();
+      const U32 month_name = lower(m.group(text, month_first ? 1 : 5));
+      const long long day = to_ll(m.group(text, month_first ? 2 : 4));
+      const long long year = to_ll(m.group(text, month_first ? 3 : 6));
+      const auto month = std::find(months.begin(), months.end(), month_name);
+      if (month == months.end()) continue;
+      const size_t month_index = static_cast<size_t>(month - months.begin());
+      if (!valid_date(day, month_index, year) || date_touches_dash(text, m, date_dashes)) continue;
+      out->push_back({prio, m.s, m.e, english_date_words(L, day, month_index, year)});
+    }
+  }
+
+  U32 expand_english_slash_dates(const LangT& L, const U32& text) {
+    // Check boundaries before preclean can turn path separators and em dashes into spaces.
+    const auto& date = R(R"((?<!\S)(1[3-9]|2[0-9]|3[01])/(0[1-9]|1[0-2])/([0-9]{4})(?=\s|$|[.,!?;)\]]+(?:\s|$)))");
+    const auto dates = date.finditer(text);
+    if (dates.empty()) return text;
+
+    // Include wrapped, ambiguous and written endpoints when detecting a prose range.
+    const auto& slash = R(R"((?<![\w/\\.:@+-])[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}(?=\s|$|[.,!?;)\]}>"'”’»]+(?:\s|$)))");
+    auto endpoints = slash.finditer(text);
+    const auto written = english_written_date_regex().finditer(text);
+    endpoints.insert(endpoints.end(), written.begin(), written.end());
+    std::sort(endpoints.begin(), endpoints.end(), [](const auto& a, const auto& b) { return a.s < b.s; });
+    static const U32 close_wrappers = U")]}>\"'”’»";
+    static const U32 open_wrappers = U"([{<\"'“‘«";
+    std::vector<std::pair<size_t, size_t>> ranges;
+    for (size_t i = 1; i < endpoints.size(); ++i) {
+      const auto& left = endpoints[i - 1];
+      const auto& right = endpoints[i];
+      if (left.e >= right.s) continue;
+      auto joiner = strip(text.substr(left.e, right.s - left.e));
+      while (!joiner.empty() && close_wrappers.find(joiner.front()) != U32::npos) joiner = strip(joiner.substr(1));
+      while (!joiner.empty() && open_wrappers.find(joiner.back()) != U32::npos) joiner = strip(joiner.substr(0, joiner.size() - 1));
+      joiner = lower(joiner);
+      if (joiner == U"to" || joiner == U"through" || joiner == U"until" ||
+          joiner == U"-" || joiner == U"–" || joiner == U"—") ranges.emplace_back(left.s, right.e);
+    }
+    const std::vector<size_t> removed_dashes;
+    U32 out;
+    size_t pos = 0, next_range = 0;
+    for (const auto& m : dates) {
+      const long long day = to_ll(m.group(text, 1));
+      const size_t month = static_cast<size_t>(to_ll(m.group(text, 2)) - 1);
+      const long long year = to_ll(m.group(text, 3));
+      if (!valid_date(day, month, year) || date_touches_dash(text, m, removed_dashes)) continue;
+      while (next_range < ranges.size() && ranges[next_range].second <= m.s) ++next_range;
+      if (next_range < ranges.size() && ranges[next_range].first < m.e) continue;
+      out.append(text, pos, m.s - pos);
+      out += english_date_words(L, day, month, year);
+      pos = m.e;
+    }
+    out.append(text, pos, U32::npos);
+    return out;
+  }
 
   void m_int(const LangT& L, const U32& text, int prio, std::vector<Span>* out) {
     for (auto& m : R("\\b\\d{1,3}(?:,\\d{2,3})+\\b|\\b\\d+\\b").finditer(text)) {
@@ -390,9 +654,23 @@ struct MayaImpl {
 
   // ---------------------------------------------------------------- Normalizer.normalize
   U32 normalize(const LangT& L, const U32& text0) {
-    U32 text = preclean(L, ascii_digits(text0));
+    std::vector<size_t> unit_dashes, date_dashes, dollar_dashes;
+    U32 text = replace(ascii_digits(text0), U"\u2212", U"-");
+    text.erase(std::remove_if(text.begin(), text.end(), [](char32_t c) {
+      return c == 0x200B || c == 0x200E || c == 0x200F || c == 0xFEFF;
+    }), text.end());
+    if (L.code == "en" && text.find(U'/') != U32::npos) text = expand_english_slash_dates(L, text);
+    text = preclean(L, std::move(text), L.code == "en" ? &unit_dashes : nullptr,
+                    L.code == "en" ? &date_dashes : nullptr, L.code == "en" ? &dollar_dashes : nullptr);
     std::vector<Span> ms;
     // _gather priorities (normalize.py:734): only the ported matchers fire; their priority numbers are kept
+    if (L.code == "en") {
+      m_english_clock(L, text, 7, &ms);
+      m_english_units(L, text, unit_dashes, 15, &ms);
+      m_english_dollars(L, text, dollar_dashes, 18, &ms);
+      m_english_written_date(L, text, date_dashes, 19, &ms);
+      m_english_ordinal(L, text, 20, &ms);
+    }
     m_num_range(L, text, 25, &ms);
     m_roman(L, text, 27, &ms);
     m_year(L, text, 36, &ms);

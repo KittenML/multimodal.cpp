@@ -130,7 +130,7 @@ inline std::string dump_media(const nlohmann::json& reply) {
       if (out.back() != '{') out += ',';
       (out += dump_text(name)) += ':';
       if (encoded(name, value)) {
-        ((out += '"') += value.get_ref<const std::string&>()) += '"';
+        ((out += '"') += value.template get_ref<const std::string&>()) += '"';
       } else if (name == "data" && value.is_array()) {
         out += '[';
         for (const auto& item : value) {

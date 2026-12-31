@@ -9,13 +9,15 @@
 #   ggml-tts     Chatterbox Turbo, Qwen3-TTS, BreezeTTS 2 and Kokoro   (audio.cpp b913f2e + models/ggml_tts/sdk-*.patch)
 #   qwen-native  Qwen3-TTS Base / CustomVoice                         (qwentts.cpp 2edb35f, patched for iOS)
 #   speech       Qwen3-ASR, Parakeet TDT (speech.cpp GGUF route)       (speech.cpp d4b53e6)
-#   whisper      Whisper large-v3-turbo (GGUF pack)                    (whisper.cpp d2c6f05 + tools/whisper_{mapped_weights,encoder_fa_pad,metal_cpy_contig,reuse_language_encoding,token_limit,beam_sampling}.patch)
+#   whisper      Whisper large-v3-turbo (GGUF pack)                    (whisper.cpp d2c6f05 + tools/whisper_{mapped_weights,encoder_fa_pad,metal_cpy_contig,reuse_language_encoding,token_limit,beam_sampling,dtw_per_call}.patch)
 #   wan         Wan2.2 TI2V-5B (Metal, macOS with Xcode)
 #   indic        IndicConformer 600M (GGUF pack)                       (GGML 2e032120)
 #   kitten-asr   KittenASR Tiny, Small Enhanced and Medium Enhanced  (native KittenASR SDK)
 # Runner frameworks use the desktop runner names (packaging/runners.json) and these routes:
 #   kokoro, turbo, ggml-tts -> ggml-tts; qwen-tts -> qwen-native; gguf-asr -> speech; whisper; indic; kitten-asr;
-#   cohere-asr (Cohere Transcribe 2.0 and Nano, Nemotron 3.5 ASR, AST AudioSet; runner on ggml 4b32604)
+#   cohere-asr (Cohere Transcribe 2.0 and Nano, Nemotron 3.5 ASR, AST AudioSet, Moonshine Streaming, WeSpeaker and
+#   Nemotron 3 Diarization; runner on ggml 4b32604);
+#   kitten2 (KittenTTS 2 ternary; runner on ggml 4b32604)
 # Needs: cmake >= 3.28, ninja, git, an iPhoneOS SDK (IOS_SDK), clang (Linux: LLVM 19 + lld; macOS: Xcode), rcodesign or codesign.
 # The runner frameworks also need header-only Boost >= 1.74 and nlohmann/json in their own prefixes (IOS_BOOST_INCLUDE,
 # IOS_JSON_INCLUDE): never point an iPhone build at the host's /usr/include.
@@ -55,7 +57,7 @@ if [[ $route == framework ]]; then
     kokoro|turbo|ggml-tts) route=ggml-tts ;;
     qwen-tts) route=qwen-native ;;
     gguf-asr) route=speech ;;
-    whisper|indic|kitten-asr|kitten-tts|sano|vieneu|mithi|image|cohere-asr) route=$framework ;;
+    whisper|indic|kitten-asr|kitten-tts|kitten2|sano|vieneu|mithi|image|cohere-asr) route=$framework ;;
     video) route=video ;;
     *) echo "no iPhone route for runner $framework" >&2; exit 2 ;;
   esac
@@ -104,6 +106,12 @@ J=${JOBS:-8}; S="$out/src"; mkdir -p "$S" "$out/sdk"
 # clone URL SHA DIR [nosub]: audio.cpp vendors ggml; its only submodule (server frontends) is not needed
 clone() { [ -d "$3/.git" ] || { git init -q "$3"; git -C "$3" fetch -q --depth=1 "$1" "$2"; git -C "$3" checkout -q --detach FETCH_HEAD; [ -n "${4:-}" ] || git -C "$3" submodule update -q --init --recursive --depth 1; }; }
 collect() { mkdir -p "$2/lib" "$2/include"; find "$1" -name '*.a' -exec cp {} "$2/lib/" \;; }
+# on_demand_kernels REPOSITORY [GGML_DIR]: compile the Metal kernels a graph uses, not all of them at every first start. The
+# patch is made for ggml 4b32604; the other revisions with split kernel files differ a few lines around it (-C1).
+on_demand_kernels() {
+  local options=(-C1 "--directory=${2:-}" "$repo/tools/ggml_metal_on_demand.patch")
+  git -C "$1" apply --reverse --check "${options[@]}" 2>/dev/null || git -C "$1" apply "${options[@]}"
+}
 # report_failures REPOSITORY [GGML_DIR]: a Metal graph the GPU could not run (out of memory, or an app in the background)
 # fails its own request, and the next one runs.
 report_failures() {
@@ -127,10 +135,16 @@ ggml-tts)
   # kokoro-f16-vectors kokoro-ios kokoro-numbers" is the Chatterbox iPhone setup (weights used in place).
   git -C "$S/audio" reset -q --hard; git -C "$S/audio" clean -qfd  # stacked patches cannot be re-checked one by one, so re-runs start clean
   audio_callback=OFF
-  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure}; do
+  for p in ${MM_IOS_GGML_TTS_PATCHES:-apple-cpu-sgemm apple-cpu-chatterbox turbo-metal turbo-clone streaming breeze-cpu-memory breeze-empty-speech-cache breeze-ios-option-cache breeze-metal-mmap breeze-ios-borrow-cpu-weights breeze-mmap-upload kokoro-f16-vectors kokoro-ios kokoro-numbers kitten2-shared-assets mmap-failure-message bf16-chunked-upload breeze-ios-copy-failure read-files-in-blocks read-gguf-header-once omnivoice-short-text}; do
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
+  git -C "$S/audio" apply --ignore-whitespace --whitespace=nowarn -C1 --directory=external/ggml \
+    "$repo/tools/ggml_metal_on_demand_single.patch"  # compile the Metal kernels a graph uses, not all of them
+  # Kokoro only (its framework builds its own ggml copy): serial Metal dispatch, less peak memory on long text.
+  [[ $framework != kokoro ]] || git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-kokoro-ios-serial.patch"
+  # BF16 matmuls on the CPU (this ggml copy has CRLF line endings).
+  git -C "$S/audio" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml "$repo/tools/ggml_arm_bf16_runtime.patch"
   report_failures "$S/audio" external/ggml
   espeak_data=
   mecab_library=
@@ -199,6 +213,7 @@ qwen-native)
   done
   git -C "$S/qwentts/ggml" apply -R --check "$repo/tools/ggml_metal_im2col_1d.patch" 2>/dev/null ||
     git -C "$S/qwentts/ggml" apply "$repo/tools/ggml_metal_im2col_1d.patch"
+  on_demand_kernels "$S/qwentts/ggml"
   report_failures "$S/qwentts/ggml"
   cmake -S "$S/qwentts" -B "$out/b-qwen" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF
   cmake --build "$out/b-qwen" --target qwen-core --parallel "$J"
@@ -210,6 +225,7 @@ speech)
   clone https://github.com/nyosegawa/speech.cpp.git d4b53e6091d28e0f127e718aec06eaa433f407dd "$S/speech"
   git -C "$S/speech" apply -R --check "$repo/tools/speech_asr_bf16_sdk.patch" 2>/dev/null ||
     git -C "$S/speech" apply "$repo/tools/speech_asr_bf16_sdk.patch"
+  on_demand_kernels "$S/speech/ggml"
   report_failures "$S/speech/ggml"
   cmake -S "$S/speech" -B "$out/b-speech" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF
   cmake --build "$out/b-speech" --target speech-static --parallel "$J"
@@ -226,6 +242,7 @@ speech)
   done ;;
 indic)
   clone https://github.com/ggml-org/ggml.git 2e0321200c448d94b3528ff69e432125967a8430 "$S/ggml" nosub
+  on_demand_kernels "$S/ggml"
   report_failures "$S/ggml"
   cmake -S "$S/ggml" -B "$out/b-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/ggml"
@@ -244,7 +261,7 @@ whisper)
   # padded to 64 (masked) so Metal takes its tensor-API kernel; Metal copies into a contiguous dst skip the index
   # divisions (encoder K/V into kv_pad); with automatic language the first window reuses the encoding of the language probe;
   # a window at the token limit is decoded again only if its text repeats. Fail loudly if a patch does not apply.
-  for p in whisper_mapped_weights whisper_encoder_fa_pad whisper_metal_cpy_contig whisper_reuse_language_encoding whisper_token_limit whisper_beam_sampling; do
+  for p in whisper_mapped_weights whisper_encoder_fa_pad whisper_metal_cpy_contig whisper_reuse_language_encoding whisper_token_limit whisper_beam_sampling whisper_dtw_per_call; do
     git -C "$S/whisper" apply --reverse --check "$repo/tools/$p.patch" 2>/dev/null ||
       git -C "$S/whisper" apply "$repo/tools/$p.patch"
   done
@@ -255,6 +272,7 @@ whisper)
   elif git -C "$S/whisper" apply --reverse --check "$profile_patch" 2>/dev/null; then
     git -C "$S/whisper" apply --reverse "$profile_patch"
   fi
+  on_demand_kernels "$S/whisper" ggml
   report_failures "$S/whisper" ggml
   cmake -S "$S/whisper" -B "$out/b-whisper" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF
@@ -318,23 +336,40 @@ sano|vieneu|mithi)
       args=(-DMM_MITHI_PHONE=ON -DMM_MITHI_NO_CPU=ON -DMFE_BUILD_GPL_HELPER=OFF -DENABLE_OPENMP=OFF -DENABLE_NATIVE_ARCH=OFF)
       [ -d "$repo/models/mithi/phone/third_party/sources" ] || bash "$repo/models/mithi/phone/third_party/fetch.sh" ;;
   esac ;;
-cohere-asr)
-  # Cohere Transcribe 2.0 and Nano: the plugin's shared ggml revision as static iOS
-  # libraries with Metal, the Arm CPU backend and Accelerate. models/cohere_asr links them through find_package(ggml).
-  [[ -n $framework ]] || { echo "cohere-asr is a runner framework: use $0 app OUT cohere-asr" >&2; exit 2; }
+cohere-asr|kitten2)
+  # Cohere Transcribe 2.0 and Nano, and KittenTTS 2 ternary: the shared ggml revision as static iOS libraries with
+  # Metal, the Arm CPU backend and Accelerate. The plugins link them through find_package(ggml).
+  [[ -n $framework ]] || { echo "$route is a runner framework: use $0 app OUT $route" >&2; exit 2; }
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
-  git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/ggml_arm_f16_f32.patch" 2>/dev/null ||
-    git -C "$S/cohere-ggml" apply "$repo/tools/ggml_arm_f16_f32.patch"
+  for patch in ggml_arm_f16_f32 ggml_arm_bf16 ggml_cpu_repack ggml_cpu_attention_tiles ggml_alloc_topology; do
+    git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
+      git -C "$S/cohere-ggml" apply "$repo/tools/$patch.patch"
+  done
+  on_demand_kernels "$S/cohere-ggml"
   report_failures "$S/cohere-ggml"
   cmake -S "$S/cohere-ggml" -B "$out/b-cohere-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/cohere-ggml"
   cmake --build "$out/b-cohere-ggml" --target install --parallel "$J"
-  models='stub;cohere_asr;moonshine_asr;nemotron_asr;ast_audioset'; args=("-DCMAKE_PREFIX_PATH=$out/sdk/cohere-ggml"); libs=() ;;
+  models='stub;cohere_asr;moonshine_asr;nemotron_asr;ast_audioset;wespeaker;nemotron_diar'; args=("-DCMAKE_PREFIX_PATH=$out/sdk/cohere-ggml"); libs=()
+  if [[ $route == kitten2 ]]; then
+    cmake -S "$repo/models/kitten_tts/kt2n/text_deps" -B "$out/b-kt2n-text" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release \
+      "-DCMAKE_INSTALL_PREFIX=$out/sdk/kt2n-text"
+    cmake --build "$out/b-kt2n-text" --target install --parallel "$J"
+    models='stub;kitten_tts'
+    args+=(-DMM_KITTEN_TTS_PLUGINS=kitten2 "-DKT2N_TEXT_DEPS=$out/sdk/kt2n-text" -DKT2N_AV=OFF)
+  fi ;;
 image)
-  # Qwen Image 2.1, FLUX.3 Image Klein and MiniMax-H3-Image (server-side GGML media backends): ggml 4b32604 with Metal,
-  # libpng and ICU (tokenizer) as static iOS libraries.
+  # Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image and Real-ESRGAN (server-side GGML media backends): ggml 4b32604
+  # with Metal, libpng and ICU (tokenizer) as static iOS libraries.
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/media-ggml" nosub
+  for patch in ggml_arm_bf16 ggml_alloc_topology; do
+    git -C "$S/media-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
+      git -C "$S/media-ggml" apply "$repo/tools/$patch.patch"
+  done
+  on_demand_kernels "$S/media-ggml"
   report_failures "$S/media-ggml"
+  git -C "$S/media-ggml" apply --reverse --check "$repo/tools/ggml_metal_sr_ops.patch" 2>/dev/null ||
+    git -C "$S/media-ggml" apply "$repo/tools/ggml_metal_sr_ops.patch"  # Real-ESRGAN's GPU kernels
   P="$out/sdk/media"
   cmake -S "$S/media-ggml" -B "$out/b-media-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$P"
@@ -356,7 +391,7 @@ image)
   args=("-DCMAKE_PREFIX_PATH=$P" "-DICU_INCLUDE_DIR=$P/include" "-DICU_I18N_LIBRARY=$P/lib/libicui18n.a"
         "-DICU_UC_LIBRARY=$P/lib/libicuuc.a" "-DICU_DATA_LIBRARY=$P/lib/libicudata.a"
         "-DPNG_PNG_INCLUDE_DIR=$P/include" "-DPNG_LIBRARY=$P/lib/libpng.a"
-        -DMM_SERVER_WITH_QWEN_IMAGE_21=ON -DMM_SERVER_WITH_FLUX_IMAGE_3=ON -DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON)
+        -DMM_SERVER_WITH_QWEN_IMAGE_21=ON -DMM_SERVER_WITH_FLUX_IMAGE_3=ON -DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON -DMM_SERVER_WITH_REAL_ESRGAN=ON)
   L="$P/lib"; libs=("$L/libicui18n.a" "$L/libicuuc.a" "$L/libicudata.a" "$L/libpng.a" -lz) ;;
 video)
   # Wan2.2 TI2V-5B and LTX-2.5 (edge-dit, static iOS build with Metal) + libpng + a minimal static FFmpeg for the MP4
@@ -389,7 +424,7 @@ video)
 *) echo "unknown route $route"; exit 2 ;;
 esac
 if [[ $route != kitten-asr && $route != kitten-tts && $route != sano && $route != vieneu && $route != mithi &&
-      $route != cohere-asr ]]; then
+      $route != cohere-asr && $route != kitten2 ]]; then
   libs+=("$L/libggml.a" "$L/libggml-metal.a" "$L/libggml-blas.a" "$L/libggml-cpu.a" "$L/libggml-base.a")
 fi
 if [[ -n $framework ]]; then

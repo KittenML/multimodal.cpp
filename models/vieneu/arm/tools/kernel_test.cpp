@@ -2,10 +2,15 @@
 // bf16 GEMM / GEMV: bit-exact vs a scalar std::fma reference in the same k order.
 // SDOT int8 GEMM + zero-point correction: exact vs the int32 sum((q - zp) * w) of ONNX MatMulInteger.
 // attention: within 2e-6 relative of a scalar reference (exp polynomial differs from libm).
+// On Apple, link with -framework Accelerate.
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
+#include <thread>
 #include <vector>
 
 #include "../../../../kernels/cpu/vieneu/vn_kernels_neon.h"
@@ -17,9 +22,35 @@ void Pool::pin_self(int) const {}
 static float bf(uint16_t v) { uint32_t u = (uint32_t)v << 16; float f; memcpy(&f, &u, 4); return f; }
 
 int main() {
+  setenv("VCVN_SPIN_US", "200", 0);  // the busy pool test below takes minutes with Linux's 2 ms spin
   std::mt19937 rng(1234);
   std::normal_distribution<float> nd(0.f, 1.f);
   int bad = 0;
+  // ---- pool: a job given right after construction is not missed by a late worker (it used to hang here) ----
+  for (int i = 0; i < 2000; ++i) {
+    vn::Pool pool(std::vector<int>(4, -1));
+    pool.run([](int, int) {});
+  }
+  // ---- pool: jobs that leave workers out, then take them back, run once per thread. Several pools at once, so that
+  // workers are preempted between seeing a job and reading its thread count (that race hangs here or miscounts) ----
+  {
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> callers;
+    for (unsigned p = 0; p < std::max(2u, std::thread::hardware_concurrency() / 2); ++p)
+      callers.emplace_back([&] {
+        vn::Pool pool(std::vector<int>(8, -1));
+        std::atomic<int> hits{0};
+        for (int i = 0; i < 20000; ++i) {
+          const int na = i & 1 ? 8 : 2;
+          hits.store(0);
+          pool.run([&](int, int) { hits.fetch_add(1); }, na);
+          wrong += hits.load() != na;
+        }
+      });
+    for (auto& c : callers) c.join();
+    printf("pool jobs with a wrong run count: %d\n", wrong.load());
+    bad += wrong != 0;
+  }
   // ---- bf16 panels ----
   for (int M : {1, 2, 3, 6, 7, 13}) {
     const int K = 768, N = 1280, P = N / 16;
@@ -52,6 +83,22 @@ int main() {
     printf("gemm_f32w_pk M=%d mismatches=%d\n", M, diff3);
     bad += diff3;
   }
+#if defined(__APPLE__)
+  // ---- Accelerate GEMM (SME prefill path): the same bits as the NEON kernel ----
+  for (int M : {48, 112, 302}) {
+    const int K = 768, N = 1280, P = N / 16;
+    std::vector<uint16_t> W((size_t)P * K * 16);
+    for (auto& w : W) { float f = nd(rng) * 0.05f; uint32_t u; memcpy(&u, &f, 4); w = (uint16_t)(u >> 16); }
+    std::vector<float> A((size_t)M * K), C((size_t)M * N), R((size_t)M * N);
+    for (auto& a : A) a = nd(rng);
+    vn::gemm_bf16_panels(A.data(), K, M, W.data(), K, 0, P, R.data(), N);
+    for (int p = 0; p < P; p += 16) vn::gemm_accel(A.data(), K, M, W.data(), K, p, std::min(p + 16, P), C.data(), N);
+    int diff = 0;
+    for (size_t i = 0; i < C.size(); ++i) diff += memcmp(&C[i], &R[i], 4) != 0;
+    printf("gemm_accel M=%d mismatches=%d%s\n", M, diff, vn::apple_sme2() ? "" : " (no SME2: the engine does not use it)");
+    if (vn::apple_sme2()) bad += diff;
+  }
+#endif
   // ---- int8 SDOT vs exact MatMulInteger ----
   for (int M : {1, 2, 5}) {
     for (int KN = 0; KN < 2; ++KN) {

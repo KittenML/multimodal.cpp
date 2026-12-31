@@ -121,7 +121,7 @@ void power_spectra(const Lanes* x, const Tables& t, Lanes* power) {
 
 }  // namespace
 
-std::vector<float> fbank(const std::vector<float>& pcm, vc::platform::ThreadPool* pool) {
+std::vector<float> fbank(const std::vector<float>& pcm, vc::platform::ThreadPool* pool, bool subtract_mean) {
   static const Tables tables;
   const int64_t frames = frame_count(pcm.size());
   std::vector<float> out(static_cast<size_t>(frames) * kMels);
@@ -171,7 +171,7 @@ std::vector<float> fbank(const std::vector<float>& pcm, vc::platform::ThreadPool
   } else {
     for (int64_t i = 0; i < batches; ++i) batch(i, 0);
   }
-  for (int b = 0; b < kMels; ++b) {
+  for (int b = 0; subtract_mean && b < kMels; ++b) {
     double sum = 0;
     for (int64_t t = 0; t < frames; ++t) sum += out[static_cast<size_t>(t) * kMels + b];
     const float mean = static_cast<float>(sum / static_cast<double>(std::max<int64_t>(frames, 1)));

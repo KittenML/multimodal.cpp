@@ -1,9 +1,9 @@
 --- a/include/audiocpp.h
 +++ b/include/audiocpp.h
-@@ -523,6 +523,16 @@
+@@ -522,6 +522,16 @@ AUDIOCPP_API audiocpp_status audiocpp_stream_policy(const audiocpp_session * ses
+                                                     int64_t * out_preferred_chunk_samples,
                                                      double * out_preferred_chunk_seconds);
-
--/* request may be NULL. Resets any stream already in flight. */
+ 
 +/* Runs a synchronous text-to-audio stream and delivers each audio chunk.
 + * Samples are borrowed during the callback. Return nonzero to stop synthesis.
 + * The session and request belong to the calling thread for the duration. */
@@ -14,16 +14,25 @@
 +                                                       audiocpp_audio_chunk_fn callback,
 +                                                       void * context);
 +
-+/* request may be NULL. Resets any stream already in flight. */
+ /* request may be NULL. Resets any stream already in flight. */
  AUDIOCPP_API audiocpp_status audiocpp_stream_start(audiocpp_session * session,
                                                     const audiocpp_request * request);
-
 --- a/src/capi/audiocpp.cpp
 +++ b/src/capi/audiocpp.cpp
-@@ -1327,6 +1327,43 @@
+@@ -750,7 +750,8 @@ audiocpp_status audiocpp_session_run(audiocpp_session * session,
+         return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session and out_result must be non-null");
+     }
+     *out_result = nullptr;
+-    if (session->mode != rt::RunMode::Offline) {
++    // A BreezeTTS streaming session also runs offline: a second session would load the weights again.
++    if (session->mode != rt::RunMode::Offline && session->family != "breeze_tts") {
+         return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session was created in streaming mode");
+     }
+     return guard([&] {
+@@ -1327,6 +1328,43 @@ audiocpp_status audiocpp_stream_policy(const audiocpp_session * session,
      });
  }
-
+ 
 +audiocpp_status audiocpp_stream_run_audio(audiocpp_session * session,
 +                                          const audiocpp_request * request,
 +                                          audiocpp_audio_chunk_fn callback,
@@ -64,3 +73,56 @@
  audiocpp_status audiocpp_stream_start(audiocpp_session * session, const audiocpp_request * request) {
      if (session == nullptr) {
          return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
+--- a/src/models/breeze_tts/generator.cpp
++++ b/src/models/breeze_tts/generator.cpp
+@@ -1801,17 +1801,28 @@ struct BreezeGeneratorRuntime::Impl {
+ 
+     void end_stream() {
+         stream_audio_.reset();
+-        if (stream_ == nullptr) {
+-            return;
++        if (stream_ != nullptr) {
++            engine::debug::timing_log_scalar("breeze_tts.ar.total_ms", stream_->ar_total_ms);
++            engine::debug::timing_log_scalar("breeze_tts.ar.backbone_cond_prefill_ms", stream_->backbone_cond_prefill_ms);
++            engine::debug::timing_log_scalar("breeze_tts.ar.backbone_uncond_prefill_ms", stream_->backbone_uncond_prefill_ms);
++            engine::debug::timing_log_scalar("breeze_tts.ar.backbone_cond_decode_ms", stream_->backbone_cond_decode_ms);
++            engine::debug::timing_log_scalar("breeze_tts.ar.backbone_uncond_decode_ms", stream_->backbone_uncond_decode_ms);
++            engine::debug::timing_log_scalar("breeze_tts.ar.depth_ms", stream_->depth_ms);
++            engine::debug::timing_log_scalar("breeze_tts.speech_decoder.streaming_total_ms", stream_->codec_decode_ms);
++            stream_.reset();
++        }
++        // As an offline run does: kept graphs would add to a later buffered request's peak memory. Also when
++        // begin_stream threw, which leaves no stream_ but may have built graphs.
++        if (speech_encoder != nullptr) {
++            speech_encoder->release_runtime_graphs();
++        }
++        text_encoder.release_runtime_graphs();
++        backbone_cond->release_runtime_graphs();
++        backbone_uncond->release_runtime_graphs();
++        if (depth_pair != nullptr) {
++            depth_pair->release_runtime_graphs();
+         }
+-        engine::debug::timing_log_scalar("breeze_tts.ar.total_ms", stream_->ar_total_ms);
+-        engine::debug::timing_log_scalar("breeze_tts.ar.backbone_cond_prefill_ms", stream_->backbone_cond_prefill_ms);
+-        engine::debug::timing_log_scalar("breeze_tts.ar.backbone_uncond_prefill_ms", stream_->backbone_uncond_prefill_ms);
+-        engine::debug::timing_log_scalar("breeze_tts.ar.backbone_cond_decode_ms", stream_->backbone_cond_decode_ms);
+-        engine::debug::timing_log_scalar("breeze_tts.ar.backbone_uncond_decode_ms", stream_->backbone_uncond_decode_ms);
+-        engine::debug::timing_log_scalar("breeze_tts.ar.depth_ms", stream_->depth_ms);
+-        engine::debug::timing_log_scalar("breeze_tts.speech_decoder.streaming_total_ms", stream_->codec_decode_ms);
+-        stream_.reset();
++        speech_decoder->release_runtime_graphs();
+     }
+ 
+     runtime::AudioBuffer generate(const BreezeGenerationRequest & request, BreezeSpeechCodes * generated_codes) {
+--- a/src/models/breeze_tts/session.cpp
++++ b/src/models/breeze_tts/session.cpp
+@@ -318,9 +318,6 @@ runtime::TaskResult BreezeTTSSession::run(const runtime::TaskRequest & request)
+     const auto wall_start = std::chrono::steady_clock::now();
+     validate_request_options(request.options, *contract_);
+     require_prepared("BreezeTTS run");
+-    if (task_.mode != runtime::RunMode::Offline) {
+-        throw std::runtime_error("BreezeTTS run requires an offline session");
+-    }
+     if (!request.text_input.has_value() || request.text_input->text.empty()) {
+         throw std::runtime_error("BreezeTTS requires text input");
+     }

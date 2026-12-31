@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -71,8 +72,8 @@ std::string timing_json(const mm_cohere_asr::Alignment& alignment, int offset) {
 
 class Instance final : public vc::ModelInstance {
  public:
-  Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, mm_cohere_asr::Backend accelerator,
-           const char* checkpoint)
+  Instance(vc::EventSink* sink, const std::filesystem::path& path, std::optional<int> threads,
+           mm_cohere_asr::Backend accelerator, const char* checkpoint)
       : sink_(sink), model_(path, threads, std::move(accelerator), checkpoint), worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
@@ -375,13 +376,12 @@ class Plugin final : public vc::ModelPlugin {
     if (!vc::json::parse(ctx.options_json, &options, &error) || !options.is_object()) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "Cohere options must be a JSON object", "options");
     }
-    int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
     const auto* count = options.get("threads");
     if (options.obj.size() > (count ? 1u : 0u) ||
         (count && (!count->is_number() || count->num < 1 || count->num > 64 || std::floor(count->num) != count->num))) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "Cohere supports threads from 1 to 64", "threads");
     }
-    if (count) threads = static_cast<int>(count->num);
+    const std::optional<int> threads = count ? std::optional<int>(static_cast<int>(count->num)) : std::nullopt;
     mm_cohere_asr::Backend accelerator(nullptr, ggml_backend_free);
     if (device) {
       accelerator.reset(ggml_backend_dev_init(device, nullptr));

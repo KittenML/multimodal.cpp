@@ -21,25 +21,33 @@ if(WIN32)
 endif()
 mm_target(mm_serve_fake_runner)
 
-foreach(case routing idle lru budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off allowed_origin saved_voices memory memory_load interrupt run run_refused)
+foreach(case routing generic_text_encoder server_text_encoder idle lru budget default_budget oversize keep_alone keep_shared streaming queue two_seats video_alone overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget load_option recording_load_option serve_set h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server long_replies endless_headers long_paths deep_json image_form client_gone upload_pause upload_headers downloads downloads_network page page_off page_phone page_quiet page_quiet_cloud page_cloud_stop page_destination page_rename_voice page_find_across allowed_origin saved_voices memory memory_load interrupt run run_refused)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
       "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
   set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 endforeach()
-set_tests_properties(mm_serve_page PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
+set_tests_properties(mm_serve_queue PROPERTIES TIMEOUT 90)  # its held-stream failsafe is 60 seconds
+set_tests_properties(mm_serve_page mm_serve_page_phone mm_serve_page_quiet mm_serve_page_quiet_cloud mm_serve_page_cloud_stop mm_serve_page_destination mm_serve_page_rename_voice mm_serve_page_find_across PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
+if(MM_SANITIZE STREQUAL "thread")
+  # Leave the instrumented large multipart request its existing time budget.
+  set_tests_properties(mm_serve_image_form PROPERTIES RUN_SERIAL TRUE COST 250)
+endif()
 
-if(NOT WIN32)  # the two graphics cards are a stand-in nvidia-smi, a script
-  foreach(case devices devices_seats devices_card devices_cpu)
+if(NOT WIN32)  # the graphics cards are a stand-in nvidia-smi, a script
+  foreach(case devices devices_seats devices_card devices_cpu default_budget_cards default_budget_card devices_late page_old_card page_no_gpu)
     add_test(NAME mm_serve_${case}
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
         "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
     set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
   endforeach()
+  set_tests_properties(mm_serve_page_old_card mm_serve_page_no_gpu PROPERTIES TIMEOUT 90)  # they start a browser too
 endif()
-foreach(case stuck recording_seats cpu_recording_seats cpu_seats)
+foreach(case stuck recording_seats cpu_recording_seats cpu_seats
+             memory_turns memory_batch memory_one_by_one memory_session memory_gone memory_limit memory_beside
+             memory_shutdown memory_run)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
@@ -47,16 +55,36 @@ foreach(case stuck recording_seats cpu_recording_seats cpu_seats)
   set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 endforeach()
 
+if(WIN32)
+  # Each fixture can launch several runners. Keep the Windows fixtures from competing for their short deadlines.
+  get_property(serve_tests DIRECTORY PROPERTY TESTS)
+  set_tests_properties(${serve_tests} PROPERTIES RESOURCE_LOCK mm_serve_fake_runner)
+  # These fixtures must also run alone against the heavy CPU shards in the same CTest process.
+  set_tests_properties(mm_serve_lru mm_serve_budget PROPERTIES RUN_SERIAL TRUE)
+endif()
+
 find_program(MM_NODE node)
 if(MM_NODE)
   add_test(NAME mm_serve_page_commands COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/commands_test.mjs")
   set_tests_properties(mm_serve_page_commands PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_boot_restore COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/boot_restore_test.mjs")
+  set_tests_properties(mm_serve_page_boot_restore PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_cast COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/cast_test.mjs")
   set_tests_properties(mm_serve_page_cast PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_speech_queue COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/speech_queue_provenance_test.mjs")
+  set_tests_properties(mm_serve_page_speech_queue PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_stream COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/stream_test.mjs")
   set_tests_properties(mm_serve_page_stream PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_pictures COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/pictures_test.mjs")
   set_tests_properties(mm_serve_page_pictures PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_model_suggestion COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/model_suggestion_test.mjs")
+  set_tests_properties(mm_serve_page_model_suggestion PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_voices COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/voices_test.mjs")
+  set_tests_properties(mm_serve_page_voices PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_microphone COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/microphone_test.mjs")
+  set_tests_properties(mm_serve_page_microphone PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_transcribe COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/transcribe_test.mjs")
   set_tests_properties(mm_serve_page_transcribe PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_cloud COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/cloud_test.mjs")
+  set_tests_properties(mm_serve_page_cloud PROPERTIES LABELS "cpu;serve")
 endif()

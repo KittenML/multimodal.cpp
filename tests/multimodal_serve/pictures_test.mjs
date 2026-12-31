@@ -8,16 +8,16 @@ const distilled = manifest("ltx-2.5-distilled");
 const wan = manifest("wan2.2-ti2v-5b");
 const S = {values: {}, before: {}, manifests: {[distilled.id]: distilled, [wan.id]: wan}, models: new Map([[distilled.id, distilled], [wan.id, wan]])};
 const choose = async id => { S.video.model = id; };
-Object.assign(globalThis, {S, choose, drawBox() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default});
+Object.assign(globalThis, {S, choose, drawBox() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? ""});
 // Enough of a page to queue a result: the elements take anything, and a model that is asked for never arrives.
 const listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false};
 Object.assign(globalThis, {
-  $: query => query === "img" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
+  $: query => query === "img" || query === "#stage canvas" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
-  grow() {}, drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), letters: () => 0, keyOf: id => id,
+  grow() {}, drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, letters: () => 0, keyOf: id => id,
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, cancelAll, create, drawRefs, drawStage, pickModel, pickSize, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, paintPreview, pickModel, pickSize, resetPreview, setPreview, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -36,13 +36,123 @@ for (const [refs, tall] of [[{image: [{url: "blob:frame"}]}, true], [{}, false]]
   assert.equal(S.values[wan.id].height > S.values[wan.id].width, tall);
 }
 
+// Video editing takes a video, which the page cannot attach: it shows none of those settings, and sends none.
+const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
+const fixed = new Function(app.slice(app.indexOf("const fixed = "), app.indexOf("const isRefText")) + "return fixed")();
+const retake = Object.entries(distilled.params).filter(([name]) => name.startsWith("retake_"));
+assert.equal(retake.length, 5);
+for (const [name, param] of retake) assert.ok(fixed(param), `${name} is on the page`);
+assert.ok(!fixed(distilled.params.seed) && !fixed(distilled.params.fps));
+
 // A very wide picture leaves no trace: the size from before is back when it goes, also when a reload takes it.
 const klein = manifest("flux-3-image-klein"); // sides up to 1024, 512 x 512 by itself
 S.manifests[klein.id] = klein;
+S.kind = "image";
+S.image = {model: klein.id, refs: {}};
+S.values[klein.id] = {};
+setPreview(false);
+assert.match(drawShapes(klein), /type="checkbox" id="image-preview"/);
+assert.doesNotMatch(drawShapes(klein), /data-param="preview"/);
+assert.doesNotMatch(drawShapes(klein), /id="image-preview" checked/);
+setPreview(true);
+assert.match(drawShapes(klein), /id="image-preview" checked/);
+assert.equal(S.values[klein.id].preview, undefined);
+resetPreview();
+assert.doesNotMatch(drawShapes(klein), /id="image-preview" checked/);
+const baseQuery = globalThis.$;
+for (const getContext of [() => null, () => { throw Error("canvas unavailable"); }]) {
+  globalThis.$ = query => query === "#stage canvas" ? {width: 100, height: 100, getContext} : baseQuery(query);
+  setPreview(true);
+  resetPreview();
+  assert.doesNotMatch(drawShapes(klein), /id="image-preview" checked/);
+}
+globalThis.$ = baseQuery;
+
+// A decoded frame that finishes after cancellation cannot paint into the reused stage canvas.
+let finishBitmap, closed = 0, draws = 0, stillCurrent = true;
+globalThis.createImageBitmap = () => new Promise(resolve => { finishBitmap = resolve; });
+const previewCanvas = {isConnected: true, width: 100, height: 100, getContext: () => ({
+  clearRect() {}, drawImage() { draws++; },
+})};
+const controller = new AbortController();
+const stalePreview = paintPreview(previewCanvas, "AA==", controller.signal, () => stillCurrent);
+await Promise.resolve();
+stillCurrent = false;
+controller.abort();
+finishBitmap({width: 20, height: 10, close() { closed++; }});
+assert.equal(await stalePreview, false);
+assert.equal(draws, 0);
+assert.equal(closed, 1);
+globalThis.createImageBitmap = async () => ({width: 20, height: 10, close() { closed++; }});
+assert.equal(await paintPreview(previewCanvas, "AA==", new AbortController().signal, () => true), true);
+assert.equal(draws, 1);
+assert.equal(closed, 2);
+
+// Cancelling while the preview bitmap decodes fences the final event in that same stream read.
+let finishCancelledBitmap, acceptedFinal = false, kept = 0, sent;
+globalThis.createImageBitmap = () => new Promise(resolve => { finishCancelledBitmap = resolve; });
+globalThis.$ = query => query === "#stage canvas" ? previewCanvas : query === "img" ? null : element;
+globalThis.manifest = async () => klein;
+globalThis.params = () => ({seed: 1, width: 512, height: 512});
+globalThis.api = async (_path, options) => { sent = options.body; return {}; };
+globalThis.eventsOf = async function* () {
+  yield {step: 1, steps: 2, preview_b64: "AA=="};
+  acceptedFinal = true;
+  yield {b64_json: "AA=="};
+};
+globalThis.keep = async () => { kept++; };
+globalThis.drop = take => { S.takes = S.takes.filter(item => item !== take); };
+globalThis.giveBack = () => {};
+Object.assign(S, {kind: "image", takes: [], runOn: {}, image: {model: klein.id, refs: {}, on: null}});
+S.values[klein.id] = {};
+setPreview(true);
+element.value = "canceled preview";
+await create();
+await new Promise(setImmediate);
+assert.equal(sent.preview, true);
+const canceledTake = S.takes[0];
+assert.ok(canceledTake && !Object.hasOwn(canceledTake, "preview"));
+usePicture(canceledTake, "cancel");
+finishCancelledBitmap({width: 20, height: 10, close() { closed++; }});
+await new Promise(setImmediate);
+assert.equal(acceptedFinal, false);
+assert.equal(kept, 0);
+assert.equal(S.takes.length, 0);
+assert.equal(S.values[klein.id].preview, undefined);
+assert.doesNotMatch(drawShapes(klein), /id="image-preview" checked/);
+
+// A missing or broken canvas context cannot fail a generation's valid final image.
+globalThis.current = () => S.takes.find(take => take.id === S.image.on);
+globalThis.select = take => { S.image.on = take?.id; };
+for (const getContext of [() => null, () => { throw Error("canvas unavailable"); }]) {
+  let finalSeen = false;
+  const unavailableCanvas = {isConnected: true, width: 100, height: 100, getContext};
+  globalThis.$ = query => query === "#stage canvas" ? unavailableCanvas : query === "img" ? null : element;
+  globalThis.createImageBitmap = async () => ({width: 20, height: 10, close() { closed++; }});
+  globalThis.eventsOf = async function* () {
+    yield {step: 1, steps: 2, preview_b64: "AA=="};
+    finalSeen = true;
+    yield {b64_json: "AA=="};
+  };
+  Object.assign(S, {kind: "image", takes: [], runOn: {}, image: {model: klein.id, refs: {}, on: null}});
+  setPreview(true);
+  element.value = "keep final despite preview canvas";
+  const beforeKeep = kept;
+  await create();
+  await new Promise(setImmediate);
+  assert.equal(finalSeen, true);
+  assert.equal(kept, beforeKeep + 1);
+  assert.equal(S.takes.at(-1).done, true);
+}
+
+globalThis.$ = query => query === "#stage canvas" || query === "img" ? null : element;
+globalThis.manifest = () => new Promise(() => {});
 globalThis.createImageBitmap = async () => ({width: 1600, height: 100});
 const attach = async () => {
   Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: klein.id, refs: {}}});
+  setPreview(true);
   await addRefs([new File(["x"], "wide.png", {type: "image/png"})], "image");
+  assert.doesNotMatch(drawShapes(klein), /id="image-preview"/);
   drawRefs(klein);
   assert.deepEqual(S.values[klein.id], {width: 1024, height: 64});
 };
@@ -60,16 +170,49 @@ unref("image", "image", 0);
 drawRefs(klein);
 assert.deepEqual(S.values[klein.id], {width: 512, height: 512});
 
+// A model with no size of its own keeps taking it from a picture, and a shape picked for it has one megapixel.
+const unsized = manifest("flux-2-klein-4b");
+S.manifests[unsized.id] = unsized;
+Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: unsized.id, refs: {}}});
+await addRefs([new File(["x"], "wide.png", {type: "image/png"})], "image");
+drawRefs(unsized);
+assert.equal(S.values[unsized.id]?.width, undefined);
+pickSize(unsized, {shape: 1});
+assert.deepEqual(S.values[unsized.id], {width: 1024, height: 1024});
+// Only a width was typed: a picture still does not shrink to the smallest side.
+Object.assign(S, {values: {[unsized.id]: {width: 512}}, before: {}, image: {model: unsized.id, refs: {}}});
+await addRefs([new File(["x"], "wide.png", {type: "image/png"})], "image");
+drawRefs(unsized);
+assert.ok(S.values[unsized.id].height > 64);
+
+// A second picture takes the place of the first: a mask is only what was put in the mask's place.
+const zimage = manifest("z-image-turbo");
+S.manifests[zimage.id] = zimage;
+Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: zimage.id, refs: {}}});
+for (const name of ["first.png", "second.png"]) await addRefs([new File(["x"], name, {type: "image/png"})]);
+assert.deepEqual(Object.keys(S.image.refs), ["image"]);
+assert.deepEqual(S.image.refs.image.map(ref => ref.name), ["second.png"]);
+for (const role of ["image", "mask"]) if (S.image.refs[role]) unref("image", role, 0);
+
+// A model that takes its size from the picture is not given one.
+const edits = manifest("flux-2-klein-4b");
+S.manifests[edits.id] = edits;
+Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: edits.id, refs: {}}});
+await addRefs([new File(["x"], "wide.png", {type: "image/png"})]);
+assert.deepEqual(S.values[edits.id] ?? {}, {});
+unref("image", "image", 0);
+
 // A page with work to do asks before it is left.
 assert.ok(!reload());
 Object.assign(S, {kind: "video", takes: [], runOn: {}});
 S.video.refs = {};
+element.value = "a kite";
 await create();
 assert.ok(reload());
 
 // A picture behind a video says what it waits for; the video screen is not the one on show.
 const stage = {contains: () => false};
-Object.assign(globalThis, {current: () => S.takes.at(-1), $: query => query === "img" ? null : query === "#stage" ? stage : element});
+Object.assign(globalThis, {current: () => S.takes.at(-1), $: query => query === "img" || query === "#stage canvas" ? null : query === "#stage" ? stage : element});
 Object.assign(S, {kind: "image", image: {model: "flux", refs: {}}});
 S.manifests.flux = manifest("flux-3-image-klein");
 element.value = "a kite";
@@ -112,3 +255,74 @@ assert.deepEqual(S.values[klein.id], {width: 1024, height: 64});
 unref("image", "image", 0);
 drawRefs(klein);
 assert.deepEqual(S.values[klein.id], {});
+
+// A confirmed failure gets one retry of the same request. A fresh copy of the page: the queue above never ends.
+const page = await import("data:text/javascript," + encodeURIComponent(source + "\n// a second page"));
+let active, tileTop = 0, loaded, scrolled = 0;
+const node = () => ({focus() { active = this; }, scrollIntoView() { scrolled++; }, getBoundingClientRect: () => ({top: tileTop, bottom: tileTop + 100})});
+const prompt = node(), message = node(), pick = node(), stop = node(), retry = node();
+let drawnAtFocus; // what the stage showed when a focus that may scroll reached the tile
+pick.focus = options => { active = pick; if (!options?.preventScroll) drawnAtFocus = panel.innerHTML; };
+const view = {getBoundingClientRect: () => ({top: 0, bottom: 700})};
+const panel = {innerHTML: "", contains: x => [message, stop, retry].includes(x)};
+const inPanel = query => query === "img" ? panel.innerHTML.includes("<img") ? {addEventListener: (_, listener) => loaded = listener} : null
+  : query.includes("#picture-failure") && panel.innerHTML.includes('id="picture-failure"') ? message
+  : panel.innerHTML.includes('data-tool="retry"') ? retry : panel.innerHTML.includes('data-tool="cancel"') ? stop : null;
+const row = {contains: x => x === pick, replaceWith() {}};
+const bodies = [], answers = [];
+Object.assign(globalThis, {
+  $: (query, root) => root === panel ? inPanel(query) : root ? query === "img" ? null : pick : query === "#stage" ? panel : query === "#text" ? prompt
+    : query === "#picture-failure" ? message : query.startsWith("#t-") ? pick : query === "#create" || query === "#results" ? view : element,
+  document: {getElementById: () => row, createElement: () => ({setAttribute() {}}), querySelectorAll: () => [], get activeElement() { return active; }},
+  requestAnimationFrame: draw => draw(), current: () => S.takes.find(t => t.id === S.on), select: take => { S.image.on = take?.id; page.drawStage(); },
+  manifest: async () => zimage, base64: bytes => Buffer.from(bytes).toString("base64"), keep: async () => {}, soundOf: async () => new Blob(["x"]), clock: () => "0 s",
+  params: () => ({width: 512, height: 512}), api: async (_, {body}) => { bodies.push(JSON.stringify(body)); return answers.shift()(); },
+  eventsOf: async function* (events) { yield* events; },
+});
+Object.defineProperty(S, "on", {get: () => S.image.on});
+Object.assign(S, {kind: "image", takes: [], runOn: {}, values: {}, before: {}, image: {model: zimage.id, refs: {image: [{name: "a.png", blob: new Blob(["x"])}]}}});
+const settle = () => new Promise(done => setTimeout(done, 20));
+const failure = () => [{type: "error", error: {code: "media_generation_failed", message: "Out of memory."}}];
+const make = async answer => { answers.push(answer); prompt.value = "a cliff"; await page.create(); await settle(); return S.takes.at(-1); };
+
+// Focus on Cancel when it fails goes to the error, so an Enter meant to cancel does not retry.
+const take = await make(() => { active = stop; return failure(); });
+assert.equal(active, message);
+assert.match(panel.innerHTML, /Out of memory[^]*data-tool="retry"[^]*data-tool="dismiss-failure"/);
+answers.push(failure);
+page.usePicture(take, "retry");
+page.usePicture(take, "retry"); // a second press is ignored
+await settle();
+assert.equal(bodies.length, 2);
+assert.equal(bodies[1], bodies[0]);
+assert.ok(!S.takes.includes(take), "a failed retry is not offered again");
+
+const unwanted = await make(failure);
+active = retry;
+page.usePicture(unwanted, "dismiss-failure");
+assert.ok(!S.takes.includes(unwanted));
+assert.equal(active, prompt);
+assert.equal(bodies.length, 3);
+
+// The focused tile is brought back after its picture loads, only if some of it was still in view when the retry ended.
+// Firefox does not scroll a partly visible element on focus(), so a clipped tile needs the reveal too.
+for (const [top, reveals] of [[500, 1], [650, 1], [800, 0]]) {
+  const again = await make(failure);
+  answers.push(() => { tileTop = top; return [{b64_json: "eA=="}]; });
+  [active, loaded, scrolled] = [retry, null, 0];
+  page.usePicture(again, "retry");
+  await settle();
+  assert.ok(again.done);
+  assert.match(drawnAtFocus, /data-tool="cancel"/, "the running stage pushes the tile down, so it is focused after");
+  loaded?.();
+  assert.equal(scrolled, reveals, `tile at ${top}`);
+}
+
+// "Unknown" is only for an answer that had started.
+for (const [answer, said] of [
+  [() => { throw {message: "The server is not answering."}; }, "The server is not answering."],
+  [() => [{step: 1, steps: 2}], "The picture outcome is unknown."],
+]) {
+  await make(answer);
+  assert.equal(S.image.problem.message, said);
+}

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -31,6 +32,44 @@ namespace {
 constexpr int kDim = 768, kHeads = 12, kHeadDim = kDim / kHeads, kHidden = 3072, kLayers = 12;
 constexpr int kTokens = kPatches + 2;  // [CLS], distillation, patches
 constexpr float kEps = 1e-12f;
+#if defined(__APPLE__) && defined(__aarch64__) && TARGET_OS_OSX
+constexpr int kAppleF16SgemmTile = 64;
+constexpr size_t kAppleF16SgemmScratchValues = (1u << 20) / sizeof(float);
+
+struct AppleF16SgemmScratch {
+  float* data;
+  size_t capacity;
+};
+
+void apple_f16_sgemm_task(ggml_tensor* out, int thread, int, void* user_data) {
+  if (thread != 0) return;  // Accelerate owns its threading.
+  const auto* scratch = static_cast<const AppleF16SgemmScratch*>(user_data);
+  const ggml_tensor* w = out->src[0];
+  const ggml_tensor* x = out->src[1];
+  const int k = static_cast<int>(w->ne[0]);
+  const int m = static_cast<int>(w->ne[1]);
+  const int n = static_cast<int>(x->ne[1]);
+  const int64_t batches = x->ne[2] * x->ne[3];
+  const auto* weights = static_cast<const ggml_fp16_t*>(w->data);
+  const auto* input = static_cast<const float*>(x->data);
+  auto* output = static_cast<float*>(out->data);
+  for (int64_t batch = 0; batch < batches; ++batch) {
+    const int64_t weight_batch = w->ne[2] == 1 ? 0 : batch % x->ne[2];
+    const ggml_fp16_t* batch_weights = weights + weight_batch * k * m;
+    for (int m0 = 0; m0 < m; m0 += kAppleF16SgemmTile) {
+      const int tile_m = std::min(kAppleF16SgemmTile, m - m0);
+      const size_t tile_values = static_cast<size_t>(k) * tile_m;
+      // The caller checks this bound before creating the node; keep the callback allocation-free and non-throwing.
+      assert(tile_values <= scratch->capacity);
+      ggml_fp16_to_fp32_row(batch_weights + static_cast<size_t>(m0) * k, scratch->data,
+                            static_cast<int64_t>(tile_values));
+      // C is row-major [n,m]. A tile begins at column m0 in every row, so ldc remains the full output width m.
+      cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n, tile_m, k, 1.0f,
+                  input + batch * k * n, k, scratch->data, k, 0.0f, output + batch * m * n + m0, m);
+    }
+  }
+}
+#endif
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("AST pack: " + what); }
 
@@ -145,8 +184,12 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
       }
       return t;
     };
+    // Decide from every loaded linear weight, not the pack name or metadata. Mixed packs stay on ggml.
+    [[maybe_unused]] bool all_linear_f16 = true;
     const auto linear = [&](const std::string& name, int64_t in, int64_t out) {
-      return Linear{tensor(name + ".weight", in, out, true), tensor(name + ".bias", out)};
+      Linear result{tensor(name + ".weight", in, out, true), tensor(name + ".bias", out)};
+      all_linear_f16 = all_linear_f16 && result.w->type == GGML_TYPE_F16;
+      return result;
     };
     const auto norm = [&](const std::string& name) {
       return Norm{tensor(name + ".weight", kDim), tensor(name + ".bias", kDim)};
@@ -221,6 +264,11 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
     // Only a ggml built with the FP32 attention kernel says so; any other rounds the keys and values to F16.
     fp32_attention_ = ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device),
                                                         "ggml_cuda_flash_attn_ext_f32") != nullptr;
+#if defined(__APPLE__) && defined(__aarch64__) && TARGET_OS_OSX
+    if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU && all_linear_f16) {
+      apple_f16_sgemm_scratch_.reset(new (std::nothrow) float[kAppleF16SgemmScratchValues]);
+    }
+#endif
     allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
   } catch (...) {
     if (weights_buffer_) ggml_backend_buffer_free(weights_buffer_);
@@ -237,7 +285,8 @@ Model::~Model() {
   ggml_backend_free(backend_);
 }
 
-std::vector<float> Model::run(const std::vector<float>& patches, bool exact_attention) {
+std::vector<float> Model::run(const std::vector<float>& patches, bool exact_attention,
+                              [[maybe_unused]] bool apple_cpu_sgemm) {
   if (patches.size() != static_cast<size_t>(kPatches) * kPatch * kPatch) {
     throw std::invalid_argument("AST patch buffer has the wrong size");
   }
@@ -255,7 +304,24 @@ std::vector<float> Model::run(const std::vector<float>& patches, bool exact_atte
 #endif
   // There two Accelerate products and a softmax are much faster than ggml's NEON flash attention; both are F32.
   exact_attention = exact_attention || apple_cpu;
-  const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, mm::mul_mat(c, l.w, x, cpu), l.b); };
+#if defined(__APPLE__) && defined(__aarch64__) && TARGET_OS_OSX
+  AppleF16SgemmScratch f16_sgemm_scratch{apple_f16_sgemm_scratch_.get(), kAppleF16SgemmScratchValues};
+#endif
+  const auto ast_mul_mat = [&](ggml_tensor* w, ggml_tensor* x) {
+#if defined(__APPLE__) && defined(__aarch64__) && TARGET_OS_OSX
+    if (apple_cpu_sgemm && f16_sgemm_scratch.data && w->type == GGML_TYPE_F16 && x->type == GGML_TYPE_F32 &&
+        ggml_is_contiguous(w) && ggml_is_contiguous(x) && w->ne[0] == x->ne[0] &&
+        w->ne[0] >= 64 && w->ne[1] >= 64 && x->ne[1] >= 16 &&
+        w->ne[3] == 1 && (w->ne[2] == 1 || w->ne[2] == x->ne[2]) &&
+        static_cast<size_t>(w->ne[0]) * std::min<int64_t>(w->ne[1], kAppleF16SgemmTile) <= f16_sgemm_scratch.capacity) {
+      ggml_tensor* operands[] = {w, x};
+      return ggml_custom_4d(c, GGML_TYPE_F32, w->ne[1], x->ne[1], x->ne[2], x->ne[3], operands, 2,
+                            apple_f16_sgemm_task, 1, &f16_sgemm_scratch);
+    }
+#endif
+    return mm::mul_mat(c, w, x, cpu);
+  };
+  const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, ast_mul_mat(l.w, x), l.b); };
   const auto norm = [&](const Norm& n, ggml_tensor* x) {
     return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), n.w), n.b);
   };

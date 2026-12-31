@@ -24,6 +24,11 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#if defined(__APPLE__)
+#define ACCELERATE_NEW_LAPACK
+#include <Accelerate/Accelerate.h>
+#include <sys/sysctl.h>
+#endif
 
 #if !defined(__ARM_FEATURE_DOTPROD)
 #error "vn_kernels_neon.h needs -march=armv8.2-a+dotprod (all target phones: Oryon, X4/A720/A520, A78/A55)"
@@ -436,8 +441,47 @@ static inline bool wait_change_us(const A& a, T v, long us) {
   }
 }
 
+// Apple chips with SME2 (M4, A19 and later): the Apple-specific defaults apply to these (measured on M6 and A19 Pro).
+static inline bool apple_sme2() {
+#if defined(__APPLE__)
+  static const bool v = [] {
+    int x = 0;
+    size_t n = sizeof x;
+    return sysctlbyname("hw.optional.arm.FEAT_SME2", &x, &n, nullptr, 0) == 0 && x != 0;
+  }();
+  return v;
+#else
+  return false;
+#endif
+}
+
+#if defined(__APPLE__)
+// C[0:M, 16 p0 : 16 p1] = A[M][K] x W through Accelerate, which runs on the SME units of the chips apple_sme2() names.
+// The bf16 panels [p][k][16] are widened into one row-major fp32 block. One fused multiply-add per k, k ascending, per
+// output element, like gemm_bf16_panels (kernel_test checks the bits).
+static inline void gemm_accel(const float* A, size_t lda, int M, const uint16_t* W, int K, int p0, int p1, float* C,
+                              size_t ldc) {
+  static thread_local std::vector<float> w;
+  const int n = (p1 - p0) * 16;
+  if (w.size() < (size_t)K * n) w.resize((size_t)K * n);
+  for (int p = p0; p < p1; ++p)
+    for (int k = 0; k < K; ++k) {
+      const uint16_t* in = W + ((size_t)p * K + k) * 16;
+      float* out = w.data() + (size_t)k * n + (size_t)(p - p0) * 16;
+      const uint16x8_t lo = vld1q_u16(in), hi = vld1q_u16(in + 8);
+      vst1q_f32(out, bf_lo(lo));
+      vst1q_f32(out + 4, bf_hi(lo));
+      vst1q_f32(out + 8, bf_lo(hi));
+      vst1q_f32(out + 12, bf_hi(hi));
+    }
+  cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, M, n, K, 1.f, A, (int)lda, w.data(), n, 0.f,
+              C + (size_t)p0 * 16, (int)ldc);
+}
+#endif
+
 static inline long spin_us() {
-  static long s = [] { const char* e = getenv("VCVN_SPIN_US"); return e ? atol(e) : 2000L; }();
+  // SME2 Apple: idle workers that spin for longer take cores from the SME callers and the codec.
+  static long s = [] { const char* e = getenv("VCVN_SPIN_US"); return e ? atol(e) : apple_sme2() ? 200L : 2000L; }();
   return s;
 }
 
@@ -449,14 +493,14 @@ class Pool {
   explicit Pool(const std::vector<int>& cpus) : n_((int)cpus.size()) {
     if (n_ < 1) n_ = 1;
     cpus_ = cpus;
-    active_.store(n_);
+    state_.store(uint64_t(n_));  // job 0: every worker spins until job 1
     for (int t = 1; t < n_; ++t) th_.emplace_back([this, t] { worker(t); });
   }
   ~Pool() {
     {
       std::lock_guard<std::mutex> g(m_);
       stop_ = true;
-      gen_.fetch_add(1, std::memory_order_release);
+      state_.fetch_add(1 << 16, std::memory_order_release);
     }
     cv_.notify_all();
     cv_park_.notify_all();
@@ -473,9 +517,9 @@ class Pool {
     int prev;
     {
       std::lock_guard<std::mutex> g(m_);
-      prev = active_.load(std::memory_order_relaxed);
-      active_.store(na, std::memory_order_relaxed);
-      gen_.fetch_add(1, std::memory_order_release);
+      const uint64_t s = state_.load(std::memory_order_relaxed);
+      prev = threads_of(s);
+      state_.store(((s >> 16) + 1) << 16 | uint64_t(na), std::memory_order_release);
     }
     if (na > prev) cv_park_.notify_all();
     if (sleeping_.load(std::memory_order_acquire) > 0) cv_.notify_all();
@@ -485,29 +529,30 @@ class Pool {
   }
 
  private:
+  static int threads_of(uint64_t s) { return int(s & 0xffff); }
   void worker(int t) {
     pin_self(t);
-    uint32_t seen = gen_.load(std::memory_order_acquire);
+    uint64_t seen = 0;  // number of the last job looked at; 0 so a worker that starts late still takes job 1
     for (;;) {
-      uint32_t g;
-      if (t >= active_.load(std::memory_order_acquire)) {
+      uint64_t s = state_.load(std::memory_order_acquire);
+      if (t >= threads_of(s)) {
         std::unique_lock<std::mutex> lk(m_);
         cv_park_.wait(lk, [&] {
-          return stop_ || (active_.load(std::memory_order_relaxed) > t && gen_.load(std::memory_order_relaxed) != seen);
+          s = state_.load(std::memory_order_acquire);
+          return stop_ || (threads_of(s) > t && s >> 16 != seen);
         });
-        g = gen_.load(std::memory_order_acquire);
       } else {
-        while ((g = gen_.load(std::memory_order_acquire)) == seen) {
-          if (wait_change_us(gen_, seen, spin_us())) continue;
+        while ((s = state_.load(std::memory_order_acquire)) >> 16 == seen) {
+          if (wait_change_us(state_, s, spin_us())) continue;
           std::unique_lock<std::mutex> lk(m_);
           sleeping_.fetch_add(1, std::memory_order_acq_rel);
-          cv_.wait(lk, [&] { return stop_ || gen_.load(std::memory_order_acquire) != seen; });
+          cv_.wait(lk, [&] { return stop_ || state_.load(std::memory_order_acquire) != s; });
           sleeping_.fetch_sub(1, std::memory_order_acq_rel);
         }
       }
-      seen = g;
+      seen = s >> 16;
       if (stop_) return;
-      const int na = active_.load(std::memory_order_acquire);
+      const int na = threads_of(s);  // from the same word as the job number, never a later job's
       if (t < na) {
         (*fn_)(t, na);
         done_.fetch_add(1, std::memory_order_acq_rel);
@@ -517,10 +562,9 @@ class Pool {
   int n_;
   std::vector<int> cpus_;
   std::vector<std::thread> th_;
-  std::atomic<uint32_t> gen_{0};
+  std::atomic<uint64_t> state_{0};  // job number << 16 | threads of that job
   std::atomic<int> done_{0};
   std::atomic<int> sleeping_{0};
-  std::atomic<int> active_{1};
   const std::function<void(int, int)>* fn_ = nullptr;
   std::mutex m_;
   std::condition_variable cv_, cv_park_;

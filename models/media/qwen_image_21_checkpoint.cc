@@ -145,6 +145,9 @@ void load_to_host(const std::vector<WeightLocation>& locations) {
 }  // namespace
 
 ggml_type qwen_image_21_cpu_weight_type(ggml_type stored) {
+  // A 16-bit weight stays as stored, so that a CPU reads it from the file's mapping. A widened copy is twice the size of
+  // the file's weights and cannot be given back to the system; linear() widens one weight at a time instead.
+  if (stored == GGML_TYPE_F16 || stored == GGML_TYPE_BF16) return stored;
   if (ggml_is_quantized(stored)) {
 #ifdef MM_MEDIA_GGML_BACKEND_DL
     const auto registry = ggml_backend_reg_by_name("CPU");
@@ -412,7 +415,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     storage_->in_place = std::make_unique<MiniMaxH3Weights>(transformer);
     storage_->in_place_buffer.reset(storage_->in_place->place(stored));
   }
-  // A CPU may read every weight from the file's mapping (all F32 without our GEMM). ggml then allocates nothing.
+  // A CPU may read every weight from the file's mapping (F32, and 16-bit without our GEMM). ggml then allocates nothing.
   if (!cpu || !locations.empty()) {
     storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
     if (!storage_->buffer) throw std::runtime_error("Qwen Image 2.1 checkpoint does not fit on the requested backend");

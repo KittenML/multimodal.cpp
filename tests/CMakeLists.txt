@@ -17,9 +17,11 @@ mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static L
 mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core LABELS cpu)
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_kokoro_spoken_text_test SOURCES core/kokoro_spoken_text_test.cc LABELS cpu)
+mm_add_test(mm_kokoro_prosody_test SOURCES core/kokoro_prosody_test.cc LABELS cpu)
 mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_gguf_files_test SOURCES core/gguf_files_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_multimodal_timeout_test SOURCES multimodal_timeout_test.cc LABELS cpu)
 mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_indic_in_parts_test SOURCES indic_in_parts_test.cc LIBS mm_core_iface LABELS cpu)
@@ -29,24 +31,57 @@ mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LA
 mm_add_test(mm_perth_gguf_test SOURCES perth_gguf_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static Threads::Threads LABELS cpu)
 mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
 mm_add_test(mm_kitten_token_windows_test SOURCES kitten_token_windows_test.cc LABELS cpu)
+set(_kitten_frontend ../models/kitten_tts/lite/src/frontend)
+mm_add_test(mm_kitten_text_numbers_test SOURCES kitten_text_numbers_test.cc ${_kitten_frontend}/spoken_numbers.cpp
+  ${_kitten_frontend}/tts08_text.cpp ${_kitten_frontend}/mini_regex.cpp ${_kitten_frontend}/cephonemizer/phonemizer.cpp
+  ${_kitten_frontend}/tiny_en/tts_norm.cpp ${_kitten_frontend}/tiny_en/num_words.cpp LABELS cpu)
+# The vendored 0.8 reader has warnings of its own.
+set_source_files_properties(${_kitten_frontend}/tts08_text.cpp ${_kitten_frontend}/cephonemizer/phonemizer.cpp
+  PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
+mm_add_test(mm_ggml_tts_stream_limits_test SOURCES ggml_tts_stream_limits_test.cc LABELS cpu)
+mm_add_test(mm_qwen_reference_cache_test SOURCES qwen_reference_cache_test.cc LIBS Threads::Threads LABELS cpu)
 mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_mic_list_test SOURCES mic_list_test.cc LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+mm_add_test(mm_sha256_test SOURCES sha256_test.cc LABELS cpu)
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
   ../models/nemotron_diar/turns.cc LABELS cpu)
+# The Lite engine's int8 GEMM with channel counts that leave a partial vector block, on both copies of the engine and
+# whatever MM_MODELS is, so that the cpu-asan build covers them.
+if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND MM_CPU_ISA STREQUAL "AVX2")
+  foreach(_engine IN ITEMS models/kitten_tts/lite models/kitten_tts/tts08)
+    get_filename_component(_name "${_engine}" NAME)
+    mm_add_test(mm_${_name}_gemm_tail_test SOURCES kitten_gemm_tail_test.cc
+      "${PROJECT_SOURCE_DIR}/${_engine}/src/backend/cpu/ops/gemm.cpp" LABELS cpu)
+    target_include_directories(mm_${_name}_gemm_tail_test PRIVATE "${PROJECT_SOURCE_DIR}/${_engine}/src")
+    set_source_files_properties("${PROJECT_SOURCE_DIR}/${_engine}/src/backend/cpu/ops/gemm.cpp"
+      PROPERTIES COMPILE_OPTIONS -Wno-unused-variable)  # the engine builds without -Wall
+  endforeach()
+endif()
 if(WIN32)
   add_library(mm_win_pipe_holder SHARED core/win_pipe_holder.cc)
   target_link_libraries(mm_win_pipe_holder PRIVATE mm_core_iface)
   mm_target(mm_win_pipe_holder)
   mm_add_test(mm_win_spawn_test SOURCES core/win_spawn_test.cc LIBS mm_core_iface mm_win_pipe_holder LABELS cpu)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(TARGET multimodal-server AND TARGET mm_model_stub AND Python3_Interpreter_FOUND)
+    add_test(NAME mm_windows_utf8 COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/windows_utf8.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_windows_utf8 PROPERTIES LABELS cpu TIMEOUT 60)
+  endif()
 endif()
 
-if(TARGET mm_model_nemotron_diar AND MM_GPU STREQUAL "CUDA")
+if(TARGET mm_model_nemotron_diar AND (MM_GPU STREQUAL "CUDA" OR APPLE))
   find_package(ggml 1.2 CONFIG REQUIRED)
-  mm_add_test(mm_nemotron_diar_attention_test SOURCES nemotron_diar_attention_test.cc LIBS ggml::ggml LABELS gpu)
-  # 77: this ggml has no fused F32 attention, or there is no GPU.
+  if(APPLE)  # the Accelerate attention runs on the CPU
+    mm_add_test(mm_nemotron_diar_attention_test SOURCES nemotron_diar_attention_test.cc LIBS ggml::ggml LABELS cpu)
+    target_link_libraries(mm_nemotron_diar_attention_test PRIVATE "-framework Accelerate")
+  else()
+    mm_add_test(mm_nemotron_diar_attention_test SOURCES nemotron_diar_attention_test.cc LIBS ggml::ggml LABELS gpu)
+  endif()
+  # 77: not a Mac, and no GPU with a fused F32 attention.
   set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
@@ -54,7 +89,9 @@ if(MM_SERVER_WITH_REAL_ESRGAN)
   find_package(ggml CONFIG REQUIRED)
   set(real_esrgan_root "${PROJECT_SOURCE_DIR}/models/media")
   mm_add_test(mm_real_esrgan_test SOURCES real_esrgan_test.cc "${real_esrgan_root}/real_esrgan.cc"
-    "${real_esrgan_root}/real_esrgan_cpu.cc" "${real_esrgan_root}/real_esrgan_resize.cc" LIBS ggml::ggml mm_core_iface LABELS cpu)
+    "${real_esrgan_root}/real_esrgan_resize.cc" LIBS ggml::ggml mm_core_iface Threads::Threads LABELS cpu)
+  include("${PROJECT_SOURCE_DIR}/cmake/MultimodalRealEsrgan.cmake")
+  mm_add_real_esrgan_cpu(mm_real_esrgan_test)
   target_include_directories(mm_real_esrgan_test PRIVATE "${real_esrgan_root}")
   set_tests_properties(mm_real_esrgan_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
@@ -64,12 +101,31 @@ if(TARGET mm_model_wespeaker)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
 endif()
 
+if(TARGET mm_model_moonshine_asr AND (NOT GGML_BACKEND_DL OR TARGET mm_model_cohere_asr))  # which brings the CPU modules
+  # The plugin's part cutting, with a stand-in for its model.
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  find_package(Threads REQUIRED)
+  mm_add_test(mm_moonshine_parts_test
+    SOURCES moonshine_parts_test.cc ../models/moonshine_asr/plugin.cc ../core/src/abi/errors.cc
+      ../core/src/platform/platform.cc ../core/src/registry/json_lite.cc
+    LIBS ggml::ggml mm_core_iface mm_platform Threads::Threads LABELS cpu)
+  target_compile_definitions(mm_moonshine_parts_test PRIVATE MM_STATIC)
+  if(GGML_BACKEND_DL)
+    target_compile_definitions(mm_moonshine_parts_test PRIVATE MM_COHERE_GGML_DISPATCH)
+  endif()
+endif()
+
 if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
   # Kernels of tools/ggml_cpu_repack.patch; on a ggml without them the test fails.
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_ggml_cpu_repack_test
     SOURCES ggml_cpu_repack_test.cc ../models/kitten_tts/kt2n/src/ggml/device.cc
     LIBS ggml::ggml mm_platform LABELS cpu)
+  mm_add_test(mm_ggml_cpu_attention_test
+    SOURCES ggml_cpu_attention_test.cc ../models/kitten_tts/kt2n/src/ggml/device.cc
+    LIBS ggml::ggml mm_platform LABELS cpu)
+  # tools/ggml_alloc_topology.patch; on a ggml without it the test fails.
+  mm_add_test(mm_ggml_alloc_topology_test SOURCES ggml_alloc_topology_test.cc LIBS ggml::ggml LABELS cpu)
 endif()
 
 if(TARGET mm_model_cohere_asr)
@@ -94,13 +150,21 @@ if(TARGET mm_model_cohere_asr)
     LIBS nlohmann_json::nlohmann_json LABELS cpu)
 endif()
 if(APPLE AND TARGET mm_model_cohere_asr)
-  # Needs ggml with tools/ggml_metal_report_failure.patch.
+  # Need ggml with tools/ggml_metal_on_demand.patch and tools/ggml_metal_report_failure.patch.
+  mm_add_test(mm_ggml_metal_kernel_test SOURCES ggml_metal_kernel_test.cc
+    LIBS ggml::ggml ggml::ggml-base "-framework Metal" objc LABELS cpu)
   mm_add_test(mm_ggml_metal_failure_test SOURCES ggml_metal_failure_test.cc
     LIBS ggml::ggml ggml::ggml-base mm_core_iface "-framework Metal" objc LABELS cpu)
   add_test(NAME mm_ggml_metal_failure_private_test COMMAND mm_ggml_metal_failure_test)
   set_tests_properties(mm_ggml_metal_failure_private_test PROPERTIES LABELS cpu TIMEOUT 300
     ENVIRONMENT "GGML_METAL_SHARED_BUFFERS_DISABLE=1")
-  set_tests_properties(mm_ggml_metal_failure_test mm_ggml_metal_failure_private_test PROPERTIES SKIP_RETURN_CODE 77)
+  set_tests_properties(mm_ggml_metal_kernel_test mm_ggml_metal_failure_test mm_ggml_metal_failure_private_test
+    PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+if(NOT APPLE AND TARGET mm_model_cohere_asr)
+  # Needs ggml with tools/ggml_cuda_report_failure.patch and its two companions, and a CUDA or ROCm card with nothing else on it.
+  mm_add_test(mm_ggml_cuda_failure_test SOURCES ggml_cuda_failure_test.cc LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS gpu)
+  set_tests_properties(mm_ggml_cuda_failure_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)
@@ -109,7 +173,10 @@ endif()
 add_executable(mm_header_c_test core/multimodal_h_test.c)
 target_link_libraries(mm_header_c_test PRIVATE multimodal_core)
 set_target_properties(mm_header_c_test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND MSVC)
+  # clang-cl reads -Wall as every warning and does not take -pedantic.
+  target_compile_options(mm_header_c_test PRIVATE /W4 /WX /clang:-pedantic)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(mm_header_c_test PRIVATE -Wall -Wextra -Werror -pedantic)
 endif()
 add_test(NAME mm_header_c_test COMMAND mm_header_c_test)
@@ -184,6 +251,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_package_release COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_package_release.py")
   set_tests_properties(mm_package_release PROPERTIES LABELS cpu)
+  add_test(NAME mm_check_release COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_check_release.py")
+  set_tests_properties(mm_check_release PROPERTIES LABELS cpu)
   if(UNIX)
     add_test(NAME mm_install_script COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/test_install_sh.py")
@@ -201,6 +271,9 @@ if(Python3_Interpreter_FOUND)
       add_test(NAME multimodal_listen COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/cli_frontend/listen.py"
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>")
       set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 60)
+      if(MM_SANITIZE STREQUAL "thread")
+        set_tests_properties(multimodal_listen PROPERTIES RUN_SERIAL TRUE COST 250)
+      endif()
     endif()
   endif()
   if(TARGET multimodal-server AND TARGET mm_model_stub AND NOT CMAKE_CROSSCOMPILING)
@@ -209,7 +282,9 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 120)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
-    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300)  # about 110 s under ThreadSanitizer
+    # About 110 s under ThreadSanitizer, where a request takes up to 8 of the 10 s it is given: run it alone, and
+    # first under ctest -j (before anything else is running).
+    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 RUN_SERIAL TRUE COST 300)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_speech_slow_reader PROPERTIES LABELS cpu TIMEOUT 60)
@@ -248,6 +323,8 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
     target_compile_definitions(mm_connection_deadline_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
     target_link_libraries(mm_connection_deadline_test PRIVATE ws2_32)
   endif()
+  mm_add_test(mm_bundled_dlls_test SOURCES bundled_dlls_test.cc LABELS cpu)
+  target_include_directories(mm_bundled_dlls_test PRIVATE "${catalog_source}")
   mm_add_test(mm_media_fields_test SOURCES media_fields_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
   target_include_directories(mm_media_fields_test PRIVATE "${PROJECT_SOURCE_DIR}/server/src")
   if(Python3_Interpreter_FOUND)
@@ -261,3 +338,55 @@ mm_add_test(mm_qwen_image_noise_test SOURCES qwen_image_21_noise_test.cc LABELS 
 mm_add_test(mm_sano_split_test SOURCES sano_split_test.cc "${PROJECT_SOURCE_DIR}/models/sano/src/frontend.cpp" LIBS ${CMAKE_DL_LIBS} LABELS cpu)
 mm_add_test(mm_diar_gemm_bf16_test SOURCES diar_gemm_bf16_test.cc LABELS cpu)
 set_tests_properties(mm_diar_gemm_bf16_test PROPERTIES SKIP_RETURN_CODE 77)  # no AVX-512 BF16 on this machine
+mm_add_test(mm_diar_gemm_narrow_test SOURCES diar_gemm_narrow_test.cc LABELS cpu)
+set_tests_properties(mm_diar_gemm_narrow_test PROPERTIES SKIP_RETURN_CODE 77)  # no AVX2 on this machine
+
+# Every int8 x int8 routine of the two KittenTTS engine copies against the scalar product, for all byte pairs: one
+# build per instruction-set level the compiler has. A level the CPU lacks is reported as skipped. GCC and Clang only.
+if(NOT MSVC AND NOT WIN32 AND NOT ANDROID AND NOT IOS)
+  include(CheckCXXCompilerFlag)
+  set(_int8_arch "${CMAKE_SYSTEM_PROCESSOR}")
+  if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    list(GET CMAKE_OSX_ARCHITECTURES 0 _int8_arch)
+  endif()
+  string(TOLOWER "${_int8_arch}" _int8_arch)
+  set(_int8_levels "")
+  if(_int8_arch MATCHES "^(x86_64|amd64)$" AND NOT APPLE)
+    set(_avx512 -mavx2 -mfma -mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl)
+    set(_int8_levels avx2 avx512bw avx512vnni)
+    set(_int8_flags_avx2 -mavx2 -mfma)
+    set(_int8_flags_avx512bw ${_avx512})
+    set(_int8_flags_avx512vnni ${_avx512} -mavx512vnni)
+    check_cxx_compiler_flag(-mavxvnni MM_HAS_MAVXVNNI)
+    if(MM_HAS_MAVXVNNI)
+      list(APPEND _int8_levels avxvnni)
+      set(_int8_flags_avxvnni -mavx2 -mfma -mavxvnni)
+    endif()
+  elseif(_int8_arch MATCHES "^(aarch64|arm64)$")
+    if(APPLE)
+      set(_int8_levels neon)
+      set(_int8_flags_neon "")
+    else()
+      set(_int8_levels armv8 dotprod i8mm)
+      set(_int8_flags_armv8 -march=armv8-a)
+      set(_int8_flags_dotprod -march=armv8.2-a+dotprod)
+      set(_int8_flags_i8mm -march=armv8.6-a+i8mm)
+    endif()
+  endif()
+  foreach(_level IN LISTS _int8_levels)
+    foreach(_engine IN ITEMS models/kitten_tts/lite models/kitten_tts/tts08)
+      get_filename_component(_name "${_engine}" NAME)
+      set(_test mm_int8_dot_${_name}_${_level}_test)
+      set(_src "${PROJECT_SOURCE_DIR}/${_engine}/src")
+      add_executable(${_test} kitten_int8_dot_test.cc)
+      if(_int8_arch MATCHES "^(aarch64|arm64)$")
+        target_sources(${_test} PRIVATE "${_src}/backend/cpu/ops/tensor.cpp")  # the fused conv's quantizer
+      endif()
+      target_include_directories(${_test} PRIVATE "${_src}")
+      target_compile_options(${_test} PRIVATE -O2 ${_int8_flags_${_level}} ${MM_SANITIZE_FLAGS})
+      target_link_options(${_test} PRIVATE ${MM_SANITIZE_FLAGS})
+      add_test(NAME ${_test} COMMAND ${_test})
+      set_tests_properties(${_test} PROPERTIES LABELS cpu SKIP_RETURN_CODE 77 TIMEOUT 300)
+    endforeach()
+  endforeach()
+endif()

@@ -1,0 +1,82 @@
+Metal copies without four 64-bit divisions per thread, in the two cases that need none:
+- the same shape on both sides (ggml_cont of a view or a permute): the source row number is the destination row number;
+- a packed destination of another shape (ggml_cpy into a 1-D view of a cache): the element index is the offset.
+Same bytes written. Packed means ggml_is_contiguous and nb0 == element size: the former ignores nb0 when ne0 == 1.
+For the shared ggml 4b326040. Test: test-backend-ops -o CPY.
+
+diff --git a/src/ggml-metal/ggml-metal-impl.h b/src/ggml-metal/ggml-metal-impl.h
+index 8a57137..7302328 100644
+--- a/src/ggml-metal/ggml-metal-impl.h
++++ b/src/ggml-metal/ggml-metal-impl.h
+@@ -342,6 +342,7 @@ typedef struct {
+     uint64_t nb1;
+     uint64_t nb2;
+     uint64_t nb3;
++    int32_t  contig; // Multimodal.cpp patch: dst is packed, nb0 = one element (kernel_cpy_t_t); 0 where not set
+ } ggml_metal_kargs_cpy;
+ 
+ typedef struct {
+diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
+index 6bad84f..05f0865 100644
+--- a/src/ggml-metal/ggml-metal-ops.cpp
++++ b/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2509,6 +2509,9 @@ int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
+         /*.nb1  =*/ nb1,
+         /*.nb2  =*/ nb2,
+         /*.nb3  =*/ nb3,
++        // Multimodal.cpp patch: ggml_is_contiguous ignores nb0 when ne0 == 1 (a transposed [N, 1] has ne = [1, N] and
++        // nb0 = N elements), and the shortcut steps by nb0, so nb0 is checked here too.
++        /*.contig =*/ ggml_is_contiguous(op) && op->nb[0] == ggml_type_size(op->type),
+     };
+ 
+     const int nw0 = nrptg == 1 ? (nk0 + nth - 1)/nth : 1;
+diff --git a/src/ggml-metal/kernels/quantize.metal b/src/ggml-metal/kernels/quantize.metal
+index d2940ed..e28c290 100644
+--- a/src/ggml-metal/kernels/quantize.metal
++++ b/src/ggml-metal/kernels/quantize.metal
+@@ -21,12 +21,23 @@ kernel void kernel_cpy_t_t(
+ 
+     const int64_t n = i03*args.ne02*args.ne01*args.ne00 + i02*args.ne01*args.ne00 + i01*args.ne00;
+ 
+-    const int32_t i3 = n/(args.ne2*args.ne1*args.ne0);
+-    const int32_t i2 = (n - i3*args.ne2*args.ne1*args.ne0)/(args.ne1*args.ne0);
+-    const int32_t i1 = (n - i3*args.ne2*args.ne1*args.ne0 - i2*args.ne1*args.ne0)/args.ne0;
+-    const int32_t i0 = (n - i3*args.ne2*args.ne1*args.ne0 - i2*args.ne1*args.ne0 - i1*args.ne0);
+-
+-    device char * dst_data = dst + i3*args.nb3 + i2*args.nb2 + i1*args.nb1 + i0*args.nb0;
++    // Multimodal.cpp patch: where row i01 of the source starts in dst. The general path unravels n with four 64-bit
++    // divisions per thread, emulated on Apple GPUs, which made large copies ALU-bound. Two kinds of copy need none.
++    device char * dst_data;
++    if (args.ne0 == args.ne00 && args.ne1 == args.ne01 && args.ne2 == args.ne02) {
++        // the same shape on both sides (ggml_cont of a view or a permute), with any strides
++        dst_data = dst + i03*args.nb3 + i02*args.nb2 + i01*args.nb1;
++    } else if (args.contig) {
++        // a packed dst of another shape (ggml_cpy into a 1-D view of a cache): the element index is the offset
++        dst_data = dst + n*args.nb0;
++    } else {
++        const int32_t i3 = n/(args.ne2*args.ne1*args.ne0);
++        const int32_t i2 = (n - i3*args.ne2*args.ne1*args.ne0)/(args.ne1*args.ne0);
++        const int32_t i1 = (n - i3*args.ne2*args.ne1*args.ne0 - i2*args.ne1*args.ne0)/args.ne0;
++        const int32_t i0 = (n - i3*args.ne2*args.ne1*args.ne0 - i2*args.ne1*args.ne0 - i1*args.ne0);
++
++        dst_data = dst + i3*args.nb3 + i2*args.nb2 + i1*args.nb1 + i0*args.nb0;
++    }
+ 
+     for (int32_t i00 = iw0*ntg[0] + tpitg.x; i00 < args.ne00;) {
+         device const T0 * src = (device T0 *)(src0 + i03*args.nb03 + i02*args.nb02 + i01*args.nb01 + i00*args.nb00);
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 520f314..f374860 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -13328,6 +13328,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_cont(GGML_TYPE_I32, {33, 17, 5, 19}, false, {1, 2, 3, 0}));
+     test_cases.emplace_back(new test_cpy(GGML_TYPE_F32, GGML_TYPE_F32, {33, 17, 5, 1}, {17, 33, 5, 1}, {0, 0, 0, 0}, {1, 0, 2, 3}));
+     test_cases.emplace_back(new test_cpy(GGML_TYPE_F16, GGML_TYPE_F16, {8, 52, 39, 1}, {8, 39, 52, 1}, {0, 0, 0, 0}, {0, 2, 1, 3}));
++    // Multimodal.cpp patch: a transposed [64, 1] dst passes ggml_is_contiguous with nb0 = 64 elements
++    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16}) {
++        test_cases.emplace_back(new test_cpy(type, type, {1, 64, 1, 1}, {64, 1, 1, 1}, {0, 0, 0, 0}, {1, 0, 2, 3})); // same shape
++        test_cases.emplace_back(new test_cpy(type, type, {1, 16, 4, 1}, {64, 1, 1, 1}, {0, 0, 0, 0}, {1, 0, 2, 3})); // other shape
++    }
+ 
+     auto add_test_bin_bcast = [&](ggml_type type, std::array<int64_t, 4> ne, std::array<int, 4> nr, bool perm1 = false, bool src_overlap = false) {
+         for (auto op : {ggml_add, ggml_sub, ggml_mul, ggml_div}) {

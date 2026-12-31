@@ -102,3 +102,13 @@
        max_new_tokens_(m.u32("qwen3-asr.generation.max_new_tokens")),
        eos_(m.i32_array("qwen3-asr.generation.eos_ids")),
        allocr_(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend))) {}
+--- a/src/families/fastconformer/recognizer.cpp
++++ b/src/families/fastconformer/recognizer.cpp
+@@ -55,6 +55,7 @@ std::vector<float> Recognizer::encode(const std::vector<float> & features, int64
+     Graph g;
+     ggml_tensor * out = device_.joint.project_encoder(g.ctx(), encoder_.build(g, features, frames));
+     g.output(out);
++    g.prefer_apple_sgemm(backend_);
+     g.compute(backend_, allocr_);
+     return Graph::read(out);
+ }

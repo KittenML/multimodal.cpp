@@ -60,6 +60,15 @@ ggml_tensor* product(ggml_context* c, bool exact, ggml_tensor* weight, ggml_tens
   return padded == n ? y : ggml_view_2d(c, y, y->ne[0], n, y->nb[1], 0);
 }
 
+// Allows a CPU backend to multiply F16 weights by activations rounded to F16 (tools/ggml_cpu_f16_activations.patch: on
+// Android, twice the multiply-adds per instruction). A backend that does not read the hint computes as before.
+void allow_f16_activations(ggml_cgraph* graph) {
+  for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+    auto* node = ggml_graph_node(graph, i);
+    if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_F16) ggml_prec_set_src(node, GGML_PREC_F16, 1);
+  }
+}
+
 ggml_context* new_context(size_t tensors) {
   auto* context = ggml_init({ggml_tensor_overhead() * tensors + ggml_graph_overhead_custom(tensors, false), nullptr,
                              true});
@@ -315,6 +324,8 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
 
     auto* device = ggml_backend_get_device(backend_);
     gpu_ = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
+    // Only a pack stored in F16: the F16 convolution kernels of a Q8_0 pack gain nothing from it and would change words.
+    f16_activations_ = !gpu_ && w_->layers[0].q->type == GGML_TYPE_F16;
     if (!gpu_) {
       auto* base = const_cast<uint8_t*>(mapping_->data);
       weights_buffer_ = ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping_->size - data, largest);
@@ -356,9 +367,11 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
     }
     ggml_backend_buffer_set_usage(weights_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
+    const char* backend_name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(device));
+    const bool cuda = std::strcmp(backend_name, "CUDA") == 0;
     // CUDA only: the kernels that give reproducible products are in a CUDA patch.
-    exact_ = ggml_is_quantized(w_->linear.w->type) &&
-             std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "CUDA") == 0;
+    exact_ = ggml_is_quantized(w_->linear.w->type) && cuda;
+    in_place_ = cuda || std::strcmp(backend_name, "ROCm") == 0;
 
     derived_.context = new_context(1);
     w_->prompt1 = ggml_new_tensor_2d(derived_.context, prompt1->type, kDim, kPromptHidden);
@@ -432,6 +445,7 @@ void Model::load_tables(int chunk) {
   }
   std::unique_ptr<ggml_gallocr, void (*)(ggml_gallocr_t)> allocator(
       ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)), ggml_gallocr_free);
+  if (f16_activations_) allow_f16_activations(graph);
   if (!ggml_gallocr_alloc_graph(allocator.get(), graph)) throw std::bad_alloc();
   ggml_backend_tensor_set(input, sinusoids.data(), 0, ggml_nbytes(input));
   if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) {
@@ -521,12 +535,13 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   e->fresh = input(ggml_new_tensor_2d(c, GGML_TYPE_F32, 1, streams));
   e->prompt = input(ggml_new_tensor_3d(c, GGML_TYPE_F32, kPromptHidden, 1, streams));
 
-  // Which row of the [history, block] sequence each window position reads, for every chunk, head and stream.
-  e->constants.context = new_context(1);
-  e->windows = ggml_new_tensor_1d(e->constants.context, GGML_TYPE_I32, window * chunks * rows);
-  e->constants.buffer = ggml_backend_alloc_ctx_tensors(e->constants.context, backend_);
-  if (!e->constants.buffer) throw std::bad_alloc();
-  {
+  // On CUDA and ROCm the attention windows are read in place. Elsewhere they are copied out, row by row: this is which
+  // row of the [history, block] sequence each window position reads, for every chunk, head and stream.
+  if (!in_place_) {
+    e->constants.context = new_context(1);
+    e->windows = ggml_new_tensor_1d(e->constants.context, GGML_TYPE_I32, window * chunks * rows);
+    e->constants.buffer = ggml_backend_alloc_ctx_tensors(e->constants.context, backend_);
+    if (!e->constants.buffer) throw std::bad_alloc();
     std::vector<int32_t> index;
     index.reserve(static_cast<size_t>(window * chunks * rows));
     for (int64_t row = 0; row < rows; ++row) {
@@ -547,6 +562,16 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
     return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), n.w), n.b);
   };
   const auto flat = [&](ggml_tensor* t, int64_t n0) { return ggml_reshape_2d(c, t, n0, ggml_nelements(t) / n0); };
+  // [n0, n1, chunks, rows] windows of t = [.., .., heads, streams], one every step bytes along a row. Neighbours overlap,
+  // and ggml_view refuses that (it sizes a view as if packed), so the last two sizes are set afterwards. ggml's CUDA
+  // and ROCm matmul kernels (batched BLAS GEMM, or the matrix-vector one) take each window with its own pointer and
+  // stride.
+  const auto overlapping = [&](ggml_tensor* t, int64_t n0, int64_t n1, size_t step) {
+    auto* view = ggml_view_4d(c, t, n0, n1, 1, 1, t->nb[1], step, t->nb[2], 0);
+    view->ne[2] = chunks;
+    view->ne[3] = rows;
+    return view;
+  };
 
   // Subsampling: [mel, time, 1, streams] -> [width, time, channels, streams] after each stride-two convolution.
   const auto bias = [&](ggml_tensor* t, ggml_tensor* b) { return ggml_add(c, t, ggml_reshape_3d(c, b, 1, 1, kChannels)); };
@@ -603,13 +628,21 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
                                                      e->slots));
       auto* heads = ggml_reshape_4d(c, all, kHeadDim, kHeads, kLeft + frames, streams);
       heads = ggml_cont(c, ggml_permute(c, heads, 0, 2, 1, 3));
-      // Every chunk's window, copied out: neighbouring windows overlap, which a view cannot express.
-      auto* windows = ggml_get_rows(c, flat(heads, kHeadDim), e->windows);
-      return ggml_reshape_4d(c, windows, kHeadDim, window, chunks, rows);
+      return heads;
     };
-    auto* k = history(l.k, cache_[i][0]);
-    auto* v = history(l.v, cache_[i][1]);
-    auto* vt = ggml_cont(c, ggml_permute(c, v, 1, 0, 2, 3));
+    // Every chunk's window of keys [head dim, window] and of values, transposed [window, head dim].
+    const auto windows = [&](ggml_tensor* heads) {
+      return ggml_reshape_4d(c, ggml_get_rows(c, flat(heads, kHeadDim), e->windows), kHeadDim, window, chunks, rows);
+    };
+    ggml_tensor *k = history(l.k, cache_[i][0]), *vt = history(l.v, cache_[i][1]);
+    if (in_place_) {
+      k = overlapping(k, kHeadDim, window, chunk * k->nb[1]);
+      vt = ggml_cont(c, ggml_permute(c, vt, 1, 0, 2, 3));
+      vt = overlapping(vt, window, kHeadDim, chunk * vt->nb[0]);
+    } else {
+      k = windows(k);
+      vt = ggml_cont(c, ggml_permute(c, windows(vt), 1, 0, 2, 3));
+    }
     auto* q = ggml_reshape_4d(c, times(l.q, normed), kHeadDim, kHeads, frames, streams);
     q = ggml_reshape_4d(c, ggml_cont(c, ggml_permute(c, q, 0, 2, 1, 3)), kHeadDim, chunk, chunks, rows);
     auto* content = ggml_mul_mat(c, k, ggml_add(c, q, ggml_reshape_4d(c, l.bias_u, kHeadDim, 1, 1, kHeads)));
@@ -675,6 +708,7 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   e->out = x;
   ggml_set_output(x);
   ggml_build_forward_expand(graph, x);
+  if (f16_activations_) allow_f16_activations(graph);
   allocate(encoder_alloc_, graph);
   // CUDA takes more memory when it launches a captured graph, and ggml ends the process if there is none. So several
   // requests in one step must leave some; without it they count as too many.
@@ -797,6 +831,7 @@ void Model::build_decoder(int streams, int window) {
     ggml_set_output(t);
     ggml_build_forward_expand(d->graph, t);
   }
+  if (f16_activations_) allow_f16_activations(d->graph);
   allocate(decoder_alloc_, d->graph);
   decoder_ = std::move(d);
 }

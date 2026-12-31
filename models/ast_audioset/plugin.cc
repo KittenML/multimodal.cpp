@@ -67,12 +67,12 @@ struct Request {
   int top_k = kTopK;
   Function function = Function::softmax;  // the publisher pipeline's default for this checkpoint
   bool exact_attention = false;           // the load option attention, unless control.attention says otherwise
+  bool apple_cpu_sgemm = true;
   int64_t duration_ms = 0;
   std::vector<float> patches;
   int32_t cancellation = MM_OK;
 };
 
-// {"top_k": 1..527, "function_to_apply": "softmax" | "sigmoid" | "none", "attention": "flash" | "exact"}
 std::string parse_control(const char* text, int classes, Request* job) {
   if (!text || !*text) return {};
   vc::json::Value value;
@@ -99,15 +99,21 @@ std::string parse_control(const char* text, int classes, Request* job) {
     if (!a->is_string() || (a->str != "flash" && a->str != "exact")) return "attention must be flash or exact";
     job->exact_attention = a->str == "exact";
   }
-  if (value.obj.size() != known) return "AST accepts the controls top_k, function_to_apply and attention";
+  if (const auto* sgemm = value.get("apple_cpu_sgemm")) {
+    ++known;
+    if (!sgemm->is_bool()) return "apple_cpu_sgemm must be a boolean";
+    job->apple_cpu_sgemm = sgemm->b;
+  }
+  if (value.obj.size() != known) return "AST accepts top_k, function_to_apply, attention and apple_cpu_sgemm";
   return {};
 }
 
 class Instance final : public vc::ModelInstance {
  public:
   Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, bool exact_attention,
-           ggml_backend_t backend)
-      : sink_(sink), exact_attention_(exact_attention), model_(path, threads, backend), worker_([this] { work(); }) {}
+           ggml_backend_t backend, bool apple_cpu_sgemm)
+      : sink_(sink), exact_attention_(exact_attention), apple_cpu_sgemm_(apple_cpu_sgemm), model_(path, threads, backend),
+        worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -124,6 +130,7 @@ class Instance final : public vc::ModelInstance {
     }
     Request job{handle.id, params.deadline_ns};
     job.exact_attention = exact_attention_;
+    job.apple_cpu_sgemm = apple_cpu_sgemm_;
     if (const auto error = parse_control(params.control_json, static_cast<int>(model_.labels().size()), &job);
         !error.empty()) {
       return Status::Error(MM_ERR_INVALID_REQUEST, error, "control");
@@ -207,7 +214,7 @@ class Instance final : public vc::ModelInstance {
       Status status = Status::Ok();
       std::vector<float> logits;
       try {
-        if (run) logits = model_.run(active_->patches, active_->exact_attention);
+        if (run) logits = model_.run(active_->patches, active_->exact_attention, active_->apple_cpu_sgemm);
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
       }
@@ -265,6 +272,7 @@ class Instance final : public vc::ModelInstance {
 
   vc::EventSink* sink_;
   const bool exact_attention_;
+  const bool apple_cpu_sgemm_;
   mm_ast::Model model_;
   std::mutex mutex_;
   std::condition_variable ready_;
@@ -302,14 +310,19 @@ class Plugin final : public vc::ModelPlugin {
     int threads = default_threads();
     const auto* count = options.get("threads");
     const auto* attention = options.get("attention");
-    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (attention != nullptr))) {
-      return Status::Error(MM_ERR_INVALID_ARGUMENT, "AST supports the options threads and attention", "options");
+    const auto* apple_cpu_sgemm = options.get("apple_cpu_sgemm");
+    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (attention != nullptr) +
+                                                  (apple_cpu_sgemm != nullptr))) {
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "AST supports threads, attention and apple_cpu_sgemm", "options");
     }
     if (count && (!count->is_number() || count->num < 1 || count->num > 256 || std::floor(count->num) != count->num)) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "AST threads must be a whole number from 1 to 256", "threads");
     }
     if (attention && !(attention->is_string() && (attention->str == "flash" || attention->str == "exact"))) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "AST attention must be flash or exact", "attention");
+    }
+    if (apple_cpu_sgemm && !apple_cpu_sgemm->is_bool()) {
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "AST apple_cpu_sgemm must be a boolean", "options");
     }
     if (count) threads = static_cast<int>(count->num);
 
@@ -330,7 +343,8 @@ class Plugin final : public vc::ModelPlugin {
     }
     try {
       *out = std::make_unique<Instance>(ctx.sink, std::filesystem::path(reinterpret_cast<const char8_t*>(ctx.desc->pack)),
-                                        threads, attention && attention->str == "exact", backend);
+                                        threads, attention && attention->str == "exact", backend,
+                                        !apple_cpu_sgemm || apple_cpu_sgemm->b);
       return Status::Ok();
     } catch (const std::bad_alloc&) {
       return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for the AST weights", "backend");

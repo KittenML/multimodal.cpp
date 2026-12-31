@@ -1,4 +1,4 @@
-# Cohere Transcribe 2.0
+# Cohere Transcribe 2.0 speech-to-text
 
 ## Run it
 

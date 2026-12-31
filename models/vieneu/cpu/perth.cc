@@ -1,14 +1,19 @@
 // Native Perth implicit watermarker (see perth.h for the exact pipeline it reproduces).
 #include "perth.h"
 
+#if defined(__aarch64__)
+#include "../../../kernels/cpu/vieneu/vn_avx2_neon.h"
+#else
 #include <immintrin.h>
 #include <soxr.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstring>
 #include <numbers>
+#include <numeric>
 
 #include "vcpk.h"
 
@@ -65,9 +70,16 @@ const std::vector<float>& hann() {
   return w;
 }
 
+// One task per index, on the caller's thread when there is no pool.
+void pfor(vcmc::Par* par, int n, const std::function<void(int)>& f) {
+  if (par) return par->run(n, f);
+  for (int i = 0; i < n; ++i) f(i);
+}
+
+#if !defined(__aarch64__)
 // librosa.resample(..., res_type='soxr_hq') on float32 mono: python-soxr divide_proc (SOXR_HQ, 1 thread,
 // float32 interleaved I/O, process + flush) followed by librosa.util.fix_length(ceil(n * out / in)).
-bool resample(const float* in, size_t n, double ir, double orr, std::vector<float>& out, std::string* err) {
+bool resample(const float* in, size_t n, double ir, double orr, std::vector<float>& out, std::string* err, vcmc::Par*) {
   soxr_error_t e = nullptr;
   const soxr_io_spec_t io = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
   const soxr_quality_spec_t q = soxr_quality_spec(SOXR_HQ, 0);
@@ -93,6 +105,50 @@ bool resample(const float* in, size_t n, double ir, double orr, std::vector<floa
   out.resize(want, 0.f);  // fix_length: trim or zero-pad
   return true;
 }
+#else
+double bessel_i0(double x) {
+  double sum = 1.0, term = 1.0;
+  for (int k = 1; k < 32; ++k) {
+    term *= (x / (2.0 * k)) * (x / (2.0 * k));
+    sum += term;
+  }
+  return sum;
+}
+
+// The Arm builds have no libsoxr: the same linear-phase Kaiser-windowed sinc polyphase resampler as the watermarker of
+// the GGML TTS models (models/ggml_tts/perth.cc), with librosa's output length, ceil(n * out / in).
+bool resample(const float* x, size_t n, double ir, double orr, std::vector<float>& y, std::string*, vcmc::Par* par) {
+  const int g = std::gcd(int(ir), int(orr)), up = int(orr) / g, down = int(ir) / g;
+  const double rolloff = 0.95, beta = 9.0;
+  const int zc = 32;
+  const double a = (up >= down ? 1.0 : double(up) / down) * rolloff, i0b = bessel_i0(beta);
+  const int nh = int(std::ceil(zc / a));
+  std::vector<std::vector<float>> taps(up, std::vector<float>(2 * nh));
+  for (int p = 0; p < up; ++p) {
+    for (int k = -nh + 1; k <= nh; ++k) {
+      const double d = k - double(p) / up, u = d / (nh + 1), sx = a * d;
+      const double sinc = std::fabs(sx) < 1e-12 ? 1.0 : std::sin(std::numbers::pi * sx) / (std::numbers::pi * sx);
+      taps[p][k + nh - 1] =
+          std::fabs(u) < 1.0 ? float(a * sinc * bessel_i0(beta * std::sqrt(1.0 - u * u)) / i0b) : 0.f;
+    }
+  }
+  y.assign(size_t(std::ceil(double(n) * orr / ir)), 0.f);
+  constexpr size_t kChunk = 2048;
+  pfor(par, int((y.size() + kChunk - 1) / kChunk), [&](int task) {
+  for (size_t m = task * kChunk, end = std::min(y.size(), m + kChunk); m < end; ++m) {
+    const int64_t num = int64_t(m) * down, base = num / up;
+    const float* h = taps[size_t(num % up)].data();
+    double acc = 0.0;
+    for (int k = -nh + 1; k <= nh; ++k) {
+      const int64_t i = base + k;
+      if (i >= 0 && i < int64_t(n)) acc += double(x[i]) * h[k + nh - 1];
+    }
+    y[m] = float(acc);
+  }
+  });
+  return true;
+}
+#endif
 
 struct ConvLayer {
   int cin = 0, cout = 0, k = 0;
@@ -103,10 +159,11 @@ struct ConvLayer {
 
 // y[t][o] = b[o] + sum_{c,kk} w[o][c][kk] * x[t + kk - pad][c]; x is [T + 2 pad][cin] with zero pad rows.
 // Fixed accumulation order (c, then kk) per output element: deterministic for any T.
-void conv1d(const ConvLayer& L, const float* xpad, int T, float* y) {
+void conv1d(const ConvLayer& L, const float* xpad, int T, float* y, vcmc::Par* par) {
   const int K = L.k, Co = L.cout;
   constexpr int TB = 6;
-  for (int o0 = 0; o0 < Co; o0 += 16) {
+  pfor(par, Co / 16, [&](int panel) {
+    const int o0 = panel * 16;
     const float* W = L.wt.data() + o0;
     for (int t0 = 0; t0 < T; t0 += TB) {
       const int nt = std::min(TB, T - t0);
@@ -137,7 +194,7 @@ void conv1d(const ConvLayer& L, const float* xpad, int T, float* y) {
         }
       }
     }
-  }
+  });
 }
 
 }  // namespace
@@ -180,12 +237,12 @@ std::unique_ptr<Perth> Perth::load(const std::string& path, std::string* err) {
   return p;
 }
 
-bool Perth::apply48k(std::vector<float>& block, std::string* err) const {
+bool Perth::apply48k(std::vector<float>& block, std::string* err, vcmc::Par* par) const {
   const size_t n48 = block.size();
   if (n48 == 0) return true;
   // 1. 48 kHz -> 32 kHz
   std::vector<float> x;
-  if (!resample(block.data(), n48, 48000.0, double(kSr), x, err)) return false;
+  if (!resample(block.data(), n48, 48000.0, double(kSr), x, err, par)) return false;
   const int m = int(x.size());
   if (m <= kNfft / 2) {  // torch reflect padding needs m > n_fft / 2; blocks are always >= 1 frame (2560)
     if (err) *err = "perth: block too short";
@@ -203,8 +260,8 @@ bool Perth::apply48k(std::vector<float>& block, std::string* err) const {
   const std::vector<float>& w = hann();
   const Fft& F = fft2048();
   std::vector<float> mag(size_t(kBins) * T), phase(size_t(kBins) * T);  // [bin][t]
-  std::vector<std::complex<double>> buf(kNfft);
-  for (int t = 0; t < T; ++t) {
+  pfor(par, T, [&](int t) {
+    std::vector<std::complex<double>> buf(kNfft);
     const float* seg = xp.data() + size_t(t) * kHop;
     for (int i = 0; i < kNfft; ++i) buf[i] = std::complex<double>(double(seg[i] * w[i]), 0.0);
     F.forward(buf.data());
@@ -214,7 +271,7 @@ bool Perth::apply48k(std::vector<float>& block, std::string* err) const {
       mag[size_t(f) * T + t] = (20.f * std::log10(a) - kMinLevelDb) / kRange;
       phase[size_t(f) * T + t] = std::arg(z);
     }
-  }
+  });
   // 3. mask: frame energy of the normalised log-magnitude over all bins > 5% of the max
   std::vector<float> s(T, 0.f);
   for (int f = 0; f < kBins; ++f)
@@ -238,7 +295,7 @@ bool Perth::apply48k(std::vector<float>& block, std::string* err) const {
     const int npad = N ? (N->k - 1) / 2 : 0;
     // write layer li's output into nxt with the next layer's padding rows
     std::fill(nxt, nxt + size_t(T + 2 * npad) * L.cout, 0.f);
-    conv1d(L, cur, T, nxt + size_t(npad) * L.cout);
+    conv1d(L, cur, T, nxt + size_t(npad) * L.cout, par);
     std::swap(cur, nxt);
   }
   // cur: residual [T][128]
@@ -249,7 +306,9 @@ bool Perth::apply48k(std::vector<float>& block, std::string* err) const {
   // 5. denormalise, original phase, ISTFT (center=True, length=None)
   const int out_len = kHop * (T - 1);
   std::vector<double> ola(size_t(kNfft) + size_t(kHop) * (T - 1), 0.0), env(ola.size(), 0.0);
-  for (int t = 0; t < T; ++t) {
+  std::vector<double> frames(size_t(T) * kNfft);
+  pfor(par, T, [&](int t) {
+    std::vector<std::complex<double>> buf(kNfft);
     // Hermitian full spectrum; DC and Nyquist imaginary parts dropped (C2R semantics)
     for (int f = 0; f < kBins; ++f) {
       float db = mag[size_t(f) * T + t] * kRange + kMinLevelDb;
@@ -263,9 +322,12 @@ bool Perth::apply48k(std::vector<float>& block, std::string* err) const {
       if (f > 0 && f < kBins - 1) buf[kNfft - f] = zd;  // conj of conj
     }
     F.forward(buf.data());
+    for (int i = 0; i < kNfft; ++i) frames[size_t(t) * kNfft + i] = buf[i].real() / kNfft;  // real(conj(.)) == real(.)
+  });
+  for (int t = 0; t < T; ++t) {
     const size_t off = size_t(t) * kHop;
     for (int i = 0; i < kNfft; ++i) {
-      const double v = buf[i].real() / kNfft;  // real(conj(.)) == real(.)
+      const double v = frames[size_t(t) * kNfft + i];
       ola[off + i] += v * double(w[i]);
       env[off + i] += double(w[i]) * double(w[i]);
     }
@@ -277,7 +339,7 @@ bool Perth::apply48k(std::vector<float>& block, std::string* err) const {
   }
   // 6. 32 kHz -> 48 kHz, fix_length
   std::vector<float> z;
-  if (!resample(y.data(), y.size(), double(kSr), 48000.0, z, err)) return false;
+  if (!resample(y.data(), y.size(), double(kSr), 48000.0, z, err, par)) return false;
   if (z.size() != n48) z.resize(n48, 0.f);  // frame-aligned blocks already match; keep the stream length
   block.swap(z);
   return true;

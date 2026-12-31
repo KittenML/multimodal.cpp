@@ -85,10 +85,24 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
 #ifndef __HIP__
         // The kernels need 8.0. Add a version here once tests/kernel_test.cu and a clip pass on such a card.
         const int version = major * 10 + minor;
-        if (version != 89 && version != 120 && version != (is_kquant(d->m->type()) ? 86 : 90))
+        const bool k = is_kquant(d->m->type());
+#ifdef _WIN32
+        const bool older = false;  // Q8_0 and BF16 on 8.0 and 8.6 have had no clip on native Windows
+#else
+        // Q8_0 and BF16 on 8.0 and 8.6: only on cards as large as those that had clips. Smaller ones, and the A10 and
+        // A30, stay on edge-dit.cpp's denoiser.
+        size_t free, card;
+        LTX_CK(cudaMemGetInfo(&free, &card));
+        const bool older = !k && ((version == 80 && card >= size_t{38} << 30) ||
+                                  (version == 86 && card >= size_t{23} << 30));
+#endif
+        if (version != 89 && version != 120 && version != (k ? 86 : 90) && !older)
             throw std::runtime_error(std::string("not tested with ") + ggml_type_name((ggml_type)d->m->type()) +
                                      " weights on compute capability " + std::to_string(major) + "." +
                                      std::to_string(minor));
+        // Kept open beside edge-dit.cpp's denoiser it would only hold card memory (cuBLAS workspaces, streams).
+        if (!d->m->can_run())
+            throw std::runtime_error("the weights do not fit in the card's memory or --offload (bf16 can read them in parts)");
 #endif
         return d.release();
     } catch (const std::exception& e) {
@@ -124,23 +138,33 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
                         for (int e = 0; e < 2; ++e) c.v_pos[((size_t)k * c.tv + i) * 2 + e] = p[k][e];
                     c.v_mark[i] = t == 0;
                 }
+        if (q->positions)  // the caller's, stored per axis here
+            for (int i = 0; i < c.tv; ++i)
+                for (int k = 0; k < 3; ++k)
+                    for (int e = 0; e < 2; ++e) c.v_pos[((size_t)k * c.tv + i) * 2 + e] = q->positions[(i * 3 + k) * 2 + e];
         auto sec = [](int i) { return std::max(0.f, (float)(i * 4 - 3)) * 160.f / 16000.f; };
         for (int i = 0; i < c.ta; ++i) {
             c.a_pos.push_back(sec(i));
             c.a_pos.push_back(sec(i + 1));
         }
-        if (q->token_scale) {
-            c.v_scale.clear();
-            for (int i = 0; i < c.tv; ++i) {
-                auto f = std::find(c.v_scale.begin(), c.v_scale.end(), q->token_scale[i]);
-                c.v_row.push_back((int)(f - c.v_scale.begin()));
-                if (f == c.v_scale.end()) c.v_scale.push_back(q->token_scale[i]);
-                if (c.v_scale.size() > 64) {
-                    d->message = "too many distinct token timesteps";
-                    return 2;
-                }
+        // One table row per distinct timestep factor.
+        auto rows = [](const float* factor, int n, std::vector<float>& scale, std::vector<int>& row) {
+            if (!factor) return true;
+            scale.clear();
+            for (int i = 0; i < n; ++i) {
+                auto f = std::find(scale.begin(), scale.end(), factor[i]);
+                row.push_back((int)(f - scale.begin()));
+                if (f == scale.end()) scale.push_back(factor[i]);
+                if (scale.size() > 64) return false;
             }
+            return true;
+        };
+        if (!rows(q->token_scale, c.tv, c.v_scale, c.v_row) || !rows(q->audio_scale, c.ta, c.a_scale, c.a_row)) {
+            d->message = "too many distinct token timesteps";
+            return 2;
         }
+        c.v_sigma = q->video_kept ? 0.f : 1.f;
+        c.a_sigma = q->audio_kept ? 0.f : 1.f;
         std::vector<float> vc((size_t)c.passes * c.tc * kDV), ac((size_t)c.passes * c.tc * kDA);
         for (int b = 0; b < c.passes; ++b)
             for (int t = 0; t < c.tc; ++t) {
@@ -155,18 +179,19 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
         Dit& m = *d->m;
         m.drop_request();
         m.other_phase = q->other_phase;
-        bool kept = m.loaded(), fits = false;
+        bool kept = m.loaded() || m.gave(), fits = false;
         for (;; kept = fits = false) {
             try {
-                m.check_room(q->whole);
+                m.check_room(q->whole, (size_t)c.passes * c.tv);
                 {
                     const Limit limit(30 + 1.8e9 / 2e7);  // it reads 1.8 GB, and a disk with 20 MB/s is not stuck
                     m.prepare(c, vc.data(), ac.data());
                 }
-                m.check_room(q->whole);
+                m.check_room(q->whole, (size_t)c.passes * c.tv);
                 fits = true;
                 t1 = now();
                 if (!kept) m.load_weights();
+                else if (m.gave()) m.load_tail();
                 m.record();
                 break;
             } catch (const OutOfMemory& e) {
@@ -179,10 +204,12 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
                 throw;
             }
         }
-        char text[200];
-        snprintf(text, sizeof text, "tables %.0f ms, weights %s %.0f ms, %.2f GB weights + %.2f GB buffers",
+        char text[200], again[64] = "";
+        if (m.blocks_read_again())
+            snprintf(again, sizeof again, ", %d of %d blocks read again in every step", m.blocks_read_again(), kBlocks);
+        snprintf(text, sizeof text, "tables %.0f ms, weights %s %.0f ms, %.2f GB weights + %.2f GB buffers%s",
                  (t1 - t0) * 1e3, kept ? "kept" : m.loaded() ? "loaded" : "reserved", (now() - t1) * 1e3,
-                 m.weight_bytes() / 1e9, m.clip.bytes / 1e9);
+                 m.weight_bytes() / 1e9, m.clip.bytes / 1e9, again);
         d->message = text;
         return 0;
     });

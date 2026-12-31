@@ -38,7 +38,7 @@
       ],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
-      "memory_by_backend": {"cuda": {"memory_gb": 2.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 0.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.2}, "cuda": {"memory_gb": 2.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "sano",
         "backend": "multimodal",

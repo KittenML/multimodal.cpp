@@ -6,6 +6,7 @@
 #include <ggml.h>
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 namespace kt2n::gg {
@@ -19,6 +20,8 @@ using Buffer = std::unique_ptr<ggml_backend_buffer, BufferFree>;
 using Backend = std::unique_ptr<ggml_backend, BackendFree>;
 using Allocator = std::unique_ptr<ggml_gallocr, AllocatorFree>;
 
+struct OutOfMemory : std::runtime_error { using std::runtime_error::runtime_error; };
+
 class Device {
  public:
   // name: "cpu" or "metal". threads: CPU threads, 0 = half of the logical CPUs. Throws std::runtime_error.
@@ -28,6 +31,10 @@ class Device {
   int threads() const { return threads_; }
   // Where a matrix of this type and shape runs fastest: ggml's repacked CPU layout when it has one for them, else the plain buffer.
   ggml_backend_buffer_type* weight_buffer_type(ggml_type type, int64_t columns = 256, int64_t rows = 96) const;
+  // Whether a product with this weight should read overlapping windows of activations in place. ggml's repacked layouts for
+  // quantised types expect rows one after another, and its plain CPU kernels are faster on a copy.
+  bool windows_in_place(const ggml_tensor* weight) const;
+  // Throws OutOfMemory.
   Buffer allocate(ggml_context* tensors, ggml_backend_buffer_type* type = nullptr) const;
   void compute(ggml_cgraph* graph) const;
 

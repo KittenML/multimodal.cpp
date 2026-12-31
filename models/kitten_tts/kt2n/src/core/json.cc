@@ -1,12 +1,28 @@
 #include "json.h"
 
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <system_error>
 #include <unordered_set>
 
 namespace kt2n::json {
+
+bool read_real(const char* first, const char* last, double& value) {
+#if defined(__cpp_lib_to_chars)
+  const auto [end, error] = std::from_chars(first, last, value);
+  if (error != std::errc()) return false;
+#else  // LLVM's C++ library, as in the Android NDK, may read whole numbers only
+  if (first == last || *first == '+' || std::isspace(static_cast<unsigned char>(*first))) return false;
+  const std::string text(first, last);
+  char* stop = nullptr;
+  value = std::strtod(text.c_str(), &stop);
+  const char* end = first + (stop - text.c_str());
+#endif
+  return end == last && std::isfinite(value);
+}
 
 Value Value::make_bool(bool b) {
   Value v;
@@ -359,8 +375,7 @@ class Parser {
       // Out of int64 range: fall through to double.
     }
     double d = 0.0;
-    auto [p, ec] = std::from_chars(first, last, d);
-    if (ec != std::errc() || p != last || !std::isfinite(d)) fail("number out of range");
+    if (!read_real(first, last, d)) fail("number out of range");
     return Value::make_double(d);
   }
 

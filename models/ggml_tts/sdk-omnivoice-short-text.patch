@@ -1,0 +1,17 @@
+diff --git a/src/models/omnivoice/prompt_builder.cpp b/src/models/omnivoice/prompt_builder.cpp
+index 7af67d5..9f859b3 100644
+--- a/src/models/omnivoice/prompt_builder.cpp
++++ b/src/models/omnivoice/prompt_builder.cpp
+@@ -838,6 +838,12 @@ OmniVoicePrompt OmniVoicePromptBuilder::build(const OmniVoiceRequest & request)
+             : std::optional<int64_t>(),
+         request.generation.speed,
+         prompt.language);
++    // Without a reference voice or a description, a short sentence given fewer frames than 2.5 s often decodes to noise.
++    if (prompt.mode == OmniVoicePromptMode::AutoVoice) {
++        prompt.target_audio_tokens = std::max<int64_t>(
++            prompt.target_audio_tokens,
++            std::llround(2.5 * engine::models::omnivoice::frame_rate(*assets_)));
++    }
+ 
+     if (request.generation.duration_seconds.has_value()) {
+         prompt.target_audio_tokens = std::max<int64_t>(

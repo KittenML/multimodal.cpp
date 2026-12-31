@@ -1,5 +1,6 @@
-// The Real-ESRGAN engine against a plain implementation of its two networks, on small random weights. The picture is
-// tall enough for several strips of the upsampling layers and has sides that no tile divides.
+// The Real-ESRGAN engine against a plain implementation of its two networks, on small random weights. The first picture is
+// tall enough for several strips of the upsampling layers and has sides that no tile divides; the second is narrower than a
+// kernel's tile.
 #include "real_esrgan.h"
 
 #include <ggml-backend.h>
@@ -7,6 +8,8 @@
 #include <gguf.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +18,8 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -162,27 +167,54 @@ void write(const Weights& weights, const std::string& path, const char* network,
   }
 }
 
+// The server upscales the next picture on a second thread while the first is still in use: two threads on one model must
+// give what one thread gives. Tiles make several graphs a picture, all built in the model's one graph buffer.
+int concurrent_differences(vc::media::RealEsrgan& model, const vc::media::SrImage& image) {
+  auto other = image;
+  for (auto& byte : other.bytes) byte = uint8_t(255 - byte);
+  vc::media::SrOptions tiled;
+  tiled.tile = 16;
+  const std::array<const vc::media::SrImage*, 2> inputs{&image, &other};
+  const std::array options{vc::media::SrOptions{}, tiled};
+  const std::array expected{model.upscale(image, options[0]).bytes, model.upscale(other, options[1]).bytes};
+  std::atomic<int> different{0};
+  std::array<std::thread, 2> threads;
+  for (int t = 0; t < 2; ++t)
+    threads[t] = std::thread([&, t] {
+      for (int i = 0; i < 25; ++i) different += model.upscale(*inputs[t], options[t]).bytes != expected[t];
+    });
+  for (auto& thread : threads) thread.join();
+  return different;
+}
+
 }  // namespace
 
 int main() {
   ggml_backend_load_all();
   std::vector<std::string> devices;
-  if (ggml_backend_dev_by_name("CPU")) devices.push_back("CPU");
+  if (ggml_backend_dev_by_name("CPU")) {
+    devices.push_back("CPU");
+  } else if (std::getenv("MM_REQUIRE_REAL_ESRGAN_CPU")) {
+    std::fprintf(stderr, "Real-ESRGAN test requires the ggml CPU backend\n");
+    return 1;
+  }
   if (ggml_backend_dev_by_name("CUDA0")) devices.push_back("CUDA0");
+  if (ggml_backend_dev_by_name("ROCm0")) devices.push_back("ROCm0");
+  if (ggml_backend_dev_by_name("MTL0")) devices.push_back("MTL0");
   if (devices.empty()) return 77;
   const auto folder = std::filesystem::temp_directory_path() / "mm-real-esrgan-test";
   std::filesystem::create_directories(folder);
-  constexpr int width = 45, height = 75, blocks = 2, convs = 3;
-
-  std::mt19937 random(7);
-  vc::media::SrImage image;
-  image.width = width;
-  image.height = height;
-  image.bytes.resize(size_t(width) * height * 3);
-  for (auto& byte : image.bytes) byte = uint8_t(random() % 256);
+  constexpr int blocks = 2, convs = 3;
 
   int failures = 0;
-  for (const char* network : {"rrdbnet4", "rrdbnet2", "srvgg"}) {
+  for (const auto& [network, width, height] : std::initializer_list<std::tuple<const char*, int, int>>{
+           {"rrdbnet4", 45, 75}, {"rrdbnet2", 45, 75}, {"srvgg", 45, 75}, {"rrdbnet4", 9, 11}, {"srvgg", 9, 11}}) {
+    std::mt19937 random(7);
+    vc::media::SrImage image;
+    image.width = width;
+    image.height = height;
+    image.bytes.resize(size_t(width) * height * 3);
+    for (auto& byte : image.bytes) byte = uint8_t(random() % 256);
     const bool dense = network[0] == 'r';
     const int scale = std::string(network) == "rrdbnet2" ? 2 : 4;
     const int w = scale == 2 ? width - 1 : width, h = scale == 2 ? height - 1 : height;  // 2x takes even sides
@@ -246,6 +278,12 @@ int main() {
         std::printf("%-8s %s %-5s: largest difference %d, %.4f %% of values differ\n", network, half ? "f16" : "f32",
                     device.c_str(), worst, 100.0 * off / out.bytes.size());
         failures += worst > allowed;
+        if (std::string(network) == "rrdbnet4" && width == 45) {
+          const int different = concurrent_differences(model, input);
+          std::printf("%-8s %s %-5s: %d of 50 pictures differ with two threads\n", network, half ? "f16" : "f32", device.c_str(),
+                      different);
+          failures += different != 0;
+        }
         // repeats runs the network again on its own result; outscale is the size of the final one
         vc::media::SrOptions twice;
         twice.repeats = 2;

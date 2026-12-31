@@ -4,6 +4,9 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cohere_asr/pack_file.cmake")
 add_library(mm_model_nemotron_diar OBJECT plugin.cc model.cc speaker_cache.cc turns.cc)
 target_link_libraries(mm_model_nemotron_diar PUBLIC mm_core_iface mm_platform ggml::ggml mm_nemo_mel mm_gguf_pack
   multimodal::cpu_kernels)
+if(APPLE)
+  target_link_libraries(mm_model_nemotron_diar PUBLIC "-framework Accelerate")  # matmuls and attention on SME2 chips
+endif()
 # Packages with the cohere-asr runner, which installs this shared ggml and its CPU modules.
 if(GGML_BACKEND_DL)
   target_compile_definitions(mm_model_nemotron_diar PRIVATE MM_COHERE_GGML_DISPATCH)

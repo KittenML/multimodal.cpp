@@ -7123,7 +7123,7 @@
   "turbo/onnx-clone/LICENSE.perth": {
    "sha256": "4543f6777abede354f09bc2ba6580bd475c364e7d6f39315bf9d315d033b48f4",
    "size": 1068,
-   "to": "Chatterbox-Turbo-Clone/LICENSE.perth"
+   "to": "Chatterbox-Turbo-GGUF/LICENSE.perth"
   },
   "turbo/variants/README.md": {
    "dropped": "replaced by one README.md per model folder",

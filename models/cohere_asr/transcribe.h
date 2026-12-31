@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -24,8 +25,10 @@ struct OutOfMemory : std::runtime_error {
 
 class Transcriber {
  public:
+  // Without an explicit thread count, use the platform and weight types to select the default.
   // checkpoint is the publisher checkpoint SHA-256 the converter recorded in the pack.
-  Transcriber(const std::filesystem::path& path, int threads, Backend accelerator, std::string_view checkpoint);
+  Transcriber(const std::filesystem::path& path, std::optional<int> threads, Backend accelerator,
+              std::string_view checkpoint);
   ~Transcriber();
   // Receives a chunk's index and its transcript: decoded so far after each of its tokens when partial text is
   // asked for, and whole, with final set, when the chunk ends.

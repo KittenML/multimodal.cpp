@@ -1,6 +1,7 @@
 // Check that the media queue prepares the next request while one runs, starts it only after that, and cancels a preparation.
 #include "buffered_media_queue.h"
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <future>
@@ -17,13 +18,13 @@ struct Result final : vc::Sink {
 
 int main() {
   const auto fail = [](const char* what) { return std::printf("FAIL: %s\n", what), 1; };
-  vc::BufferedMediaQueue queue([] {});
   std::promise<void> go;
   const auto release = go.get_future().share();
   std::atomic<bool> prepared{false}, ordered{false}, gave_up{false}, unneeded{false};
   std::promise<void> preparing, waiting;
   const auto sinks = std::array{std::make_shared<Result>(), std::make_shared<Result>(), std::make_shared<Result>()};
   std::array<uint64_t, 3> ids{};
+  vc::BufferedMediaQueue queue([] {});
   // Nothing runs before the first request, so its own preparation is left out.
   queue.submit(0, sinks[0], [&] { return release.wait(), vc::json(); }, &ids[0], [&](const std::atomic<bool>&) { unneeded = true; });
   queue.submit(0, sinks[1], [&] { ordered = prepared.load(); waiting.get_future().wait(); return vc::json(); }, &ids[1],
@@ -34,7 +35,11 @@ int main() {
     gave_up = true;
   });
   queue.start(true);
-  if (preparing.get_future().wait_for(10s) != std::future_status::ready) return fail("the second request is prepared while the first runs");
+  if (preparing.get_future().wait_for(10s) != std::future_status::ready) {
+    queue.cancel(ids[1], 0);
+    go.set_value();
+    return fail("the second request is prepared while the first runs");
+  }
   go.set_value();
   if (sinks[0]->status.get_future().get() != MM_OK || sinks[1]->status.get_future().get() != MM_OK || !ordered)
     return fail("a request starts after its preparation");

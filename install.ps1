@@ -168,10 +168,13 @@ function Install-SharedLibraries($Staged) {
         $manifest = Join-Path $runner.FullName 'shared-dlls.txt'
         if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { continue }
         foreach ($entry in Get-Content -LiteralPath $manifest) {
-            if ($entry -cnotmatch '^[1-9][0-9]*/[A-Za-z0-9_][A-Za-z0-9._+-]*(?i:\.dll)\z') {
+            if ($entry -cmatch '^bin/[A-Za-z0-9_][A-Za-z0-9._+-]*(?i:\.dll)\z') {
+                $library = Get-Item -LiteralPath (Join-Path (Join-Path $Staged 'bin') $entry.Substring(4))
+            } elseif ($entry -cmatch '^[1-9][0-9]*/[A-Za-z0-9_][A-Za-z0-9._+-]*(?i:\.dll)\z') {
+                $library = Get-Item -LiteralPath (Join-Path $shared $entry)
+            } else {
                 throw 'the shared library manifest contains an invalid path'
             }
-            $library = Get-Item -LiteralPath (Join-Path $shared $entry)
             Install-RuntimeLibrary $library $runner.FullName
         }
     }
@@ -224,7 +227,11 @@ sdk = manifest.get('ggml_sdk', {})
 try:
     for name, recipe, backend in only_runners(runners, sys.argv[2], key):
         ggml = sdk.get('windows-x64-' + backend) if 'shared_ggml' in recipe else None
-        clang = ['clang'] if 'clang' in json.dumps([recipe, ggml]) else []
+        owner = manifest['platforms']['windows-x64-' + backend].get(recipe.get('sdk_owner'))
+        steps = json.dumps([recipe, owner, ggml])
+        # The video script compiles with Clang for the CPU, which the recipe itself does not say.
+        video_cpu = backend == 'cpu' and 'build_edge_wan_sdk.sh' in steps
+        clang = ['clang'] if 'clang' in steps or video_cpu else []
         print(name.removesuffix('-cpu'), backend, *clang)
 except ValueError as error:
     print(error)
@@ -308,28 +315,6 @@ function Build-Package($Backend) {
         } else {
             [Console]::Error.WriteLine('nvidia-smi lists no NVIDIA GPU: building for the CPU.')
         }
-    } else {
-        # The driver first: an old one can fail the queries after it, which must not read as an old GPU.
-        $driver = @(Invoke-Program { & $nvidia.Source --query-gpu=driver_version --format=csv,noheader })
-        $driver = "$($driver | Select-Object -First 1)".Trim()
-        if ($LASTEXITCODE -or $driver -notmatch '^\d+\.') {
-            Stop-Build 'nvidia-smi could not report the NVIDIA driver version' `
-                'install or repair the NVIDIA driver (580 or newer), then run the line again'
-        }
-        $oldDriver = [int]$driver.Split('.')[0] -lt 580
-        if (-not $oldDriver) {
-            $capabilities = @(Invoke-Program { & $nvidia.Source --query-gpu=compute_cap --format=csv,noheader } |
-                ForEach-Object { "$_".Trim() -replace '\.' } | Where-Object { $_ -match '^\d+$' })
-            if ($LASTEXITCODE -or -not $capabilities) {
-                Stop-Build 'nvidia-smi could not report what the NVIDIA GPU supports' `
-                    'install or repair the NVIDIA driver (580 or newer), then run the line again'
-            }
-            $architectures = @($capabilities | Where-Object { [int]$_ -ge 75 } | Sort-Object -Unique)
-            if (-not $architectures) {
-                [Console]::Error.WriteLine('CUDA 13 needs an RTX 20-series GPU or newer: building for the CPU.')
-                $Backend = 'cpu'
-            }
-        }
     }
     $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $git) { $missing.Add('winget install --id Git.Git -e') }
@@ -384,6 +369,33 @@ function Build-Package($Backend) {
             $Backend = 'cpu'
         }
     }
+    if ($Backend -eq 'cuda' -and $listed) {
+        # Query the driver only after selecting the runners. An old driver can fail the capability query.
+        $driver = @(Invoke-Program { & $nvidia.Source --query-gpu=driver_version --format=csv,noheader })
+        $driver = "$($driver | Select-Object -First 1)".Trim()
+        if ($LASTEXITCODE -or $driver -notmatch '^\d+\.') {
+            Stop-Build 'nvidia-smi could not report the NVIDIA driver version' `
+                'install or repair the NVIDIA driver (580 or newer), then run the line again'
+        }
+        $oldDriver = [int]$driver.Split('.')[0] -lt 580
+        if (-not $oldDriver) {
+            $capabilities = @(Invoke-Program { & $nvidia.Source --query-gpu=compute_cap --format=csv,noheader } |
+                ForEach-Object { "$_".Trim() -replace '\.' } | Where-Object { $_ -match '^\d+$' })
+            if ($LASTEXITCODE -or -not $capabilities) {
+                Stop-Build 'nvidia-smi could not report what the NVIDIA GPU supports' `
+                    'install or repair the NVIDIA driver (580 or newer), then run the line again'
+            }
+            $architectures = @($capabilities | Where-Object { [int]$_ -ge 75 } | Sort-Object -Unique)
+            if (-not $architectures) {
+                [Console]::Error.WriteLine('CUDA 13 needs an RTX 20-series GPU or newer: building for the CPU.')
+                $Backend = 'cpu'
+                if ($git -and $python) {
+                    $names = Get-OnlyRunners $source $Backend
+                    $wanted = $names.Wanted
+                }
+            }
+        }
+    }
     $cuda = $null
     if ($Backend -eq 'cuda') {
         if (-not $listed) {
@@ -410,7 +422,7 @@ function Build-Package($Backend) {
     $llvm = $null
     $sevenZip = $null
     $needsClang = if ($names) { $names.Clang } else {
-        [bool]($wanted | Where-Object { 'cohere-asr', 'whisper', 'image', 'indic' -ccontains $_ })
+        [bool]($wanted | Where-Object { 'cohere-asr', 'whisper', 'image', 'indic', 'video', 'kitten2' -ccontains $_ })
     }
     if ($needsClang) {
         $clang = Find-Program 'clang.exe' "$env:ProgramFiles\LLVM\bin;$env:Path"

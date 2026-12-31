@@ -92,6 +92,8 @@ class Model {
 
   ggml_backend_t backend_ = nullptr;
   bool gpu_ = false, exact_ = false;  // exact_: Q8_0 on CUDA, see product() in model.cc
+  bool f16_activations_ = false;      // an F16 pack on the CPU, see allow_f16_activations() in model.cc
+  bool in_place_ = false;             // attention windows are views, not copies: see build_encoder
   ggml_backend_buffer_t weights_buffer_ = nullptr;
   ggml_context* weights_context_ = nullptr;
   std::unique_ptr<Mapping> mapping_;

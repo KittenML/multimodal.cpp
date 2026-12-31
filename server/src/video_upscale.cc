@@ -301,6 +301,11 @@ std::string convert_picture(const std::string& ffmpeg, std::string_view data, co
     if (!file.flush()) throw std::runtime_error("cannot write the picture to a temporary file");
   }
   auto args = command(ffmpeg, {"-protocol_whitelist", "file,pipe", "-f", from, "-i", input, "-frames:v", "1", "-f", "image2pipe"});
+  // FFmpeg decodes every lossless WebP as ARGB. OpenCV, which the publisher reads with, gives three channels when the header
+  // says alpha is unused, and a fourth would run the network a second time on a blank one.
+  const auto chunk = data.size() > 24 && std::string_view(from) == "webp_pipe" ? data.substr(12, 4) : std::string_view();
+  if ((chunk == "VP8L" && !(data[24] & 0x10)) || (chunk == "VP8X" && !(data[20] & 0x10)))
+    args.insert(args.end(), {"-pix_fmt", "rgb24"});
   if (to == "jpg" || to == "jpeg")
     args.insert(args.end(), {"-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", grey ? "gray" : "yuvj420p"});
   else if (to == "webp")

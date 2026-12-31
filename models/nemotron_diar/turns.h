@@ -16,6 +16,7 @@ namespace mm_diar {
 struct PostProcessing {
   double onset = 0.5, offset = 0.5, pad_onset = 0, pad_offset = 0, min_duration_on = 0, min_duration_off = 0;
   int frame_ms = 10;  // output resolution: probabilities are averaged over this many ms first
+  bool speech_first = true;  // NeMo's filter_speech_first: drop short speech, then join across short gaps
 };
 
 struct Turn {
@@ -46,11 +47,13 @@ class Turns {
   void pooled_frame(std::vector<Turn>* closed, std::vector<float>* pooled);
   void close(Speaker& s, int speaker, int64_t end, std::vector<Turn>* closed);
   void commit(Speaker& s, int speaker, std::vector<Turn>* closed);
+  void release(const Span& span, int speaker, std::vector<Turn>* closed) const;
   static void emit(const Span& span, int speaker, std::vector<Turn>* closed);
 
   float onset_, offset_;
   int64_t pad_onset_, pad_offset_, min_on_, min_off_, step_;
   int factor_;
+  bool speech_first_;
   std::array<Speaker, kSpeakers> speakers_{};
   std::array<float, kSpeakers> sum_{};
   int summed_ = 0;

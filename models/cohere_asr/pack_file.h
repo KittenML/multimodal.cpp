@@ -62,4 +62,12 @@ struct PackTensor {
 ggml_backend_buffer_t place_weights(PackFile& pack, std::span<const PackTensor> tensors, ggml_context* context,
                                     ggml_backend_t backend);
 
+// place_weights for a CPU backend whose ggml has no BF16 kernel: every BF16 tensor becomes F16, the same size, with
+// its values converted from the pack. Returns the buffer of the other tensors, as place_weights does. half gets a second
+// buffer for the converted ones, or nullptr where the first already holds them: a pack that cannot be mapped is read
+// into one buffer that covers the whole context.
+ggml_backend_buffer_t place_weights_bf16_as_f16(PackFile& pack, std::span<const PackTensor> tensors,
+                                                ggml_context* context, ggml_backend_t backend,
+                                                ggml_backend_buffer_t& half);
+
 }  // namespace mm_cohere_asr

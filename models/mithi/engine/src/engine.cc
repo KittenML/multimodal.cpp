@@ -140,7 +140,7 @@ class EngineImpl final : public Engine {
         fe_ = std::make_unique<FrontEndPool>(cfg.helper_python, cfg.helper_script, cfg.assets_dir, cfg.helpers,
                                              cfg.helper_cpus.empty() ? cpus_ : cfg.helper_cpus);
         if (!fe_->start(err)) return false;
-        // tts08 opt-ins from the Kokoro CPU lane (the iSTFTNet decoder stage's owner; subbackends/tts08, default-off for
+        // tts08 opt-ins from the Kokoro CPU lane (the iSTFTNet decoder stage's owner; models/kitten_tts/tts08, default-off for
         // other models, process-wide): kt_conv_6x16 = 6x16 AVX2 conv tile (same FMAs in the same order as the 4x24
         // tile: identical values), kt_adain_det = AdaIN statistics in fixed 256-row blocks (output bytes do not depend
         // on the team size, so c1 (10 threads) and c64 (1 thread) give the same PCM). MITHI_CONV_6X16=0 /

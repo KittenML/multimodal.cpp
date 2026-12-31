@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
 set -euo pipefail
 
 usage='usage: build_kitten_asr_sdk.sh PREFIX cpu|metal|rocm|cuda|android|ios [GPU_ARCH]'
@@ -67,7 +66,7 @@ git -C "$llama" apply --check "$engine/llama.cpp.patch"
 git -C "$llama" apply "$engine/llama.cpp.patch"
 # The architecture kernels reference types and activation packing added by the common patch.
 patches=("$engine/llama-audio-groups.patch" "$engine/llama-arm-packed.patch")
-# The independent BF16 diagnostic uses the same ARM baseline and is opt-in at runtime.
+# BF16 kernels for 64-bit Arm on the same ARM baseline, chosen from the CPU at run time (Linux, Android, Apple).
 case "$backend" in
   cpu|android|metal|ios) patches+=("$engine/llama-arm-bf16.patch") ;;
 esac
@@ -80,9 +79,15 @@ for patch in "${patches[@]}"; do
   git -C "$llama" apply "$patch"
 done
 if [[ $backend == metal || $backend == ios ]]; then
+  # Compile the Metal kernels a graph uses, not all of them at a first start. Made for ggml 4b32604, hence -C1.
+  git -C "$llama" apply -C1 --directory=ggml "$root/ggml_metal_on_demand.patch"
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
   git -C "$llama" apply -C2 --directory=ggml "$root/ggml_metal_report_failure.patch"
   git -C "$llama" apply "$engine/llama-metal-report-failure.patch"
+fi
+if [[ $backend == cuda || $backend == rocm ]]; then
+  # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
+  git -C "$llama" apply --directory=ggml "$root"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
 fi
 
 mkdir -p "$destination"

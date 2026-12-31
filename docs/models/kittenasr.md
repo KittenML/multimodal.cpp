@@ -1,4 +1,4 @@
-# KittenASR
+# KittenASR speech-to-text
 
 ## Run it
 

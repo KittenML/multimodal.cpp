@@ -1,10 +1,13 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,12 +27,14 @@ struct Param {
   std::vector<std::string> values;
   std::optional<double> step;
   std::string status;
+  bool load = false;  // a runner's option too: it loads the model as the first request wants it
 };
 
 struct MemoryPeak {
   double gb;
   std::string source, scope;
   double minimum_gb = 0;  // least free memory that a clip was made with, for a model that streams its weights; 0: gb
+  bool minimum_gb_linux_only = false;  // minimum_gb is reached where an allocation is refused, not on Windows or WSL
 };
 
 struct Precision {
@@ -57,6 +62,10 @@ struct Precision {
   bool cpu_default = false;
   // GPU backends that ship only on these platforms (cpu_platform() names). Elsewhere they leave backends.
   std::map<std::string, std::vector<std::string>, std::less<>> backend_platforms;
+  // The name in the model's text_encoders of the one this precision loads, and copies of it that load each other one.
+  // text_encoder is set on such a copy only.
+  std::string default_encoder, text_encoder;
+  std::map<std::string, std::shared_ptr<const Precision>, std::less<>> other_encoders;
 };
 
 struct Model {
@@ -66,6 +75,7 @@ struct Model {
   std::map<std::string, Param> params;
   std::map<std::string, Precision> precisions;
   std::string license_url, convert_command;
+  std::vector<std::string> text_encoders;  // names a precision's text encoder can be swapped for
   bool gated = false;
   json manifest;
 };
@@ -83,14 +93,27 @@ struct Catalog {
 };
 
 std::string default_precision(const Model&, std::string_view backend);
+// The precision with the named text encoder: itself for "" or its own, a copy for another. Null when there is no such one.
+const Precision* with_text_encoder(const Precision&, std::string_view name);
+// The phone records its files without recording which text encoder was selected for a precision.
+bool phone_precision_cached(const Precision&, const std::set<std::string>& files);
+std::vector<std::string> unshared_phone_files(const Catalog&, const Model&, const Precision&,
+                                             const std::set<std::string>& files);
 // Resolve "$cpu_platform" patches and "$cpu_limit" for another machine (the iPhone: "ios-arm64", 6 cores).
 void set_target_platform(std::string_view cpu_platform, unsigned cpus);
 // The CPUs that this process's control groups allow (whole CPUs, at least one), or `cpus` without a limit.
 unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root);
+// Clamp physical RAM (zero when unknown) to the effective limit on standard Linux cgroup mounts.
+std::uint64_t cgroup_ram(std::uint64_t bytes, const std::filesystem::path& system_root);
 // Catalog budgets and device probes use GiB. Text and SI suffixes use decimal GB.
 inline constexpr double gib_in_gb = 1.073741824;
+inline constexpr double runner_context_gib = 0.5 / gib_in_gb;  // a runner's GPU context, beside its measured memory
 double memory_gb(const Precision&, std::string_view backend);
 double minimum_memory_gb(const Precision&, std::string_view backend);
+// serve's budget without --max-memory, in GiB: 24 GB, or what this computer has when that is less. A graphics card's
+// models are counted against the card, so the larger of main memory (`ram`, bytes; 0: unknown) and the cards' total
+// (`cards_gib`) counts.
+double default_max_memory_gib(std::uint64_t ram, double cards_gib);
 std::string format_memory_gb(double gib);
 json runner_config(const Model&, const Precision&, std::string_view backend,
                    const std::filesystem::path& files_dir);
@@ -123,17 +146,19 @@ std::map<std::string, std::string> runner_environment(const Precision&, std::str
 std::string param_name(const Model&, std::string_view name);
 // --threads for one entry of a runner config: every CPU thread count the model has.
 void set_threads(json& model_config, int threads);
+// Of a request's settings those that the catalog marks with "load": options for the runner that it starts.
+json load_options(const Model&, const json& request);
 std::string validate_request(const Model&, const json& params, const json& inputs,
                              std::string_view task);
 
 // Pulled entries may be model IDs or model:precision pairs.
 std::string render_list(const Catalog&, const std::vector<std::string>& pulled = {}, bool show_all = false,
-                        const std::function<bool(const Precision&)>& runnable = {});
+                        const std::function<bool(const Model&, const Precision&)>& runnable = {});
 std::string render_show(const Model&);
 // The "data" array of GET /v1/models/loaded, for `multimodal ps`.
 std::string render_loaded(const json& models);
 // Tests only: parse catalogs as the package for another platform would (cpu_platforms names such as
-// "android-arm64"). An empty name restores this build's platform.
-void override_cpu_platform(std::string platform);
+// "android-arm64"), on a chip with SME2 or without. An empty name restores this build's platform.
+void override_cpu_platform(std::string platform, bool sme2 = false);
 
 } // namespace mm

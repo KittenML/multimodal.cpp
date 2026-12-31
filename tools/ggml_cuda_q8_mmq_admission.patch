@@ -1,0 +1,222 @@
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -693,39 +693,46 @@
+                 CU_CHECK(cuMemUnmap(mapping.first, mapping.second));
+             }
+ #else
+-            CU_CHECK(cuMemUnmap(pool_addr, pool_size));
++            if (pool_size != 0) {
++                CU_CHECK(cuMemUnmap(pool_addr, pool_size));
++            }
+ #endif
+             CU_CHECK(cuMemAddressFree(pool_addr, max_size));
+         }
+     }
+
+-    void * alloc(size_t size, size_t * actual_size) override {
+-        // round up the allocation size to the alignment to ensure that all allocations are aligned for all data types
+-        const size_t alignment = 128;
+-        size = alignment * ((size + alignment - 1) / alignment);
+-
+-        size_t avail = pool_size - pool_used;
++    bool reserve(size_t size, bool recover_oom) {
++        size = GGML_PAD(size, 128);
++        const size_t avail = pool_size - pool_used;
+
+         if (size > avail) {
+             // round up to the next multiple of the granularity
+             size_t reserve_size = size - avail;
+             reserve_size = granularity * ((reserve_size + granularity - 1) / granularity);
+
+-            // reserve virtual address space (if not already reserved)
+-            if (pool_addr == 0) {
+-                CUresult err = cuMemAddressReserve(&pool_addr, max_size, 0, 0, 0);
+-                while (err == CUDA_ERROR_OUT_OF_MEMORY && (max_size >> 1) >= reserve_size && (max_size >> 1) >= granularity) {
+-                    max_size >>= 1;
+-                    err = cuMemAddressReserve(&pool_addr, max_size, 0, 0, 0);
++            // Do not commit a new address range until the physical allocation succeeds.
++            if (recover_oom && reserve_size > max_size - pool_size) {
++                return false;
++            }
++            CUdeviceptr address = pool_addr;
++            size_t address_size = max_size;
++            if (address == 0) {
++                CUresult err = cuMemAddressReserve(&address, address_size, 0, 0, 0);
++                while (err == CUDA_ERROR_OUT_OF_MEMORY && (address_size >> 1) >= reserve_size && (address_size >> 1) >= granularity) {
++                    address_size >>= 1;
++                    err = cuMemAddressReserve(&address, address_size, 0, 0, 0);
++                }
++                if (recover_oom && err == CUDA_ERROR_OUT_OF_MEMORY) {
++                    return false;
+                 }
+                 CU_CHECK(err);
+-                if (max_size < CUDA_POOL_VMM_MAX_SIZE) {
++                if (address_size < CUDA_POOL_VMM_MAX_SIZE) {
+                     GGML_LOG_WARN(GGML_CUDA_NAME " pool[%d]: reserved %.2f GiB of virtual memory instead of %.2f GiB\n",
+-                                  device, max_size / (1024.0 * 1024.0 * 1024.0), CUDA_POOL_VMM_MAX_SIZE / (1024.0 * 1024.0 * 1024.0));
+-                }
+-            }
+-
+-            GGML_ASSERT(pool_size + reserve_size <= max_size);
++                                  device, address_size / (1024.0 * 1024.0 * 1024.0), CUDA_POOL_VMM_MAX_SIZE / (1024.0 * 1024.0 * 1024.0));
++                }
++            }
++
++            GGML_ASSERT(pool_size + reserve_size <= address_size);
+
+             // allocate more physical memory
+             CUmemAllocationProp prop = {};
+@@ -733,7 +740,16 @@
+             prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+             prop.location.id = physical_device;
+             CUmemGenericAllocationHandle handle;
+-            CU_CHECK(cuMemCreate(&handle, reserve_size, &prop, 0));
++            const CUresult create = cuMemCreate(&handle, reserve_size, &prop, 0);
++            if (recover_oom && create == CUDA_ERROR_OUT_OF_MEMORY) {
++                if (pool_addr == 0) {
++                    CU_CHECK(cuMemAddressFree(address, address_size));
++                }
++                return false;
++            }
++            CU_CHECK(create);
++            pool_addr = address;
++            max_size = address_size;
+
+             // map at the end of the pool
+             CUdeviceptr start_ptr = (CUdeviceptr)((char *)(pool_addr) + pool_size);
+@@ -798,7 +814,12 @@
+             //       (unsigned long long) (reserve_size/1024/1024));
+         }
+
+-        GGML_ASSERT(pool_addr != 0);
++        return true;
++    }
++
++    void * alloc(size_t size, size_t * actual_size) override {
++        size = GGML_PAD(size, 128);
++        GGML_ASSERT(reserve(size, false) && pool_addr != 0);
+
+         void * ptr = (void *) ((CUdeviceptr)((char *)(pool_addr) + pool_used));
+         *actual_size = size;
+@@ -4080,6 +4101,34 @@
+     return GGML_STATUS_SUCCESS;
+ }
+
++#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
++static bool ggml_backend_cuda_reserve_q8_mmq(ggml_backend_t backend, const ggml_cgraph * graph) {
++    auto * ctx = static_cast<ggml_backend_cuda_context *>(backend->context);
++    const int device = ctx->device;
++    if (!ggml_cuda_info().devices[device].vmm || ggml_cuda_pool_debug_enabled()) {
++        return true;
++    }
++    size_t bytes = 0;
++    bool may_switch_streams = false;
++    const auto & events = ctx->stream_context().concurrent_events;
++    for (int i = 0; i < graph->n_nodes; ++i) {
++        const auto * node = graph->nodes[i];
++        bytes = std::max(bytes, ggml_cuda_mmq_q8_0_scratch_bytes(node, device));
++        may_switch_streams |= events.find(node) != events.end();
++    }
++    if (bytes == 0) {
++        return true;
++    }
++    // This admission path is for the image runner's serial graph on stream 0.
++    // A different stream plan has different pools and must fail admission without dispatching.
++    if (ctx->curr_stream_no != 0 || may_switch_streams) {
++        return false;
++    }
++    ggml_cuda_set_device(device);
++    return static_cast<ggml_cuda_pool_vmm &>(ctx->pool(device)).reserve(bytes, true);
++}
++#endif
++
+ // backend device
+
+ struct ggml_backend_cuda_device_context {
+@@ -5014,6 +5063,11 @@
+         return (void *)ggml_backend_cuda_comm_init_rank;
+     }
+ #endif // GGML_USE_NCCL
++#if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP)
++    if (strcmp(name, "ggml_backend_cuda_reserve_q8_mmq") == 0) {
++        return (void *)ggml_backend_cuda_reserve_q8_mmq;
++    }
++#endif
+     if (strcmp(name, "ggml_backend_graph_compute_part") == 0) {
+         return (void *)ggml_backend_cuda_graph_compute_part;
+     }
+--- a/src/ggml-cuda/mmq.cu
++++ b/src/ggml-cuda/mmq.cu
+@@ -165,6 +165,51 @@
+         }
+     }
+     return J_best;
++}
++
++static size_t ggml_cuda_mmq_padded_input_bytes(const ggml_tensor * src1, int tile_width, int threads,
++                                               size_t block_size, size_t values_per_block) {
++    const size_t load_chunk_size = threads * sizeof(int);
++    const size_t padding = ((tile_width * sizeof(block_q8_1_mmq) + load_chunk_size - 1) / load_chunk_size) * load_chunk_size;
++    return size_t(ggml_nrows(src1)) * GGML_PAD(src1->ne[0], MATRIX_ROW_PADDING) * block_size / values_per_block + padding;
++}
++
++size_t ggml_cuda_mmq_q8_0_scratch_bytes(const ggml_tensor * dst, int device) {
++    if (dst->op != GGML_OP_MUL_MAT || dst->src[0]->type != GGML_TYPE_Q8_0 || ggml_is_empty(dst)) {
++        return 0;
++    }
++    const auto * src0 = dst->src[0];
++    const auto * src1 = dst->src[1];
++    const auto & dev = ggml_cuda_info().devices[device];
++    const auto requested = ggml_prec_get_src(dst, 1);
++    if ((src1->type != GGML_TYPE_F32 && src1->type != GGML_TYPE_BF16) || dst->type != GGML_TYPE_F32 ||
++        !ggml_cuda_mmq_prec_src1_supported(requested) ||
++        !ggml_cuda_should_use_mmq(src0->type, dev.cc, src1->ne[1], 0)) {
++        return 0;
++    }
++    const bool fallback = ggml_cuda_mmq_needs_fallback(src0->ne[1]);
++    const auto prec = ggml_cuda_mmq_get_prec_src1(src0->type, requested, dev.cc);
++    int threads = 0;
++    const int tile = ggml_cuda_mmq_get_J_best(src0->type, src1->ne[1], fallback, dev.cc, dev.smpbo, prec, &threads);
++    if (tile == 0) {
++        return 0;
++    }
++    size_t bytes = GGML_PAD(ggml_cuda_mmq_padded_input_bytes(src1, tile, threads, sizeof(block_q8_1_mmq), QK8_1_MMQ), 128);
++    const auto config = ggml_cuda_mmq_get_config(src0->type, tile, fallback, dev.cc, prec);
++    if (config.stream_k && !ggml_cuda_exact_columns(dst)) {
++        const size_t tiles = ((src0->ne[1] + config.I - 1) / config.I) * ((src1->ne[1] + config.J - 1) / config.J)
++            * src1->ne[2] * src1->ne[3];
++        const size_t waves = (tiles + dev.nsm - 1) / dev.nsm;
++        // When the NVIDIA kernel uses one block per output tile, it leaves no partial sums.
++        if (100 * tiles < 90 * dev.nsm * waves) {
++            const size_t k_chunks = (src0->ne[0] + config.K_vram - 1) / config.K_vram;
++            const size_t blocks = std::min(size_t(dev.nsm), tiles * k_chunks);
++            if (tiles % blocks != 0) {
++                bytes += GGML_PAD(blocks * config.J * config.I * sizeof(float), 128);
++            }
++        }
++    }
++    return bytes;
+ }
+
+ void ggml_cuda_mul_mat_q(
+@@ -274,7 +319,8 @@
+     if (!ids) {
+         const int ntj = (ne1 + J_best - 1) / J_best;
+
+-        const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
++        const size_t nbytes_src1_q8_1 = ggml_cuda_mmq_padded_input_bytes(
++            src1, J_best, nthreads_best, y_block_size, y_values_per_block);
+         ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
+         ggml_cuda_pool_alloc<float> src1_scale(ctx.pool());
+         if (src0->type == GGML_TYPE_NVFP4 && use_native_fp4) {
+--- a/src/ggml-cuda/mmq.cuh
++++ b/src/ggml-cuda/mmq.cuh
+@@ -1738,6 +1738,8 @@
+         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
+         const ggml_cuda_mm_fusion_args_host * fusion = nullptr);
+
++size_t ggml_cuda_mmq_q8_0_scratch_bytes(const ggml_tensor * dst, int device);
++
+ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts);
+
+ // The src1 precision of MMQ: GGML_PREC_Q4 for MXFP4 and NVFP4 on Blackwell unless the precision is GGML_PREC_Q8, else GGML_PREC_Q8.

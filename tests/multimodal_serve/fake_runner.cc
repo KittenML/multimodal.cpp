@@ -29,14 +29,14 @@ using net::ip::tcp;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-void wait_for_release(const fs::path& state) {
-  const auto deadline = Clock::now() + 5s;
+void wait_for_release(const fs::path& state, std::chrono::seconds limit = 5s) {
+  const auto deadline = Clock::now() + limit;
   while (!fs::exists(state / "release") && Clock::now() < deadline)
     std::this_thread::sleep_for(10ms);
 }
 
 void stream(tcp::socket& socket, const std::string& kind, const fs::path& state) {
-  const bool sse = kind != "pcm";
+  const bool sse = kind != "pcm" && kind != "pcm-queue";
   const std::string first = sse ? "data: first\n\n" : "first";
   if (kind == "sse-memory") std::cerr << "cudaMalloc failed: out of memory\n";
   const std::string last = kind == "sse-error" ? "data: {\"error\":{\"message\":\"no memory left\"},\"type\":\"error\"}\n\n"
@@ -52,7 +52,7 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state)
   net::write(socket, http::make_chunk(net::buffer(first)));
   if (kind == "sse-stuck") return;
 
-  wait_for_release(state);
+  wait_for_release(state, kind == "pcm-queue" ? 60s : 5s);
 
   if (kind == "sse-stop") return;
   // The blank line after the event may come in the next read.
@@ -76,6 +76,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     if (websocket::is_upgrade(req)) {
       websocket::stream<tcp::socket> ws(std::move(socket));
       ws.accept(req);
+      ws.auto_fragment(false);  // the tests read one frame for each message
       const std::string created = json({{"type", "session.created"}, {"target", target}, {"runner", id}}).dump();
       ws.write(net::buffer(created));
       for (;;) {
@@ -104,11 +105,17 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       }
       std::_Exit(input == "stuck otherwise" ? 42 : std::atoi(std::getenv("ED_LTX_STUCK_EXIT")));
     }
-    if (input == "pcm" || input.starts_with("sse") || input == "stuck stream") {
+    if (input == "pcm" || input == "pcm-queue" || input.starts_with("sse") || input == "stuck stream") {
       stream(socket, input == "stuck stream" ? "sse" : input, state);
       return;
     }
     if (body.is_object() && body.value("prompt", json()) == "hold") wait_for_release(state);
+
+    if (input.starts_with("work ")) std::this_thread::sleep_for(std::chrono::milliseconds(std::stoi(input.substr(5))));
+    if (input.starts_with("until ")) {
+      const auto deadline = Clock::now() + 20s;
+      while (!fs::exists(state / input.substr(6)) && Clock::now() < deadline) std::this_thread::sleep_for(10ms);
+    }
 
     if (input == "slow") {
       std::ofstream(state / "slow");
@@ -201,6 +208,8 @@ int main(int argc, char** argv) {
     if (const char* visible = std::getenv("CUDA_VISIBLE_DEVICES")) std::ofstream(state / ("visible-" + id), std::ios::app) << visible << '\n';
     while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (const char* load = std::getenv("MM_SERVE_TEST_LOAD_MS"))
+      std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(load)));
     const char* crash = std::getenv("MM_SERVE_TEST_CRASH");
     if (crash && id == crash) {
       std::cerr << "fake runner failed while loading " << id << std::endl;

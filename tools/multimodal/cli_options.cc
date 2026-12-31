@@ -1,4 +1,5 @@
 #include "cli_options.h"
+#include "download.h"
 #include "iphone.h"
 #include "runner.h"
 
@@ -9,7 +10,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -21,16 +24,24 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <utility>
 
 #if defined(_WIN32)
-#include <windows.h>
-#elif defined(__APPLE__)
-#include <sys/sysctl.h>
+#include "vc/windows_process.h"
 #else
+#include "vc/posix_process.h"
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 #endif
 
 #ifdef __linux__
@@ -201,43 +212,163 @@ std::string build_backend() {
   return MM_BUILD_BACKEND;
 }
 
-std::string command_output(std::string command) {
-#ifdef _WIN32
-  command += " 2>NUL";
-  auto* pipe = _popen(command.c_str(), "r");
-#else
-  command += " 2>/dev/null";
-  auto* pipe = popen(command.c_str(), "r");
+// Driver tools that have not answered this thread in time. What was found out meanwhile is not kept.
+thread_local unsigned unanswered = 0;
+
+// An answer about the hardware, which does not change while the process runs. It is worked out once, unless a driver
+// tool did not answer meanwhile: then the next call works it out again.
+template <class T>
+class Kept {
+ public:
+  template <class Ask>
+  T operator()(const Ask& ask) {
+    const std::lock_guard lock(mutex_);
+    if (value_) return *value_;
+    const auto before = unanswered;
+    T found = ask();
+    if (unanswered == before) value_ = found;
+    return found;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::optional<T> value_;
+};
+
+std::chrono::milliseconds driver_wait() {
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: a test does not wait ten seconds for a stand-in
+  if (const char* value = std::getenv("MULTIMODAL_TEST_DRIVER_WAIT_MS")) return std::chrono::milliseconds(std::atoi(value));
 #endif
-  if (!pipe) return {};
+  return std::chrono::seconds(10);
+}
+
+// One run of a driver tool: what it prints, "" when it fails, or nothing when it has not ended in `wait`, and then it is
+// killed. `left` is then its process, which the driver may still hold. The tool gets no handle of this program but its
+// own pipes, so what reads this program's output is not left waiting for it.
+std::optional<std::string> run_query(const std::vector<std::string>& args, std::chrono::milliseconds wait,
+                                     [[maybe_unused]] int& left) {
+  const auto deadline = std::chrono::steady_clock::now() + wait;
+  const auto remaining = [&] {
+    const auto time = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    return static_cast<int>(std::max<std::chrono::milliseconds::rep>(time.count(), 0));
+  };
   std::string output;
-  char line[512];
-  while (std::fgets(line, sizeof(line), pipe)) output += line;
+  char block[512];
 #ifdef _WIN32
-  if (_pclose(pipe) != 0) return {};
+  // Closing the job, as every return does, ends the tool and whatever it started.
+  const vc::win::Handle job(CreateJobObjectW(nullptr, nullptr));
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (job) SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+  vc::win::Child child;
+  std::string error;
+  if (!vc::win::spawn(args, &child, &error, {}, {}, job.get())) return "";
+  child.input.reset();
+  for (DWORD size = 0;;) {
+    const int time = remaining();
+    const DWORD status =
+        time ? vc::win::transfer(child.output.get(), block, sizeof(block), false, time, &size) : ERROR_TIMEOUT;
+    if (status == ERROR_TIMEOUT) return std::nullopt;
+    if (status != ERROR_SUCCESS) break;  // the tool closed its end
+    output.append(block, size);
+  }
+  if (WaitForSingleObject(child.process.get(), remaining()) != WAIT_OBJECT_0) return std::nullopt;
+  DWORD code = 1;
+  if (!GetExitCodeProcess(child.process.get(), &code) || code != 0) return "";
+  std::erase(output, '\r');
 #else
-  if (pclose(pipe) != 0) return {};
+  int out[2];
+  if (vc::pipe_cloexec(out) != 0) return "";
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  std::vector<char*> argv;
+  for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = -1;
+  const int failed = vc::spawn_with_pipes(&pid, argv[0], &actions, argv.data(), environ, true);
+  posix_spawn_file_actions_destroy(&actions);
+  close(out[1]);
+  bool late = false;
+  for (pollfd ready{out[0], POLLIN, 0}; !failed;) {
+    const int time = remaining();
+    const int found = time ? poll(&ready, 1, time) : 0;
+    if (found < 0 && errno == EINTR) continue;
+    if ((late = found <= 0)) break;
+    const auto size = read(ready.fd, block, sizeof(block));
+    if (size < 0 && errno == EINTR) continue;
+    if (size <= 0) break;
+    output.append(block, static_cast<std::size_t>(size));
+  }
+  close(out[0]);
+  if (failed) return "";
+  if (late) {
+    kill(pid, SIGKILL);
+    if (waitpid(pid, nullptr, WNOHANG) == 0) left = pid;  // reaped when the same question comes up again
+    return std::nullopt;
+  }
+  int status = 0;
+  pid_t ended = -1;
+  do ended = waitpid(pid, &status, 0);
+  while (ended < 0 && errno == EINTR);
+  if (ended != pid || status != 0) return "";
 #endif
   return output;
 }
 
+// What a driver tool prints, or "" when it fails or does not answer in 10 s, so that `list` and `serve` go on. The same
+// question is then not put again for a minute, so that one `list` waits for it once.
+std::string command_output(const std::vector<std::string>& args) {
+  struct Silence {
+    std::chrono::steady_clock::time_point since;
+    int left = 0;  // a tool that was killed and has not ended
+  };
+  static std::mutex mutex;
+  static std::map<std::vector<std::string>, Silence> silent;
+  const auto wait = driver_wait();
+  {
+    const std::lock_guard lock(mutex);
+    if (const auto it = silent.find(args); it != silent.end()) {
+      auto& last = it->second;
+#ifndef _WIN32
+      if (last.left > 0 && waitpid(last.left, nullptr, WNOHANG) != 0) last.left = 0;
+#endif
+      // While the driver holds the last one, another would be held too.
+      if (last.left > 0 || std::chrono::steady_clock::now() - last.since < 6 * wait) {
+        ++unanswered;
+        return {};
+      }
+      silent.erase(it);
+    }
+  }
+  int left = 0;
+  if (const auto output = run_query(args, wait, left)) return *output;
+  const std::lock_guard lock(mutex);
+  silent[args] = {std::chrono::steady_clock::now(), left};
+  ++unanswered;
+  return {};
+}
+
 // The GPUs as nvidia-smi lists them: by slot.
-const std::vector<std::string>& smi_uuids() {
-  static const std::vector<std::string> uuids = [] {
-    std::istringstream rows(command_output("nvidia-smi --query-gpu=uuid --format=csv,noheader"));
+std::vector<std::string> smi_uuids() {
+  static Kept<std::vector<std::string>> uuids;
+  return uuids([] {
+    std::istringstream rows(command_output({"nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader"}));
     std::vector<std::string> found;
     for (std::string row; std::getline(rows, row);) {
       if (row.starts_with("GPU-")) found.push_back(row);
     }
     return found;
-  }();
-  return uuids;
+  });
 }
 
 // The same GPUs as cuda:N counts them, which is how the CUDA driver, and so every runner, does: the fastest first,
 // unless CUDA_DEVICE_ORDER says otherwise. Empty when the driver cannot be asked.
-const std::vector<std::string>& cuda_uuids() {
-  static const std::vector<std::string> uuids = [] {
+std::vector<std::string> cuda_uuids() {
+  static Kept<std::vector<std::string>> uuids;
+  return uuids([] {
     std::vector<std::string> found;
 #ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for the driver
     if (const char* order = std::getenv("MULTIMODAL_TEST_CUDA_ORDER")) {
@@ -246,7 +377,7 @@ const std::vector<std::string>& cuda_uuids() {
       return found;
     }
 #endif
-    if (smi_uuids().size() < 2) return smi_uuids();  // one GPU has no order, so the driver is left alone
+    if (const auto slots = smi_uuids(); slots.size() < 2) return slots;  // one GPU has no order: the driver is left alone
 #if defined(_WIN32)
     const auto driver = LoadLibraryA("nvcuda.dll");
     const auto symbol = [&](const char* name) {
@@ -273,8 +404,7 @@ const std::vector<std::string>& cuda_uuids() {
       found.emplace_back(text);
     }
     return found;
-  }();
-  return uuids;
+  });
 }
 
 std::string cuda_value(std::string_view field, int index) {
@@ -284,7 +414,8 @@ std::string cuda_value(std::string_view field, int index) {
     const auto row = std::find(slots.begin(), slots.end(), cards[index]);
     if (row != slots.end()) index = static_cast<int>(row - slots.begin());
   }
-  std::istringstream rows(command_output("nvidia-smi --query-gpu=" + std::string(field) + " --format=csv,noheader,nounits"));
+  std::istringstream rows(
+      command_output({"nvidia-smi", "--query-gpu=" + std::string(field), "--format=csv,noheader,nounits"}));
   std::string row;
   while (std::getline(rows, row)) {
     if (index-- == 0) return row;
@@ -348,8 +479,8 @@ std::string rocm_gfx(int index) {
 #undef MM_SYMBOL_NAME
 #undef MM_SYMBOL_NAME_
 #endif
-  auto info = command_output("rocminfo");
-  if (info.empty()) info = command_output("/opt/rocm/bin/rocminfo");
+  auto info = command_output({"rocminfo"});
+  if (info.empty()) info = command_output({"/opt/rocm/bin/rocminfo"});
   std::istringstream rows(info);
   std::string row;
   while (std::getline(rows, row)) {
@@ -461,12 +592,16 @@ std::uint64_t total_ram() {
   std::size_t size = sizeof(bytes);
   return sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) == 0 ? bytes : 0;
 #else
-  auto bytes = static_cast<std::uint64_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
-  // The limit of a container, when it has one (cgroup v2, then v1).
-  for (const auto* file : {"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"}) {
-    if (std::uint64_t limit = 0; std::ifstream(file) >> limit && limit) bytes = std::min(bytes, limit);
-  }
+  const auto pages = sysconf(_SC_PHYS_PAGES), page_size = sysconf(_SC_PAGESIZE);
+  std::uint64_t bytes = 0;
+  if (pages > 0 && page_size > 0 &&
+      static_cast<std::uint64_t>(pages) <= std::numeric_limits<std::uint64_t>::max() / static_cast<std::uint64_t>(page_size))
+    bytes = static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page_size);
+#if defined(__linux__)
+  return cgroup_ram(bytes, "/");
+#else
   return bytes;
+#endif
 #endif
 }
 
@@ -537,6 +672,7 @@ CliOptions parse_cli(int argc, char** argv) {
       if (list && !iphone::requested(options.device)) usage("list accepts only --device iphone[:UDID]");
     }
     else if (!literal && (run || listen || serve) && arg == "--offload") options.offload = next();
+    else if (!literal && (run || serve || options.command == "pull") && arg == "--text-encoder") options.text_encoder = next();
     else if (!literal && run && (arg == "-o" || arg == "--output")) options.output = next();
     else if (!literal && run && arg == "--task") options.task = next();
     else if (!literal && run && arg == "--stream") options.stream = true;
@@ -545,7 +681,7 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && (run || listen || serve) && arg == "--threads") {
       options.threads = number(next(), arg, 1, std::numeric_limits<int>::max());
     } else if (!literal && run && arg == "--in") options.inputs.push_back(assignment(next(), arg));
-    else if (!literal && (run || listen) && arg == "--set") options.params.push_back(assignment(next(), arg));
+    else if (!literal && (run || listen || serve) && arg == "--set") options.params.push_back(assignment(next(), arg));
     else if (!literal && listen && arg == "--mic") options.mic = next();
     else if (!literal && listen && arg == "--list-mics") options.list_mics = true;
     else if (!literal && (run || listen) && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
@@ -577,7 +713,30 @@ CliOptions parse_cli(int argc, char** argv) {
   return options;
 }
 
-Device select_device(const std::string& requested, const Model* model, std::string_view tag) {
+namespace {
+
+std::optional<bool> architecture_fits(const Precision& precision, const Device& device);
+
+// Whether the GPU is known to be too old for every version of the model that this package has for GPUs.
+bool gpu_too_old(const Model& model, const std::string& backend) {
+  const Device device{backend, device_name(backend), backend + ":0", 0};
+  return std::none_of(model.precisions.begin(), model.precisions.end(), [&](const auto& entry) {
+    return contains(entry.second.backends, backend) && architecture_fits(entry.second, device) != false;
+  });
+}
+
+// Whether the model fits this computer's main memory on the CPU. Without an estimate, the size of its files counts.
+bool fits_main_memory(const Precision& precision) {
+  static const double ram = static_cast<double>(total_ram()) / (1 << 30);
+  double need = memory_gb(precision, "cpu");
+  if (need <= 0) need = static_cast<double>(download_size(precision.files)) / (1 << 30);
+  return need > 0 && need <= ram;
+}
+
+}  // namespace
+
+Device select_device(const std::string& requested, const Model* model, std::string_view tag,
+                     std::string_view text_encoder) {
   const std::string build = build_backend();
   Device result;
   if (iphone::requested(requested)) {
@@ -603,6 +762,19 @@ Device select_device(const std::string& requested, const Model* model, std::stri
   result.backend = requested;
   if (requested.empty()) {
     result.backend = !model || !default_precision(*model, build).empty() ? build : "cpu";
+    // The CPU takes what this GPU cannot run, a precision that has no version for it or a model that it is too old for, if
+    // main memory holds it. The download checks the disk space.
+    if (model && result.backend != "cpu") {
+      const auto asked = model->precisions.find(tag.empty() ? default_precision(*model, "cpu") : std::string(tag));
+      if (asked != model->precisions.end() && contains(asked->second.backends, "cpu")) {
+        const bool missing = !tag.empty() && !contains(asked->second.backends, build);
+        const auto* selected = with_text_encoder(asked->second, text_encoder);
+        if ((missing || gpu_too_old(*model, build)) && fits_main_memory(selected ? *selected : asked->second)) {
+          result.backend = "cpu";
+          result.cpu_reason = missing ? "it has no " + device_name(build) + " version" : "this GPU cannot run it";
+        }
+      }
+    }
   } else if (const auto colon = requested.find(':'); colon != std::string::npos) {
     result.backend = requested.substr(0, colon);
     if (result.backend == "cuda" || result.backend == "rocm") {
@@ -663,7 +835,8 @@ json offload_value(const std::string& value) {
 
 namespace {
 
-// The GPU behind a device index does not change while the process runs, so probe it once (serve asks per request).
+// The GPU behind a device index does not change while the process runs, so probe it until it answers (serve asks per
+// request).
 struct Architecture {
   std::optional<std::pair<int, int>> capability;
   std::string gfx;
@@ -675,18 +848,35 @@ Architecture device_architecture(const Device& device) {
   const std::lock_guard lock(mutex);
   const auto key = std::pair{device.backend, device.index};
   if (const auto it = seen.find(key); it != seen.end()) return it->second;
+  const auto before = unanswered;
   Architecture found;
   if (device.backend == "cuda") found.capability = cuda_capability(device.index);
   if (device.backend == "rocm") found.gfx = rocm_gfx(device.index);
-  return seen.emplace(key, std::move(found)).first->second;
+  if (unanswered == before) seen.emplace(key, found);
+  return found;
+}
+
+// The oldest compute capability this package has CUDA code for, from the architectures it was built for (75 is 7.5).
+constexpr std::pair<int, int> package_floor{MM_CUDA_MIN_CAPABILITY / 10, MM_CUDA_MIN_CAPABILITY % 10};
+
+// The compute capability that a precision needs on this GPU: its own floor, raised to the package's on a GPU that is
+// known to be older than that. A GPU that does not answer is refused only by a precision's own floor.
+std::optional<std::pair<int, int>> cuda_floor(const Precision& precision, const Device& device) {
+  const auto capability = device_architecture(device).capability;
+  if (capability && *capability < package_floor) {
+    return std::max(precision.cuda_min_compute_capability, std::optional{package_floor});
+  }
+  return precision.cuda_min_compute_capability;
 }
 
 // Whether a precision's GPU architecture requirement holds; unknown when the probe found nothing.
 std::optional<bool> architecture_fits(const Precision& precision, const Device& device) {
-  if (device.backend == "cuda" && precision.cuda_min_compute_capability) {
+  if (device.backend == "cuda") {
+    const auto needed = cuda_floor(precision, device);
+    if (!needed) return true;
     const auto capability = device_architecture(device).capability;
     if (!capability) return {};
-    return *capability >= *precision.cuda_min_compute_capability;
+    return *capability >= *needed;
   }
   if (device.backend == "rocm" && !precision.rocm_gfx.empty()) {
     const auto gfx = device_architecture(device).gfx;
@@ -694,6 +884,21 @@ std::optional<bool> architecture_fits(const Precision& precision, const Device& 
     return contains(precision.rocm_gfx, gfx);
   }
   return true;
+}
+
+// A GPU of this package that meets a precision's architecture requirement. Only a CUDA precision, or a ROCm one with
+// named targets, can run on one GPU and not on another, so for no other is one looked for.
+std::optional<Device> fitting_gpu(const Precision& precision) {
+  const auto build = build_backend();
+  const bool cuda = build == "cuda" && contains(precision.backends, "cuda");
+  const bool rocm = build == "rocm" && !precision.rocm_gfx.empty();
+  for (int index = 0; cuda || rocm; ++index) {
+    const auto gpu = select_device(build + ":" + std::to_string(index));
+    // One that cannot be asked ends the search.
+    if (cuda ? index >= static_cast<int>(cuda_uuids().size()) : device_architecture(gpu).gfx.empty()) break;
+    if (runs_on(precision, gpu)) return gpu;
+  }
+  return {};
 }
 
 // Whether the GPU is newer than the newest one this platform default was tested on.
@@ -705,8 +910,9 @@ bool newer_than_tested(const Precision& precision, const Device& device) {
 
 }  // namespace
 
-const std::vector<Choice>& device_choices() {
-  static const std::vector<Choice> choices = [] {
+std::vector<Choice> device_choices() {
+  static Kept<std::vector<Choice>> choices;
+  return choices([] {
     const auto build = build_backend();
     const auto set = [](const char* name) { return std::getenv(name) != nullptr; };
     std::vector<Choice> found;
@@ -733,8 +939,7 @@ const std::vector<Choice>& device_choices() {
     if (build == "metal") found.push_back({"metal", hardware_name({"metal", "Metal", "metal"}), ""});
     found.push_back({"cpu", hardware_name({"cpu", "CPU", "cpu"}), ""});
     return found;
-  }();
-  return choices;
+  });
 }
 
 Device chosen_device(const std::string& requested) {
@@ -755,9 +960,32 @@ Device chosen_device(const std::string& requested) {
 }
 
 bool runs_on(const Precision& precision, const Device& device) {
-  std::error_code error;
-  return contains(precision.backends, device.backend) && architecture_fits(precision, device) != false &&
-         fs::is_regular_file(runner_binary(precision.runner, device.backend), error);
+  // What check_architecture() accepts: a GPU that cannot be asked does not meet a requirement.
+  return contains(precision.backends, device.backend) &&
+         runner_installed(precision.runner, device.backend, device.phone) &&
+         architecture_fits(precision, device) == true;
+}
+
+bool runs_here(const Model& model, const Precision& precision, const std::string& phone) {
+  // Only the devices that pull and run take: this package's GPUs, and the processor. A runner is found by name, so
+  // asked about another package's GPU, runner_installed() would answer for this package's runner.
+  if (phone.empty()) {
+    return runs_on(precision, select_device(build_backend())) || runs_on(precision, select_device("cpu")) ||
+           fitting_gpu(precision).has_value();
+  }
+  const auto device = select_device(phone, &model, precision.tag);
+  try {
+    check_phone_precision(model, precision, device, model.id);
+  } catch (const CliError&) {
+    return false;
+  }
+  return runs_on(precision, device);
+}
+
+const Precision& select_text_encoder(const Model& model, const Precision& precision, const std::string& name) {
+  if (const auto* found = with_text_encoder(precision, name)) return *found;
+  usage(model.id + " has no text encoder '" + name + "'",
+        model.text_encoders.empty() ? "leave out the text encoder" : "choose one of: " + joined(model.text_encoders));
 }
 
 const Precision& select_precision(const Model& model, std::string_view tag, const Device& device,
@@ -840,14 +1068,19 @@ void check_phone_precision(const Model& model, const Precision& precision, const
 void check_architecture(const Model& model, const Precision& precision, const Device& device,
                         std::string_view display_id) {
   check_phone_precision(model, precision, device, display_id);
+  if (device.phone.empty() && !cpu_can_run(precision.runner, device.backend)) {
+    throw CliError(2, std::string(display_id) + ":" + precision.tag + " needs an ARMv8.2 CPU with dot-product and FP16 "
+                          "instructions, which this one lacks",
+                   "use a Raspberry Pi 5 or newer, or see what runs here with: multimodal list --all");
+  }
   if (!runner_installed(precision.runner, device.backend, device.phone)) {
     throw CliError(2, std::string(display_id) + ":" + precision.tag + " cannot run here: this installation has no " +
                           precision.runner + " runner",
                    "see what runs here with: multimodal list --all");
   }
-  const bool cuda = device.backend == "cuda" && precision.cuda_min_compute_capability.has_value();
+  const auto needed = device.backend == "cuda" ? cuda_floor(precision, device) : std::nullopt;
   const bool rocm = device.backend == "rocm" && !precision.rocm_gfx.empty();
-  if (!cuda && !rocm) return;
+  if (!needed && !rocm) return;
 
   const auto architecture = device_architecture(device);
   const auto capability = architecture.capability;
@@ -859,6 +1092,9 @@ void check_architecture(const Model& model, const Precision& precision, const De
 
   const std::string id(display_id);
   std::vector<std::string> alternatives;
+  if (const auto other = fitting_gpu(precision)) {  // another card of this computer runs what was asked for
+    alternatives.push_back(id + ":" + precision.tag + " --device " + other->name);
+  }
   for (const auto& [tag, candidate] : model.precisions) {
     if (compatible(candidate)) alternatives.push_back(id + ":" + tag + " --device " + device.name);
   }
@@ -868,8 +1104,8 @@ void check_architecture(const Model& model, const Precision& precision, const De
   const auto format_capability = [](const std::pair<int, int>& cc) {
     return std::to_string(cc.first) + "." + std::to_string(cc.second);
   };
-  const auto required = cuda ? "CUDA compute capability " + format_capability(*precision.cuda_min_compute_capability) + "+"
-                             : "ROCm GPU architecture " + joined(precision.rocm_gfx, " or ");
+  const auto required = needed ? "CUDA compute capability " + format_capability(*needed) + "+"
+                               : "ROCm GPU architecture " + joined(precision.rocm_gfx, " or ");
   const auto detected = capability ? format_capability(*capability) : gfx;
   const auto detail = detected.empty() ? "; could not determine the architecture of " + device.name
                                        : "; " + device.name + " has " + detected;
@@ -940,6 +1176,25 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
   return RunnerError(message, error.log_path, std::move(hint), RunnerError::LoadFailure::out_of_memory);
 }
 
+bool offload_auto_applies(json config, const Device& device) {
+  if (device.backend == "cpu" || device.backend == "metal") return false;  // no separate device memory to free
+  auto& entry = config.at("models").at(0);
+  set_offload(entry, nullptr, device);  // Wan on a small Radeon card loads by phase, with or without auto
+  const auto options = entry.value("options", json::object());
+  if (options.value("offload", json("none")) != "none") return false;  // it offloads already
+  // The runners that read the option, each with its other settings that already do what "auto" would.
+  const auto runner = entry.value("backend", std::string());
+  if (runner == "qwen-image-21") return !options.value("stream_denoise_blocks", false);
+  if (runner == "flux2-klein" || runner == "flux-image-3") return !options.value("stream_text", false);
+  // No resident layers is its default: every denoising layer streams already.
+  if (runner == "minimax-h3-image") return options.value("resident_denoising_layers", 0) > 0;
+  // "auto" budgets from the free memory, which max_vram_gb 0 does already. DiT segments and loading by phase stream.
+  if (runner == "edge-wan" || runner == "edge-ltx")
+    return options.value("max_vram_gb", 21.0) != 0 && options.value("dit_segment_mb", 0) == 0 &&
+           !options.value("stage_weights", false);
+  return runner == "z-image";
+}
+
 void set_offload(json& entry, const json& offload, const Device& device) {
   if (!offload.is_null()) entry["options"]["offload"] = offload;
   if (entry.at("backend") != "edge-wan" || device.backend != "rocm" || (!offload.is_null() && offload != "auto")) return;
@@ -956,10 +1211,23 @@ void set_offload(json& entry, const json& offload, const Device& device) {
   entry["options"].erase("offload");
 }
 
+double default_max_memory(const std::string& requested) {
+  // serve loads onto every card that it offers, or only onto the one of --device.
+  double cards = 0;
+  if (requested.empty()) {
+    for (const auto& choice : device_choices()) cards += choice.memory_gb;
+  }
+  if (cards == 0) {  // with --device, or with a list of visible cards, when serve offers none to choose from
+    if (const auto card = gpu_memory(select_device(requested))) cards = card->total;
+  }
+  return default_max_memory_gib(total_ram(), cards);
+}
+
 json system_info(const Device& device, const fs::path& home) {
   const auto gb = [](double bytes) { return std::round(bytes / 1e7) / 100; };
   // The hardware does not change while the server runs, and asking the driver takes a moment.
-  static const json hardware = [&] {
+  static Kept<json> hardware;
+  auto result = hardware([&] {
     json result = {{"device", {{"id", device.name}, {"name", device.label}}}};
     if (!device.phone.empty()) return result;
     result["device"]["name"] = hardware_name(device);
@@ -971,8 +1239,7 @@ json system_info(const Device& device, const fs::path& home) {
       result["devices"].push_back(std::move(one));
     }
     return result;
-  }();
-  auto result = hardware;
+  });
   std::error_code error;
   auto existing = home / "models";  // may be a link to another disk
   while (!fs::exists(existing, error) && existing.has_relative_path()) existing = existing.parent_path();
@@ -992,26 +1259,88 @@ json system_info(const Device& device, const fs::path& home) {
   return result;
 }
 
-void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
-                     std::string_view display_id) {
-  const auto required = minimum_memory_gb(precision, device.backend);
-  if ((!offload.empty() && offload != "none") || required <= 0) return;
+std::string smaller_precision_hint(const Model& model, const Precision& precision, const Device& device, bool loaded) {
+  const double current = memory_gb(precision, device.backend);
   const auto memory = gpu_memory(device);
-  if (!memory || memory->free >= required) return;
+  if (!memory || current <= 0) return {};
+  // A new runner needs its GPU context beside the measured figure; a loaded one gives its own back and frees its weights.
+  // shortcut: those are counted as the size of its files, though some runners keep part of them off the card (Breeze, or
+  // with --offload), hence "may"; ask the driver what the process holds if that misleads.
+  const double weights = download_size(precision.files) / (1024.0 * 1024.0 * 1024.0);
+  const double room = memory->free + (loaded ? weights : -runner_context_gib);
+  std::string_view named;
+  double need = 0;
+  for (const auto& [tag, candidate] : model.precisions) {
+    const double size = memory_gb(candidate, device.backend);
+    if (size <= need || size >= current || size > room || !runs_on(candidate, device) || needs_conversion(model, candidate))
+      continue;
+    named = tag;
+    need = size;
+  }
+  if (named.empty()) return {};
+  return model.id + ":" + std::string(named) + " needs about " + format_memory_gb(need) +
+         (loaded ? " and may fit in this one's place" : " and should fit");
+}
+
+void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
+                     std::string_view display_id, bool loading) {
+  // Models on the CPU and on Metal take main memory. A phone has its own limit, and --offload moves what a graphics
+  // card cannot hold into main memory.
+  const bool card = device.backend == "cuda" || device.backend == "rocm";
+  if (!device.phone.empty() || (card && !offload.empty() && offload != "none")) return;
+  const auto gib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / (uint64_t{1} << 30); };
+  // A card that loads the model now counts what is free. Everything else follows the web page: the whole memory, a near
+  // miss passes, and a precision without an estimate counts the size of its download.
+  const bool free_memory = card && loading;
+  // Nothing to judge when the model's own settings here keep weights out of memory until they are used. On a CPU a
+  // measured figure still counts, unless it is a resident (RSS) peak without a minimum: that counts mapped file pages.
+  // Such a figure says so in its scope.
+  const auto peak = precision.memory_by_backend.find(device.backend);
+  const bool measured = device.backend == "cpu" && peak != precision.memory_by_backend.end() &&
+                        peak->second.source == "measured" &&
+                        (peak->second.minimum_gb > 0 || (peak->second.scope.find("RSS") == std::string::npos &&
+                                                         peak->second.scope.find("resident") == std::string::npos));
+  if (!free_memory && !measured) {
+    const auto options = runner_config(model, precision, device.backend, ".").at("models").at(0).value("options", json::object());
+    if (options.value("offload", json("none")) != "none" || options.value("dit_offload", false) ||
+        options.value("mapped_weights", false))
+      return;
+  }
+  const auto needs = [&](const Precision& candidate) {
+    const auto estimate = minimum_memory_gb(candidate, device.backend);
+    return estimate > 0 || free_memory ? estimate : gib(download_size(candidate.files));
+  };
+  const auto required = needs(precision);
+  if (required <= 0) return;
+  double have = 0;
+  if (!card) {
+    have = gib(total_ram());
+  } else if (const auto memory = gpu_memory(device)) {
+    have = loading ? memory->free : memory->total;
+  }
+  const double limit = free_memory ? have : have * 1.05;
+  if (have <= 0 || required <= limit) return;
+  static std::set<std::string> said;  // several recordings come through here one after the other
+  if (!said.insert(model.id + ':' + precision.tag).second) return;
   const std::string id(display_id);
   const auto preferred = default_precision(model, device.backend);
   std::vector<std::string> alternatives;
   for (const auto& [tag, candidate] : model.precisions) {
-    const auto estimate = minimum_memory_gb(candidate, device.backend);
-    if (estimate > 0 && estimate <= memory->free && contains(candidate.backends, device.backend)) {
+    const auto estimate = needs(candidate);
+    if (estimate > 0 && estimate <= limit && contains(candidate.backends, device.backend)) {
       if (tag == preferred) alternatives.insert(alternatives.begin(), id + ":" + tag + " (default)");
       else alternatives.push_back(id + ":" + tag);
     }
   }
-  if (model.kind == "video" || alternatives.empty()) alternatives.push_back("--offload auto");
+  if (card && (model.kind == "video" ||
+               (alternatives.empty() && offload_auto_applies(runner_config(model, precision, device.backend, "."), device)))) {
+    alternatives.push_back("--offload auto");
+  }
   std::cerr << "warning: " << id << ':' << precision.tag << " needs about " << format_memory_gb(required)
-            << " and this GPU has " << format_memory_gb(memory->free) << " free (try "
-            << joined(alternatives, " or ") << ")\n";
+            << (card ? " and this GPU has " : " of memory and this computer has ") << format_memory_gb(have)
+            << (free_memory ? " free" : "");
+  if (!alternatives.empty()) std::cerr << " (try " << joined(alternatives, " or ") << ")";
+  std::cerr << '\n';
 }
 
 // How many letters to add, remove or change to turn one name into the other.
@@ -1182,7 +1511,8 @@ std::string resolve_task(const Model& model, const CliOptions& options, const js
   std::string preferred = model.kind == "speech" ? "tts" : "transcribe";
   if (model.kind == "image") preferred = inputs.contains("image") ? "i2i" : "t2i";
   if (model.kind == "video") {
-    if (inputs.contains("audio_reference") || inputs.contains("audio")) preferred = "a2v";
+    if (inputs.contains("video")) preferred = "retake";
+    else if (inputs.contains("audio_reference") || inputs.contains("audio")) preferred = "a2v";
     else if (inputs.contains("end_image")) preferred = inputs.contains("image") ? "flf2v" : "e2v";
     else preferred = inputs.contains("image") ? "i2v" : "t2v";
   }
