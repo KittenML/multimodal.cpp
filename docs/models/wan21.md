@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > cat.mp4
 ```
 
-The default clip uses 50 steps and 81 frames at 16 fps. CPUs use 17 frames and Metal 33. Prompts are limited to 512 tokens.
+The default clip uses 50 steps and 81 frames at 16 fps. CPUs use 17 frames and Metal 33. Android phones make 416x240 clips of 17 frames with 10 steps. Prompts are limited to 512 tokens.
 
 ### Generation settings
 
@@ -34,10 +34,10 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `size`, or `width` and `height` | each side at least 32 and a multiple of 16, at most 1280 × 720 total pixels | 832x480 |
+| `size`, or `width` and `height` | each side at least 32 and a multiple of 16, at most 1280 × 720 total pixels | 832x480; 416x240 on Android phones |
 | `num_frames` | 1 to 625, one plus a multiple of 4 | 81; 17 on CPUs, 33 on Apple silicon GPUs |
 | `fps` | 1 to 120 | 16 |
-| `steps` | 1 to 250 | 50 |
+| `steps` | 1 to 250 | 50; 10 on Android phones |
 | `seed` | 0 or more; -1 picks one and reports it | 84037 |
 | `guidance_scale` | above 0, up to 100 | 5 |
 | `flow_shift` | 0.01 to 20 | 3 |

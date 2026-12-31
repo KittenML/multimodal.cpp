@@ -315,6 +315,21 @@ int main(int argc, char** argv) {
                       defaults.at(name == "frames" ? "num_frames" : name) == value,
                   "Wan2.1 " + tag + " on " + backend + " should default to the publisher's clip: " + name);
       }
+    {
+      // An Android phone starts smaller and shorter, from the command line and from `serve`.
+      mm::override_cpu_platform("android-arm64");
+      const auto there = mm::Catalog::load(argv[1]);
+      const auto& phone = find(there, "wan2.1-t2v-1.3b");
+      for (const auto& [tag, precision] : phone.precisions) {
+        const auto defaults = mm::runner_config(phone, precision, "cpu", path).at("models").at(0).at("defaults");
+        for (const auto& [name, value] :
+             std::map<std::string, int>{{"width", 416}, {"height", 240}, {"frames", 17}, {"steps", 10}})
+          require(mm::param_default(phone.params.at(name), "cpu") == value &&
+                      defaults.at(name == "frames" ? "num_frames" : name) == value,
+                  "Wan2.1 " + tag + " on a phone should default to the short clip: " + name);
+      }
+      mm::override_cpu_platform("");
+    }
     require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
                 mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",
             "LTX Metal should show a measured 7.7 GB process footprint");
