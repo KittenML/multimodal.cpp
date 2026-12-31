@@ -1722,7 +1722,8 @@ function drawVoices() {
   const m = S.manifests[S.model], all = m ? voices(m) : [];
   if (S.kind in PICTURES) {
     if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); }
-    box.placeholder = m && source(m) ? t("For example: {0}", t("The red sailboat tips over to the left and sinks into the lake, with big splashes of white water, until only empty blue water is left")) : ASK[S.kind];
+    const ask = m && source(m) ? t("For example: {0}", t("A red sailboat drifts on a calm lake in front of green mountains. Suddenly a dense wall of thick white fog pours across the water from the left. It swallows the mountains, the shore and the sky, until the whole picture is white and the sailboat has disappeared in the fog.")) : ASK[S.kind];
+    if (box.placeholder !== ask) { box.placeholder = ask; grow(); }  // room for the whole example
     return;
   }
   $("#voice-find").hidden = all.length <= 12;
