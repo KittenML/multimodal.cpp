@@ -15,6 +15,8 @@ multimodal serve
 
 ### Text to speech
 
+A long text is read in parts of at most 300 characters.
+
 ```sh
 multimodal run chatterbox 'Hello there.' -o speech.wav
 ```
@@ -84,11 +86,3 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 ## Precisions and memory
 
 `f32` is the default on CPU, NVIDIA and AMD; `q8_0` is the default on a Mac GPU. `f16`, `bf16` and `q8_0` are also offered, as in `multimodal run chatterbox:f16`. On an NVIDIA GPU, one request uses about 4.7 GB of memory with `f32`, 2.9 GB with `f16` and 2.1 GB with `q8_0`.
-
-## Not supported yet
-
-Support is partial.
-
-- No voice conversion, which the publisher's package also offers.
-- One request is generated at a time, and audio is returned when a part of the text is finished (no token-level streaming).
-- A long text is read in parts of at most 300 characters.
