@@ -58,6 +58,7 @@ These models run on the CPU:
 | Speaker analysis | Nemotron 3 Diarization, WeSpeaker |
 | Audio classification | AST |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.2 TI2V-5B](../models/wan.md) |
+| Upscaling | Real-ESRGAN |
 
 ## Benchmarks
 
