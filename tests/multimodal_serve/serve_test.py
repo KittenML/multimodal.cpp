@@ -5323,7 +5323,9 @@ def page_phone(router):
             until(f"""innerWidth === 1440 && !!document.querySelector('.studio[data-kind={kind}] #go[data-act=create]')""")
             media_actions_below_prompt(until)
             until("(document.querySelector('#text').focus(), true)")
-            for target in ("c-model", "c-precision", "cloud-invite", "go"):
+            # A model with one precision shows it as text, which Tab does not stop at.
+            chosen = ("c-precision",) if until("String(document.querySelector('#c-precision')?.tagName)") == "SELECT" else ()
+            for target in ("c-model", *chosen, "cloud-invite", "go"):
                 for event in ("keyDown", "keyUp"):
                     until.send("Input.dispatchKeyEvent", {"type": event, "key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9})
                 until(f"document.activeElement.id === '{target}'")
@@ -6163,7 +6165,7 @@ def page_old_card(router):
         until("""(document.querySelector('#go').click(), finishSwitch(false), true)""")
         until("""document.querySelector('#note').textContent.includes('Could not switch hardware') &&
                  document.querySelector('#fields [data-run-on]')?.value === 'cpu' &&
-                 document.querySelector('#fields [data-precision]')?.value === 'small' &&
+                 document.querySelector('#c-precision')?.textContent.startsWith('small') &&
                  !!document.querySelector('#go[data-act="pull-go"]:enabled') && document.querySelector('#text').value === 'Draft'""")
         assert until("""JSON.stringify(performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)
                      .filter(path => ['/v1/generate', '/v1/models/pull'].includes(path)))""") == "[]"
