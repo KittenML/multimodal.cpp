@@ -9,7 +9,7 @@ assert.ok(start >= 0 && end > start);
 const values = new Map(), store = {get: key => values.get(key) ?? null};
 const model = (id, kind, memory, extra = {}) => ({id, name: id, kind, device: "cpu", pulled: false, pulled_precisions: [], default_precision: "q8", precisions: [{id: "q8", available: true, memory_gb: memory, download_bytes: 1e9, missing_bytes: 1e9}], ...extra});
 const large = model("large", "image", 20), small = model("small", "image", 3), smaller = model("smaller", "image", 2), other = model("other", "speech", 1);
-const S = {models: new Map([large, small, smaller, other].map(m => [m.id, m])), computer: {device: {id: "cpu"}, ram_gb: 8, disk_free_gb: 100}, pulls: {}, picked: {}, runOn: {}, image: {model: "large"}, speech: {model: "other"}, transcription: {}, video: {}};
+const S = {models: new Map([large, small, smaller, other].map(m => [m.id, m])), computer: {device: {id: "cpu"}, ram_gb: 8, disk_free_gb: 100}, pulls: {}, picked: {}, values: {}, manifests: {}, runOn: {}, image: {model: "large"}, speech: {model: "other"}, transcription: {}, video: {}};
 const context = {S, store, WORDLESS: [], console, t};
 const suggest = runInNewContext(source.slice(start, end) + "\nmodelSuggestion", context);
 const before = JSON.stringify({image: S.image, saved: [...values]});
@@ -47,6 +47,38 @@ assert.equal(suggest("image")?.id, "small"); // missing cache data is treated as
 S.computer.disk_free_gb = .1;
 assert.equal(suggest("image"), undefined); // uncached downloads still obey disk accounting
 console.log("PASS first-run model suggestion boundaries");
+
+// The text encoder that was chosen decides what is downloaded, how much that is, and whether it fits.
+{
+  const catalog = id => JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8")), klein = catalog("flux-2-klein-4b");
+  const own = {download_bytes: 16e9, missing_bytes: 0, memory_gb: 16}, small = {pulled: false, file_bytes: 4e9, download_bytes: 12e9, missing_bytes: 4e9, partial_bytes: 1e9, memory_gb: 12};
+  const S = {models: new Map([[klein.id, {id: klein.id, device: "cuda:0", default_precision: "bf16", pulled_precisions: ["bf16"], precisions: [
+    {id: "bf16", available: true, partial_bytes: 5, ...own, text_encoder: "bf16", text_encoders: {bf16: {pulled: true, file_bytes: 8e9, ...own}, q8_0: small}}, {id: "nvfp4", available: true, download_bytes: 9e9}]}]]),
+    computer: {device: {id: "cuda:0", memory_gb: 12}, ram_gb: 64, disk_free_gb: 100}, pulls: {}, picked: {}, values: {}, manifests: {[klein.id]: klein}, runOn: {}};
+  const page = runInNewContext(source.slice(start, end) + "\n({precisionOf, encoderField, jobOf, has, tagOf, short})", {S, store, WORDLESS: [], console, t});
+  const now = () => ({fits: !page.short(S.models.get(klein.id), page.precisionOf(klein.id)), job: page.jobOf(klein.id), here: page.has(klein.id, "bf16"), missing: page.precisionOf(klein.id).missing_bytes, sent: {...page.encoderField(klein.id)}});
+  assert.deepEqual(now(), {fits: false, job: "flux-2-klein-4b:bf16", here: true, missing: 0, sent: {}});
+  S.values[klein.id] = {text_encoder: "q8_0"};
+  assert.deepEqual(now(), {fits: true, job: "flux-2-klein-4b:bf16+q8_0", here: false, missing: 4e9, sent: {text_encoder: "q8_0"}});
+  assert.equal(page.tagOf(klein.id), "bf16"); // the precision that was downloaded stays chosen
+  assert.equal(page.has(klein.id, "bf16", ""), true); // a result made with the usual one
+  S.picked[klein.id] = "nvfp4"; // which has no other text encoder
+  assert.deepEqual([page.jobOf(klein.id), {...page.encoderField(klein.id)}], ["flux-2-klein-4b:nvfp4", {}]);
+  // A server started with --text-encoder q8_0: a terminal has another one by itself, so the command names it.
+  S.picked = {}; S.values = {};
+  S.models.get(klein.id).precisions[0].text_encoder = "q8_0";
+  assert.deepEqual([page.jobOf(klein.id), {...page.encoderField(klein.id)}], ["flux-2-klein-4b:bf16", {text_encoder: "q8_0"}]);
+  S.values[klein.id] = {text_encoder: "bf16"};
+  assert.deepEqual([page.jobOf(klein.id), {...page.encoderField(klein.id)}], ["flux-2-klein-4b:bf16+bf16", {text_encoder: "bf16"}]);
+  // Only a smaller precision is downloaded: a text encoder that is not leaves it chosen, and is what is left to download.
+  const m = S.models.get(klein.id), [usual] = m.precisions;
+  Object.assign(m, {pulled_precisions: ["q4_k"], precision: "q4_k", precisions: [{...usual, text_encoder: "bf16", missing_bytes: 8e9}, {...usual, id: "q4_k", text_encoder: "bf16"}]});
+  for (const [chosen, job] of [["", "flux-2-klein-4b:q4_k"], ["q8_0", "flux-2-klein-4b:q4_k+q8_0"]]) {
+    S.values[klein.id] = {text_encoder: chosen};
+    assert.deepEqual([page.tagOf(klein.id), page.jobOf(klein.id), page.has(klein.id, "q4_k")], ["q4_k", job, !chosen]);
+  }
+}
+console.log("PASS the chosen text encoder");
 // A locally prepared pack can run even though the page cannot download it.
 const setup = runInNewContext("needsSetup", context);
 const prepared = {id: "f32", available: true, needs_conversion: true};

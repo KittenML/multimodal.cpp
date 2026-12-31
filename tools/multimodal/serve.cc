@@ -172,6 +172,26 @@ double quantity(const std::string& text, const std::string& flag,
   throw CliError(1, "invalid value '" + text + "' for " + flag, "example: " + flag + " " + example);
 }
 
+// The files that an answer has looked for so far. Precisions and text encoders share many, and each is looked up once.
+using SeenFiles = std::map<std::string, bool>;
+
+bool have_file(const std::string& file, const fs::path& files_dir, SeenFiles& seen) {
+  const auto [entry, first] = seen.try_emplace(file);
+  if (first) entry->second = files_cached(files_dir, {file});
+  return entry->second;
+}
+
+bool cached(const Precision& precision, const fs::path& files_dir, SeenFiles& seen) {
+  return !precision.files.empty() &&
+         std::all_of(precision.files.begin(), precision.files.end(),
+                     [&](const auto& file) { return have_file(file, files_dir, seen); }) &&
+         std::all_of(precision.sha256_sidecars.begin(), precision.sha256_sidecars.end(),
+                     [&](const auto& file) {
+                       std::error_code ec;
+                       return fs::is_regular_file(files_dir / (file + ".sha256"), ec);
+                     });
+}
+
 std::string pull_hint(const Model& model, const Precision& precision, const Device& device) {
   if (!precision.convert_command.empty()) return precision.convert_command;
   return "run multimodal pull " + model.id + ":" + precision.tag + " --device " + device.backend +
@@ -326,7 +346,7 @@ class RunnerPool {
       if (convert && !converted(precision, device.backend, files)) {
         throw ServeError{503, key + " is not converted", conversion_hint(precision, device.backend, files), "model_not_pulled"};
       }
-      if (slot.weights.empty() && !convert && !cached(precision, files_dir_)) {
+      if (SeenFiles seen; slot.weights.empty() && !convert && !cached(precision, files_dir_, seen)) {
         throw ServeError{503, key + " is not pulled", pull_hint(model, precision, device), "model_not_pulled"};
       }
       // A device holds one copy of a precision: an idle one with another text encoder makes way.
@@ -3067,7 +3087,8 @@ std::optional<int> local_server(const CliOptions& options, const fs::path& home,
       }
       const auto held = server.value("device", std::string());
       // An iPhone is left out first: select_device() would set up this command for the phone.
-      if (differs("offload") || differs("threads") || differs("text_encoder") || differs("environment") ||
+      // A text encoder that the command names goes with its request.
+      if (differs("offload") || differs("threads") || (options.text_encoder.empty() && differs("text_encoder")) || differs("environment") ||
           (!held.empty() && (iphone::requested(held) || select_device(held, &model, tag).name != device.name))) {
         why += " was started with other settings";
         continue;
@@ -3358,6 +3379,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     const auto* own = with_text_encoder(listed, args.text_encoder);
     return own ? *own : listed;
   };
+  const auto is_pulled = [&](const Model& model, const Precision& precision, SeenFiles& seen) {
+    return needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
+                                              : cached(precision, files_dir, seen);
+  };
   // Where a request runs: the device it names, or the one that serve was started with. An explicit --device is a hard
   // limit, and naming the device that is used anyway means the same copy of the model.
   const bool offloading = !args.offload.empty() && args.offload != "none";
@@ -3378,15 +3403,14 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       throw ServeError{400, error.what(), error.hint, "invalid_request"};
     }
   };
-  const auto pulled_precisions = [&](const Model& model, const std::string& asked) {
+  const auto pulled_precisions = [&](const Model& model, const std::string& asked, SeenFiles& seen) {
     std::vector<std::string> pulled;
     for (const auto& [tag, listed] : model.precisions) {
       const auto& precision = served(listed);
       // An earlier pack was converted for one device: on another one, the model is still to be downloaded.
       const bool earlier = precision.earlier && &installed_form(home, model, precision, device_for(asked, &model, tag,
                                                                     args.text_encoder).backend) != &precision;
-      if (needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
-                                             : earlier || cached(precision, files_dir)) pulled.push_back(tag);
+      if (earlier || is_pulled(model, precision, seen)) pulled.push_back(tag);
     }
     return pulled;
   };
@@ -3406,6 +3430,25 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       error_response(res, 500, ex.what(), "check the router configuration and logs", "router_error");
     }
   };
+  // What a precision needs of the disk and of the memory, with the text encoder that it has here.
+  const auto measure = [&](json& entry, const Model& model, const Precision& precision, const std::string& backend,
+                           SeenFiles& seen) {
+    if (const auto bytes = needs_conversion(model, precision) ? 0 : download_size(precision.files)) {
+      const auto& own = installed_form(home, model, precision, backend);
+      auto missing = own.files;  // precisions share files
+      std::erase_if(missing, [&](const auto& file) { return have_file(file, files_dir, seen); });
+      entry["download_bytes"] = bytes;
+      entry["missing_bytes"] = download_size(missing);
+      if (&own == &precision && !cached(precision, files_dir, seen))
+        if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(model, precision).cache_key))
+          entry["partial_bytes"] = left;
+    }
+    if (const auto memory = memory_gb(precision, backend); memory > 0) {
+      entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
+      if (const auto least = minimum_memory_gb(precision, backend); least < memory)
+        entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
+    }
+  };
   // With ?device= the models are listed as that device sees them.
   server.Get("/v1/models", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto asked = device_value(req.get_param_value("device"));
@@ -3416,8 +3459,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         if (args.device.empty() || device.name == select_device(args.device).name) choices.push_back(std::move(device));
       }
     json listing = json::array();
+    SeenFiles seen;
     for (const auto* model : catalog.all()) {
-      auto pulled = pulled_precisions(*model, asked);
+      auto pulled = pulled_precisions(*model, asked, seen);
       const auto device = device_for(asked, model, {}, args.text_encoder);
       json precisions = json::array(), devices = json::array();
       for (const auto& choice : choices) {
@@ -3436,24 +3480,25 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         json entry = {{"id", tag}, {"available", available}};
         if (missing_runner) entry["missing_runner"] = true;
         if (named.name != device.name) entry["device"] = named.name;
+#ifdef __linux__
+        // Only the NVIDIA build of the video engine for Linux can change a part of a video.
+        if (available && named.backend == "cuda" && std::ranges::find(model->tasks, "retake") != model->tasks.end()) entry["changes_video"] = true;
+#endif
         if (needs_conversion(*model, precision)) {
           entry["needs_conversion"] = true;
           // Inventory includes packs prepared for another device. Only offer to run a matching pack.
           entry["prepared"] = available && converted(precision, named.backend, converted_dir(home, *model, precision));
-        } else if (const auto bytes = download_size(precision.files)) {
-          const auto& own = installed_form(home, *model, precision, named.backend);
-          auto missing = own.files;  // precisions share files
-          std::erase_if(missing, [&](const auto& file) { return files_cached(files_dir, {file}); });
-          entry["download_bytes"] = bytes;
-          entry["missing_bytes"] = download_size(missing);
-          if (&own == &precision && !cached(precision, files_dir))
-            if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(*model, precision).cache_key))
-              entry["partial_bytes"] = left;
         }
-        if (const auto memory = memory_gb(precision, named.backend); memory > 0) {
-          entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
-          if (const auto least = minimum_memory_gb(precision, named.backend); least < memory)
-            entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
+        measure(entry, *model, precision, named.backend, seen);
+        if (!listed.other_encoders.empty()) {
+          entry["text_encoder"] = precision.text_encoder.empty() ? precision.default_encoder : precision.text_encoder;
+          for (const auto& name : model->text_encoders) {
+            const auto* choice = with_text_encoder(listed, name);
+            if (!choice) continue;
+            auto& one = entry["text_encoders"][name] = {{"pulled", is_pulled(*model, *choice, seen)},
+                {"file_bytes", download_size({model->manifest.at("text_encoders").at(name).at("file").get<std::string>()})}};
+            measure(one, *model, *choice, named.backend, seen);
+          }
         }
         precisions.push_back(std::move(entry));
       }
@@ -3499,11 +3544,12 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       }
     }
     std::set<std::string> names;
+    SeenFiles seen;
     bool copies = only && !voice_fields(*only).audio.empty();
     for (const auto* model : catalog.all()) {
       if (model->kind != "speech" || (only ? model != only : !allowed.empty() && !allowed.contains(model->id))) continue;
       // A named model can be inspected before download. Without a selector, combine installed packs only.
-      const auto tags = only ? std::vector{tag} : pulled_precisions(*model, {});
+      const auto tags = only ? std::vector{tag} : pulled_precisions(*model, {}, seen);
       if (tags.empty()) continue;
       if (const auto voice = model->params.find("voice"); voice != model->params.end()) {
         for (const auto& key : tags) {

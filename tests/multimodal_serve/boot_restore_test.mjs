@@ -120,7 +120,7 @@ console.log("PASS only the page of a model run stays awake");
     const notes = [], created = [], stream = {};
     const S = {pulls: {"klein:q2_k": {state: "downloading"}}, kind, page: kind === "image" ? "images" : kind, model: kind === "image" ? "klein" : "other",
       job: null, after: {key: "klein:q2_k", kind: from, ...from === "image" && {sameDraft: () => true}}, image: {cloud: false}};
-    new Function("EventSource", "S", "active", "refresh", "refreshing", "drawPulls", "note", "t", "changingDevice", "keyOf", "PICTURES", "ready", "pageOf", "create",
+    new Function("EventSource", "S", "active", "refresh", "refreshing", "drawPulls", "note", "t", "changingDevice", "jobOf", "PICTURES", "ready", "pageOf", "create",
       `${code}\nfollow();`)(function () { return stream; }, S, p => p?.state === "downloading", async () => {}, null, () => {}, text => notes.push(text), text => text,
       () => false, id => `${id}:q2_k`, {image: "", video: ""}, () => true, () => "images", () => created.push(1));
     await stream.onmessage({data: JSON.stringify({type: "pull", model: "klein:q2_k", state: "done"})});
