@@ -355,6 +355,7 @@ def check_runner_configs(root, binary, manifests, checksums):
                 check=True, stdout=subprocess.PIPE, text=True,
             )
             actual = json.loads(result.stdout)
+            actual["models"][0].pop("live_max_inflight", None)  # for `serve`; it is no setting of the runner
             if model_id == "kokoro":  # only `run` and `serve` know that the files are checked
                 entry = actual["models"][0]
                 del entry["options"]["verify_sha256"]
@@ -388,6 +389,17 @@ def check_runner_configs(root, binary, manifests, checksums):
                 total += 1
             print("flux-3-image-klein     2 packed CUDA config variants matched")
     print(f"Matched {total} runner configs with the existing pack writers.")
+
+
+def check_upscale_seats(manifests):
+    """On a card the server upscales the next picture while it encodes the one before, which takes a second seat."""
+    for manifest in manifests.values():
+        if manifest["kind"] != "upscale":
+            continue
+        for tag, precision in manifest["precisions"].items():
+            seats = precision["server_config"]["$backend"].get("cuda", {}).get("max_inflight")
+            if "cuda" in precision["backends"] and seats != 2:
+                raise ValueError(f"{manifest['id']}:{tag}: CUDA needs max_inflight 2, not {seats}")
 
 
 def check_iphone_bf16(manifests):
@@ -465,6 +477,7 @@ def main():
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
+            check_upscale_seats(manifests)
             check_memory_order(manifests)
             check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
             check_mac_memory({manifest["id"]: manifest for manifest in manifests.values()}, sizes)

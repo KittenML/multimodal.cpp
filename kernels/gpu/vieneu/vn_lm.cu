@@ -323,18 +323,20 @@ __global__ void __launch_bounds__(128) k_bb_attn(BbAttnArgs a, int mode) {
   __shared__ float sc[kG][1024];
   __shared__ float red[4][kG];
   __shared__ float part[4][kG][kHD];
-  const size_t cbase = ((size_t)slot * kNKV + kh) * a.maxlen;
+  const size_t cbase = (size_t)kh * a.maxlen;
+  bf16* const kcache = a.kcache + (size_t)slot * a.slot_stride;
+  bf16* const vcache = a.vcache + (size_t)slot * a.slot_stride;
   if (mode != 2) {
     if (warp == 0) {
       head_norm64(qkv + 768 + kh * kHD, a.kn, a.eps, kn, lane);
       __syncwarp();
       rope_half64(kn, pos, a.theta, lane);
-      bf16* kd = a.kcache + (cbase + pos) * kHD;
+      bf16* kd = kcache + (cbase + pos) * kHD;
       kd[lane] = f2b(kn[lane]);
       kd[lane + 32] = f2b(kn[lane + 32]);
     } else if (warp == 1) {
       const bf16* vs = qkv + 1024 + kh * kHD;
-      bf16* vd = a.vcache + (cbase + pos) * kHD;
+      bf16* vd = vcache + (cbase + pos) * kHD;
       vd[lane] = vs[lane];
       vd[lane + 32] = vs[lane + 32];
     }
@@ -351,7 +353,7 @@ __global__ void __launch_bounds__(128) k_bb_attn(BbAttnArgs a, int mode) {
   // scores: one position per thread
   float mx[kG] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
   for (int p = threadIdx.x; p < L; p += 128) {
-    const uint4* kr = reinterpret_cast<const uint4*>(a.kcache + (cbase + p) * kHD);
+    const uint4* kr = reinterpret_cast<const uint4*>(kcache + (cbase + p) * kHD);
     float s[kG] = {0.f, 0.f, 0.f};
 #pragma unroll
     for (int c = 0; c < 8; ++c) {
@@ -400,7 +402,7 @@ __global__ void __launch_bounds__(128) k_bb_attn(BbAttnArgs a, int mode) {
   // PV: warp w takes positions w, w+4, ...; lane holds dims lane, lane+32
   float o[kG][2] = {{0.f, 0.f}, {0.f, 0.f}, {0.f, 0.f}};
   for (int p = warp; p < L; p += 4) {
-    const bf16* vr = a.vcache + (cbase + p) * kHD;
+    const bf16* vr = vcache + (cbase + p) * kHD;
     const float v0 = b2f(vr[lane]), v1 = b2f(vr[lane + 32]);
 #pragma unroll
     for (int h = 0; h < kG; ++h) {

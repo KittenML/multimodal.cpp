@@ -838,7 +838,7 @@ class CatalogChecks(unittest.TestCase):
     def test_every_catalog_model_gets_a_check(self):
         catalog = Path(__file__).parents[1] / "models" / "catalog"
         kinds = {path.stem: check.kind_of(json.loads(path.read_text("utf-8"))) for path in catalog.glob("*.json")}
-        self.assertLessEqual(set(kinds.values()), {"asr", "classify", "embed", "diarize", "speech", "image", "video"})
+        self.assertLessEqual(set(kinds.values()), {"asr", "classify", "embed", "diarize", "speech", "image", "upscale", "video"})
         others = {name: kind for name, kind in kinds.items() if kind in ("classify", "embed", "diarize")}
         self.assertEqual(others, {"ast-audioset": "classify", "wespeaker-resnet34-lm": "embed",
                                   "nemotron-3-diarization": "diarize"})

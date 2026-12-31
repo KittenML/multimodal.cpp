@@ -185,12 +185,35 @@ ggml_tensor* flux_image_3_block(ggml_context* context,
 
 ggml_tensor* flux_image_3_fused_block(ggml_context* context, ggml_tensor* hidden, std::span<const FluxImage3Segment> segments,
                                     ggml_tensor* gate, const FluxImage3Positions& positions,
-                                    const FluxImage3BlockWeights& weights, FluxImage3Product product) {
+                                    const FluxImage3BlockWeights& weights, FluxImage3Product product, bool slice_projection) {
   if (!product) product = cpu_packed_mul_mat;
   constexpr int64_t width = kHeads * kWidth;
   const auto tokens = hidden->ne[1];
+  auto* features = modulate(context, hidden, segments);
   // Each row holds query, key, value (one model width each) and the two MLP halves of a token.
-  auto* packed = product(context, weights.fused_in, modulate(context, hidden, segments));
+  const auto mlp = [&](ggml_tensor* rows) {
+    auto* halves = ggml_view_2d(context, rows, rows->ne[0] - 3 * width, rows->ne[1], rows->nb[1], 3 * width * rows->nb[0]);
+    return product(context, weights.mlp_out, ggml_swiglu(context, halves));
+  };
+  ggml_tensor* packed = nullptr;
+  const bool sliced = slice_projection && tokens > kFluxImage3ProjectionTokens;
+  if (sliced) {
+    // A lent weight changes address at each turn. Slice its input so every product still uses the weight itself.
+    // Finish each slice's MLP before appending it to QKV, releasing the wide projection before the next slice.
+    for (int64_t first = 0; first < tokens;) {
+      const auto left = tokens - first;
+      auto count = std::min(left, kFluxImage3ProjectionTokens);
+      if (left > count && left - count < 128) count -= 128;  // avoid a tiny final matmul
+      auto* input = ggml_view_2d(context, features, width, count, features->nb[1], first * features->nb[1]);
+      auto* rows = product(context, weights.fused_in, input);
+      auto* qkv = ggml_view_2d(context, rows, 3 * width, count, rows->nb[1], 0);
+      auto* part = ggml_concat(context, qkv, mlp(rows), 0);
+      packed = packed ? ggml_concat(context, packed, part, 1) : part;
+      first += count;
+    }
+  } else {
+    packed = product(context, weights.fused_in, features);
+  }
   const auto heads = [&](int64_t part) {
     return ggml_view_3d(context, packed, kWidth, kHeads, tokens, kWidth * packed->nb[0], packed->nb[1],
                         part * width * packed->nb[0]);
@@ -207,10 +230,10 @@ ggml_tensor* flux_image_3_fused_block(ggml_context* context, ggml_tensor* hidden
   auto* attended = ggml_flash_attn_ext(context, by_head(query), by_head(key), by_head(value), nullptr,
                                        1.0f / std::sqrt(float(kWidth)), 0.0f, 0.0f);
   ggml_prec_set_acc(attended, GGML_PREC_F32);
-  auto* mlp = ggml_swiglu(context, ggml_view_2d(context, packed, packed->ne[0] - 3 * width, tokens, packed->nb[1],
-                                                3 * width * packed->nb[0]));
-  auto* update = ggml_add(context, product(context, weights.attention_out, ggml_reshape_2d(context, attended, width, tokens)),
-                          product(context, weights.mlp_out, mlp));
+  auto* attention = product(context, weights.attention_out, ggml_reshape_2d(context, attended, width, tokens));
+  auto* feed = sliced ? ggml_cont(context, ggml_view_2d(context, packed, width, tokens, packed->nb[1], 3 * width * packed->nb[0]))
+                      : mlp(packed);
+  auto* update = ggml_add(context, attention, feed);
   return ggml_add(context, hidden, ggml_mul(context, update, gate));
 }
 
@@ -220,7 +243,7 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  ggml_tensor* reference_time,
                                  const FluxImage3DenoiserWeights& weights,
                                  bool bfloat_compute, float spatial_rope_scale, bool fused, bool bfloat_conditioning,
-                                 std::vector<ggml_tensor*>* joint_states) {
+                                 std::vector<ggml_tensor*>* joint_states, bool slice_projection) {
   constexpr int64_t width = kHeads * kWidth;
   bfloat_conditioning |= bfloat_compute;
   ggml_tensor* reference_condition = nullptr;
@@ -260,7 +283,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
     if (fused) {
       const auto early_segment = segment(early, input->ne[1]);
       for (const auto& block : stream.early_blocks)
-        projected = flux_image_3_fused_block(context, projected, {&early_segment, 1}, gate, stream.positions, block);
+        projected = flux_image_3_fused_block(context, projected, {&early_segment, 1}, gate, stream.positions, block, nullptr,
+                                             slice_projection && mode == 1);
       joint_segments.push_back(segment(joint, input->ne[1]));
       joint = modulation_slice(context, joint, width, 2);  // only the gate is needed per token
       hidden = hidden ? ggml_concat(context, hidden, projected, 1) : projected;
@@ -290,7 +314,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
   state();
   if (fused) {
     for (const auto& block : weights.joint_blocks) {
-      hidden = flux_image_3_fused_block(context, hidden, joint_segments, joined_modulation, joint_positions, block);
+      hidden = flux_image_3_fused_block(context, hidden, joint_segments, joined_modulation, joint_positions, block, nullptr,
+                                        slice_projection);
       state();
     }
     const auto last = segment(target_modulation, target_tokens);
