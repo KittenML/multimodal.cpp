@@ -34,7 +34,7 @@ def main(executable, retries):
     extra_payload = (root / "models/kitten_tts/kt2n/licenses/Apache-2.0.txt").read_bytes()
     assert hashlib.sha256(extra_payload).hexdigest() == release["sha256"][extra]
     second = "VieNeu-TTS-v3-Turbo-GGUF/LICENSE"  # the same text, pinned under another name
-    third = "Wan2.2-TI2V-5B-GGUF/LICENSE"
+    third = "VieNeu-TTS-v3-Turbo-GGUF/licenses/SEA-G2P/LICENSE"
     assert release["sha256"][second] == release["sha256"][extra] == release["sha256"][third]
 
     seen = []
