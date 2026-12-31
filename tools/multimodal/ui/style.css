@@ -618,7 +618,7 @@ header{padding:0 10px;gap:8px}
 .find input{flex-basis:100%;margin:0}.find button{padding:0 9px;font-size:13px}
 .rows li{grid-template-columns:36px minmax(0,1fr) auto;padding-inline:14px}.rows .picks{grid-column:2/-1}.rows select{width:100%;height:44px}.acts{grid-column:2/-1;grid-row:auto;justify-content:start;min-width:0}.acts button{min-height:44px}.rows .problem{grid-column:1/-1}
 }
-@media(max-width:480px){#c-voice .glyph{display:none}#bar{gap:6px}#bar>.chip,#bar .get{padding-inline:10px}#bar .get kbd{display:none}}
+@media(max-width:480px){#player.seen .tools button:not(.chip){flex:1 1 36px;width:36px;max-width:44px}#c-voice .glyph{display:none}#bar{gap:6px}#bar>.chip,#bar .get{padding-inline:10px}#bar .get kbd{display:none}}
 #bar>#cloud-invite{box-shadow:none;background:transparent;border-color:transparent;font-weight:600;color:var(--dim);padding-inline:7px}
 #bar>#cloud-invite:hover{background:var(--soft);color:var(--ink)}
 #media-jump,#media-return{display:none}
