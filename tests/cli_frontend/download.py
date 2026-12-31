@@ -359,7 +359,7 @@ def main(executable, retries):
                 while own()[0]["missing_bytes"]:
                     assert time.monotonic() < deadline, listed()
                     time.sleep(0.05)
-                assert asked(since) == [asset, "LICENSE"] and listed()["extras"] == missing, seen[since:]
+                assert asked(since) == sorted([asset, "LICENSE"]) and listed()["extras"] == missing, seen[since:]
                 for body, wanted in (({"model": "fixture-extra"}, missing), ({"model": "fixture-extra", "extras": True}, here)):
                     since = len(seen)
                     post(body)
