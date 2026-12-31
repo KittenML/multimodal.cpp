@@ -18,6 +18,7 @@
 <link rel="modulepreload" href="/ui/stream.js">
 <link rel="modulepreload" href="/ui/cloud.js">
 <link rel="modulepreload" href="/ui/music.js">
+<link rel="modulepreload" href="/ui/upscale.js">
 <script type="module" blocking="render" src="/ui/app.js"></script>
 </head>
 <body>
@@ -66,7 +67,7 @@
 <svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>
 <div id="transcribe-microphone"></div>
 </section>
-<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div class="chips" id="held" data-for="transcription" hidden></div><div id="refs" data-for="image video" hidden></div><textarea id="text" data-for="speech image video music" rows="3" autocomplete="off"></textarea></div>
+<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div class="chips" id="held" data-for="transcription" hidden></div><div id="refs" data-for="image video upscale" hidden></div><textarea id="text" data-for="speech image video music" rows="3" autocomplete="off"></textarea></div>
 <label class="lyrics" data-for="music" hidden><span data-i18n>Lyrics</span><textarea id="lyrics" rows="10" dir="auto" autocomplete="off" aria-describedby="lyrics-help"></textarea></label>
 <p class="words" id="lyrics-help" data-for="music" hidden data-i18n>Use [verse] and [chorus] to mark the parts, or [Instrumental] for music without singing.</p>
 <p class="words" id="cast" hidden></p>
@@ -82,7 +83,7 @@
 <div id="output">
 <div class="ph"><h2 data-i18n>Output</h2></div>
 <div data-for="speech"><section id="speech-queue" aria-labelledby="speech-queue-title" hidden><h2 id="speech-queue-title" data-i18n>Speech queue</h2><ol></ol></section><section id="speech-lines" aria-labelledby="speech-lines-title" hidden><h2 id="speech-lines-title" tabindex="-1" data-i18n>Recording lines</h2><p class="dim" role="status"></p><ol></ol></section></div>
-<figure id="stage" data-for="image video" hidden></figure>
+<figure id="stage" data-for="image video upscale" hidden></figure>
 <article id="song" data-for="music" hidden></article>
 <article id="paper" data-empty="Your transcript will appear here" data-for="transcription" hidden></article>
 </div>
@@ -92,7 +93,7 @@
 <div class="ph"><h2 data-i18n>History</h2></div>
 <div id="library" role="group" aria-label="Earlier results" hidden></div>
 <div data-for="speech music"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden data-i18n>Show earlier</button></div>
-<div data-for="image video" hidden><button type="button" class="chip" id="cancel-all" data-act="cancel-all" hidden></button><ul id="tiles"></ul></div>
+<div data-for="image video upscale" hidden><button type="button" class="chip" id="cancel-all" data-act="cancel-all" hidden></button><ul id="tiles"></ul></div>
 <div id="transcripts" data-for="transcription" hidden></div>
 <div id="empty" hidden><img class="cat" src="/ui/kitten.svg" alt=""><h2 data-i18n>Type something and hear it</h2><p data-i18n>Everything runs on this computer.</p></div>
 </div>

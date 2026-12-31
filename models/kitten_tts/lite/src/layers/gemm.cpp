@@ -1,3 +1,4 @@
+#include "engine/weight_upload.hpp"
 #include "gemm.hpp"
 #include "backend/cpu/ops_neon.hpp"
 #include "backend/backend.hpp"
@@ -43,9 +44,7 @@ void GemmInt8::load_weights(const ReadTensorFn& read)
 void GemmInt8::upload_weights(Allocator& alloc)
 {
     if (alloc.mem_space() == MemSpace::Host || !w_packed.valid()) return;
-    Buffer d = alloc.make_buffer(w_packed.bytes());
-    alloc.copy_h2d(d.ptr(), w_packed.ptr(), w_packed.bytes());
-    w_packed = std::move(d);
+    w_packed = upload_weight(alloc, w_packed.ptr(), w_packed.bytes(), &w_packed);
 }
 
 Shape GemmInt8::forward(const TensorView* inputs, int n_inputs,
@@ -97,9 +96,7 @@ void GemmFp32::load_weights(const ReadTensorFn& read)
 void GemmFp32::upload_weights(Allocator& alloc)
 {
     if (alloc.mem_space() == MemSpace::Host || !w_packed_f32.valid()) return;
-    Buffer d = alloc.make_buffer(w_packed_f32.bytes());
-    alloc.copy_h2d(d.ptr(), w_packed_f32.ptr(), w_packed_f32.bytes());
-    w_packed_f32 = std::move(d);
+    w_packed_f32 = upload_weight(alloc, w_packed_f32.ptr(), w_packed_f32.bytes(), &w_packed_f32);
 }
 
 Shape GemmFp32::forward(const TensorView* inputs, int n_inputs,

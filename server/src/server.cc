@@ -180,7 +180,8 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
 #ifdef MM_GGML_MEDIA
   void generate_media(std::string_view task, bool requires_reference);
   void generate_music();
-  void start_generation(vc::MediaParams&& p, std::string_view task, bool stream);
+  void upscale(bool video);
+  void submit_media(vc::MediaParams&& p, std::string_view task);
 #endif
   void begin_stream(const std::string& ctype);
   void emit_audio(std::string&& b);           // one chunk of the response's audio (raw or SSE delta)
@@ -672,6 +673,10 @@ void HttpSession::route() {
     route_ = "music";
     if (!authorized()) return;
     generate_music();
+  } else if ((path == "/v1/images/upscale" || path == "/v1/videos/upscale") && method == http::verb::post) {
+    route_ = "upscale";
+    if (!authorized()) return;
+    upscale(path == "/v1/videos/upscale");
 #endif
   } else if (path == "/v1/device" && method == http::verb::post) {  // from `multimodal serve`: Backend::share_device
     route_ = "device";
@@ -898,8 +903,9 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     picture_ = {{"model", p.model}, {"prompt", p.prompt}};
     if (const auto from = p.image_references.size() + !p.reference.empty(); from) picture_["images"] = from;
   }
+  sse_ = stream;
   media_event_ = task == "video" ? "video_generation" : requires_reference ? "image_edit" : "image_generation";
-  start_generation(std::move(p), task, stream);
+  submit_media(std::move(p), task);
 }
 
 // Text (and lyrics) to music: every other field is a setting of the model, which checks each one and refuses the rest.
@@ -932,17 +938,59 @@ void HttpSession::generate_music() {
   } catch (const json::exception&) {
     return send_error(invalid("body", "invalid media request JSON"));
   }
+  sse_ = stream;
   media_event_ = "music_generation";
-  start_generation(std::move(p), "music", stream);
+  submit_media(std::move(p), "music");
 }
 
-void HttpSession::start_generation(vc::MediaParams&& p, std::string_view task, bool stream) {
+// POST /v1/images/upscale: {"model", "image": base64 of a picture file, the upscaler's settings}, and
+// /v1/videos/upscale with "video". The file reaches the model as it was sent: its depth, grey and alpha channels are
+// part of the result.
+void HttpSession::upscale(bool video) {
+  const auto invalid = [](std::string field, std::string reason) {
+    return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_upscale_request", std::move(reason), std::move(field));
+  };
+  const std::string input = video ? "video" : "image";
+  vc::MediaParams p;
+  p.settings = json::object();
+  p.ffmpeg = srv_.opt.ffmpeg;
+  picture_ = nullptr;
+  bool stream = false;
+  try {
+    const auto body = vc::parse_client_json(req_.body());
+    if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
+    p.model = body.value("model", srv_.host->sole_media_model("upscale"));
+    if (p.model.empty()) return send_error(invalid("model", "select a model for this upscale request"));
+    for (const auto& [key, value] : body.items()) {
+      if (key == "model" || value.is_null() || key == "user") continue;
+      if (key == input) {
+        auto& bytes = video ? p.video : p.reference;
+        if (!value.is_string() || !decode_media_reference(value.get_ref<const std::string&>(), bytes, (video ? 256u : 64u) << 20))
+          return send_error(invalid(input, "expected a base64-encoded " + input + " file"));
+      } else if (key == "stream") {
+        if (!value.is_boolean()) return send_error(invalid("stream", "expected true or false"));
+        stream = value.get<bool>();
+      } else if (key == "response_format") {
+        if (value != "b64_json") return send_error(invalid("response_format", "use b64_json"));
+      } else {
+        p.settings[key] = value;  // checked by the model
+      }
+    }
+  } catch (const json::exception&) {
+    return send_error(invalid("body", "invalid upscale request JSON"));
+  }
+  if (p.reference.empty() && p.video.empty()) return send_error(invalid(input, "a " + input + " to upscale is required"));
+  sse_ = stream;
+  media_event_ = video ? "video_upscale" : "image_upscale";
+  submit_media(std::move(p), "upscale");
+}
+
+void HttpSession::submit_media(vc::MediaParams&& p, std::string_view task) {
   model_ = p.model;
   chars_ = static_cast<int64_t>(p.prompt.size());
   const int64_t deadline = t0_ + int64_t(srv_.opt.request_timeout_s) * p.count * 1000000000LL;  // each image has a request's time
   p.deadline_ns = deadline;
   active_ = media_ = true;
-  sse_ = stream;
   asr_ = done_ = headers_sent_ = finish_after_write_ = false;
   bytes_ = t_first_ = 0;
   audio_s_ = 0;
@@ -1129,9 +1177,11 @@ void HttpSession::transcriptions() {
     else if (part.name == "beam_size") {
       const auto* end = part.data.data() + part.data.size();
       const auto parsed = std::from_chars(part.data.data(), end, p.beam_size);
-      if (parsed.ec != std::errc{} || parsed.ptr != end || p.beam_size < 0 || p.beam_size > 8)
+      // TinyASR takes a beam of up to 16; the other models' backends refuse more than 8.
+      if (parsed.ec != std::errc{} || parsed.ptr != end || p.beam_size < 0 || p.beam_size > 16)
         return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_beam_size",
-                                          "beam_size must be an integer from 0 (default) to 8 (1 is greedy)", "beam_size"));
+                                          "beam_size must be an integer from 0 (default) to 8, or to 16 for TinyASR (1 is greedy)",
+                                          "beam_size"));
     }
     else if (part.name == "vad_threshold") {
       char* end = nullptr;

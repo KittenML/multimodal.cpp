@@ -391,6 +391,17 @@ def check_runner_configs(root, binary, manifests, checksums):
     print(f"Matched {total} runner configs with the existing pack writers.")
 
 
+def check_upscale_seats(manifests):
+    """On a card the server upscales the next picture while it encodes the one before, which takes a second seat."""
+    for manifest in manifests.values():
+        if manifest["kind"] != "upscale":
+            continue
+        for tag, precision in manifest["precisions"].items():
+            seats = precision["server_config"]["$backend"].get("cuda", {}).get("max_inflight")
+            if "cuda" in precision["backends"] and seats != 2:
+                raise ValueError(f"{manifest['id']}:{tag}: CUDA needs max_inflight 2, not {seats}")
+
+
 def check_iphone_bf16(manifests):
     """BF16 Parakeet and Qwen3-ASR use Metal on the iPhone only; every other platform keeps them on the CPU."""
     for model in ("parakeet", "qwen3-asr"):
@@ -466,6 +477,7 @@ def main():
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
+            check_upscale_seats(manifests)
             check_memory_order(manifests)
             check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
             check_mac_memory({manifest["id"]: manifest for manifest in manifests.values()}, sizes)

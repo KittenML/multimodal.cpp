@@ -1,6 +1,6 @@
 # Local page
 
-The Playground makes speech, transcripts, images, video and music on your computer. It works offline once a model is downloaded.
+The Playground makes speech, transcripts, images, video and music, and upscales pictures and videos, on your computer. It works offline once a model is downloaded.
 
 ![The Speech screen with one finished recording and the player](ui/speech.png)
 
@@ -18,7 +18,7 @@ multimodal ui
 
 ## Screens
 
-The **Playground** has five screens: **Speech**, **Transcribe**, **Images**, **Video** and **Music**. A new install has no models. Each screen offers one to download, and **Models** lists the rest.
+The **Playground** has six screens: **Speech**, **Transcribe**, **Images**, **Video**, **Music** and **Upscale**. A new install has no models. Each screen offers one to download, and **Models** lists the rest.
 
 | Control | What it does |
 | --- | --- |
@@ -154,6 +154,14 @@ Describe what you want and press **Generate**. The page shows each step while it
 
 Describe a song under **Description**, write its words under **Lyrics**, with tags such as `[verse]` and `[chorus]`, and press **Generate**. Write `[Instrumental]` for music without singing. Length, language, tempo, key and seed are under **Settings**, and the other [settings of ACE-Step](models/ace-step.md#settings) under **Advanced settings**. **Use its audio codes** makes a finished song again from its codes. [ACE-Step](models/ace-step.md) runs on x86-64 Linux.
 
+## Upscale
+
+Add one or more pictures or videos and press **Upscale**. Each file gets its own result.
+
+- [Real-ESRGAN](models/real-esrgan.md) explains the models and the settings.
+- **File type**, in the settings, chooses the format of a picture. A video comes out as MP4.
+- **Upscale**, under a finished picture or video on another screen, brings it here.
+
 ## Models
 
 ![The Models screen with downloaded models, their sizes and licences](ui/models.png)
@@ -167,7 +175,7 @@ Describe a song under **Description**, write its words under **Lyrics**, with ta
 
 ## KittenML Cloud
 
-KittenML Cloud is by invitation. To ask for an invite, choose **Cloud access** on the Speech, Transcribe, Images or Video screen. Asking sends only your email address and, if you fill it in, what you would like to run.
+KittenML Cloud is by invitation. To ask for an invite, choose **Cloud access** on the Speech, Transcribe, Images, Video or Upscale screen. Asking sends only your email address and, if you fill it in, what you would like to run.
 
 ## Good to know
 

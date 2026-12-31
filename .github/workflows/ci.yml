@@ -59,6 +59,7 @@ jobs:
             runner: ubuntu-24.04
             jobs: 4
             ggml_options: -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_LLAMAFILE=ON
+            cohere_options: -DMM_SERVER_WITH_REAL_ESRGAN=ON
           - name: linux-arm64
             runner: ubuntu-24.04-arm
             jobs: 4
@@ -102,7 +103,6 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: brew install ninja boost nlohmann-json
       - uses: ./.github/actions/ccache
-        if: runner.os != 'Windows'
         with:
           name: cohere-${{ matrix.name }}
       - uses: ./.github/actions/windows-vcpkg
@@ -196,6 +196,11 @@ jobs:
           cp -- build/ggml-sdk/bin/libggml-cpu-*.so build/image-server-tests/bin/
           ctest --test-dir build/image-server-tests -j 4 --no-tests=error --output-on-failure \
             -R '^(server_util|image_settings|qwen_image_cpu_weights|qwen_image_prefix|qwen_image_text_lock|flux2_klein|ideogram4|flux_cpu_q8|flux_fused_block|flux_conditioning|minimax_h3_weights|phase_memory|ggml_weight_stream|wan_text|wan_settings)$'
+      - name: Test Real-ESRGAN on the Linux x64 CPU
+        if: matrix.name == 'linux-x64'
+        env:
+          MM_REQUIRE_REAL_ESRGAN_CPU: 1
+        run: ctest --test-dir build/cohere -R '^(mm_real_esrgan_test|server_upscale_errors)$' --no-tests=error --output-on-failure
       - name: Compile the KittenTTS 2 engine on this ggml
         if: runner.os != 'Windows'
         run: |
@@ -211,5 +216,6 @@ jobs:
           cmake --build build/kt2n-text-build --config Release --parallel ${{ matrix.jobs }} --target install
           cmake --preset windows-cpu -B build/kitten2 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts' -DMM_KITTEN_TTS_PLUGINS=kitten2 \
             -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text" -DKT2N_AV=OFF -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
-            ${{ matrix.cohere_options }}
+            -DCMAKE_VS_GLOBALS="$MM_VS_CCACHE" ${{ matrix.cohere_options }}
           cmake --build build/kitten2 --parallel ${{ matrix.jobs }} --target multimodal-server --config Release
+      - run: ccache --show-stats --verbose
