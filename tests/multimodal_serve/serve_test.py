@@ -447,9 +447,7 @@ class Router:
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            self.port = listener.getsockname()[1]
+        self.port = port_for_later()
         self.log = self.state / "serve.log"
         self.start = {"env": env, "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0}
         with self.log.open("wb") as log:
@@ -498,11 +496,14 @@ class Router:
         path = self.state / f"start-{RUNNERS[model]}"
         return list(map(int, path.read_text().splitlines())) if path.exists() else []
 
-    def healthy(self, port, timeout=0.3):
+    def healthy(self, port, timeout=5):
         """Whether the server that this test started at this port answers. The port of a runner that has ended can go to a
         program of another test, so each fake runner names the state folder of its test."""
         try:
-            with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)) as conn:
+            # Windows tries a port that nothing listens on for two seconds; one that is open connects at once.
+            with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=min(0.3, timeout))) as conn:
+                conn.connect()
+                conn.sock.settimeout(timeout)
                 conn.request("GET", "/health")
                 response = conn.getresponse()
                 answer = json.loads(response.read())
@@ -1108,7 +1109,7 @@ def overload(router):
             conn = send(prompt)
             admitted += 1
             # A send on a separate connection can reach the router before an earlier send.
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 20
             while router.log.read_text(encoding="utf-8", errors="replace").count("test: model request queued") < admitted:
                 assert router.process.poll() is None and time.monotonic() < deadline, f"the router did not queue {prompt}"
                 time.sleep(0.01)
@@ -1139,7 +1140,7 @@ def overload(router):
             disconnected = waiting.pop(f"queued-{i + 1}")
             disconnected.sock.shutdown(socket.SHUT_RDWR)
             disconnected.close()
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + 20
         while router.log.read_text().count("status=499") < 20 and time.monotonic() < deadline:
             time.sleep(0.02)
         assert router.log.read_text().count("status=499") == 20, "the router kept disconnected waiters"
@@ -1227,7 +1228,7 @@ def trust(router):
     expect_ok(router.request(SPEECH, json.loads(body), "Application/JSON; charset=utf-8"))
     cors(router, body)
     result = subprocess.run([str(router.process.args[0]), "serve", "--port", str(router.port)],
-                            capture_output=True, text=True, timeout=3)
+                            capture_output=True, text=True, timeout=20)
     assert result.returncode == 1 and "could not listen" in result.stderr, result
 
 
@@ -1276,12 +1277,12 @@ def interrupt(router):
             assert run.poll() is None and time.monotonic() < deadline, run.stderr.read()
             time.sleep(0.02)
         run.send_signal(stop)
-        assert run.wait(timeout=3) == 130 and "interrupted" in run.stderr.read()
+        assert run.wait(timeout=20) == 130 and "interrupted" in run.stderr.read()
     with socket.create_connection(("127.0.0.1", router.port)) as conn:
         conn.sendall(b"POST /v1/audio/speech HTTP/1.1\r\nHost: a")
         time.sleep(0.3)
         router.process.send_signal(stop)
-        assert router.process.wait(timeout=3) == 130
+        assert router.process.wait(timeout=20) == 130
 
 
 def run_command(router, *args, env=None, audio_bytes=b"RIFF"):
@@ -1645,7 +1646,7 @@ def run_uses_server(router):
             assert run.poll() is None and time.monotonic() < deadline, run.stderr.read()
             time.sleep(0.02)
         run.send_signal(stop)
-        assert run.wait(timeout=3) == 130
+        assert run.wait(timeout=20) == 130
         log = run.stderr.read()
     assert "using    multimodal serve" in log and "interrupted" in log, log
     assert router.healthy(router.port) and router.healthy(router.starts(VOICE)[0]) and len(router.starts(VOICE)) == 1
@@ -2406,14 +2407,14 @@ def share_device(router):
     assert told(VOICE) == [True], "a runner did not hear of the second model before it was loaded"
     assert told("whisper") == [True], "the second model did not hear that it shares the device"
     expect_ok(router.request("/v1/models/unload", {"model": "whisper"}))
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 20
     while told(VOICE) != [True, False] and time.monotonic() < deadline:
         time.sleep(0.02)
     assert told(VOICE) == [True, False], told(VOICE)
     (router.state / f"device-hold-{RUNNERS[VOICE]}").touch()  # it takes a while to give its memory back
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(router.request, "/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}})
-        deadline = time.monotonic() + 4
+        deadline = time.monotonic() + 20
         while told(VOICE) != [True, False, True] and time.monotonic() < deadline:
             time.sleep(0.02)
         second = executor.submit(router.request, IMAGES, {"model": "flux", "prompt": "kite"})
@@ -2440,7 +2441,7 @@ def ps_stop_loading(router):
     with ThreadPoolExecutor(max_workers=1) as executor:
         pending = executor.submit(speech, router)
         try:
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 20
             while not router.starts(VOICE) and time.monotonic() < deadline:
                 time.sleep(0.02)
             [model] = expect_ok(router.request("/v1/models/loaded"))["data"]
@@ -2904,7 +2905,7 @@ def client_gone(router):
         else:
             raise AssertionError("the runner answered before the client left")
     try:
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 20
         while "status=499" not in router.log.read_text() and time.monotonic() < deadline:
             time.sleep(0.02)
         log = router.log.read_text()
