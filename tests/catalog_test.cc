@@ -671,7 +671,7 @@ int main(int argc, char** argv) {
             "a limit that the user has set counts, up to the whole memory");
     require(mm::default_max_memory_gib(mm::metal_memory(16 * gib, 0), 0) < 10.67 + 0.01, "a Mac's budget is the GPU's part");
     const auto fits_mac = [&](const char* tag, std::uint64_t ram) {
-      return mm::memory_gb(find(catalog, "flux").precisions.at(tag), "metal") <= static_cast<double>(mm::metal_memory(ram * gib, 0)) / gib;
+      return mm::minimum_memory_gb(find(catalog, "flux").precisions.at(tag), "metal") <= static_cast<double>(mm::metal_memory(ram * gib, 0)) / gib;
     };
     require(fits_mac("q8_0", 16) && !fits_mac("q8_0", 8) && fits_mac("q4_k", 8), "a 16 GB Mac keeps FLUX.3 in Q8_0, a smaller one takes Q4_K");
 
