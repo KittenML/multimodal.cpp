@@ -2,6 +2,12 @@
 import {t} from "./i18n.js";
 import {$, S, TONES, addTake, api, clock, curlJson, drawDock, drawPlayer, drawSettings, drawTake, drop, esc, eventsOf, fields, isCold, jsonText, keep, keyOf, letters, measure, meterOf, note, params, placed, play, quote, said, select, sentDevice, squeeze, value, windows} from "./app.js";
 
+// Ten minutes of sound are over 100 MB. Uint8Array.from would first make an array of every byte, which ends the tab.
+function bytesOf(base64) {
+  const text = atob(base64), bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes;
+}
 const chance = () => Math.floor(Math.random() * 2 ** 31);
 // The engine counts the audio codes it writes first, five for each second of the song, and then the denoising steps.
 export function musicPhase({step, steps}, denoising) {
@@ -42,7 +48,7 @@ export async function compose(again) {
     }
     job.stop.signal.throwIfAborted();
     if (!last?.b64_json) throw {message: t("The model returned no sound."), hint: t("Try again.")};
-    const sound = new Blob([Uint8Array.from(atob(last.b64_json), c => c.charCodeAt(0))], {type: "audio/wav"});
+    const sound = new Blob([bytesOf(last.b64_json)], {type: "audio/wav"});
     // What the model wrote for this song, or was given.
     const {caption, bpm, keyscale, timesignature, duration, vocal_language, seed: used, audio_codes} = last.effective ?? {};
     take.made = {caption, bpm, keyscale, timesignature, duration, vocal_language, seed: used, audio_codes};
