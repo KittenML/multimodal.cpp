@@ -629,7 +629,7 @@ function extraNote(m, name) {
   if (!extra) return "";
   const key = extrasKey(m), job = S.pulls[key];
   return `<p class="dim">${esc(t("This setting needs a download of {0}.", size(extra.missing_bytes)))}</p>${job?.state === "failed" ? problem(pullProblem(job)) : ""}<div class="load">`
-    + (active(job) ? `${pulling(key, job)}<button type="button" data-cancel="${esc(key)}">${t("Cancel")}</button>` : `<button type="button" data-pull="${esc(key)}">${t("Download")}</button>`) + "</div>";
+    + (active(job) ? `${pulling(key, job)}<button type="button" class="chip" data-cancel="${esc(key)}">${t("Cancel")}</button>` : `<button type="button" class="chip" data-pull="${esc(key)}">${t("Download")}</button>`) + "</div>";
 }
 const field = (m, name) => fieldInput(m, name) + extraNote(m, name);
 // A setting with the limits of the engine too, also of the one for the hardware that the model runs on. "page" is for a
