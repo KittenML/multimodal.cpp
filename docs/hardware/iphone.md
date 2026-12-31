@@ -167,6 +167,7 @@ The runner app includes these frameworks. Use the benchmark route to build a sta
 | `kitten-asr` | KittenASR Tiny, Small Enhanced and Medium Enhanced | `kitten-asr` |
 | `kitten2` | KittenTTS 2 GGUF (`ternary`) | — |
 | `tinyasr` | TinyASR | — |
+| `image` | [Real-ESRGAN](../models/real-esrgan.md) | — |
 | `video` | Wan2.2 TI2V-5B | `wan` |
 
 ## Benchmarks
