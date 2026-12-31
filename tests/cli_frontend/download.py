@@ -232,12 +232,13 @@ def main(executable, retries):
         # A file that only the setting paragraphs=true needs, one for notes=true, and one of the precision's own for
         # two values of pack.
         manifest["id"] = "fixture-extra"
-        manifest["precisions"] = {"q8_0": dict(small, files=[asset], aliases=[],
-                                               extra_files={third: {"pack": ["de", "fr"]}})}
+        manifest["precisions"] = {"q8_0": dict(small, files=[asset], aliases=[])}
+        own = {"q8_0": dict(manifest["precisions"]["q8_0"], extra_files={third: {"pack": ["de", "fr"]}})}
         params = dict(manifest.get("params", {}), paragraphs=dict(type="bool", default=False),
                       notes=dict(type="bool", default=False), pack=dict(type="string", default=""))
         (catalog / "fixture-extra.json").write_text(
-            json.dumps(dict(manifest, params=params, extra_files={extra: {"paragraphs": True}, second: {"notes": True}})),
+            json.dumps(dict(manifest, params=params, precisions=own,
+                            extra_files={extra: {"paragraphs": True}, second: {"notes": True}})),
             encoding="utf-8")
         gated_model = json.loads(
             (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
