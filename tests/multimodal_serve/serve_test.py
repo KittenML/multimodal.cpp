@@ -4846,6 +4846,8 @@ def page_find_across(router):
 
 def virtual_mac(router):
     """The Metal package where the GPU is the virtual one of a macOS virtual machine: the CPU takes everything."""
+    # `pull` compares files with their pins and downloads what differs, so the pack is the stand-in host's one real file.
+    (router.files / Mirror.asset).write_bytes(Mirror.payload)
     listed = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}[VOICE]
     assert (listed["device"], listed["devices"]) == ("cpu", ["cpu"]), listed
     system = expect_ok(router.request("/v1/system"))
@@ -4877,6 +4879,7 @@ def virtual_mac(router):
     pulled = subprocess.run([str(router.cli), "pull", VOICE, "--device", "metal"], capture_output=True, text=True,
                             timeout=20, env=real)
     assert pulled.returncode == 0 and "CPU" not in pulled.stderr, pulled
+    assert router.mirror.ranges == [], "a pull downloaded something"
     browser = shutil.which("google-chrome") or shutil.which("chromium")
     if not browser:
         return print("no browser here: the page was not opened")
@@ -5080,7 +5083,7 @@ def main():
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
-        "virtual_mac": (virtual_mac, [], {"virtual_mac": True}),
+        "virtual_mac": (virtual_mac, [], {"virtual_mac": True, "mirror": True}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
