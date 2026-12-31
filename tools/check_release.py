@@ -1488,7 +1488,7 @@ def main():
             code, _, err, measured = package.run(["pull", f"{name}:{precision}", "--device", device], timeout=14400)
         return code, err
 
-    order = sorted(models, key=lambda m: (models[m]["kind"] in ("image", "video"), m not in kept, m))
+    order = sorted(models, key=lambda m: (models[m]["kind"] in ("image", "video", "music"), m not in kept, m))
     for name in order if fixtures else []:
         info = models[name]
         if only is not None and name not in only:
