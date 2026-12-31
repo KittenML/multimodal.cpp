@@ -1089,11 +1089,12 @@ class PullQueue {
       const auto started = Clock::now();
       try {
         pull_files(files_dir_, files, options);
-        if (!extras.empty()) {
-          auto more = extra_options(*job.model, options);
-          const std::uint64_t base = download_size(files);
-          more.on_bytes = [&, base](std::uint64_t bytes) { options.on_bytes(base + bytes); };
-          pull_files(files_dir_, extras, more);
+        std::uint64_t before = download_size(files);
+        for (const auto& file : extras) {
+          auto more = extra_options(*job.model, file, options);
+          more.on_bytes = [&, before](std::uint64_t bytes) { options.on_bytes(before + bytes); };
+          pull_files(files_dir_, {file}, more);
+          before += download_size({file});
         }
       } catch (const DownloadError& ex) {
         state = ex.interrupted ? "cancelled" : "failed";

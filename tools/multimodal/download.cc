@@ -1540,9 +1540,11 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
   return options;
 }
 
-DownloadOptions extra_options(const Model& model, DownloadOptions options) {
+DownloadOptions extra_options(const Model& model, const std::string& file, DownloadOptions options) {
   options.label += " --extras";
-  options.cache_key = model.id + "--extras";
+  auto name = file;  // the whole path: two files can have one name
+  std::ranges::replace(name, '/', '-');
+  options.cache_key = model.id + "--extra-" + name;
   options.sha256_sidecars.clear();
   return options;
 }
@@ -1840,7 +1842,8 @@ std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, cons
     if (!model.extras.empty() && std::ranges::none_of(model.precisions, [&](const auto& other) {
           return other.first != precision.tag && cached(other.second, files_dir);
         }))
-      removed += remove_files(files_dir, extra_files(model, nullptr), {}, extra_options(model, options).cache_key, options);
+      for (const auto& file : extra_files(model, nullptr))
+        removed += remove_files(files_dir, {file}, {}, extra_options(model, file, options).cache_key, options);
     return removed;
   }
   // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.
