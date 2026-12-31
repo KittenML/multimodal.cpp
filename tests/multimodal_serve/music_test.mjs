@@ -64,3 +64,11 @@ events = [{error: {message: "out of memory"}}];
 const before = S.takes.length;
 await compose();
 assert.deepEqual([S.takes.length, S.music.problem.message, S.music.job], [before, "out of memory", null]);
+
+// Speech and music share one list: it takes only the kind on the screen, and is drawn again when that changes.
+const rows = [], page = {kind: "speech"};
+const addTake = new Function("S", "$", "element", "dayNames", "drawEmpty", "tick", part("const otherList = ", "function drawTakes") + "return addTake")(
+  page, () => ({prepend: row => rows.push(row)}), take => take.kind, () => {}, () => {}, () => {});
+for (const kind of ["speech", "music", "speech"]) { page.kind = kind; addTake({kind: "speech"}); addTake({kind: "music"}); }
+assert.deepEqual(rows, ["speech", "music", "speech"]);
+assert.match(part("function show(kind)", "function route"), /if \(swapped\) drawTakes\(\);/);

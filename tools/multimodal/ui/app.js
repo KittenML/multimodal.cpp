@@ -1463,7 +1463,10 @@ function dayNames() {
     last = day;
   }
 }
+// Speech and music share the list, which shows one of them.
+const otherList = take => (take.kind === "music") !== (S.kind === "music");
 function addTake(take, reveal = true) {
+  if (otherList(take)) return;
   $("#takes").prepend(element(take));
   dayNames();
   drawEmpty();
@@ -2625,12 +2628,14 @@ function switchDraft(kind) {
 }
 function show(kind) { // every kind shares one layout
   if (S.kind !== kind) hush();
+  const swapped = (kind === "music") !== (S.kind === "music");
   S.kind = kind;
   for (const el of $$("[data-for]")) el.hidden = !el.dataset.for.split(" ").includes(kind);
   switchDraft(kind);
   box.placeholder = ASK[kind] ?? "";
   box.setAttribute("aria-label", box.placeholder);
   openLibrary();
+  if (swapped) drawTakes();
   if (kind in PICTURES) drawTiles();
   $("#create").setAttribute("aria-label", PAGES[S.page][0]);
   layout(kind);
