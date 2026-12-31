@@ -1,7 +1,6 @@
 // Turbo CUDA engine: fp32 building blocks for the S3Gen render and Perth (X tier: fp32 FFMA, no TF32).
 #pragma once
-#include <map>
-#include <tuple>
+#include <vector>
 
 #include "common.h"
 
@@ -29,32 +28,36 @@ void axpy_inplace(cudaStream_t st, float* y, const float* x, float a, size_t n);
 void scale_inplace(cudaStream_t st, float* y, float a, size_t n);
 void add_channel_bias(cudaStream_t st, float* x, const float* cb, int B, int C, int T);     // x[b,c,t] += cb[b*C+c]
 void act_inplace(cudaStream_t st, float* y, size_t n, Act act, float slope = 0.01f);
-void snake(cudaStream_t st, const float* x, float* y, const float* alpha, int C, int T);   // one row [C,T]
 
-// Convolution through cuDNN, fp32 FMA math (no TF32), fixed algorithm per descriptor shape. x [N,Cin,T].
+// 1-D convolutions in fp32, never TF32. Stride-1 and transposed layers run on the shared vck kernels; a 1-tap layer is a
+// matrix product and goes to cuBLAS (pedantic) as it is; other strided layers and 4 taps are unfolded into columns first.
 struct ConvSpec {
   int cin, cout, k, stride = 1, pad = 0, dil = 1;
   bool transposed = false;  // ConvTranspose1d (weight [cin, cout, k])
+};
+// Work a vck kernel does in the same pass: an activation on the input, and a tensor added to the output.
+struct Fuse {
+  int pre = 0;  // vck_pre
+  float slope = 0.f;
+  const float* alpha = nullptr;      // Snake, [cin]
+  const float* inv_alpha = nullptr;  // [cin]
+  const float* res = nullptr;        // [N, cout, Tout]; may be y
 };
 class Conv {
  public:
   // Output length for input length T.
   static int out_len(const ConvSpec& s, int T);
-  // y[N,cout,Tout] = conv(x[N,cin,T]) + bias. Left/right zero padding is part of spec.pad (symmetric).
-  void run(Gpu& g, const ConvSpec& s, const float* w, const float* bias, const float* x, int N, int T, float* y);
+  // Copies one layer's weights (PyTorch layout) to the card in the layout run() reads. Owned by this object.
+  const float* load(const ConvSpec& s, const float* host_w);
+  // y[N,cout,Tout] = conv(x[N,cin,T]) + bias; w is what load() returned for s. Zero padding is s.pad on both sides.
+  void run(Gpu& g, const ConvSpec& s, const float* w, const float* bias, const float* x, int N, int T, float* y,
+           const Fuse& f = {});
   ~Conv();
 
  private:
-  struct Plan {
-    cudnnTensorDescriptor_t xd, yd, bd;
-    cudnnFilterDescriptor_t wd;
-    cudnnConvolutionDescriptor_t cd;
-    int algo;
-    size_t ws;
-    int tout;
-  };
-  std::map<std::tuple<int, int, int, int, int, int, int, int, int>, Plan> plans_;
-  DBuf ws_;
+  std::vector<float*> owned_;
+  DBuf col_;  // unfolded input of the cuBLAS layers
+  DBuf ws_;   // partial sums of a split vck convolution
 };
 
 // Estimator attention (full, per-row key length): q/k/v/o with element strides (b, h, t); head dim 64.

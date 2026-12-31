@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, fileName, giveBack, grow, has, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, list, loadPictures, manifest, moveToCloud, missing, note, onDevice, params, placed, precisionOf, problem, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, fileName, giveBack, grow, has, hashOf, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, list, loadPictures, manifest, moveToCloud, missing, note, onDevice, openHash, params, placed, precisionOf, problem, quote, said, screenOf, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -511,7 +511,7 @@ export function add(what) {
   delete take.preview;
   S.takes.push(take);
   queue.push(take);
-  const open = take.kind === S.kind; // preparing pictures takes a moment, and the other screen may be open by now
+  const open = screenOf(take) === S.screen; // preparing pictures takes a moment, and the other screen may be open by now
   if (open) $("#tiles").prepend(tile(take));
   if (now?.take.kind !== take.kind || current()?.done) select(take);
   if (open && matchMedia("(max-width:860px)").matches) $("#stage").scrollIntoView({block: "start"}); // there the results are under the form
@@ -553,7 +553,7 @@ async function work() {
       if (!event.steps) { last = event; continue; }
       if (event.preview_b64 && previewTakes.has(take)) {
         const shown = await paintPreview($("#stage canvas"), event.preview_b64, job.stop.signal, () => now === job &&
-          previewTakes.has(take) && S.kind === take.kind && S[take.kind].model === take.model && current() === take);
+          previewTakes.has(take) && S.screen === screenOf(take) && S[take.kind].model === take.model && current() === take);
         if (shown) { job.preview = true; tell(); }
       }
       abortIfStopped(job);
@@ -575,7 +575,7 @@ async function work() {
       if (!seen || !S.takes.includes(take)) return;
       Object.assign(take, seen);
       retile(take);
-      if (S.kind === take.kind && S.on === take.id) drawPlayer();
+      if (S.screen === screenOf(take) && S.on === take.id) drawPlayer();
       return amend(take, seen);
     });
   } catch (error) {
@@ -696,17 +696,17 @@ export function cancelCloud(kind) {
   for (const take of queue.filter(held).reverse()) usePicture(take, "cancel"); // the waiting ones first, so that none starts
   if (now && held(now.take)) now.stop.abort();
 }
-export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...listed(S.kind).map(tile)); };
+export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...listed(S.screen).map(tile)); };
 // One press for the whole queue of the screen on show, once there is more than one.
 function drawQueue() {
-  const n = picturesAsked().filter(take => take.kind === S.kind).length, button = $("#cancel-all");
+  const n = picturesAsked().filter(take => screenOf(take) === S.screen).length, button = $("#cancel-all");
   button.hidden = n < 2;
   button.textContent = t("Cancel all {0}", n);
 }
 export function cancelAll() {
   // The waiting ones first, so that none of them starts, the newest of them first, so that its words are the ones given back.
-  for (const take of queue.filter(take => take.kind === S.kind).reverse()) usePicture(take, "cancel");
-  if (now?.take.kind === S.kind) usePicture(now.take, "cancel");
+  for (const take of queue.filter(take => screenOf(take) === S.screen).reverse()) usePicture(take, "cancel");
+  if (now && screenOf(now.take) === S.screen) usePicture(now.take, "cancel");
 }
 export function retile(take) {
   const old = document.getElementById("t-" + take.id), focus = old?.contains(document.activeElement);
@@ -715,7 +715,7 @@ export function retile(take) {
 }
 function redraw(take, fresh) {
   retile(take);
-  if (S.kind === take.kind && S.on === take.id) select(take, take.kind, fresh);
+  if (S.screen === screenOf(take) && S.on === take.id) select(take, S.screen, fresh);
 }
 // A completed image or video can grow the stage after the focused tile was restored.
 function rememberRetryFocus(take, replay) {
@@ -949,14 +949,13 @@ export async function drawStage(fresh) {
 }
 export const pictureTools = take => (take.kind === "upscale" ? tool("again", t("Upscale again")) + tool("edit", t("Change the settings")) : tool("again", t("Make another")) + tool("edit", t("Change the prompt")))
   + (take.kind === "image" || take.kind === "upscale" && !take.film ? tool("image", t("Use as a reference")) + tool("video", t("Make a video from it")) : take.kind === "video" ? tool("next", t("Continue from the last frame")) : "")
-  + (take.kind !== "upscale" && list("upscale").length ? tool("upscale", t("Upscale")) : "") + tool("save", esc(t("Save {0}", take.format.toUpperCase())));
+  + (list("upscale").length ? `<button type="button" class="chip" id="tool-upscale" data-tool="upscale">${icon("upscale")}<span>${t("Upscale")}</span></button>` : "") + tool("save", esc(t("Save {0}", take.format.toUpperCase())));
 export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), take.width && ltr(`${take.width} x ${take.height}`), take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), take.set.seed !== undefined && t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
 
 // Returns nothing where the common tools of every result do the work.
-const start = (kind, blob, name) => { // from a result
+const start = (kind, blob, name, media) => { // from a result
   for (const role of ["image", "video"]) S[kind].refs[role]?.slice().forEach(() => unref(kind, role, 0));
-  S.kind = kind;
-  location.hash = {image: "images", video: "video", upscale: "upscale"}[kind];
+  openHash(hashOf(kind, media));
   return addRefs([new File([blob], name, {type: blob.type || "image/png"})], "image").then(() => $(kind === "upscale" ? "#go" : "#text")?.focus());
 };
 export function usePicture(take, name) {
@@ -995,7 +994,7 @@ export function usePicture(take, name) {
   else if (name === "large") { if (document.fullscreenElement) document.exitFullscreen(); else $("#stage").requestFullscreen?.(); }
   else if (["image", "video", "next", "upscale", "save"].includes(name)) soundOf(take).then(async file => {
     if (name === "save") download(file, take.kind === "upscale" ? `${take.text.replace(/\.[^.]*$/, "").slice(0, 40)}-upscaled` : take.text.slice(0, 40), take.format);
-    else if (name === "upscale") await start("upscale", file, fileName(take.text.slice(0, 40), take.format));
+    else if (name === "upscale") await start("upscale", file, fileName((take.kind === "upscale" ? take.text.replace(/\.[^.]*$/, "") : take.text).slice(0, 40), take.format), screenOf(take));
     else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
     else await start(name, file, "picture.png");
   }).catch(() => missing(take, t("This one is no longer in the browser.")));
@@ -1007,6 +1006,7 @@ async function edit(take) {
   if (!S.models.has(take.model)) return note(t("That model is not in this version."));
   if (take.cloud && !cloud.opened) return note(t("Open KittenML Cloud from the model list first."));
   if (!take.cloud && await useDevice(take.model, take.device) === false) return;
+  openHash(hashOf(take.kind, screenOf(take))); // the form of this result, before it is filled
   const at = S[take.kind];
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values, ...take.set.width && {width: take.set.width, height: take.set.height}};

@@ -193,7 +193,8 @@ struct Perth::Impl {
       c.s.cin = (int)t.shape[1];
       c.s.k = (int)t.shape[2];
       c.s.pad = (c.s.k - 1) / 2;
-      c.w = pk.dev(n + ".weight");
+      c.w = conv.load(c.s, reinterpret_cast<const float*>(t.data));
+      pk.drop_host(n + ".weight");
       c.b = pk.dev(n + ".bias");
       c.act = i < 6;
       layers.push_back(c);

@@ -761,13 +761,6 @@ check_engines() {
     engines=$(python3 "$sources/tools/package_release.py" check "$platform" "$backend" build/only-package \
         --only "$only" --check-only </dev/null) || exit 2
     say engines "$engines"
-    # Chatterbox Turbo's CUDA engine is the one that needs more than the toolkit. The Docker build has it.
-    case "$method $backend, $engines, " in
-        'native cuda,'*' turbo, '*)
-            [ -e /usr/include/x86_64-linux-gnu/cudnn.h ] || [ -e /usr/include/cudnn.h ] ||
-                [ -e "$CUDA_PATH/include/cudnn.h" ] || die 'the turbo engine also needs cuDNN 9' \
-                "install libcudnn9-cuda-12 and libcudnn9-dev-cuda-12 from NVIDIA's apt repository, or use Docker" 3 ;;
-    esac
 }
 
 # Only the missing packages, from the apt sources this computer has. Nothing is removed, no source is added and
