@@ -23,6 +23,7 @@ multimodal run kokoro "Hello" -o hello.wav
 - It builds `main`. For another version, put a branch, tag or commit after the names, or set `$env:MULTIMODAL_VERSION` on Windows.
 - It replaces the installed version. To install a release again in the same PowerShell window, first run `Remove-Item Env:MULTIMODAL_ONLY`.
 - It needs 10 to 12 GB of free disk, or 30 GB for a GPU.
+- A first build can take long: about 30 minutes for Kokoro on 8 CPU cores, on Windows. Sources stay in `~/.cache/multimodal-build` (`%LOCALAPPDATA%\mm-src` on Windows); delete that folder to free the space.
 - It lists missing build tools. On Linux and Mac it also installs them, but not Docker, a GPU toolkit, Homebrew or Xcode.
 
 | Computer | Needs |
@@ -33,7 +34,7 @@ multimodal run kokoro "Hello" -o hello.wav
 | Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew |
 | Windows | An NVIDIA GPU with driver 580 or newer and CUDA Toolkit 13.0, or a CPU. AMD GPUs use the CPU build |
 
-Building with Docker for a GPU, and running on NVIDIA under Windows, are not verified yet.
+Building with Docker for a GPU, running on NVIDIA under Windows, and building on a Raspberry Pi board are not verified yet.
 
 | Runner | Models |
 |---|---|
