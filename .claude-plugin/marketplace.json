@@ -1,0 +1,12 @@
+{
+  "name": "multimodal-cpp",
+  "description": "Speech, transcripts, pictures and videos made on your computer with Multimodal.cpp.",
+  "owner": { "name": "KittenML" },
+  "plugins": [
+    {
+      "name": "multimodal",
+      "source": "./plugins/multimodal",
+      "description": "The multimodal skill and the tools of multimodal mcp."
+    }
+  ]
+}

@@ -50,6 +50,98 @@ std::vector<float> to_f32(const ggml_tensor* t, const std::vector<uint8_t>& raw,
   return out;
 }
 
+#ifdef TA_NEON
+// The int8 codes and per-row scales (max / 127) of an n x k float matrix, if every value is exactly code * scale.
+bool int8_rows(const std::vector<float>& w, size_t n, size_t k, std::vector<int8_t>& q, std::vector<float>& scale) {
+  q.resize(n * k);
+  scale.resize(n);
+  for (size_t i = 0; i < n; ++i) {
+    float max = 0;
+    for (size_t c = 0; c < k; ++c) max = std::max(max, std::fabs(w[i * k + c]));
+    scale[i] = max / 127.f;
+    for (size_t c = 0; c < k; ++c) {
+      const float v = max > 0 ? w[i * k + c] / scale[i] : 0.f, r = std::nearbyint(v);
+      if (std::fabs(v - r) > 1e-3f) return false;
+      q[i * k + c] = static_cast<int8_t>(r);
+    }
+  }
+  return true;
+}
+#endif
+
+#ifdef TA_NEON
+// ggml's Q4_0 matrix (blocks of 32 values: f16 step, then the low and high halves as nibbles) as a QMat with groups of
+// 64, when each pair of blocks has one step (the publisher's int4 packs); else empty (ggml's kernel is used).
+QMat q4_0_mat(const uint8_t* data, size_t rows, size_t cols) {
+  constexpr size_t kBlock = 2 + 16;
+  const size_t stride = cols / 32 * kBlock;
+  const auto step = [&](size_t i, size_t b) {
+    uint16_t d;
+    std::memcpy(&d, data + i * stride + b * kBlock, sizeof d);
+    return d;
+  };
+  for (size_t i = 0; i < rows; ++i) {
+    for (size_t g = 0; g < cols / 64; ++g) {
+      if (step(i, 2 * g) != step(i, 2 * g + 1)) return {};
+    }
+  }
+  QMat m = QMat::shape(rows, cols, 64, true);
+  for (size_t i = 0; i < rows; ++i) {
+    uint8_t* p = m.w.data() + m.row_offset(i);
+    for (size_t b = 0; b < cols / 32; ++b) {
+      const uint8_t* qs = data + i * stride + b * kBlock + 2;
+      // a Q4_0 block's low nibbles are its first 16 values, its high nibbles the rest, both + 8; a QMat byte holds
+      // value j (low nibble) and value j + 8 (high) of a run of 16, in two's complement: ^ 0x88 takes the 8 off both
+      const uint8x8_t lo = vld1_u8(qs), hi = vld1_u8(qs + 8), flip = vdup_n_u8(0x88);
+      vst1_u8(p + 2 * b * 64, veor_u8(vorr_u8(vand_u8(lo, vdup_n_u8(0x0F)), vshl_n_u8(hi, 4)), flip));
+      vst1_u8(p + (2 * b + 1) * 64, veor_u8(vorr_u8(vshr_n_u8(lo, 4), vand_u8(hi, vdup_n_u8(0xF0))), flip));
+    }
+    for (size_t g = 0; g < cols / 64; ++g) m.scale_of(i, g) = ggml_fp16_to_fp32(static_cast<ggml_fp16_t>(step(i, 2 * g))) / 16.f;
+  }
+  return m;
+}
+#endif
+
+#ifdef TA_NEON
+// The publisher's int4 matrices whose width is no multiple of 32 are float in the GGUF (ggml's Q4_0 cannot hold them).
+// Their codes come back exactly: per row and group of 64 (the last padded with zeros) every value is a code of
+// -8..7 times max / m for one m. Empty if the matrix is not of that kind (a float model).
+QMat int4_mat(const std::vector<float>& w, size_t rows, size_t cols) {
+  const size_t padded = (cols + 63) / 64 * 64, groups = padded / 64;
+  std::vector<int8_t> codes(rows * padded, 0);
+  std::vector<float> steps(rows * groups, 0.f);
+  for (size_t i = 0; i < rows; ++i) {
+    for (size_t g = 0; g < groups; ++g) {
+      const float* v = w.data() + i * cols + g * 64;
+      const size_t n = std::min<size_t>(64, cols - g * 64);
+      float max = 0;
+      for (size_t c = 0; c < n; ++c) max = std::max(max, std::fabs(v[c]));
+      if (max == 0) continue;
+      bool found = false;
+      for (const int m : {7, 8, 6, 5, 4, 3, 2, 1}) {
+        const float step = max / static_cast<float>(m);
+        size_t c = 0;
+        for (; c < n; ++c) {
+          const float x = v[c] / step, r = std::nearbyint(x);
+          if (std::fabs(x - r) > 1e-4f || r > 7 || r < -8) break;
+          codes[i * padded + g * 64 + c] = static_cast<int8_t>(r);
+        }
+        if (c < n) continue;
+        steps[i * groups + g] = step;
+        found = true;
+        break;
+      }
+      if (!found) return {};
+    }
+  }
+  QMat q = QMat::pack(
+      rows, padded, 64, true, [&](size_t i, size_t c) { return codes[i * padded + c]; },
+      [&](size_t i, size_t g) { return steps[i * groups + g]; });
+  q.width = cols;
+  return q;
+}
+#endif
+
 // ggml's CPU_REPACK buffer type, or null (no CPU backend, or one built without it).
 ggml_backend_buffer_type_t cpu_repack_type(ggml_backend_t backend) {
   ggml_backend_dev_t dev = ggml_backend_get_device(backend);
@@ -147,11 +239,18 @@ void sigmoid_op(ggml_tensor* dst, const ggml_tensor* a, const ggml_tensor* b, in
   over_rows(dst, ith, nth, [&](int64_t r, int64_t o, int64_t n) { mul_gate(row(a, r) + o, row(b, r) + o, row(dst, r) + o, n, false); });
 }
 
+#ifdef TA_NEON
+// The publisher computes these attention products with int8 operands from this many query and key frames up
+// (gemm_attn_qk, gemm_attn_wv in src/kernels.rs).
+constexpr int64_t kIntegerAttention = 128;
+#endif
+
 // Attention scores with relative positions, [tk, t, heads]: q_i . k_j + p_i . proj(t - 1 - i + j) + mask, from
 // q [qd, t, heads], k [qd, tk, heads], p [pd, t, heads], proj [pd, np = tk + t - 1, heads] and an optional mask
 // [tk, 1 or t]; on ARM also their softmax. One op for what is otherwise two matmuls with a tiny depth (ggml's CPU
 // backend runs those at 2-5 GFLOP/s), a shifted copy and the mask.
-void attention_op(ggml_tensor* dst, int ith, int nth, void*) {
+// `int8_model`: the Weights of an int4 model (see Weights::int4_model), else null.
+void attention_op(ggml_tensor* dst, int ith, int nth, void* int8_model) {
   const ggml_tensor *q = dst->src[0], *k = dst->src[1], *p = dst->src[2], *proj = dst->src[3];
   const int64_t qd = q->ne[0], t = q->ne[1], heads = q->ne[2], tk = k->ne[1], pd = p->ne[0], np = proj->ne[1];
   const auto at = [](const ggml_tensor* x, int64_t i1, int64_t i2) {
@@ -159,31 +258,89 @@ void attention_op(ggml_tensor* dst, int ith, int nth, void*) {
   };
   thread_local std::vector<float> keys, pos;  // this head's k and proj, component by component
   int64_t head = -1;
-  for (int64_t r = heads * t * ith / nth; r < heads * t * (ith + 1) / nth; ++r) {
+#ifdef TA_NEON
+  const size_t group = qd % 64 == 0 ? 64 : qd % 32 == 0 ? 32 : 16;
+  const bool int8 = int8_model && t >= kIntegerAttention && tk >= kIntegerAttention && QMat::usable(static_cast<size_t>(qd), group, false);
+  thread_local QMat scores;  // this head's k as int8
+#else
+  (void)int8_model;
+  const bool int8 = false;
+#endif
+  for (int64_t r = heads * t * ith / nth, end = heads * t * (ith + 1) / nth; r < end;) {
     const int64_t h = r / t, i = r % t;
+    const int m = static_cast<int>(std::min<int64_t>({int8 ? 8 : 1, t - i, end - r}));
+    r += m;
     if (h != head) {
       head = h;
       keys.resize(static_cast<size_t>(qd * tk));
       pos.resize(static_cast<size_t>(pd * np));
-      for (int64_t j = 0; j < tk; ++j) {
+#ifdef TA_NEON
+      if (int8) qmat_from_floats(at(k, 0, h), k->nb[1] / sizeof(float), static_cast<size_t>(tk), static_cast<size_t>(qd), group, scores);
+#endif
+      for (int64_t j = 0; !int8 && j < tk; ++j) {
         for (int64_t d = 0; d < qd; ++d) keys[d * tk + j] = at(k, j, h)[d];
       }
       for (int64_t j = 0; j < np; ++j) {
         for (int64_t d = 0; d < pd; ++d) pos[d * np + j] = at(proj, j, h)[d];
       }
     }
-    float* out = at(dst, i, h);
-    mix(at(q, i, h), keys.data(), static_cast<size_t>(tk), static_cast<size_t>(qd), out, static_cast<size_t>(tk), false);
-    mix(at(p, i, h), pos.data() + (t - 1 - i), static_cast<size_t>(np), static_cast<size_t>(pd), out, static_cast<size_t>(tk), true);
-    if (const ggml_tensor* mask = dst->src[4]) {
-      const float* m = at(mask, mask->ne[1] == 1 ? 0 : i, 0);
-      for (int64_t j = 0; j < tk; ++j) out[j] += m[j];
-    }
 #ifdef TA_NEON
-    softmax(out, static_cast<size_t>(tk));
+    if (int8) {
+      const float* rows[8];
+      float* outs[8];
+      for (int j = 0; j < m; ++j) rows[j] = at(q, i + j, h), outs[j] = at(dst, i + j, h);
+      scores.mm(rows, m, outs);
+    }
 #endif
+    for (int j = 0; j < m; ++j) {
+      float* out = at(dst, i + j, h);
+      if (!int8) mix(at(q, i + j, h), keys.data(), static_cast<size_t>(tk), static_cast<size_t>(qd), out, static_cast<size_t>(tk), false);
+      mix(at(p, i + j, h), pos.data() + (t - 1 - i - j), static_cast<size_t>(np), static_cast<size_t>(pd), out, static_cast<size_t>(tk), true);
+      if (const ggml_tensor* mask = dst->src[4]) {
+        const float* bias = at(mask, mask->ne[1] == 1 ? 0 : i + j, 0);
+        for (int64_t c = 0; c < tk; ++c) out[c] += bias[c];
+      }
+#ifdef TA_NEON
+      softmax(out, static_cast<size_t>(tk));
+#endif
+    }
   }
 }
+
+// y += b (our linear layers' bias, src1 when there is one) on n values: one pass fewer than a separate ggml add.
+inline void add_bias(float* y, const float* b, size_t n) {
+  size_t c = 0;
+#ifdef TA_NEON
+  for (; c + 4 <= n; c += 4) vst1q_f32(y + c, vaddq_f32(vld1q_f32(y + c), vld1q_f32(b + c)));
+#endif
+  for (; c < n; ++c) y[c] += b[c];
+}
+
+#ifdef TA_NEON
+// y = x W^T (+ b) for int4 W with int8 activations (QMat), split over the rows of x.
+void qmat_op(ggml_tensor* dst, int ith, int nth, void* weights) {
+  const QMat& w = *static_cast<const QMat*>(weights);
+  const ggml_tensor* x = dst->src[0];
+  const int64_t n = ggml_nrows(dst), end = n * (ith + 1) / nth;
+  thread_local std::vector<float> padded;  // rows of x with the zero columns of a padded matrix
+  const size_t width = static_cast<size_t>(x->ne[0]);
+  if (width < w.cols) padded.assign(8 * w.cols, 0.f);
+  for (int64_t r = n * ith / nth; r < end; r += 8) {
+    const int m = static_cast<int>(std::min<int64_t>(8, end - r));
+    const float* in[8];
+    float* out[8];
+    for (int j = 0; j < m; ++j) in[j] = row(x, r + j), out[j] = row(dst, r + j);
+    for (int j = 0; width < w.cols && j < m; ++j) {
+      std::memcpy(padded.data() + static_cast<size_t>(j) * w.cols, in[j], width * sizeof(float));
+      in[j] = padded.data() + static_cast<size_t>(j) * w.cols;
+    }
+    w.mm(in, m, out);
+    if (dst->src[1]) {
+      for (int j = 0; j < m; ++j) add_bias(out[j], static_cast<const float*>(dst->src[1]->data), w.rows);
+    }
+  }
+}
+#endif
 
 // y = x W^T for int8 W with 16-bit activations (Wide8), split over the rows of x.
 void wide_op(ggml_tensor* dst, int ith, int nth, void* weights) {
@@ -196,6 +353,9 @@ void wide_op(ggml_tensor* dst, int ith, int nth, void* weights) {
     float* out[4];
     for (int j = 0; j < m; ++j) in[j] = row(x, r + j), out[j] = row(dst, r + j);
     w.mm(in, m, out);
+    if (dst->src[1]) {
+      for (int j = 0; j < m; ++j) add_bias(out[j], static_cast<const float*>(dst->src[1]->data), w.rows);
+    }
   }
 }
 
@@ -207,8 +367,44 @@ struct ConvOp {
   const Swoosh* act;
   int stride_t, stride_f, pad_f;
 };
+#ifdef TA_NEON
+// conv_op for the narrow layers: P output points at a time straight from the input (conv_points).
+template <int P, int Q>
+void direct_conv(ggml_tensor* dst, int ith, int nth, const ConvOp& op) {
+  const ggml_tensor *x = dst->src[0], *bias = dst->src[1];
+  const int64_t in = op.k->in, f = x->ne[1], of = dst->ne[1], n = ggml_nrows(dst), end = n * (ith + 1) / nth;
+  const float *data = static_cast<const float*>(x->data), *b = static_cast<const float*>(bias->data);
+  float* out = static_cast<float*>(dst->data);
+  thread_local std::vector<float> zero, spill;
+  zero.assign(static_cast<size_t>(in), 0.f);
+  spill.resize(P * 4 * Q);
+  const float* src[P][9];
+  for (int64_t r = n * ith / nth; r < end; r += P) {
+    const int m = static_cast<int>(std::min<int64_t>(P, end - r));
+    for (int j = 0; j < P; ++j) {
+      const int64_t p = r + std::min(j, m - 1), fo = p % of, to = p / of;  // the last block repeats its last point
+      for (int64_t tt = 0; tt < 3; ++tt) {
+        for (int64_t a = 0; a < 3; ++a) {
+          const int64_t i = fo * op.stride_f + a - op.pad_f;
+          src[j][a + 3 * tt] = i < 0 || i >= f ? zero.data() : data + in * (i + f * (to * op.stride_t + tt));
+        }
+      }
+    }
+    float* y = m == P ? out + 4 * Q * r : spill.data();
+    conv_points<P, Q>(op.k->w.data(), static_cast<int>(in), src, y);
+    for (int j = 0; j < P; ++j) {
+      for (int c = 0; c < 4 * Q; c += 4) vst1q_f32(y + 4 * Q * j + c, vaddq_f32(vld1q_f32(y + 4 * Q * j + c), vld1q_f32(b + c)));
+    }
+    swoosh(y, y, static_cast<size_t>(P) * 4 * Q, *op.act);
+    if (y == spill.data()) std::memcpy(out + 4 * Q * r, y, static_cast<size_t>(m) * 4 * Q * sizeof(float));
+  }
+}
+#endif
 void conv_op(ggml_tensor* dst, int ith, int nth, void* params) {
   const ConvOp& op = *static_cast<const ConvOp*>(params);
+#ifdef TA_NEON
+  if (op.k->direct) return op.k->out == 8 ? direct_conv<8, 2>(dst, ith, nth, op) : direct_conv<2, 8>(dst, ith, nth, op);
+#endif
   const ggml_tensor *x = dst->src[0], *bias = dst->src[1];
   const size_t in = static_cast<size_t>(op.k->in), out = static_cast<size_t>(op.k->out), pad = panel_rows(out);
   const int64_t f = x->ne[1], of = dst->ne[1], n = ggml_nrows(dst), end = n * (ith + 1) / nth;
@@ -234,7 +430,8 @@ void conv_op(ggml_tensor* dst, int ith, int nth, void* params) {
       src[j] = v;
       acc[j] = sums.data() + static_cast<size_t>(j) * pad;
     }
-    panel_mm(op.k->w.data(), pad / kPanel, 9 * in, src, m, acc);
+    if (op.k->wide.rows) op.k->wide.mm(src, m, acc);
+    else panel_mm(op.k->w.data(), pad / kPanel, 9 * in, src, m, acc);
     for (int j = 0; j < m; ++j) {
       for (size_t c = 0; c < out; ++c) acc[j][c] += b[c];
       swoosh(acc[j], static_cast<float*>(dst->data) + static_cast<int64_t>(out) * (r + j), out, *op.act);
@@ -258,6 +455,7 @@ void panel_op(ggml_tensor* dst, int ith, int nth, void* weights) {
     for (int j = 0; j < m; ++j) src[j] = row(x, r + j), acc[j] = pad == out ? row(dst, r + j) : spill.data() + static_cast<size_t>(j) * pad;
     panel_mm(w.w.data(), pad / kPanel, in, src, m, acc);
     for (int j = 0; pad != out && j < m; ++j) std::memcpy(row(dst, r + j), acc[j], out * sizeof(float));
+    for (int j = 0; dst->src[1] && j < m; ++j) add_bias(row(dst, r + j), static_cast<const float*>(dst->src[1]->data), out);
   }
 }
 
@@ -285,13 +483,48 @@ void bias_norm_op(ggml_tensor* dst, const ggml_tensor* x, const ggml_tensor* b, 
 // The attention's weighted values, [width, t] from v [width, tk] and weights w [tk, t, heads]: per head, output frame i
 // is the sum over j of w[j, i] v[:, j]. As a ggml matmul the inner dimension is tk, and unless that is a multiple of the
 // vector width the CPU backend computes one dot product per output.
-void values_op(ggml_tensor* dst, int ith, int nth, void*) {
+void values_op(ggml_tensor* dst, int ith, int nth, void* int8_model) {
   const ggml_tensor *v = dst->src[0], *w = dst->src[1];
   const int64_t t = w->ne[1], heads = w->ne[2];
   const size_t tk = static_cast<size_t>(w->ne[0]), d = static_cast<size_t>(v->ne[0] / heads), pad = panel_rows(d);
   thread_local std::vector<float> columns, spill;  // this head's values for panel_mm; whole panels of output
   spill.resize(4 * pad);
   int64_t head = -1;
+#ifdef TA_NEON
+  // the publisher's int8 product: weights in groups of 64 frames, the last group padded with zeros
+  const size_t frames = (tk + 63) / 64 * 64;
+  if (int8_model && t >= kIntegerAttention && tk >= static_cast<size_t>(kIntegerAttention) && QMat::usable(frames, 64, false)) {
+    thread_local QMat values;  // this head's v transposed, [d, frames], as int8
+    thread_local std::vector<float> dense, padded;
+    padded.resize(8 * frames);
+    for (int64_t r = heads * t * ith / nth, end = heads * t * (ith + 1) / nth; r < end;) {
+      const int64_t h = r / t, i = r % t;
+      const size_t at = static_cast<size_t>(h) * d;
+      if (h != head) {
+        head = h;
+        dense.assign(d * frames, 0.f);
+        for (size_t j = 0; j < tk; ++j) {
+          const float* column = row(v, static_cast<int64_t>(j)) + at;
+          for (size_t c = 0; c < d; ++c) dense[c * frames + j] = column[c];
+        }
+        qmat_from_floats(dense.data(), frames, d, frames, 64, values);
+      }
+      const int m = static_cast<int>(std::min<int64_t>({8, t - i, end - r}));
+      const float* src[8];
+      float* out[8];
+      for (int j = 0; j < m; ++j) {
+        float* weights = padded.data() + static_cast<size_t>(j) * frames;
+        std::memcpy(weights, row(w, h * t + i + j), tk * sizeof(float));
+        std::fill(weights + tk, weights + frames, 0.f);
+        src[j] = weights;
+        out[j] = row(dst, i + j) + at;
+      }
+      values.mm(src, m, out);
+      r += m;
+    }
+    return;
+  }
+#endif
   for (int64_t r = heads * t * ith / nth, end = heads * t * (ith + 1) / nth; r < end;) {
     const int64_t h = r / t, i = r % t;
     const size_t at = static_cast<size_t>(h) * d;
@@ -381,15 +614,21 @@ struct Graph {
 
   ggml_tensor* weight(const std::string& name) const { return w.tensor(name); }
   // x [in, ...] through our own kernel: [out, ...].
+  void* int8_model() const { return w.int4_model() ? const_cast<Weights*>(&w) : nullptr; }
   ggml_tensor* host_linear(ggml_tensor* x, const std::string& name, int64_t in, int64_t out, ggml_custom_op_t op, const void* m) {
     if (in != x->ne[0]) fail("bad shape of " + name + ".w");
     if (!ggml_is_contiguous(x)) x = ggml_cont(c, x);
-    ggml_tensor* args[] = {x};
-    ggml_tensor* y = ggml_custom_4d(c, GGML_TYPE_F32, out, x->ne[1], x->ne[2], x->ne[3], args, 1, op, GGML_N_TASKS_MAX,
-                                    const_cast<void*>(m));
-    return w.has(name + ".b") ? ggml_add(c, y, weight(name + ".b")) : y;
+    ggml_tensor* args[] = {x, w.has(name + ".b") ? weight(name + ".b") : nullptr};
+    if (args[1] && ggml_nelements(args[1]) != out) fail("bad shape of " + name + ".b");  // the kernel adds `out` of them
+    return ggml_custom_4d(c, GGML_TYPE_F32, out, x->ne[1], x->ne[2], x->ne[3], args, args[1] ? 2 : 1, op, GGML_N_TASKS_MAX,
+                          const_cast<void*>(m));
   }
   ggml_tensor* linear(ggml_tensor* x, const std::string& name) {
+#ifdef TA_NEON
+    if (const QMat* q = w.qmat(name + ".w")) {  // CPU: int4 weights, int8 activations
+      return host_linear(x, name, static_cast<int64_t>(q->width ? q->width : q->cols), static_cast<int64_t>(q->rows), qmat_op, q);
+    }
+#endif
     if (const Wide8* m8 = w.wide(name + ".w")) {  // CPU: int8 weights, 16-bit activations
       return host_linear(x, name, static_cast<int64_t>(m8->cols), static_cast<int64_t>(m8->rows), wide_op, m8);
     }
@@ -450,7 +689,7 @@ struct Graph {
     const int64_t t = q->ne[1], tk = k->ne[1], np = proj->ne[1], heads = q->ne[2];
     if (cpu) {
       ggml_tensor* args[] = {q, k, p, proj, mask};
-      ggml_tensor* a = ggml_custom_4d(c, GGML_TYPE_F32, tk, t, heads, 1, args, mask ? 5 : 4, attention_op, GGML_N_TASKS_MAX, nullptr);
+      ggml_tensor* a = ggml_custom_4d(c, GGML_TYPE_F32, tk, t, heads, 1, args, mask ? 5 : 4, attention_op, GGML_N_TASKS_MAX, int8_model());
 #ifdef TA_NEON
       return a;
 #else
@@ -471,7 +710,7 @@ struct Graph {
     const int64_t t = w_->ne[1], tk = w_->ne[0];
     if (cpu) {
       ggml_tensor* args[] = {v, w_};
-      return ggml_custom_4d(c, GGML_TYPE_F32, d * heads, t, 1, 1, args, 2, values_op, GGML_N_TASKS_MAX, nullptr);
+      return ggml_custom_4d(c, GGML_TYPE_F32, d * heads, t, 1, 1, args, 2, values_op, GGML_N_TASKS_MAX, int8_model());
     }
     ggml_tensor* vt = ggml_cont(c, ggml_permute(c, ggml_reshape_3d(c, v, d, heads, tk), 1, 2, 0, 3));  // [tk, d, heads]
     ggml_tensor* o = ggml_mul_mat(c, vt, w_);                                                          // [d, t, heads]
@@ -982,6 +1221,9 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
     return scales;
   };
   std::vector<std::pair<std::string, ggml_tensor*>> uploads;  // backend tensors, filled once their buffers exist
+#ifdef TA_NEON
+  for (const std::string& name : names) int4_model_ = int4_model_ || ggml_get_tensor(f.meta, name.c_str())->type == GGML_TYPE_Q4_0;
+#endif
   for (const std::string& name : names) {
     const ggml_tensor* t = ggml_get_tensor(f.meta, name.c_str());
     if (name.size() > 6 && name.ends_with(".scale") && names.count(name.substr(0, name.size() - 6))) {
@@ -1019,6 +1261,27 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
           for (size_t tap = 0; tap < 9; ++tap) rows[o * in * 9 + tap * in + c] = f[tap + 9 * (c + in * o)];
         }
       }
+#ifdef TA_NEON
+      // int4 models only: these kernels sum in another order, and the last-bit differences are enough to change words
+      // of the q4_k and q8_0 models, whose matrix products round their input to int8.
+      if (int4_model_ && (out == 8 || out == 32)) {  // narrow: convolve directly
+        k.direct = true;
+        k.w.resize(9 * in * out);
+        for (size_t o = 0; o < out; ++o) {
+          for (size_t c = 0; c < in; ++c) {
+            for (size_t tap = 0; tap < 9; ++tap) k.w[(tap * in + c) * out + o] = f[tap + 9 * (c + in * o)];
+          }
+        }
+        continue;
+      }
+      // The converter wrote the publisher's int8 rows of this layer as float; the codes and scales come back exactly.
+      std::vector<int8_t> q;
+      std::vector<float> scale;
+      if (int4_model_ && Wide8::usable(in * 9) && int8_rows(rows, out, in * 9, q, scale)) {
+        k.wide = Wide8::pack(q.data(), scale.data(), out, in * 9);
+        continue;
+      }
+#endif
       k.w = panel_pack(rows.data(), out, in * 9);
       continue;
     }
@@ -1027,6 +1290,15 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
       const std::vector<float> scales;
       const std::vector<float> f = to_f32(t, read(name), &scales);
       const size_t in = static_cast<size_t>(t->ne[0]), out = static_cast<size_t>(t->ne[1]);
+#ifdef TA_NEON
+      if (int4_model_ && QMat::usable(64, 64, true)) {
+        QMat q = int4_mat(f, out, in);
+        if (q.rows) {
+          qmat_[name] = std::move(q);
+          continue;
+        }
+      }
+#endif
       panels_[name] = {panel_pack(f.data(), out, in), static_cast<int>(in), static_cast<int>(out)};
       continue;
     }
@@ -1036,6 +1308,19 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
                                 static_cast<size_t>(t->ne[1]), static_cast<size_t>(t->ne[0]));
       continue;
     }
+#ifdef TA_NEON
+    // int4 matrices used by linear layers: our SMMLA kernel with the publisher's int8 activations
+    if (on_cpu && t->type == GGML_TYPE_Q4_0 && ggml_n_dims(t) == 2 && name.ends_with(".w") &&
+        !name.ends_with(".proj.w") && !name.ends_with(".proj_t.w") && !name.ends_with(".rel.w") &&
+        QMat::usable(static_cast<size_t>(t->ne[0]), 64, true)) {
+      const std::vector<uint8_t> bytes = read(name);
+      QMat q = q4_0_mat(bytes.data(), static_cast<size_t>(t->ne[1]), static_cast<size_t>(t->ne[0]));
+      if (q.rows) {
+        qmat_[name] = std::move(q);
+        continue;
+      }
+    }
+#endif
     ggml_tensor* d = nullptr;
     if (t->type == GGML_TYPE_I8) {  // the front end's matrices (embed.pw1, pw2, out): f32 on the backend
       d = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, t->ne[0], t->ne[1]);
@@ -1106,6 +1391,13 @@ const Wide8* Weights::wide(const std::string& name) const {
   const auto it = wide_.find(name);
   return it == wide_.end() ? nullptr : &it->second;
 }
+
+#ifdef TA_NEON
+const QMat* Weights::qmat(const std::string& name) const {
+  const auto it = qmat_.find(name);
+  return it == qmat_.end() ? nullptr : &it->second;
+}
+#endif
 
 const Weights::Panels* Weights::panels(const std::string& name) const {
   const auto it = panels_.find(name);
