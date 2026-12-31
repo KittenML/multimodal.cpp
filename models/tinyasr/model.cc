@@ -326,7 +326,15 @@ struct Edges {
   const float* scale;  // left then right edge, each k x d
   int64_t k;
 };
+// The two ggml ops this replaces round the product before the add. A fused multiply-add rounds once and changes words
+// on Arm (q4_k), so keep the compiler from contracting here.
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
 void edge_op(ggml_tensor* dst, const ggml_tensor* causal, const ggml_tensor* chunk, int ith, int nth, void* params) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
   const Edges& e = *static_cast<const Edges*>(params);
   const int64_t d = dst->ne[0], t = dst->ne[1], k = e.k;
   for (int64_t i = t * ith / nth; i < t * (ith + 1) / nth; ++i) {
@@ -733,7 +741,7 @@ struct Graph {
 #ifdef TA_NEON
       return a;
 #else
-      return ggml_soft_max_inplace(c, a);  // the scores are not read again: one [tk, t, heads] less
+      return ggml_soft_max(c, a);
 #endif
     }
     ggml_tensor* m = ggml_mul_mat(c, proj, p);  // [np, t, heads]
