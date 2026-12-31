@@ -124,7 +124,8 @@
     "bf16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [
         "cpu",
@@ -132,6 +133,9 @@
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -168,6 +172,11 @@
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
             }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
           }
         }
       },
@@ -185,11 +194,16 @@
     },
     "f32": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -218,16 +232,46 @@
         },
         "options": {
           "device": "CUDA0"
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      },
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {
+          "memory_gb": 32.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 32.5
         }
       }
     },
     "f16": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -256,17 +300,53 @@
         },
         "options": {
           "device": "CUDA0"
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      },
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {
+          "memory_gb": 23.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 23.1
         }
       }
     },
     "q8_0": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
       ],
-      "default_on": [],
+      "default_on": [
+        "rocm"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -294,17 +374,58 @@
         },
         "options": {
           "device": "CUDA0"
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      },
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {
+          "memory_gb": 12.7,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 12.7
         }
       }
     },
     "q4_k": {
       "backends": [
-        "cuda"
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
       ],
-      "default_on": [],
+      "default_on": [
+        "metal"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "files": [
@@ -332,8 +453,48 @@
         },
         "options": {
           "device": "CUDA0"
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          }
         }
-      }
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "darwin-arm64"
+      ],
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {
+          "memory_gb": 7.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 7.2
+        },
+        "darwin-arm64": {
+          "memory_gb": 9.6,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 9.6
+        }
+      },
+      "cpu_default_platforms": [
+        "darwin-arm64"
+      ]
     }
   },
   "features": {
