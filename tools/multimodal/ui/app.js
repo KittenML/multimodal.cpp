@@ -10,11 +10,11 @@ import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deplo
 import {captureVoiceTokens, checkVoiceTokens, copied, drawCopy, dropCopy, findVoices, gone, linkQueuedReference, lostSound, pickVoice, quiet, sameSound, stopMic, trackReference, useRecording, useVoices} from "./voices.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const KIND = {speech: t("Speech"), transcription: t("Transcription"), image: t("Image"), video: t("Video")};
+const KIND = {speech: t("Speech"), transcription: t("Transcription"), image: t("Image"), video: t("Video"), upscale: t("Upscaling")};
 const ICON = {
   info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 8v.2",
   cloud: "M7 19a5 5 0 0 1-.9-9.9A6.5 6.5 0 0 1 18.7 11A4 4 0 0 1 18 19Z",
-  speech: "M4 12h2m3-5v10m3-13v16m3-12v8m3-4h2", transcription: "M5 7h14M5 12h14M5 17h9", image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4", video: "M4 6h11v12H4zM15 10l5-3v10l-5-3z",
+  speech: "M4 12h2m3-5v10m3-13v16m3-12v8m3-4h2", transcription: "M5 7h14M5 12h14M5 17h9", image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4", video: "M4 6h11v12H4zM15 10l5-3v10l-5-3z", upscale: "M4 14h6v6H4zM4 10V4h16v16h-6M14 10l4-4m0 0h-4m4 0v4",
   models: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9", down: "M7 10l5 5 5-5", settings: "M4 8h9m4 0h3M4 16h3m4 0h9M15 5.5v5M9 13.5v5", record: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4",
   send: "M12 19V5M6 11l6-6 6 6", again: "M4 12a8 8 0 1 0 3-6.2M4 4v5h5", edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", save: "M12 4v11m-5-4l5 5 5-5M5 20h14", code: "M8 7l-5 5 5 5M16 7l5 5-5 5", star: "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z", bin: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   play: "M8 5l11 7-11 7z", pause: "M7 5h4v14H7zM13 5h4v14h-4z", stop: "M7 7h10v10H7z", copy: "M9 9h11v11H9zM5 15V4h11", next: "M5 12h14M13 6l6 6-6 6", close: "M7 7l10 10M17 7L7 17",
@@ -36,7 +36,7 @@ const S = {
   before: {}, // by model, the size from before a picture set another
 };
 // Every kind has a chosen model, a running job, an open result and a problem. S.model is the one on screen.
-const FIRST_MODEL = {speech: "kokoro", transcription: "kitten-asr-tiny", image: "flux-3-image-klein", video: "wan2.2-ti2v-5b"};
+const FIRST_MODEL = {speech: "kokoro", transcription: "kitten-asr-tiny", image: "flux-3-image-klein", video: "wan2.2-ti2v-5b", upscale: "real-esrgan-x4plus"};
 for (const kind in FIRST_MODEL) S[kind] = {model: store.get(kind + "-model"), stream: store.get(kind + "-stream") !== "off", cloud: false, job: null, on: null, problem: null, refs: {}};
 for (const name of ["model", "job", "on", "problem"]) Object.defineProperty(S, name, {get: () => S[S.kind][name], set: value => { S[S.kind][name] = value; }});
 const KEEP = 500; // results kept in this browser, and every favourite
@@ -354,7 +354,7 @@ function follow() {
     const request = asked || S.after;
     if (S.after?.key === event.model) S.after = null;
     // Another task is open now than the one it was asked for on: nothing starts there, and it is said.
-    if (request.kind && S.kind !== request.kind) return note(request.kind === "transcription" ? t("Download complete. Open Transcribe to continue.") : t("Download complete. Review your changes and press Generate."));
+    if (request.kind && S.kind !== request.kind) return note(request.kind === "transcription" ? t("Download complete. Open Transcribe to continue.") : request.kind === "upscale" ? t("Download complete. Review your changes and press Upscale.") : t("Download complete. Review your changes and press Generate."));
     if (S.job || !S.model || changingDevice(S.model) || jobOf(S.model) !== event.model) return;
     // What was asked for with the download was asked of this computer: it never starts in Cloud.
     if (S.kind === "transcription") { if (S.files.length && !S.files.cloud) useFiles(S.files); }
@@ -362,7 +362,7 @@ function follow() {
       if (S.kind === "speech") speak();
       else if (S.kind in PICTURES && ready(S.model, false) && request.sameDraft) {
         if (S.page === pageOf(S.kind) && request.sameDraft()) create();
-        else note(t("Download complete. Review your changes and press Generate."));
+        else note(S.kind === "upscale" ? t("Download complete. Review your changes and press Upscale.") : t("Download complete. Review your changes and press Generate."));
       }
     }
   };
@@ -500,8 +500,9 @@ async function usePreset(name) {
   drawSettings();
   $(`#fields [data-preset="${CSS.escape(name)}"]`)?.focus({preventScroll: true});
 }
-const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels"};
-const FIRST = ["language", "speed", "instructions", "preset", "steps", "seed"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
+const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels",
+  outscale: "Scale", tile: "Tile size", tile_pad: "Tile overlap", pre_pad: "Border", repeats: "Times to run the model", alpha_upsampler: "Transparency", denoise_strength: "Noise removal"};
+const FIRST = ["language", "speed", "instructions", "preset", "steps", "seed", "outscale", "tile"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
 // A Kokoro voice speaks one language, which the first letter of its name tells: another language is another voice.
 const SPEAKS = {a: "en-US", b: "en-GB", e: "es", f: "fr", h: "hi", i: "it", j: "ja", p: "pt-BR", z: "zh"};
@@ -1616,7 +1617,7 @@ function grow() {
   box.style.flex = "none"; box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 320) + "px"; box.style.flex = ""; // measured unstretched
   drawCast();
   const generate = $("#after-download");
-  if (generate) generate.hidden = !box.value.trim();
+  if (generate) generate.hidden = !asked();
 }
 const chip = (menu, inner, text) => `<button type="button" class="chip" id="c-${menu}" data-menu="${menu}" aria-haspopup="dialog" aria-expanded="${S.menu === menu}" ${text ? `aria-label="${text}" title="${text}"` : ""}>${inner}</button>`;
 // Keep the phase near Generate, even if a search hides the running take in History.
@@ -1715,6 +1716,8 @@ function showRecording() {
   $("#recording").hidden = S.page === "transcribe" || S.transcription.job?.doing !== "Listening";
 }
 
+// Whether there is something to work on: a prompt, or files to upscale.
+const asked = () => S.kind === "upscale" ? !!S.upscale.refs.image?.length : !!box.value.trim();
 function drawDock() {
   renderSpeechProgress();
   if (S.transcription.opening && !S.transcription.opening.wanted()) {
@@ -1741,7 +1744,7 @@ function drawDock() {
   const inside = bar.contains(focus) || $("#mic-action").contains(focus);
   const recording = S.kind === "transcription" && (S.transcription.opening || S.job?.doing === "Listening");
   if (S.kind !== "transcription") $("#mic-action").replaceChildren();
-  const queue = S.kind === "speech" && S.job && ready(m.id), verb = remote ? t("Generate in cloud") : t("Generate");
+  const queue = S.kind === "speech" && S.job && ready(m.id), verb = remote ? t("Generate in cloud") : S.kind === "upscale" ? t("Upscale") : t("Generate");
   const voice = S.kind !== "speech" ? "" : voices(m).length || refRole(m) ? voiceButton(m)
     : presetVoices(m).length === 1 ? `<span id="fixed-voice" class="dim">${esc(t("Voice: {0}", voiceLabel(m)))}</span>` : "";
   const sound = videoSoundKey(model);
@@ -1754,10 +1757,10 @@ function drawDock() {
     + (recording || S.kind === "transcription" && remote && !cloudReady() && !S.job ? "" : S.job ? `<button type="button" class="get end" id="go" data-act="stop">${icon("stop")}${t("Stop")}</button>`
       : remote && !cloudReady() ? `<button type="button" class="get end" id="go" disabled>${S.kind === "transcription" ? t("Record") : verb}</button>`
       : !remote && active(job) ? `<div class="load end">${pulling(key, job)}<button type="button" class="chip" id="go" data-cancel="${esc(key)}">${t("Cancel")}</button></div>`
-      : setup ? `<button type="button" class="get end" id="go" data-how-model="${esc(m.id)}" aria-haspopup="dialog" aria-controls="how-model" aria-describedby="media-setup" title="${esc(t("How to run {0}", m.name))}">${icon("info")}${t("Generate")}</button>`
+      : setup ? `<button type="button" class="get end" id="go" data-how-model="${esc(m.id)}" aria-haspopup="dialog" aria-controls="how-model" aria-describedby="media-setup" title="${esc(t("How to run {0}", m.name))}">${icon("info")}${verb}</button>`
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="get end" id="go" data-act="${S.kind === "speech" ? "speak" : "create"}">${icon("send")}${verb}${matchMedia("(pointer:fine)").matches ? ` <kbd aria-hidden="true">${t("Enter")}</kbd>` : ""}</button>` : ""
-      : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}<span>${load(p)}${media ? `<span id="after-download"${box.value.trim() ? "" : " hidden"}> ${t("and generate")}</span>` : ""}</span></button>` : "")
-    + (setup ? `<span id="media-setup">${esc(m.name)} · ${esc(reason)} ${t("Generate opens setup.")}</span>` : ""));
+      : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}<span>${load(p)}${media ? `<span id="after-download"${asked() ? "" : " hidden"}> ${S.kind === "upscale" ? t("and upscale") : t("and generate")}</span>` : ""}</span></button>` : "")
+    + (setup ? `<span id="media-setup">${esc(m.name)} · ${esc(reason)} ${S.kind === "upscale" ? t("Upscale opens setup.") : t("Generate opens setup.")}</span>` : ""));
   if (S.kind === "transcription") drawRecorder(m, active(job));
   if (changingDevice(m.id)) {
     for (const button of $$("#bar #go:not([data-act=stop],[data-cancel]), #queue-speech, #line-mode")) button.disabled = true;
@@ -1842,7 +1845,7 @@ function drawVoices() {
   if (S.kind in PICTURES) {
     if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); }
     const ask = m && source(m) ? t("For example: {0}", t("A red sailboat drifts on a calm lake in front of green mountains. Suddenly a dense wall of thick white fog pours across the water from the left. It swallows the mountains, the shore and the sky, until the whole picture is white and the sailboat has disappeared in the fog.")) : ASK[S.kind];
-    if (box.placeholder !== ask) { box.placeholder = ask; grow(); }  // room for the whole example
+    if (ask && box.placeholder !== ask) { box.placeholder = ask; grow(); }  // room for the whole example
     return;
   }
   $("#voice-find").hidden = all.length <= 12;
@@ -2091,12 +2094,17 @@ function speechControls(m, order, format, device, set) {
   const reset = `<button type="button" class="chip" id="speech-reset" data-act="defaults" title="${t("Reset speech parameters except the voice")}" ${set ? "" : "disabled"}>${t("Reset")}</button>`;
   return main + `<div class="speech-options">${advanced}${reset}</div>`;
 }
+// What the settings of an upscaler do, where their names do not say it.
+const HINTS = {outscale: t("How much larger the result is. Empty: the model's own scale."), tile: t("0 takes the picture whole. A smaller number needs less memory."), fps: t("For videos. 0 keeps the video's own.")};
+// The file type of an upscaled picture. A video comes out as MP4.
+const typeField = m => `<label>${t("File type")}<select id="f-output_format" data-param="output_format">${[["", t("Same as the input")], ["png", "PNG"], ["jpg", "JPEG"], ["bmp", "BMP"], ["tiff", "TIFF"]].map(([v, name]) => `<option value="${v}" ${v === (S.values[m.id]?.output_format ?? "") ? "selected" : ""}>${name}</option>`).join("")}</select></label>`;
 function modelFields(m, order) {
   let main = "", more = "";
   for (const name of order) {
     if (m.kind === "transcription" && ["max_chunk_sec", "parallel_chunks", "chunk_length", "vad", "vad_threshold"].includes(name)) more += field(m, name);
-    else main += field(m, name);
+    else main += field(m, name) + (m.kind === "upscale" && HINTS[name] ? `<p class="dim">${HINTS[name]}</p>` : "");
   }
+  if (m.kind === "upscale") main += typeField(m);
   return main + (more ? `<details id="asr-options" ${$("#asr-options")?.open ? "open" : ""}><summary>${t("Advanced settings")}${icon("down")}</summary><div>${more}</div></details>` : "");
 }
 const saving = (id, p = precisionOf(id)) => p.offload ? `<label class="check"><input type="checkbox" id="f-offload" data-param="offload" aria-describedby="offload-help" ${saves(id, p) ? "checked" : ""}> ${t("Save graphics memory")}</label><p class="dim" id="offload-help">${t("Slower, but needs less graphics memory: a part of the model waits in main memory.")}</p>` : "";
@@ -2105,7 +2113,7 @@ function settingsHTML(m) {
   const saved = presetsHere(), set = Object.keys(S.values[m.id] ?? {}).some(name => name !== "voice" && name !== "text_encoder");
   const order = [...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))];
   const device = `${remote ? "" : `<label>${t("Precision")}${precisions(entry)}</label>${encoders(entry)}`}${remote ? "" : runOn(entry) && `<label>${t("Run on")}${runOn(entry)}</label><p class="dim">${t("The next request loads the model there. A copy loaded on other hardware stays in memory until it unloads.")}</p>`}`;
-  const format = S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>${t("File type")}<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`;
+  const format = S.kind === "transcription" || S.kind === "upscale" || formats(m).length < 2 ? "" : `<label>${t("File type")}<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`;
   const speech = S.kind === "speech";
   const controls = speech ? speechControls(m, order, format, device, set)
     : `${modelFields(m, order)}${translates(m) && !remote ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> ${t("Translate to English")}</label>` : ""}${device}${remote ? "" : saving(m.id)}${format}`;
@@ -2222,6 +2230,7 @@ function howExample(m) {
     const extra = clone ? " --in ref_audio=voice.wav" + (transcript ? " --in ref_text=voice.txt" : "") : design ? ` --instructions ${quote("A calm, warm voice.")}` : "";
     return [tip, `${quote(words)}${extra} -o speech.wav`, transcript ? t("Use your recording for voice.wav and its exact transcript for voice.txt.") : clone ? t("Replace voice.wav with the reference recording.") : ""];
   }
+  if (m.kind === "upscale") return [t("Add pictures or videos on the Upscale screen and press Upscale."), "photo.png -o large.png", t("Replace photo.png with your file.")];
   const video = m.kind === "video", edit = m.tasks.includes("i2i"), animate = m.tasks.includes("i2v");
   const tip = video ? t("Describe a scene and how it moves, then press Generate.") + (animate ? " " + t("Add an image to animate it.") : "")
     : t("Describe the picture you want and press Generate.") + (edit ? " " + t("To edit a picture, add it with your prompt.") : "");
@@ -2258,7 +2267,7 @@ async function showHow(id, remote) {
     : t("{0} before running.", load(p));
   const facts = [!other && p.id, deviceName(device), !other && p.memory_gb && t("about {0} GB of memory", gbFigure(p.memory_gb))].filter(Boolean);
   const license = /^https:\/\//.test(m.license_url) ? `<a href="${esc(m.license_url)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
-  const canUse = (remote ? cloud.opened && cloud.models.has(id) : installed)
+  const canUse = m.kind in FIRST_MODEL && (remote ? cloud.opened && cloud.models.has(id) : installed)
     && !(m.kind === "transcription" && S.files.length);
   const screen = m.kind in PICTURES ? PAGES[pageOf(m.kind)][0] : t("Playground");
   body.innerHTML = (remote ? `<p><b>KittenML Cloud</b> · ${t("Your input goes to Cloud when you run the model.")} ${cloudReady() ? t("Usage may be billed to your account.") : t("Connect your account and deploy before running.")}</p>` : "")
@@ -2392,7 +2401,7 @@ async function drawRequests() { // from this page and from every app that uses t
 }
 
 // The frame around it
-const PAGES = {create: [t("Speech"), "speech"], transcribe: [t("Transcribe"), "transcription"], images: [t("Images"), "image"], video: [t("Video"), "video"], models: [t("Models"), "models"]};
+const PAGES = {create: [t("Speech"), "speech"], transcribe: [t("Transcribe"), "transcription"], images: [t("Images"), "image"], video: [t("Video"), "video"], upscale: [t("Upscale"), "upscale"], models: [t("Models"), "models"]};
 // An install can have no model of a kind (the Kitten package has no pictures): its screen is left out unless it has results.
 const offered = kind => kind === "models" || !S.models.size || list(kind).length > 0 || S.takes.some(t => t.kind === kind);
 const pages = () => Object.entries(PAGES).filter(([, [, kind]]) => offered(kind));
@@ -2402,7 +2411,7 @@ function side(toggled) { // collapsed to icons on a wide window, opened as a dra
   document.body.classList.toggle("side", toggled);
   $("#side").setAttribute("aria-expanded", narrow.matches === toggled);
 }
-const TALK = {create: t("Speech"), transcribe: t("Transcribe"), images: t("Images"), video: t("Video")};
+const TALK = {create: t("Speech"), transcribe: t("Transcribe"), images: t("Images"), video: t("Video"), upscale: t("Upscale")};
 const talking = () => Object.entries(TALK).filter(([page]) => offered(PAGES[page][1]));
 const here = page => page === S.page && setup !== "settings" ? ' aria-current="page"' : "";
 function drawTabs() {
@@ -2625,7 +2634,8 @@ function useSetup(act, button) {
 const TITLE = {speech: [t("Text to speech"), t("Choose a model and a voice to read your script."), t("Script")],
   transcription: [t("Speech to text"), t("Record with your microphone or choose a file."), t("Audio")],
   image: [t("Images"), t("Describe a picture, or add one to change it."), t("Prompt")],
-  video: [t("Video"), t("Describe a short clip, or start from a frame."), t("Prompt")]};
+  video: [t("Video"), t("Describe a short clip, or start from a frame."), t("Prompt")],
+  upscale: [t("Upscale"), t("Make pictures and videos larger."), t("Files")]};
 function layout(kind) {
   const [title, about, input] = TITLE[kind], picture = kind in PICTURES, studio = $(".studio");
   $(".head h1").textContent = title;
@@ -2645,13 +2655,13 @@ function layout(kind) {
   if (picture) {
     $("#media-options").append($("#voices"), $("#settings"));
     $("#media-options").hidden = false;
-    $("#output .ph h2").textContent = kind === "image" ? t("Canvas") : t("Video preview");
+    $("#output .ph h2").textContent = kind === "image" ? t("Canvas") : kind === "video" ? t("Video preview") : t("Result");
   } else {
     $("#media-options").hidden = true;
     if (kind === "speech") $("#output").before($("#settings"));
     else studio.append($("#settings"));
   }
-  $("#stage").dataset.empty = kind === "video" ? t("Your clip appears here") : t("Your picture appears here");
+  $("#stage").dataset.empty = kind === "video" ? t("Your clip appears here") : kind === "image" ? t("Your picture appears here") : t("The larger file appears here");
   if (picture) $("#output").append($("#player"));
   else (kind === "speech" ? $("#bar") : $("#paper")).before($("#player"));
 }
@@ -2918,7 +2928,7 @@ document.addEventListener("click", async event => {
     S.problem = null;
     const key = jobOf(S.model);
     S.after = {key, kind: S.kind};
-    if (S.kind in PICTURES) S.after = box.value.trim() && $("#after-download:not([hidden])") ? {key, kind: S.kind, sameDraft: sameDraftAfterDownload()} : null;
+    if (S.kind in PICTURES) S.after = asked() && $("#after-download:not([hidden])") ? {key, kind: S.kind, sameDraft: sameDraftAfterDownload()} : null;
     if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate);
     pull(key);
   }
@@ -3155,6 +3165,13 @@ document.addEventListener("keydown", event => {
   else if (event.target.id === "voice-new-name" && event.key === "Enter" && !event.isComposing) { event.preventDefault(); $("#voice-rename").click(); }
   else if (event.target.id === "voice-new-name" && event.key === "Escape") { event.preventDefault(); $("[data-voices=keep]").click(); } // the sheet stays open
   else if (slider && by) { const take = current(); event.preventDefault(); if (take?.done) play(take, Math.max(0, Math.min(take.seconds - .05, position(take) + by))); }
+  // The Upscale screen has no text box: Enter starts it from the page, the files and the settings.
+  else if (S.kind === "upscale" && S.page === pageOf(S.kind) && event.key === "Enter" && !event.isComposing && !event.repeat && S.upscale.refs.image?.length
+    && (event.target === document.body || event.target.matches("#refs input, #fields input")) && matchMedia("(pointer:fine)").matches) {
+    event.preventDefault();
+    const go = $("#go");
+    if (!changingDevice(S.model) && (go?.dataset.act === "create" || go?.dataset.howModel)) go.click();
+  }
   // Enter sends and Shift+Enter starts a line. A phone keyboard has no Shift+Enter, so there Enter starts a line.
   // Enter can also open setup instructions. Downloads still require the button itself.
   else if (event.target === box && event.key === "Enter" && !event.shiftKey && !event.isComposing && matchMedia("(pointer:fine)").matches) {

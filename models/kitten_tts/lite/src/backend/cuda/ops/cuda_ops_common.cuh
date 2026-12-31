@@ -108,6 +108,11 @@ struct GpuScratch {
     }
 };
 
+// Scratch one block of a length-sized temporary may take. Smaller int8 blocks cost time (short grids): measured on
+// an RTX 4090, 64 MiB loses no throughput and 32 MiB loses 1 %; the transposed convolution's time does not move.
+constexpr size_t kCudaInt8BlockBytes = 64 * 1024 * 1024;       // im2col, int8 copy and int32 sums
+constexpr size_t kCudaUpsampleBlockBytes = 16 * 1024 * 1024;   // the S_k products of a transposed convolution
+
 // Defined in cuda_backend.cu; shared across all .cu translation units
 extern GpuScratch g_scratch;
 
