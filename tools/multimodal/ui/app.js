@@ -170,15 +170,16 @@ function modelSuggestion(kind) {
     const c = S.computer, at = placeOf(m, p), card = (c.devices?.find(d => d.id === at) ?? (at === c.device.id ? c.device : null))?.memory_gb;
     return Number.isFinite(card || c.ram_gb) && (card || c.ram_gb) > 0;
   };
-  // A model larger than a Mac's memory reads its files again and again: it runs there, but it is no first choice.
-  const whole = (m, p) => placeOf(m, p) !== "metal" || !short(m, {...p, minimum_memory_gb: undefined}, true);
   const selected = precisionOf(model.id);
   if (!selected || !known(selected) || !hasMemory(model, selected) || !short(model, selected, true)) return;
   const candidates = list(kind).filter(m => m.id !== model.id && !WORDLESS.includes(m.id) && m.precisions?.length)
     .map(m => ({model: m, precision: precisionOf(m.id)}))
-    .filter(({model: m, precision: p}) => p && p.available && !p.needs_conversion && known(p) && hasMemory(m, p) && !short(m, p) && whole(m, p))
-    .sort((a, b) => Number(has(b.model.id, b.precision.id)) - Number(has(a.model.id, a.precision.id)) || memory(a.precision) - memory(b.precision));
-  return candidates[0]?.model;
+    .filter(({model: m, precision: p}) => p && p.available && !p.needs_conversion && known(p) && hasMemory(m, p) && !short(m, p));
+  const first = (all, size) => all.sort((a, b) => Number(has(b.model.id, b.precision.id)) - Number(has(a.model.id, a.precision.id)) || size(a.precision) - size(b.precision))[0]?.model;
+  // A Mac first gets a model that fits whole. One that reads weights from its files comes after that, and only with the
+  // 16 GB that such a model was tried with.
+  const whole = ({model: m, precision: p}) => placeOf(m, p) !== "metal" || !short(m, {...p, minimum_memory_gb: undefined}, true);
+  return first(candidates.filter(whole), memory) ?? (S.computer.ram_gb > 16 ? first(candidates, p => p.memory_gb) : undefined);
 }
 function advice(m) {
   // Never a larger download than the one that does not fit, unless it streams its weights or both figures were measured.

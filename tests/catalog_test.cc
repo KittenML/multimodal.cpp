@@ -694,6 +694,12 @@ int main(int argc, char** argv) {
     };
     require(fits_mac("q8_0", 16) && !fits_mac("q8_0", 8) && fits_mac("q4_k", 8), "a 16 GB Mac keeps FLUX.3 in Q8_0, a smaller one takes Q4_K");
 
+    // A Mac's figure is the whole model. Only a model that never holds its weights shows its process footprint.
+    require(mm::render_show(find(catalog, "breeze")).find("whole model") != std::string::npos &&
+                mm::render_show(find(catalog, "breeze")).find("process footprint") == std::string::npos &&
+                mm::render_show(find(catalog, "ltx")).find("process footprint") != std::string::npos,
+            "show must say what a Mac's memory figure counts");
+
     // Kitten TTS runs on CUDA only from the Linux x86-64 CUDA package.
     const auto& kitten = find(catalog, "kitten-tts-2-mini");
     const auto& kitten_cuda = kitten.precisions.at("int8").backends;

@@ -134,7 +134,7 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 5.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 5.7},
         "cuda": {"memory_gb": 4.919921875, "memory_gb_source": "measured", "memory_gb_scope": "speech or cloning, RTX A6000"},
-        "metal": {"memory_gb": 8.9, "memory_gb_source": "estimate", "memory_gb_scope": "process footprint and the mapped weights, which it does not count"}
+        "metal": {"memory_gb": 8.9, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "name": "breeze",

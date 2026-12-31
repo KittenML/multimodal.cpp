@@ -1342,7 +1342,7 @@ std::string render_show(const Model& model) {
       const auto peak = precision.memory_by_backend.find(backend);
       if (peak != precision.memory_by_backend.end() && peak->second.gb > 0) {
         auto scope = peak->second.scope;
-        if (scope.empty()) scope = backend == "cpu" ? "host RSS" : backend == "metal" ? "process footprint" : "device";
+        if (scope.empty()) scope = backend == "cpu" ? "host RSS" : backend == "metal" ? "whole model" : "device";
         memory.push_back({tag, backend, format_memory_gb(peak->second.gb), scope, peak->second.source});
       }
     }
