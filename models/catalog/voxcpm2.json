@@ -75,6 +75,13 @@
       "max": 4096,
       "server": "max_new_tokens"
     },
+    "chunk_chars": {
+      "type": "int",
+      "min": 0,
+      "max": 65536,
+      "default": 800,
+      "server": "control.chunk_chars"
+    },
     "min_len": {
       "type": "int",
       "min": 0,

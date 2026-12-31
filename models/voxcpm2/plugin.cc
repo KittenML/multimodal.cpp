@@ -9,6 +9,7 @@
 //   clone_mode           reference | ultimate | continuation (default: ultimate with a transcript, else reference)
 //   instructions         the voice or style description  inference_timesteps (10), min_len (2)
 //   retry_badcase (true), retry_badcase_max_times (3), retry_badcase_ratio_threshold (6)
+//   chunk_chars (800)    longer text is read in parts of whole sentences; 0: in one piece, as the publisher does
 // One worker thread owns the device: it admits requests into free slots, makes one patch of every active stream per
 // step in one batch and decodes it at once, so streamed audio arrives 160 ms of speech at a time.
 #include <algorithm>
@@ -27,6 +28,7 @@
 
 #include "../cohere_asr/cpu_backend.h"
 #include "../nemotron_asr/host.h"
+#include "chunk.h"
 #include "limit.h"
 #include "model.h"
 #include "vc/audio.h"
@@ -42,6 +44,7 @@ using vc::Status;
 constexpr uint32_t kCaps = MM_CAP_TTS | MM_CAP_STREAM_AUDIO_OUT | MM_CAP_TTS_REFERENCE_AUDIO;
 constexpr int kMaxPatches = 4096;      // the publisher's max_len
 constexpr int kContextPatches = 3;     // prompt patches that prime the decoder when it continues a clip
+constexpr int kChunkChars = 800;       // longer text is read in parts (chunk.h)
 constexpr int kMaxReferenceSeconds = 60;  // shortcut: the encoder runs a clip in one pass; chunk it to lift this
 
 // RIFF/WAVE header of mono 16-bit PCM at 48 kHz; 0xFFFFFFFF bytes for a stream of unknown length.
@@ -120,14 +123,14 @@ enum class Mode { kZeroShot, kReference, kUltimate, kContinuation };
 
 struct Job {
   uint64_t id = 0;
-  std::string text, prompt_text;
+  std::string text, prompt_text, style;  // style: "(description)" in front of the text
   Mode mode = Mode::kZeroShot;
   std::vector<float> reference;  // 16 kHz PCM
   int format = MM_FORMAT_PCM;
-  bool streaming = true, metrics = false, retry = true;
+  bool streaming = true, metrics = false, retry = true, capped = false;  // capped: max_new_tokens was given
   uint64_t seed = 0;
   float cfg = 2.0f;
-  int steps = 10, min_len = 2, max_len = kMaxPatches, max_retries = 3;
+  int steps = 10, min_len = 2, max_len = kMaxPatches, max_retries = 3, chunk = kChunkChars;
   double ratio = 6.0;
   int64_t deadline_ns = 0, submitted_ns = 0;
   std::atomic<int> cancelled{0};
@@ -141,9 +144,13 @@ struct Stream {
   Noise noise;
   std::vector<float> context;  // prompt patches that prime the decoder
   std::vector<float> held;     // audio of a buffered request
+  std::vector<std::string> parts;        // the text, read one part after another
+  std::vector<float> reference, spoken;  // the reference as latent patches: padded as a voice, and as speech to continue
+  std::vector<float> opening, tail;      // patches: the first part's (its voice), and the last ones made
+  size_t part = 0, held_mark = 0;        // held_mark: audio held before this part
   int prompt_length = 0, text_tokens = 0, max_patches = 0, patches = 0, attempt = 0, chunks = 0;
   int64_t sent = 0, first_audio_ns = 0;
-  int room = 0;  // positions the context had left for speech
+  int room = 0, budget = 0, before = 0, retries = 0;  // of this part: positions left, patches left; patches before it
   bool finished = false, ended = false;  // ended: the model ended its speech
 };
 
@@ -218,10 +225,9 @@ class Instance final : public vc::ModelInstance {
       std::string instructions;
       const Status controlled = set_controls(p.control_json, *job, instructions);
       if (!controlled.ok()) return controlled;
-      std::string text(p.text, p.text_len);
-      if (!instructions.empty()) text = "(" + instructions + ")" + text;
-      job->text = collapse_spaces(text);
-      if (job->text.find_first_not_of(' ') == std::string::npos)
+      if (!instructions.empty()) job->style = collapse_spaces("(" + instructions + ")");
+      job->text = collapse_spaces(std::string(p.text, p.text_len));
+      if ((job->style + job->text).find_first_not_of(' ') == std::string::npos)
         return Status::Error(MM_ERR_INVALID_INPUT, "input must not be blank", "input");
       std::lock_guard lock(mutex_);
       if (stopping_) return Status::Error(MM_ERR_CANCELLED, "model is shutting down");
@@ -275,6 +281,7 @@ class Instance final : public vc::ModelInstance {
     if (s.present & MM_SAMPLER_HAS_MAX_NEW_TOKENS) {
       if (s.max_new_tokens < 1) return Status::Error(MM_ERR_INVALID_INPUT, "out of range", "max_new_tokens");
       job.max_len = static_cast<int>(std::min<int64_t>(s.max_new_tokens, kMaxPatches));
+      job.capped = true;
     }
     return Status::Ok();
   }
@@ -310,6 +317,8 @@ class Instance final : public vc::ModelInstance {
         instructions = value.str;
       } else if (key == "inference_timesteps" && whole(1, 100)) {
         job.steps = static_cast<int>(value.num);
+      } else if (key == "chunk_chars" && whole(0, 65536)) {
+        job.chunk = static_cast<int>(value.num);
       } else if (key == "min_len" && whole(0, kMaxPatches)) {
         job.min_len = static_cast<int>(value.num);
       } else if (key == "retry_badcase" && value.is_bool()) {
@@ -377,7 +386,7 @@ class Instance final : public vc::ModelInstance {
     vae_->decode(slot, 1, static_cast<int>(s.context.size() / kPatchValues), s.context, unused);
   }
 
-  // Tokenizes, encodes the reference and prefills both LMs into `slot`. Null when the request was stopped on the way.
+  // A new stream with its first part in `slot`. Null when the request was stopped on the way.
   std::unique_ptr<Stream> open(const std::shared_ptr<Job>& job, int slot) {
     auto s = std::make_unique<Stream>();
     s->job = job;
@@ -385,49 +394,79 @@ class Instance final : public vc::ModelInstance {
     s->schedule = make_schedule(job->steps);
     s->step.schedule = &s->schedule;
     s->step.cfg = job->cfg;
-    const bool continues = job->mode == Mode::kUltimate || job->mode == Mode::kContinuation;
-    const bool clones = job->mode == Mode::kReference || job->mode == Mode::kUltimate;
-
-    std::vector<int32_t> ids = tokenizer_->encode(continues ? job->prompt_text + job->text : job->text);
-    ids.push_back(kAudioStart);
-    const int target = continues ? static_cast<int>(tokenizer_->encode(job->text).size())
-                                 : static_cast<int>(ids.size()) - 1;
-    s->text_tokens = target;
-    std::vector<Segment> prompt;
-    std::vector<float> audio;  // every audio patch of the prompt, in order
-    if (clones) {
-      Segment reference{{}, encode(job->reference, false)};
-      audio = reference.patches;
-      ids.insert(ids.begin(), kRefEnd);
-      prompt.push_back({{kRefStart}, {}});
-      prompt.push_back(std::move(reference));
-    }
-    prompt.push_back({ids, {}});
-    if (continues) {
-      Segment spoken{{}, encode(job->reference, true)};
-      audio.insert(audio.end(), spoken.patches.begin(), spoken.patches.end());
-      prompt.push_back(std::move(spoken));
+    s->parts = split_text(job->text, static_cast<size_t>(job->chunk));
+    if (s->parts.empty()) s->parts.push_back("");  // only a description
+    if (job->mode == Mode::kUltimate || job->mode == Mode::kReference) s->reference = encode(job->reference, false);
+    if (job->mode == Mode::kUltimate || job->mode == Mode::kContinuation) {
+      s->spoken = encode(job->reference, true);
+      std::vector<float> audio = s->reference;  // every audio patch of the prompt, in order
+      audio.insert(audio.end(), s->spoken.begin(), s->spoken.end());
       const size_t keep = std::min<size_t>(audio.size(), kContextPatches * kPatchValues);
       s->context.assign(audio.end() - static_cast<std::ptrdiff_t>(keep), audio.end());
     }
-    if (!stopped(*job).ok()) return nullptr;
-
-    for (const Segment& segment : prompt) s->prompt_length += segment.length();
-    const int room = model_->context() - s->prompt_length;
-    if (room < 1) throw std::invalid_argument("the input and reference are longer than the model context");
-    s->room = room;
-    const auto wanted = static_cast<int64_t>(target * job->ratio + 10);
-    s->max_patches = static_cast<int>(std::min<int64_t>({wanted, job->max_len, room}));
-    if (!model_->prefill(slot, prompt, s->prompt_length + s->max_patches, s->first,
-                         [&] { return !stopped(*job).ok(); }))
-      return nullptr;
-    s->step.head = s->first;
+    if (!start(*s, slot)) return nullptr;
     prime(*s, slot);
     return s;
   }
 
+  // Tokenizes the current part and prefills both LMs into `slot`. A later part without a reference continues the
+  // first one, which keeps its voice. False when the request was stopped on the way.
+  bool start(Stream& s, int slot) {
+    const Job& job = *s.job;
+    const bool continues = job.mode == Mode::kUltimate || job.mode == Mode::kContinuation;
+    const bool clones = job.mode == Mode::kReference || job.mode == Mode::kUltimate;
+    const bool carries = s.part > 0 && job.mode == Mode::kZeroShot;
+    const std::string said = carries ? s.parts[s.part] : job.style + s.parts[s.part];
+    std::string before = continues ? job.prompt_text : "";
+    if (carries) before = s.parts[0] + (static_cast<unsigned char>(s.parts[0].back()) < 0x80 ? " " : "");
+
+    std::vector<int32_t> ids = tokenizer_->encode(before + said);
+    ids.push_back(kAudioStart);
+    const int target = continues || carries ? static_cast<int>(tokenizer_->encode(said).size())
+                                            : static_cast<int>(ids.size()) - 1;
+    s.text_tokens = target;
+    std::vector<Segment> prompt;
+    if (clones) {
+      ids.insert(ids.begin(), kRefEnd);
+      prompt.push_back({{kRefStart}, {}});
+      prompt.push_back({{}, s.reference});
+    }
+    prompt.push_back({ids, {}});
+    if (continues) prompt.push_back({{}, s.spoken});
+    if (carries) prompt.push_back({{}, s.opening});
+    if (!stopped(job).ok()) return false;
+
+    s.prompt_length = 0;
+    for (const Segment& segment : prompt) s.prompt_length += segment.length();
+    s.room = model_->context() - s.prompt_length;
+    if (s.room < 1) throw std::invalid_argument("the input and reference are longer than the model context");
+    s.budget = job.capped ? job.max_len - s.before : job.max_len;
+    const auto wanted = static_cast<int64_t>(target * job.ratio + 10);
+    s.max_patches = static_cast<int>(std::max<int64_t>(1, std::min<int64_t>({wanted, s.budget, s.room})));
+    if (!model_->prefill(slot, prompt, s.prompt_length + s.max_patches, s.first,
+                         [&] { return !stopped(job).ok(); }))
+      return false;
+    s.step.head = s.first;
+    return true;
+  }
+
+  // The next part of a long text, in the same slot: the decoder goes on from the audio it has.
+  bool next_part(Stream& s, int slot) {
+    s.before += s.patches;
+    ++s.part;
+    s.patches = 0;
+    s.attempt = 0;
+    s.finished = s.ended = false;
+    s.held_mark = s.held.size();
+    s.context = s.tail;
+    return start(s, slot);
+  }
+
   // Why a finished stream is not all of its speech. Empty when it may be returned.
-  static std::string cut(const Stream& s) { return cut_error(s.ended, s.patches, s.job->max_len, s.room); }
+  static std::string cut(const Stream& s) {
+    return cut_error(s.ended, s.patches, s.budget, s.room, s.job->max_len);
+  }
+  static bool more(const Stream& s) { return s.part + 1 < s.parts.size() && cut(s).empty(); }
 
   void emit(Stream& s, const float* pcm, size_t count, bool last) {
     const bool cut_short = last && !cut(s).empty();  // ends in an error: no final chunk, no buffered audio
@@ -472,19 +511,26 @@ class Instance final : public vc::ModelInstance {
     const int index = s.patches++;  // this patch's index, from 0
     s.ended = index > job.min_len && s.step.stop;
     s.finished = s.ended || s.patches >= s.max_patches;
+    s.tail.insert(s.tail.end(), s.step.patch.begin(), s.step.patch.end());
+    if (s.tail.size() > kContextPatches * kPatchValues) s.tail.erase(s.tail.begin(), s.tail.end() - kContextPatches * kPatchValues);
+    if (s.part == 0 && s.parts.size() > 1 && job.mode == Mode::kZeroShot)
+      s.opening.insert(s.opening.end(), s.step.patch.begin(), s.step.patch.end());
     // A runaway: more audio than the text can be. A buffered request starts over with the next seed.
     if (s.finished && !job.streaming && job.retry && s.patches >= s.text_tokens * job.ratio &&
         s.attempt + 1 < job.max_retries) {
-      s.noise.state = job.seed + static_cast<uint64_t>(++s.attempt);
+      ++s.attempt;
+      s.noise.state = job.seed + static_cast<uint64_t>(++s.retries);
       s.patches = 0;
       s.finished = false;
-      s.held.clear();
+      s.held.resize(s.held_mark);
+      s.tail = s.context;
+      if (s.part == 0) s.opening.clear();
       s.step.head = s.first;
       model_->rewind(slot, s.prompt_length);
       prime(s, slot);
       return;
     }
-    emit(s, audio, kPatchSamples, s.finished);
+    emit(s, audio, kPatchSamples, s.finished && !more(s));
   }
 
   void finish(Stream& s) {
@@ -493,7 +539,7 @@ class Instance final : public vc::ModelInstance {
       vc::EventRecord m;
       m.kind = MM_EVENT_METRICS;
       m.name = "voxcpm2_request";
-      m.fields_json = "{\"patches\":" + std::to_string(s.patches) + ",\"retries\":" + std::to_string(s.attempt) +
+      m.fields_json = "{\"patches\":" + std::to_string(s.before + s.patches) + ",\"retries\":" + std::to_string(s.retries) +
                       ",\"text_tokens\":" + std::to_string(s.text_tokens) + ",\"prompt_length\":" +
                       std::to_string(s.prompt_length) + ",\"audio_seconds\":" +
                       std::to_string(static_cast<double>(s.sent) / kSampleRate) + ",\"first_audio_ms\":" +
@@ -574,7 +620,19 @@ class Instance final : public vc::ModelInstance {
           advance(*streams[i], static_cast<int>(i), audio.data() + i * kPatchSamples);
         for (size_t i = streams.size(); i-- > 0;) {
           if (!streams[i]->finished) continue;
-          finish(*streams[i]);
+          Stream& s = *streams[i];
+          if (more(s)) {
+            try {
+              if (!next_part(s, static_cast<int>(i))) done(*s.job, stopped(*s.job));
+              else continue;
+            } catch (const std::invalid_argument& error) {
+              done(*s.job, Status::Error(MM_ERR_INVALID_INPUT, error.what(), "input"));
+            } catch (const std::bad_alloc&) {
+              done(*s.job, Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for this VoxCPM2 request"));
+            }
+          } else {
+            finish(s);
+          }
           remove(streams, i);
         }
       } catch (const std::exception& error) {  // the device failed: end every active request

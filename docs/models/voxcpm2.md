@@ -68,13 +68,14 @@ multimodal run voxcpm2 'Hello there.' --in ref_audio=reference.wav --instruction
 
 ## Settings
 
-Each is an option of `multimodal run` and, under `control` unless noted, a field of the request.
+With `multimodal run`, `--seed` and `--instructions` are options; give the others as `--set name=value`. In a request, each is a field, under `control` unless noted.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `seed` (top level) | random | Same seed, same audio on the same computer |
 | `cfg_scale` (top level) | 2.0 | How closely the voice follows the text and voice prompt, 0 to 20 |
-| `max_new_tokens` (top level) | by text length, at most 4096 | Audio patches of 0.16 s |
+| `max_new_tokens` (top level) | by text length, at most 4096 for each part | Most audio patches of 0.16 s for the whole text; speech that reaches it is an error |
+| `chunk_chars` | 800 | Longer text is read in parts of whole sentences, in one voice; 0 reads it in one piece |
 | `inference_timesteps` | 10 | Flow-matching steps, 1 to 100 |
 | `min_len` | 2 | Shortest answer, in patches |
 | `retry_badcase` | true | Redo an answer that runs far too long; not used while streaming |
