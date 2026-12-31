@@ -885,6 +885,13 @@ struct Graph {
 // ------------------------------------------------------------------------------------------------ weights
 
 Weights::Weights(const std::string& path, ggml_backend_t backend) {
+  // A constructor that throws (a truncated or bad file) runs no destructor: free what it had allocated by then.
+  struct Release {
+    Weights* weights;
+    ~Release() {
+      if (weights) weights->release();
+    }
+  } on_failure{this};
   Gguf f;
   const gguf_init_params params{true, &f.meta};
   f.g = gguf_init_from_file(path.c_str(), params);
@@ -1077,9 +1084,12 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
   vad.bias = need("vad.bias", 512);
   vad.out_w = need("vad.out.w", 128);
   vad.out_b = need("vad.out.b", 1)[0];
+  on_failure.weights = nullptr;
 }
 
-Weights::~Weights() {
+Weights::~Weights() { release(); }
+
+void Weights::release() {
   if (repack_buffer_) ggml_backend_buffer_free(repack_buffer_);
   if (repack_ctx_) ggml_free(repack_ctx_);
   if (buffer_) ggml_backend_buffer_free(buffer_);
