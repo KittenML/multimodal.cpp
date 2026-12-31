@@ -12,7 +12,7 @@ const model = (id, kind, memory, extra = {}) => ({id, name: id, kind, device: "c
 {
   const parts = [source.slice(start, end), source.slice(source.indexOf("let refreshing = null;"), source.indexOf("const changingDevice =")), "refresh"];
   const first = async (models, {gpu = 11.45, saved, system = true} = {}) => {
-    const S = {models: new Map(), computer: null, pulls: {}, picked: {}, runOn: {}, manifests: {}, image: {model: saved}, speech: {}};
+    const S = {models: new Map(), computer: null, pulls: {}, picked: {}, values: {}, runOn: {}, manifests: {}, image: {model: saved}, speech: {}};
     const computer = {device: {id: "metal", memory_gb: gpu}, devices: [{id: "metal", memory_gb: gpu}, {id: "cpu"}], ram_gb: 17.2, disk_free_gb: 100};
     const api = async path => {
       if (path === "/v1/system" && !system) throw Error("not allowed here");
