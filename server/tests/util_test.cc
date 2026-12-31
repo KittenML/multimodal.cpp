@@ -940,7 +940,7 @@ static void cpu_gemm_tests() {
     for (const bool silu : {false, true}) cpu_image_norm_test(group, silu);
   for (const auto rounding : {CpuHeadRounding::none, CpuHeadRounding::ends, CpuHeadRounding::steps}) cpu_rotary_test(rounding);
   for (const auto kernel : vc::media::cpu_gemm_kernels()) {
-    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_K})
+    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q5_1, GGML_TYPE_Q4_K})
       for (const int64_t tokens : {2, 13, 45}) cpu_gemm_test(kernel, type, tokens);
     cpu_gemm_packed_weight_test(kernel);
     for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16}) {
@@ -957,7 +957,7 @@ static void cpu_gemm_tests() {
     for (const auto type : {GGML_TYPE_F32, GGML_TYPE_F16}) cpu_fused_test(kernel, type, false);
     for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, GGML_TYPE_BF16, tokens);
     if (vc::media::cpu_gemm_rounds(kernel))
-      for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K})
+      for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_Q5_1, GGML_TYPE_Q4_K})
         for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, type, tokens);
   }
 }

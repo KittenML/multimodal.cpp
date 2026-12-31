@@ -164,11 +164,12 @@ ggml_tensor* flux_image_3_block(ggml_context* context,
 
 ggml_tensor* flux_image_3_fused_block(ggml_context* context, ggml_tensor* hidden, std::span<const FluxImage3Segment> segments,
                                     ggml_tensor* gate, const FluxImage3Positions& positions,
-                                    const FluxImage3BlockWeights& weights) {
+                                    const FluxImage3BlockWeights& weights, FluxImage3Product product) {
+  if (!product) product = cpu_packed_mul_mat;
   constexpr int64_t width = kHeads * kWidth;
   const auto tokens = hidden->ne[1];
   // Each row holds query, key, value (one model width each) and the two MLP halves of a token.
-  auto* packed = cpu_packed_mul_mat(context, weights.fused_in, modulate(context, hidden, segments));
+  auto* packed = product(context, weights.fused_in, modulate(context, hidden, segments));
   const auto heads = [&](int64_t part) {
     return ggml_view_3d(context, packed, kWidth, kHeads, tokens, kWidth * packed->nb[0], packed->nb[1],
                         part * width * packed->nb[0]);
@@ -187,8 +188,8 @@ ggml_tensor* flux_image_3_fused_block(ggml_context* context, ggml_tensor* hidden
   ggml_prec_set_acc(attended, GGML_PREC_F32);
   auto* mlp = ggml_swiglu(context, ggml_view_2d(context, packed, packed->ne[0] - 3 * width, tokens, packed->nb[1],
                                                 3 * width * packed->nb[0]));
-  auto* update = ggml_add(context, cpu_packed_mul_mat(context, weights.attention_out, ggml_reshape_2d(context, attended, width, tokens)),
-                          cpu_packed_mul_mat(context, weights.mlp_out, mlp));
+  auto* update = ggml_add(context, product(context, weights.attention_out, ggml_reshape_2d(context, attended, width, tokens)),
+                          product(context, weights.mlp_out, mlp));
   return ggml_add(context, hidden, ggml_mul(context, update, gate));
 }
 
