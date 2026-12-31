@@ -29,13 +29,21 @@ See [Install](../install.md) for the install location and how to uninstall.
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-The first run downloads Kokoro. Set threads with `--threads N`. See the [CLI reference](../cli.md) and the [HTTP API](../server.md).
+- The first run downloads Kokoro.
+- Set threads with `--threads N`.
+- See the [CLI reference](../cli.md) and the [HTTP API](../server.md).
 
 ## Models
 
-On x86-64, every catalog model runs on the CPU.
+On x86-64, every catalog model runs on the CPU. On ARM, some models need more:
 
-A Raspberry Pi 4 (Armv8.0) runs Kokoro, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico. KittenTTS 2 (GGUF), Chatterbox Turbo and Turbo cloning, OmniVoice, BreezeTTS 2, Drama3, Parakeet and Qwen3-ASR need a Raspberry Pi 5 or another Armv8.2 CPU with dot-product and FP16. `multimodal` checks the packaged runner's requirements before downloading weights. VieNeu V3 Turbo also needs an Armv8.2 CPU with dot-product.
+| CPU | Models |
+|---|---|
+| Raspberry Pi 4 (Armv8.0) | Runs Kokoro, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico |
+| Raspberry Pi 5, or another Armv8.2 CPU with dot-product and FP16 | Needed for KittenTTS 2 (GGUF), Chatterbox Turbo and Turbo cloning, OmniVoice, BreezeTTS 2, Drama3, Parakeet and Qwen3-ASR |
+| Armv8.2 CPU with dot-product | Needed for VieNeu V3 Turbo |
+
+`multimodal` checks the packaged runner's requirements before downloading weights.
 
 | Kind | Models |
 |---|---|

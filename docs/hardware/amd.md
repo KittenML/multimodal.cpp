@@ -5,7 +5,13 @@
 - Linux x86-64 with a compatible AMDGPU driver. Your user must be able to access `/dev/kfd`.
 - `curl`.
 
-The ROCm download is built with ROCm 7.2.4 and includes the ROCm runtime libraries and CPU support. It targets these GPU architectures. Run `rocminfo` to see your GPU's `gfx` target.
+The ROCm download:
+
+- is built with ROCm 7.2.4,
+- includes the ROCm runtime libraries and CPU support, and
+- targets these GPU architectures.
+
+Run `rocminfo` to see your GPU's `gfx` target.
 
 | Target | Example GPUs |
 |---|---|
@@ -33,7 +39,8 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 
 ### WSL2
 
-Install the compatible Windows driver and ROCDXG. [ROCm on WSL2](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/wsl/howto_wsl.html) Then set `HSA_ENABLE_DXG_DETECTION=1` and pass `--backend rocm` to the installer.
+1. Install the compatible Windows driver and ROCDXG. See [ROCm on WSL2](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/wsl/howto_wsl.html).
+2. Set `HSA_ENABLE_DXG_DETECTION=1` and pass `--backend rocm` to the installer.
 
 ```sh
 export HSA_ENABLE_DXG_DETECTION=1
@@ -46,7 +53,9 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-Choose a GPU with `--device rocm:N`. GPU indices start at zero. If a model's memory estimate exceeds free GPU memory, `run` warns and continues. Try a smaller precision or `--offload 8GB`. See the [CLI reference](../cli.md).
+- Choose a GPU with `--device rocm:N`. GPU indices start at zero.
+- If a model's memory estimate exceeds free GPU memory, `run` warns and continues. Try a smaller precision or `--offload 8GB`.
+- All options are in the [CLI reference](../cli.md).
 
 ## Models
 
@@ -62,7 +71,12 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Diarization | Nemotron 3 Diarization |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 
-† Requires [local model setup](../build.md#model-builds). On the GPU, VieNeu V3 Turbo needs gfx1100, gfx1101, gfx1102, gfx1150, gfx1151, gfx1200 or gfx1201. KittenTTS 2 GGUF defaults to the `ternary` precision on gfx1100, gfx1101, gfx1102, gfx1200 and gfx1201. Run `multimodal show <model>` for the precisions available on ROCm.
+† Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on ROCm.
+
+| Model | Condition | GPU targets |
+|---|---|---|
+| VieNeu V3 Turbo | Needed to run on the GPU | gfx1100, gfx1101, gfx1102, gfx1150, gfx1151, gfx1200, gfx1201 |
+| KittenTTS 2 GGUF | Defaults to the `ternary` precision | gfx1100, gfx1101, gfx1102, gfx1200, gfx1201 |
 
 ## Benchmarks
 

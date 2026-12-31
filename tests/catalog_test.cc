@@ -80,7 +80,8 @@ int main(int argc, char** argv) {
                 clone_error(0).empty() && clone_error(4294967295LL).empty() && !clone_error(-1).empty() &&
                 !clone_error(4294967296LL).empty(),
             "Chatterbox Turbo Clone accepts an optional unsigned 32-bit seed");
-    for (const char* id : {"chatterbox-turbo", "chatterbox-turbo-clone"})
+    for (const char* id : {"chatterbox-turbo", "chatterbox-turbo-clone", "qwen3-tts-base", "qwen3-tts-base-1.7b",
+                           "qwen3-tts-custom"})
       for (const auto& [name, precision] : find(catalog, id).precisions)
         require(precision.server_config.contains("max_chunk_chars"),
                 std::string(id) + " " + name + " reads a long text in one pass, which loses its end");

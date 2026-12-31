@@ -1,6 +1,10 @@
 # LTX-2.5 video generation
 
-Makes a video with sound from a text prompt. You can also give it a first frame, a last frame or your own audio. The [publisher checkpoint](https://huggingface.co/Lightricks/LTX-2.5) needs Hugging Face approval.
+LTX-2.5 makes a video with sound from a text prompt.
+
+You can also give it a first frame, a last frame or your own audio. The [publisher checkpoint](https://huggingface.co/Lightricks/LTX-2.5) needs Hugging Face approval.
+
+## Models
 
 | Model | Choose it for | Runs on |
 |---|---|---|
@@ -9,12 +13,14 @@ Makes a video with sound from a text prompt. You can also give it a first frame,
 
 ## Run it
 
+CLI:
+
 ```sh
 multimodal pull ltx-2.5-distilled
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o kite.mp4
 ```
 
-Over HTTP, with [`multimodal serve`](../server.md) running in another terminal (the examples use `jq`):
+HTTP, with [`multimodal serve`](../server.md) running in another terminal (the examples use `jq`):
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/clips \
@@ -25,7 +31,11 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ## Fast version (distilled)
 
-`ltx-2.5-distilled` always runs 8 + 3 steps, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64. Compared with `ltx-2.5` at 20 steps, clips from a start image are slightly less sharp, and text-to-video clips move and flicker more.
+`ltx-2.5-distilled` always runs 8 + 3 steps.
+
+- `steps`, `guidance` and `negative` do not apply.
+- Width and height must be multiples of 64.
+- Compared with `ltx-2.5` at 20 steps, clips from a start image are slightly less sharp, and text-to-video clips move and flicker more.
 
 ## Pictures and audio
 
@@ -58,7 +68,23 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') \
 | Guidance (`ltx-2.5` only) | `--set guidance=3` | `guidance_scale` |
 | Negative prompt (`ltx-2.5` only) | `--set negative=blurry` | `negative_prompt` |
 
-The default is 49 frames (2 seconds) at 768x448, with 20 steps for `ltx-2.5`. On CPUs and Apple silicon, `ltx-2.5` makes a short test clip instead (9 frames, 6 steps). A clip is at most 625 frames, and less at larger sizes: 465 frames at 768x448, 73 at 1080p (49 on a 24 GB card). The largest pictures are 4096x2304, 3072x3072 and 2304x4096.
+Defaults:
+
+| Where | Frames | Size | Steps (`ltx-2.5`) |
+|---|---|---|---|
+| Unless listed below | 49 (2 seconds) | 768x448 | 20 |
+| `ltx-2.5` on CPUs and Apple silicon (a short test clip) | 9 | | 6 |
+
+Limits:
+
+| Size | Most frames |
+|---|---|
+| Any | 625 |
+| 768x448 | 465 |
+| 1080p | 73 (49 on a 24 GB card) |
+
+- A clip is shorter at larger sizes.
+- The largest pictures are 4096x2304, 3072x3072 and 2304x4096.
 
 For a rough preview of a text-to-video clip while it is made, select **Show rough preview frame while generating** on the Video page, or send `"stream":true,"preview":true` and read the events.
 
@@ -81,7 +107,9 @@ multimodal run ltx-2.5-distilled 'A red sailboat drifts on a calm lake in front 
 
 ## Precision and memory
 
-The default is `q8_0` (`q4_k` on Apple silicon). Pick another with a suffix, such as `ltx-2.5:q4_k`, and pull it first to use it over HTTP. `multimodal show ltx-2.5` lists what your device offers.
+- The default is `q8_0` (`q4_k` on Apple silicon).
+- Pick another with a suffix, such as `ltx-2.5:q4_k`, and pull it first to use it over HTTP.
+- `multimodal show ltx-2.5` lists what your device offers.
 
 Free memory for full speed, at 768x448 and 49 frames:
 
@@ -91,20 +119,29 @@ Free memory for full speed, at 768x448 and 49 frames:
 | `ltx-2.5-distilled`, NVIDIA card | 23 GB | 39 GB |
 | `ltx-2.5-distilled`, CPU | 29 GB | 52 GB |
 
-- With less, it still runs but reads weights from disk and is slower.
-- On 12 or 16 GB cards, use `ltx-2.5:q4_k`. A 12 GB RTX 3060 made up to 121 frames at 768x448, or 49 at 1280x704.
-- On Apple silicon with 16 GB, use `ltx-2.5:q4_k` (about 7.7 GB at peak).
-- A PC with 16 GB of RAM also works on the CPU, but takes many minutes per clip.
-- To use less graphics memory, add a size such as `--offload 8GB` to `multimodal run` or `multimodal serve`. It is slower.
-- For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster (53 s instead of 81 s on an RTX 4090). If clips then take minutes, leave it out.
+With less, it still runs but reads weights from disk and is slower.
+
+| Your machine | What to do |
+|---|---|
+| 12 or 16 GB card | Use `ltx-2.5:q4_k`. A 12 GB RTX 3060 made up to 121 frames at 768x448, or 49 at 1280x704 |
+| Apple silicon with 16 GB | Use `ltx-2.5:q4_k` (about 7.7 GB at peak) |
+| PC with 16 GB of RAM, on the CPU | It works, but takes many minutes per clip |
+| 24 GB NVIDIA card under Linux, `bf16` | `--offload 20GB` is faster (53 s instead of 81 s on an RTX 4090). If clips then take minutes, leave it out |
+
+To use less graphics memory, add a size such as `--offload 8GB` to `multimodal run` or `multimodal serve`. It is slower.
 
 Timings: [benchmarks](../benchmarks/ltx-2-5.md), [fast version](../benchmarks/ltx-2-5-distilled.md).
 
-## Keeping the model loaded
+## LTX notes
 
-`multimodal serve` unloads the model after five idle minutes (`--keep-alive`), and `multimodal stop ltx-2.5-distilled` does it at once. Under Linux, a card with about 45 GiB free (`q8_0`) or 75 GiB (`bf16`) keeps everything loaded between clips and holds 34 or 61 GiB. Set `ED_LTX_KEEP_LOADED=0` in the server's environment to prevent that.
+### Keeping the model loaded
 
-## Known gaps and switches
+- `multimodal serve` unloads the model after five idle minutes (`--keep-alive`).
+- `multimodal stop ltx-2.5-distilled` does it at once.
+- Under Linux, a card with about 45 GiB free (`q8_0`) or 75 GiB (`bf16`) keeps everything loaded between clips and holds 34 or 61 GiB.
+- Set `ED_LTX_KEEP_LOADED=0` in the server's environment to prevent that.
+
+### Known gaps and switches
 
 - At 9 frames, some seeds draw odd shapes, as the publisher's pipeline does.
 - With prompts over about 70 words, the sound of `ltx-2.5-distilled` is about 2 dB quieter than the publisher's.

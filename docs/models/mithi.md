@@ -1,5 +1,13 @@
 # Mithi V1 Flash text-to-speech
 
+Mithi turns text in English and ten Indian languages into speech.
+
+## Models
+
+| Model | Weights | Voices |
+| --- | --- | --- |
+| `mithi` | `f32` | `charvi`, `satvik` |
+
 ## Run it
 
 On Windows, first install the current [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). With an older one, Mithi does not run.
@@ -14,9 +22,13 @@ Start [`multimodal serve`](../server.md) for the HTTP examples.
 
 Send text to generate a WAV.
 
+CLI:
+
 ```sh
 multimodal run mithi 'Hello from Mithi.' -o speech.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -29,9 +41,13 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 Choose `charvi` or `satvik`.
 
+CLI:
+
 ```sh
 multimodal run mithi 'Hello from Mithi.' --voice satvik -o speech.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -42,11 +58,24 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Languages
 
-Set the language to match the text: `en` (English), `hi` (Hindi), `bn` (Bengali), `gu` (Gujarati), `kn` (Kannada), `ml` (Malayalam), `mr` (Marathi), `or` (Odia), `pa` (Punjabi), `ta` (Tamil) or `te` (Telugu).
+Set the language to match the text:
+
+| Code | Language | Code | Language |
+| --- | --- | --- | --- |
+| `en` | English | `ml` | Malayalam |
+| `hi` | Hindi | `mr` | Marathi |
+| `bn` | Bengali | `or` | Odia |
+| `gu` | Gujarati | `pa` | Punjabi |
+| `kn` | Kannada | `ta` | Tamil |
+| | | `te` | Telugu |
+
+CLI:
 
 ```sh
 multimodal run mithi 'नमस्ते, आप कैसे हैं? आज मौसम बहुत अच्छा है। चलिए बाहर चलते हैं।' --voice charvi --language hi -o hindi.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -59,11 +88,13 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 Mithi splits long input into shorter pieces and joins their audio in a WAV. Save the text to read as `passage.txt`.
 
+CLI:
+
 ```sh
 multimodal run mithi passage.txt -o long.wav
 ```
 
-The HTTP example uses `jq`.
+HTTP (the example uses `jq`):
 
 ```sh
 jq -Rs '{"model":"mithi","input":.,"response_format":"wav"}' < passage.txt \
@@ -75,4 +106,8 @@ jq -Rs '{"model":"mithi","input":.,"response_format":"wav"}' < passage.txt \
 
 The pack uses `f32`. Peak memory depends on the backend and text length.
 
-The [benchmarks](../benchmarks.md) use `multimodal serve --device cpu --threads 8` on a CPU. Mithi picks its own cores among those the process may use, so `--threads` does not change its speed there. On an x86-64 CPU, one seed gives the same audio with `--threads 2` and `--threads 8`.
+## Mithi notes
+
+- The [benchmarks](../benchmarks.md) use `multimodal serve --device cpu --threads 8` on a CPU.
+- Mithi picks its own cores among those the process may use, so `--threads` does not change its speed there.
+- On an x86-64 CPU, one seed gives the same audio with `--threads 2` and `--threads 8`.

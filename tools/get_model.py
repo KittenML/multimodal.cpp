@@ -1690,7 +1690,8 @@ def qwen_tts_native(model, backend, destination, bf16_talker=False, precision_fl
                          plugin=model, filename=talker,
                          default_voice="ryan" if variant == "customvoice" else None,
                          options=options,
-                         limits={"max_inflight": seats} if together else None)
+                         # A long text is spoken sentence by sentence: in one pass it stops at max_tokens or loses sentences.
+                         limits={"max_chunk_chars": 300, **({"max_inflight": seats} if together else {})})
         pack.rename(destination)
 
 

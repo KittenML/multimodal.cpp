@@ -146,6 +146,7 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .studio:not([data-kind=transcription]) #cloud-invite+.end{margin-inline-start:0}
 #bar>.chip{min-height:40px;border:1px solid var(--edge);background:var(--card);box-shadow:var(--lift)}
 #bar>.chip:hover,#bar>.chip[aria-expanded=true]{background:var(--soft)}
+#bar>select{width:auto;max-width:100%;height:40px;font-weight:600}
 .chip{display:inline-flex;align-items:center;justify-content:center;gap:7px;max-width:100%;padding:0 12px;border-radius:9px;background:var(--soft);font-weight:600;white-space:nowrap}
 .chip:hover,.chip[aria-expanded=true]{background:var(--press)}
 .chip .i{width:15px;height:15px}
@@ -155,9 +156,9 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .round{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:50%;background:var(--act);color:var(--on)}
 .get{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 18px;border-radius:9px;background:var(--act);color:var(--on);font-weight:600}
 .get kbd{border:0;padding:0;opacity:.6}
-.load{display:flex;align-items:center;gap:10px;color:var(--dim);font-variant-numeric:tabular-nums}
-.load progress{width:90px}
-.problem{padding:10px 14px;border-radius:10px;background:var(--warn)}
+.load{display:flex;max-width:100%;align-items:center;gap:10px;color:var(--dim);font-variant-numeric:tabular-nums}
+.load progress{flex:0 1 90px;width:90px;min-width:24px}
+.problem{padding:10px 14px;border-radius:10px;background:var(--warn);white-space:pre-line;scroll-margin-block:14px}
 .fields .beside p{display:block}
 @media(min-width:861px){.beside{display:none}}
 .problem b{display:block;color:var(--bad);font-weight:600}
@@ -210,7 +211,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #mic-action svg{width:21px;height:21px}
 #mic-title{font-size:15px;font-weight:600}
 #mic-help{font-size:13px;color:var(--dim);margin-top:3px}
-#transcribe-time{margin-inline-start:auto;white-space:nowrap;font-size:17px;font-variant-numeric:tabular-nums}
+.mic-info{min-width:0}
+#transcribe-time{flex-shrink:0;margin-inline-start:auto;white-space:nowrap;font-size:17px;font-variant-numeric:tabular-nums}
 #recorder #meter{order:1;display:block;flex:1 1 116px;width:0;height:28px}
 #recorder #meter:not(:has(path[d])){background:repeating-linear-gradient(90deg,var(--wave) 0 3px,transparent 3px 7px) center/100% 9px no-repeat}
 #transcribe-microphone{max-width:100%}
@@ -421,6 +423,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .studio #player:not(.seen) p{grid-column:2/5;white-space:normal}.studio #player:not(.seen) .volume{grid-column:5}
 @media(max-width:1280px){.studio #player:not(.seen){grid-template-columns:auto minmax(0,1fr) auto auto}.studio #player:not(.seen) .tools{grid-column:1/-1;grid-row:auto}.studio #player:not(.seen) p{grid-column:2/-1}.studio #player:not(.seen) .volume{grid-row:auto;grid-column:2/-1;justify-self:start}}
 @media(min-width:861px) and (max-width:960px){.studio #player .wave{grid-column:2/-1}.studio #player time{grid-column:2/4}.studio #player:not(.seen) p{grid-row:auto}}
+body>#player:not(.seen){grid-template-columns:auto minmax(0,1fr) auto auto auto}body>#player:not(.seen) .tools{grid-column:5;grid-row:1}
+@media(max-height:500px){body>#player{margin-bottom:6px;padding-block:4px}body>#player :is(p,.volume){display:none}}
 #player.seen{grid-template-columns:minmax(0,1fr);width:100%;margin:0;padding:0;border:0;background:none;box-shadow:none}
 #player.seen b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #player.seen .tools{grid-row:1;flex-wrap:wrap;justify-content:flex-end;margin-bottom:6px}
@@ -601,7 +605,7 @@ header{padding:0 10px;gap:8px}
 .ph,#output>.ph{margin:0 -14px;padding-inline:14px}
 #results>.ph{margin:0}
 #bar{margin:0 -14px -14px;padding:10px 14px}
-#bar>.chip,#bar .get,.chip,#library .chip,#library input,.fields .chip{min-height:44px}
+#bar>.chip,#bar>select,#bar .get,.chip,#library .chip,#library input,.fields .chip{min-height:44px}
 #paper{margin:0 -14px;padding:0 14px 14px;max-height:60dvh}
 #stage{min-height:200px;padding:8px}
 #stage :is(img,video,canvas){max-height:60dvh}
@@ -618,7 +622,7 @@ header{padding:0 10px;gap:8px}
 .find input{flex-basis:100%;margin:0}.find button{padding:0 9px;font-size:13px}
 .rows li{grid-template-columns:36px minmax(0,1fr) auto;padding-inline:14px}.rows .picks{grid-column:2/-1}.rows select{width:100%;height:44px}.acts{grid-column:2/-1;grid-row:auto;justify-content:start;min-width:0}.acts button{min-height:44px}.rows .problem{grid-column:1/-1}
 }
-@media(max-width:480px){#c-voice .glyph{display:none}#bar{gap:6px}#bar>.chip,#bar .get{padding-inline:10px}#bar .get kbd{display:none}}
+@media(max-width:480px){#player.seen .tools button:not(.chip){flex:1 1 36px;width:36px;max-width:44px}#c-voice .glyph{display:none}#bar{gap:6px}#bar>.chip,#bar .get{padding-inline:10px}#bar .get kbd{display:none}}
 #bar>#cloud-invite{box-shadow:none;background:transparent;border-color:transparent;font-weight:600;color:var(--dim);padding-inline:7px}
 #bar>#cloud-invite:hover{background:var(--soft);color:var(--ink)}
 #media-jump,#media-return{display:none}
@@ -725,6 +729,7 @@ header{padding:0 10px;gap:8px}
 .io #bar #c-model .i{flex:none}
 @container (max-width:500px){
   .io #bar #c-model{flex:1 1 calc(100% - 130px);max-width:none}
+  .io #bar>#c-precision{flex:1 0 100%} /* under the model and its Settings button */
   .io #bar #cloud-invite{margin-inline-start:0}
   .io #bar #go.get{flex:1 1 105px}
 }

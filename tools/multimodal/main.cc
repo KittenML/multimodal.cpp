@@ -98,6 +98,7 @@ constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
     "  pull  <model[:precision]>               Download model weights\n"
     "  run [--no-ui]                          Open the local Playground (Ctrl+C to stop)\n"
+    "  ui                                     The same page, opened by name\n"
     "  run   <model[:precision]> [text|file|-] Run inference\n"
     "  listen <model[:precision]>             Write down what the microphone hears\n"
     "  serve                                  Start the model router\n"
@@ -1111,7 +1112,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     stop_runner(runner);
     return 0;
   }
-  const ServeTarget target{label, options.device.empty() ? "" : device.name, options.text_encoder};  // a server chooses its own
+  const ServeTarget target{label, options.device.empty() ? "" : device.name, options.text_encoder,  // a server chooses its own
+                           options.offload == "none" ? "" : options.offload};  // such a server was started with it
   Clock::time_point generating;
   GenerationResult result;
   // The iPhone runner has no ffmpeg: for mp3, opus, aac or flac it sends raw PCM, and this computer's ffmpeg encodes

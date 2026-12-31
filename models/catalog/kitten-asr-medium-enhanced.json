@@ -13,7 +13,8 @@
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
   "params": {
     "language": {"type": "string", "flag": "--language", "server": "language"},
-    "prompt": {"type": "string", "server": "prompt"},
+    "prompt": {"type": "string", "server": "prompt", "placeholder": "Names and terms in the language of the recording"},
+    "reference_transcript": {"type": "string", "server": "control.reference_transcript"},
     "timestamps": {"type": "enum", "values": ["segment"], "server": "timestamp_granularities[]"},
     "max_chunk_sec": {"type": "float", "min": 10, "max": 300, "server": "control.max_chunk_sec"},
     "parallel_chunks": {"type": "int", "min": 1, "max": 16, "server": "control.parallel_chunks"},

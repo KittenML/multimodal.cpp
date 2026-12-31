@@ -78,6 +78,8 @@ console.log("PASS a saved device that is gone falls back to Automatic");
     const take = {model: "kokoro", key: "kokoro:f32", device, set: {}, lineEdit: {params: {}}};
     const body = await run(S, async () => ({}), () => null, (m, body) => body, take);
     assert.equal(body.device, sent, String(device));
+    assert.equal("offload" in body, false);
+    assert.equal((await run(S, async () => ({}), () => null, (m, body) => body, {...take, offload: "8GB"})).offload, "8GB");
   }
   for (const name of ["app.js", "pictures.js"]) // every other request goes through the same helper
     assert.doesNotMatch(readFileSync(new URL(`../../tools/multimodal/ui/${name}`, import.meta.url), "utf8"), /\{device: take\.device\}(?! : \{\})/, name);
@@ -87,7 +89,7 @@ console.log("PASS a result from a device that is gone is made again without it")
 
 // A hidden tab gives its event stream back, but the server of a model run must not end while the page is open.
 {
-  const code = source.slice(source.indexOf("setInterval(() => { if (document.hidden)"), source.indexOf("setupLanguage();\n"));
+  const code = source.slice(source.indexOf("setInterval(() => { if (document.hidden)"), source.indexOf("// What a change of the language"));
   const asked = [], document = {hidden: false};
   let tick, wait;
   new Function("setInterval", "document", "fetch", code)((run, ms) => { tick = run; wait = ms; }, document, async path => { asked.push(path); throw Error("no server"); });
@@ -147,7 +149,7 @@ console.log("PASS waiting files start when their screen opens");
 
 // A reload keeps what was typed on each screen; a box left empty stays empty, and no sample comes back over it.
 {
-  const keep = source.slice(source.indexOf('addEventListener("pagehide", () => {\n  const texts'), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
+  const keep = source.slice(source.indexOf('addEventListener("pagehide", () => {\n  const asked'), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
   const editor = source.slice(source.indexOf("function claimDraft("), source.indexOf("function show(kind)"));
   let full = false;
   const session = new Map(), sessionStorage = {getItem: key => session.get(key) ?? null, removeItem: key => session.delete(key),
@@ -155,8 +157,8 @@ console.log("PASS waiting files start when their screen opens");
   const open = async () => {
     const S = {speech: {}, image: {}, video: {}}, box = {value: ""}, listeners = {}, ASK = {speech: "", image: "", video: ""};
     const {switchDraft} = new Function("S", "box", "location", "PAGES", "ASK", editor + "\nreturn {switchDraft}")(S, box, {hash: ""}, {}, ASK);
-    await new AsyncFunction("addEventListener", "sessionStorage", "S", "box", "ASK", "records", "refresh", "FIRST_MODEL", keep)(
-      (type, listener) => listeners[type] = listener, sessionStorage, S, box, ASK, async () => [], () => {}, {speech: 1, image: 1, video: 1});
+    await new AsyncFunction("addEventListener", "sessionStorage", "S", "box", "ASK", "records", "refresh", "FIRST_MODEL", "speechQueue", "picturesAsked", keep)(
+      (type, listener) => listeners[type] = listener, sessionStorage, S, box, ASK, async () => [], () => {}, {speech: 1, image: 1, video: 1}, [], () => []);
     return {box, type(kind, text) { switchDraft(kind); box.value = text; }, show(kind) { switchDraft(kind); return box.value; }, leave: () => listeners.pagehide()};
   };
   // Firefox would put the text of the screen that was open last into the box.

@@ -21,6 +21,12 @@ mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core 
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_kokoro_spoken_text_test SOURCES core/kokoro_spoken_text_test.cc LABELS cpu)
 mm_add_test(mm_kokoro_prosody_test SOURCES core/kokoro_prosody_test.cc LABELS cpu)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  mm_add_test(mm_kokoro_pool_test SOURCES core/kokoro_pool_test.cc ../models/kokoro/frontend/g2p_helper.cc
+      LIBS mm_core_static ${CMAKE_DL_LIBS} LABELS cpu)
+  target_compile_definitions(mm_kokoro_pool_test PRIVATE MM_PYTHON="${Python3_EXECUTABLE}")
+endif()
 mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_gguf_files_test SOURCES core/gguf_files_test.cc LIBS mm_core_static LABELS cpu)
@@ -28,12 +34,20 @@ mm_add_test(mm_file_range_test SOURCES core/file_range_test.cc LIBS mm_core_stat
 mm_add_test(mm_multimodal_timeout_test SOURCES multimodal_timeout_test.cc LABELS cpu)
 mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
+# the HIP pool is Linux code: it starts its helpers with pipes and poll
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  mm_add_test(mm_mithi_fe_pool_timeout_test SOURCES mithi_fe_pool_timeout_test.cc ../models/mithi/hip/fe_pool.cc LIBS mm_core_iface LABELS cpu)
+  target_include_directories(mm_mithi_fe_pool_timeout_test PRIVATE ../models/mithi/hip ../models/mithi/engine/include)
+endif()
 mm_add_test(mm_indic_in_parts_test SOURCES indic_in_parts_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
 mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
 mm_add_test(mm_perth_gguf_test SOURCES perth_gguf_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static Threads::Threads LABELS cpu)
 mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
+mm_add_test(mm_voice_detector_test SOURCES voice_detector_test.cc LIBS mm_voice LABELS cpu)
+mm_add_test(mm_kitten_asr_prompt_test SOURCES kitten_asr_prompt_test.cc ../models/kitten_asr/native_result.cc
+  LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_kitten_token_windows_test SOURCES kitten_token_windows_test.cc LABELS cpu)
 set(_kitten_frontend ../models/kitten_tts/lite/src/frontend)
 mm_add_test(mm_kitten_text_numbers_test SOURCES kitten_text_numbers_test.cc ${_kitten_frontend}/spoken_numbers.cpp
@@ -192,6 +206,9 @@ if(TARGET mm_turbo_engine)
   # Needs an NVIDIA card and MM_TURBO_GGUF, a Chatterbox Turbo GGUF file (skips without them).
   mm_add_test(mm_turbo_busy_card_test SOURCES turbo_busy_card_test.cc LIBS mm_turbo_engine LABELS gpu)
   set_tests_properties(mm_turbo_busy_card_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+  # Needs an NVIDIA card (skips without one).
+  mm_add_test(mm_turbo_fft_plan_test SOURCES turbo_fft_plan_test.cc LIBS mm_turbo_engine LABELS gpu)
+  set_tests_properties(mm_turbo_fft_plan_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 if(APPLE AND TARGET mm_model_ast_audioset)
   mm_add_test(mm_ast_apple_sgemm_test SOURCES apple_sgemm_test.cc LIBS ggml::ggml mm_core_iface "-framework Accelerate" LABELS cpu)

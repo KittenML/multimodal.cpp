@@ -118,7 +118,13 @@ def main(executable, published_catalog=None, backend="cpu"):
                 ["run", "ltx-2.5", "a kite", "--device", "cuda:0", "--offload", "8..5GiB"],
                 1,
                 "invalid offload size '8..5GiB'",
-                "use --offload auto, none or a size such as 8GB",
+                "use auto, none or a size such as 8GB",
+            ),
+            (
+                ["run", "ltx-2.5", "a kite", "--device", "cuda:0", "--offload", "17592186044417M"],
+                1,
+                "invalid offload size '17592186044417M'",
+                "use auto, none or a size such as 8GB",
             ),
             (
                 ["run", "ltx-2.5", "a kite", "--device", "cuda:0", "--offload", "8.5GiB", "-o", "-", "--json"],

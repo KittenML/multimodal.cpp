@@ -2,6 +2,25 @@
 
 Nemotron 3.5 ASR transcribes speech in 40 language-locales, from recordings or from live audio as it arrives.
 
+## Models
+
+| Model | Precisions |
+| --- | --- |
+| `nemotron-3.5-asr-streaming` | `f32` (default), `f16`, `bf16`, `q8_0` |
+
+The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
+
+All four precisions run on:
+
+| Platform | Runs on |
+| --- | --- |
+| Linux x86-64 | CPU, CUDA or ROCm |
+| Linux ARM64 | CPU |
+| Apple silicon Macs | CPU or Metal |
+| iPhone | Metal: add `--device iphone` |
+| Android phones | CPU |
+| Windows | CPU or CUDA |
+
 ## Run it
 
 Save a recording as `speech.wav` or download this sample.
@@ -19,17 +38,28 @@ multimodal serve
 
 ### Transcription
 
-Give Nemotron a recording. `multimodal run` and the HTTP API take recordings up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. The [WebSocket route](#streaming) takes up to four hours of audio in a session. You can send it faster than real time, with less than 30 minutes waiting, or 10 minutes with `"vad":true`.
+Give Nemotron a recording.
+
+CLI:
 
 ```sh
 multimodal run nemotron-3.5-asr-streaming speech.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=nemotron-3.5-asr-streaming -F file=@speech.wav \
   -F response_format=text
 ```
+
+| Input | Limit |
+| --- | --- |
+| `multimodal run` and the HTTP API | Up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address |
+| [WebSocket route](#streaming) | Up to four hours of audio in a session |
+
+On the WebSocket route you can send audio faster than real time, with less than 30 minutes waiting, or 10 minutes with `"vad":true`.
 
 ### Batch transcription
 
@@ -43,9 +73,13 @@ multimodal run nemotron-3.5-asr-streaming --in audio=speech.wav --in audio=speec
 
 Print the transcript while it is decoded. Over HTTP, text arrives as `transcript.text.delta` events, then the whole transcript in `transcript.text.done`.
 
+CLI:
+
 ```sh
 multimodal run nemotron-3.5-asr-streaming speech.wav --stream
 ```
+
+HTTP:
 
 ```sh
 curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -61,11 +95,21 @@ For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live
 
 ### Latency
 
-The model reads audio in chunks. `num_lookahead_tokens` sets the chunk: `0`, `1`, `3` (default), `6` or `13` for 80, 160, 320, 560 or 1120 ms. Shorter chunks are less accurate. On live audio they also return text sooner.
+The model reads audio in chunks. `num_lookahead_tokens` sets the chunk:
+
+| `num_lookahead_tokens` | `0` | `1` | `3` (default) | `6` | `13` |
+| --- | --- | --- | --- | --- | --- |
+| Chunk | 80 ms | 160 ms | 320 ms | 560 ms | 1120 ms |
+
+Shorter chunks are less accurate. On live audio they also return text sooner.
+
+CLI:
 
 ```sh
 multimodal run nemotron-3.5-asr-streaming speech.wav --set num_lookahead_tokens=13
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -77,9 +121,13 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 Omit the language to detect it automatically, or set a locale such as `en-US` or `de-DE`. The [model card](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) lists the locales.
 
+CLI:
+
 ```sh
 multimodal run nemotron-3.5-asr-streaming speech.wav --language en-US
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -97,9 +145,13 @@ multimodal run nemotron-3.5-asr-streaming speech.wav --set strip_lang_tags=false
 
 Ask for word timestamps to get each word's start and end in seconds.
 
+CLI:
+
 ```sh
 multimodal run nemotron-3.5-asr-streaming speech.wav --set timestamps=word -o words.verbose_json
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -109,13 +161,19 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several at once
 
-`multimodal serve` transcribes up to 32 uploads and live sessions at once with `f32` on an NVIDIA or AMD GPU, with `q8_0` on an NVIDIA GPU, and with `f16` and `bf16` on an NVIDIA GPU of compute capability 8.9 (the RTX 40 series) or an AMD gfx1100 GPU (the RX 7900 series). Otherwise a GPU takes one request after another. More wait in line. A live session holds its place until it ends. On a CPU or a Mac it takes one request after another. With `f32` on the GPU, one recording takes about 3.1 GB, and many at once take up to about 5.3 GB. Decoded audio waits in main memory, about 230 MB for each hour.
+| `multimodal serve` on | Uploads and live sessions at once |
+| --- | --- |
+| NVIDIA or AMD GPU with `f32` | Up to 32 |
+| NVIDIA GPU with `q8_0` | Up to 32 |
+| NVIDIA GPU of compute capability 8.9 (RTX 40 series), or AMD gfx1100 (RX 7900 series), with `f16` or `bf16` | Up to 32 |
+| Any other GPU case, a CPU or a Mac | 1 |
 
-A long recording can differ in a few words when others run beside it.
+- More wait in line. A live session holds its place until it ends.
+- With `f32` on the GPU, one recording takes about 3.1 GB, and many at once take up to about 5.3 GB.
+- Decoded audio waits in main memory, about 230 MB for each hour.
+- A long recording can differ in a few words when others run beside it.
 
 ## Precisions and memory
-
-Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64: all four on a CPU, with CUDA or with ROCm. On Linux ARM64 all four run on the CPU. On Apple silicon Macs all four run on the CPU or with Metal. On an iPhone all four run with Metal: add `--device iphone`. On Android phones all four run on the CPU, and on Windows on the CPU or with CUDA.
 
 ```sh
 multimodal run nemotron-3.5-asr-streaming:q8_0 speech.wav
@@ -127,6 +185,10 @@ multimodal run nemotron-3.5-asr-streaming:q8_0 speech.wav
 | `f16`, `bf16` | 1.3 GB | 16-bit matrices |
 | `q8_0` | 0.8 GB | 8-bit linear and LSTM matrices, 16-bit convolutions |
 
-With Metal, matrix maths runs in 16-bit. On CUDA, `f32` matrix maths uses the card's TF32 mode, which can move a word time by 80 ms or change a close word. `NVIDIA_TF32_OVERRIDE=0` turns it off in NVIDIA's libraries, but not in all of ggml's own kernels. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
+## Nemotron ASR notes
+
+- With Metal, matrix maths runs in 16-bit.
+- On CUDA, `f32` matrix maths uses the card's TF32 mode, which can move a word time by 80 ms or change a close word.
+- `NVIDIA_TF32_OVERRIDE=0` turns it off in NVIDIA's libraries, but not in all of ggml's own kernels.
 
 [Build from source](../build.md)

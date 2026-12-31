@@ -54,6 +54,7 @@
         "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
         "dtype": "fp32+fp32-codec",
         "quant": "none",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-base-native",
         "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
@@ -80,6 +81,7 @@
         "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
         "dtype": "bf16+fp32-codec",
         "quant": "none",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-base-native",
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$backend": {
@@ -102,6 +104,7 @@
         "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
         "dtype": "fp16+fp32-codec",
         "quant": "none",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-base-native",
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"}
       }
@@ -125,6 +128,7 @@
         "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
         "dtype": "q8_0+fp32-codec",
         "quant": "q8_0",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-base-native",
         "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "cuda-windows": {"max_inflight": 1, "options": {"max_batch": 1}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
@@ -151,6 +155,7 @@
         "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
         "dtype": "q4_k+fp32-codec",
         "quant": "q4_k",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-base-native",
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"}
       }

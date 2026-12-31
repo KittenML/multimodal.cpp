@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {englishSource} from "./english_test.mjs";
 const source = englishSource("cast");
-const {assembleLines, cast, clipPCM, editLine, editableLines, joined, lineWav, placeEmotion, plain, wavHeader} = await import("data:text/javascript," + encodeURIComponent(source));
+const {assembleLines, cast, clipPCM, editLine, editableLines, joined, lineWav, placeEmotion, plain, strangers, wavHeader} = await import("data:text/javascript," + encodeURIComponent(source));
 const voices = new Map([["bella", "af_bella"], ["af_bella", "af_bella"], ["uncle fu", "uncle_fu"]]);
 const read = text => cast(text, voices).map(({voice, text}) => [voice, text]);
 
@@ -12,6 +12,15 @@ assert.deepEqual(read("Bella: Hello.\nUncle Fu: Hi: you."), [["af_bella", "Hello
 assert.deepEqual(read("It was late.\n\n BELLA : Hello.\nAre you there?\naf_bella\uff1aNo."), [["", "It was late."], ["af_bella", "Hello.\nAre you there?"], ["af_bella", "No."]]);
 // A text with a colon, one named line, or names that are no voices is not a play.
 for (const text of ["", "Note: this is one text.", "Bella: a name in a list", "Anna: Hello.\nTom: Hi.", "See http://example.com\nNow: 5:30"]) assert.deepEqual(read(text), []);
+// In a dialogue, the names that no voice has are told. A text with a colon in it is no dialogue.
+for (const [text, names] of [
+  ["Bella: Hello.\nBob: Hi.\nBob: Bye.", ["Bob"]],
+  ["Anna: Hello.\n\n[pause:1s] Tom\uff1aHi.", ["Anna", "Tom"]],
+  ["It was late.\nOld Tom: Hi.\nAnna: Hello.\nOld Tom: Bye.", ["Old Tom", "Anna"]],
+  ["Bella: Hello.\nUncle Fu: Hi.", []],
+  ["", []], ["Note: this is one text.", []], ["We need a few things.\nMilk: two.\nBread: one.", []],
+  ["Bella: a list\nhttps://example.com\n5:30", []], ["See http://example.com\nNow: 5:30", []],
+]) assert.deepEqual(strangers(text, voices), names, text);
 // A name with nothing to say is left out.
 for (const nothing of ["", " ---", " \u{1F44D}"]) assert.deepEqual(read(`Bella:${nothing}\nUncle Fu: Hi.`), [["uncle_fu", "Hi."]]);
 // An accent can be typed as a letter of its own.
@@ -145,14 +154,21 @@ const box = {
 let undo = [];
 const page = {}, element = name => page[name] ??= {dataset: {}, on: {}, addEventListener(event, act) { this.on[event] = act; }};
 const kitten = JSON.parse(readFileSync(new URL("../../models/catalog/kitten-tts-2-gguf.json", import.meta.url), "utf8"));
-const drawTags = new Function("$", "S", "box", "document", "t", "esc", "inCloud", "names", "grow", "plain", "placeEmotion",
+const drawTags = new Function("$", "S", "box", "document", "t", "esc", "inCloud", "names", "grow", "plain", "placeEmotion", "strangers",
   between("const EMPHASIS =", '$("#script-clear")') + between("function insert(", "function grow()") + "return drawTags;")(
   (query, root) => element(root ? "chips" : query), {kind: "speech", model: "kitten", manifests: {kitten}}, box,
   {execCommand(name, ui, words) { assert.equal(name, "insertText"); undo.push(box.value); box.type(words); return true; }},
-  (text, ...values) => text.replace(/\{(\d)\}/g, (_, i) => values[i]), text => text, () => false, () => voices, () => {}, plain, placeEmotion);
+  (text, ...values) => text.replace(/\{(\d)\}/g, (_, i) => values[i]), text => text, () => false, () => voices, () => {}, plain, placeEmotion, strangers);
 drawTags(kitten);
 assert.deepEqual([...page.chips.innerHTML.matchAll(/data-tag="([^"]+)"/g)].map(([, tag]) => tag), kitten.text_tags);
 assert.equal(page["#tags"].hidden, false);
+box.value = "Bella: [happy] Hello.\nBob: Hi.";
+drawTags(kitten);
+assert.equal(page["#unknown-tags"].textContent, `${kitten.name} has no tag [happy] and may read it aloud. ${kitten.name} has no voice named Bob. The name is read aloud.`);
+box.value = "Bella: Hello.";
+drawTags(kitten);
+assert.equal(page["#unknown-tags"].hidden, true);
+box.value = "";
 drawTags({id: "kokoro", name: "Kokoro"});
 assert.equal(page["#tags"].hidden, true);
 // "|" is the cursor, two of them a selection.

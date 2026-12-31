@@ -156,6 +156,7 @@ const translations = {
   "Flash attention": ["Flash Attention", "Flash Attention", "Flash Attention"],
   "Flow shift": ["Desplazamiento del flujo", "流偏移", "إزاحة التدفق"],
   "For example {0}. Their count replaces Steps.": ["Por ejemplo, {0}. Su número sustituye a Pasos.", "例如 {0}。数值的个数将取代“步数”。", "مثلًا {0}. عددها يحل محل «الخطوات»."],
+  "For a dialogue, start each line with a voice, like “{0}: Hello.”": ["Para un diálogo, empieza cada línea con una voz, por ejemplo «{0}: Hola.»", "要制作对话，请让每行以声音名称开头，例如“{0}: 你好。”", "لكتابة حوار، ابدأ كل سطر باسم صوت، مثل «{0}: مرحبًا»."],
   "For several voices, start lines with a name, like “{0}: Hello.” [pause:2s] makes a pause.": ["Para usar varias voces, empieza cada línea con un nombre, por ejemplo «{0}: Hola.». Usa [pause:2s] para insertar una pausa.", "要使用多种声音，请在每行开头写上名字，例如“{0}: 你好。”。用 [pause:2s] 插入停顿。", "لاستخدام عدة أصوات، ابدأ كل سطر باسم، مثل «{0}: مرحبًا». أضف [pause:2s] لإدراج وقفة."],
   "Frame embeddings": ["Vectores por fotograma", "逐帧嵌入向量", "متجهات التضمين لكل إطار"],
   "Frame ms": ["Duración del fotograma (ms)", "帧长（毫秒）", "مدة الإطار (مللي ثانية)"],
@@ -267,6 +268,8 @@ const translations = {
   "New name for {0}": ["Nuevo nombre para {0}", "“{0}”的新名称", "الاسم الجديد لـ {0}"],
   "Next": ["Siguiente", "下一个", "التالي"],
   "Next match": ["Siguiente coincidencia", "下一个匹配项", "النتيجة التالية"],
+  "No connection to the download server.": ["No hay conexión con el servidor de descargas.", "无法连接到下载服务器。", "لا يوجد اتصال بخادم التنزيل."],
+  "No connection, trying again": ["Sin conexión, reintentando", "无网络连接，正在重试", "لا يوجد اتصال، جارٍ إعادة المحاولة"],
   "No key yet? Get one at platform.kittenml.com. It is kept in this browser.": ["¿Aún no tienes clave? Consigue una en platform.kittenml.com. Se guarda en este navegador.", "还没有密钥？请到 platform.kittenml.com 获取。密钥将保存在此浏览器中。", "ليس لديك مفتاح؟ احصل عليه من platform.kittenml.com. سيُحفظ في هذا المتصفح."],
   "No lines in this recording.": ["Esta grabación no tiene líneas.", "此录音中没有台词。", "لا توجد أسطر في هذا التسجيل."],
   "No matches": ["Sin coincidencias", "无匹配结果", "لا توجد نتائج"],
@@ -323,6 +326,8 @@ const translations = {
   "Processor": ["Procesador", "处理器", "المعالج"],
   "Progress": ["Progreso", "进度", "التقدم"],
   "Prompt": ["Descripción", "提示词", "الوصف"],
+  "Names and terms in the language of the recording": ["Nombres y términos en el idioma de la grabación", "用录音的语言填写名称和术语", "أسماء ومصطلحات بلغة التسجيل"],
+  "Reference transcript": ["Transcripción de referencia", "参考文本", "النص المرجعي"],
   "Publisher precision": ["Precisión del autor", "发布者使用的精度", "دقة ناشر النموذج"],
   "Put commas between them, for example {0}.": ["Sepáralos con comas, por ejemplo, {0}.", "用逗号分隔，例如 {0}。", "افصل بينها بفواصل، مثلًا {0}."],
   "Queue speech": ["Añadir voz a la cola", "加入语音队列", "إضافة الصوت إلى الطابور"],
@@ -369,6 +374,7 @@ const translations = {
   "Runs in KittenML Cloud: your input leaves this computer": ["Se ejecuta en KittenML Cloud. Los datos que introduzcas se enviarán fuera de este equipo.", "在 KittenML Cloud 上运行，输入内容将发送到本机之外。", "يعمل في KittenML Cloud. ستُرسل مدخلاتك خارج هذا الجهاز."],
   "Sampler": ["Método de muestreo", "采样器", "طريقة أخذ العينات"],
   "Save": ["Guardar", "保存", "حفظ"],
+  "Save graphics memory": ["Ahorrar memoria gráfica", "节省显存", "توفير ذاكرة الرسومات"],
   "Save it as H.264 without HDR, then add it again.": ["Guárdalo como H.264 sin HDR y vuelve a añadirlo.", "请将其另存为不含 HDR 的 H.264 视频，然后重新添加。", "احفظه بترميز H.264 من دون HDR، ثم أضِفه مرة أخرى."],
   "Save key": ["Guardar clave", "保存密钥", "حفظ المفتاح"],
   "Save the new recording first, or remove it.": ["Primero guarda o elimina la nueva grabación.", "请先保存或移除新录音。", "احفظ التسجيل الجديد أولًا أو أزله."],
@@ -402,6 +408,7 @@ const translations = {
   "Side of an added picture": ["Lado de una imagen añadida", "所添加图像的边长", "طول ضلع الصورة المضافة"],
   "Similarity": ["Similitud", "相似度", "التشابه"],
   "Size": ["Tamaño", "尺寸", "الحجم"],
+  "Slower, but needs less graphics memory: a part of the model waits in main memory.": ["Es más lento, pero necesita menos memoria gráfica: una parte del modelo espera en la memoria principal.", "速度较慢，但占用的显存更少：模型的一部分留在主内存中。", "أبطأ، لكنه يحتاج إلى ذاكرة رسومات أقل: يبقى جزء من النموذج في الذاكرة الرئيسية."],
   "Snapback": ["Restaurar zonas sin cambios", "恢复未修改区域", "استعادة المناطق غير المعدلة"],
   "Sound": ["Sonido", "音频", "الصوت"],
   "Spanish": ["Español", "西班牙语", "الإسبانية"],
@@ -426,6 +433,7 @@ const translations = {
   "Stop": ["Detener", "停止", "إيقاف"],
   "Stop it or wait, then try again.": ["Detén el modelo o espera a que termine y vuelve a intentarlo.", "请停止模型或等它完成后重试。", "أوقفه أو انتظر حتى ينتهي، ثم أعد المحاولة."],
   "Stop the other recording first, or wait for it.": ["Detén primero la otra grabación o espera a que termine.", "请先停止另一段录音，或等它结束。", "أوقف التسجيل الآخر أولًا أو انتظر حتى ينتهي."],
+  "Stop the recording first, then change the precision.": ["Detén la grabación primero y luego cambia la precisión.", "请先停止录音，再更改精度。", "أوقف التسجيل أولًا، ثم غيّر الدقة."],
   "Stop the other recording first.": ["Detén primero la otra grabación.", "请先停止另一段录音。", "أوقف التسجيل الآخر أولًا."],
   "Stop the recording first, then play it.": ["Detén la grabación antes de reproducirla.", "请先停止录音，再播放。", "أوقف التسجيل أولًا ثم شغّله."],
   "Stop the recording first.": ["Detén la grabación primero.", "请先停止录音。", "أوقف التسجيل أولًا."],
@@ -504,6 +512,7 @@ const translations = {
   "The accent heard in the recording.": ["El acento que se oye en la grabación.", "录音中听到的口音。", "اللهجة المسموعة في التسجيل."],
   "This file is too large.": ["El archivo es demasiado grande.", "文件太大。", "هذا الملف كبير جدًا."],
   "This line's audio is missing from the recording.": ["Falta el audio de esta línea en la grabación.", "录音中缺少这一行的音频。", "صوت هذا السطر مفقود من التسجيل."],
+  "This is not an audio or video file.": ["No es un archivo de audio ni de vídeo.", "这不是音频或视频文件。", "هذا ليس ملف صوت أو فيديو."],
   "This model cannot be downloaded here.": ["No se puede descargar este modelo aquí.", "无法在此设备上下载该模型。", "لا يمكن تنزيل هذا النموذج هنا."],
   "This model cannot use that file.": ["Este modelo no puede usar ese archivo.", "此模型无法使用该文件。", "لا يمكن لهذا النموذج استخدام هذا الملف."],
   "This model copies a voice.": ["Este modelo imita una voz.", "此模型会模仿声音。", "يحاكي هذا النموذج صوتًا مرجعيًا."],
@@ -575,6 +584,7 @@ const translations = {
   "Write at least two spoken lines.": ["Escribe al menos dos líneas de diálogo.", "请至少输入两行台词。", "اكتب سطرين من الحوار على الأقل."],
   "Writer temp": ["Temperatura del escritor", "写入器温度", "درجة حرارة الكاتب"],
   "Yesterday": ["Ayer", "昨天", "أمس"],
+  "You can record when the model is downloaded.": ["Podrás grabar cuando se descargue el modelo.", "模型下载完成后即可录音。", "يمكنك التسجيل بعد تنزيل النموذج."],
   "Your KittenML API key": ["Tu clave de API de KittenML", "你的 KittenML API 密钥", "مفتاح KittenML API الخاص بك"],
   "Your clip appears here": ["Tu clip aparecerá aquí", "视频将显示在这里", "سيظهر مقطعك هنا"],
   "Your picture appears here": ["Tu imagen aparecerá aquí", "图片将显示在这里", "ستظهر صورتك هنا"],
@@ -650,6 +660,9 @@ const translations = {
   "{0} transcripts": ["{0} transcripciones", "{0} 份转写文本", "النصوص المنسوخة: {0}"],
   "{0} voices": ["Voces: {0}", "{0} 种声音", "الأصوات: {0}"],
   "{0} will read this.": ["Voces que leerán el texto: {0}.", "将使用以下声音朗读：{0}。", "ستُستخدم هذه الأصوات للقراءة: {0}."],
+  "fits": ["cabe", "装得下", "مناسب"],
+  "too large": ["no cabe", "装不下", "كبير جدًا"],
+  "Use {0}": ["Usar {0}", "使用 {0}", "استخدام {0}"],
   "{0} {1} should fit.": ["{0} Debería haber espacio para {1}.", "{0} 预计可以容纳 {1}。", "{0} يُفترض أن تكفي المساحة المتاحة لـ {1}."],
   "{0}, failed": ["{0}, error", "{0}，生成失败", "{0}، فشل الإنشاء"],
   "{0}, loaded the model first": ["{0}, se cargó el modelo primero", "{0}，已先加载模型", "{0}، حُمّل النموذج أولًا"],
@@ -687,7 +700,6 @@ const translations = {
   "Sending…": ["Enviando…", "正在发送…", "جارٍ الإرسال…"],
   "Set up {0} for {1}.": ["Configura {0} para {1}.", "请为 {1} 配置 {0}。", "أعِدّ {0} للعمل على {1}."],
   "Shift+Enter starts a new line.": ["Pulsa Mayús+Intro para empezar otra línea.", "按 Shift+Enter 换行。", "اضغط على Shift+Enter لبدء سطر جديد."],
-  "Start each line with a name, like “{0}: Hello.”": ["Empieza cada línea con un nombre, por ejemplo «{0}: Hola.»", "每行以名字开头，例如“{0}: 你好。”", "ابدأ كل سطر باسم، مثل «{0}: مرحبًا»."],
   "Undo clear": ["Deshacer borrado", "撤销清空", "التراجع عن المسح"],
   "Video preview": ["Vista previa del vídeo", "视频预览", "معاينة الفيديو"],
   "You’re offline. Connect to the internet and try again.": ["No tienes conexión a internet. Conéctate e inténtalo de nuevo.", "你已离线。请连接互联网后重试。", "أنت غير متصل بالإنترنت. اتصل بالإنترنت وحاول مرة أخرى."],
@@ -901,6 +913,7 @@ const translations = {
   "Add pause": ["Añadir pausa", "添加停顿", "إضافة وقفة"],
   "Emotions and sounds": ["Emociones y sonidos", "情绪和声音", "المشاعر والأصوات"],
   "{0} has no tag {1} and may read it aloud.": ["{0} no tiene la etiqueta {1} y puede leerla en voz alta.", "{0} 没有标签 {1}，可能会把它读出来。", "لا يعرف {0} الوسم {1} وقد ينطقه."],
+  "{0} has no voice named {1}. The name is read aloud.": ["{0} no tiene ninguna voz llamada {1}. El nombre se lee en voz alta.", "{0} 没有名为 {1} 的声音，会把名字读出来。", "لا يوجد في {0} صوت باسم {1}، وسيُقرأ الاسم بصوت عالٍ."],
   "angry": ["enfado", "愤怒", "غاضب"],
   "contemplative": ["reflexión", "沉思", "متأمّل"],
   "excited": ["entusiasmo", "兴奋", "متحمّس"],
@@ -1001,7 +1014,7 @@ export function t(key, ...values) {
   return values.length ? text.replace(/\{(\d+)\}/g, (_, i) => values[i]) : text;
 }
 
-export function setupLanguage() {
+export function setupLanguage(unsaved = () => true) { // what a reload would lose
   document.documentElement.lang = language;
   document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
   const picker = document.getElementById("ui-language");
@@ -1009,6 +1022,7 @@ export function setupLanguage() {
   picker.value = language;
   picker.addEventListener("change", () => {
     if (picker.value === language) return;
+    if (!unsaved()) return change();
     ask.returnValue = "";
     ask.showModal();
   });
@@ -1019,6 +1033,9 @@ export function setupLanguage() {
       picker.value = language;
       return;
     }
+    change();
+  });
+  function change() {
     const url = new URL(location.href);
     url.searchParams.set("lang", picker.value);
     try {
@@ -1027,7 +1044,7 @@ export function setupLanguage() {
     } catch { /* Carry the selection in the URL instead. */ }
     if (url.href === location.href) location.reload();
     else location.assign(url);
-  });
+  }
   // Only the original, static controls are marked. Dynamic views call t when rendering.
   for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.textContent);
   for (const attr of ["aria-label", "title", "data-empty", "data-advanced", "placeholder"]) {

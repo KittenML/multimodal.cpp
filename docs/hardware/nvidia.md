@@ -3,11 +3,15 @@
 ## What you need
 
 - Linux x86-64 with an NVIDIA driver compatible with CUDA 12.8. For Windows, see [Windows](windows.md).
-- If Linux reports `cudaErrorCompatNotSupportedOnDevice`, ensure the installed NVIDIA driver's `libcuda.so.1` takes precedence over the CUDA forward compatibility library.
-- On WSL2, use the Windows NVIDIA driver. [CUDA on WSL2](https://docs.nvidia.com/cuda/wsl-user-guide/)
+- WSL2: use the Windows NVIDIA driver. See [CUDA on WSL2](https://docs.nvidia.com/cuda/wsl-user-guide/).
 - `curl`.
+- On `cudaErrorCompatNotSupportedOnDevice`, make the driver's `libcuda.so.1` take precedence over the CUDA forward compatibility library.
 
-The Linux CUDA package includes CPU support. The installer downloads CUDA libraries when compatible versions are missing. The package targets these GPU architectures.
+The Linux CUDA package:
+
+- includes CPU support,
+- gets CUDA libraries through the installer when compatible versions are missing, and
+- targets these GPU architectures.
 
 | Compute capability | Example GPUs |
 |---|---|
@@ -19,7 +23,14 @@ The Linux CUDA package includes CPU support. The installer downloads CUDA librar
 | sm_100 | B200 |
 | sm_120 | RTX 50 series |
 
-GPU support depends on the model. VieNeu V3 Turbo needs compute capability 8.0 or newer on Linux and 8.9 or newer on Windows. For a single-GPU source build, see [Build from source](../build.md#cuda).
+GPU support depends on the model:
+
+| VieNeu V3 Turbo on | Compute capability |
+|---|---|
+| Linux | 8.0 or newer |
+| Windows | 8.9 or newer |
+
+For a single-GPU source build, see [Build from source](../build.md#cuda).
 
 ## Install
 
@@ -40,7 +51,9 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-Choose a GPU with `--device cuda:N`. GPU indices start at zero. If a model's memory estimate exceeds free GPU memory, `run` warns and continues. Try a smaller precision or `--offload 8GB`. See the [CLI reference](../cli.md).
+- Choose a GPU with `--device cuda:N`. GPU indices start at zero.
+- If a model's memory estimate exceeds free GPU memory, `run` warns and continues. Try a smaller precision or `--offload 8GB`.
+- All options are in the [CLI reference](../cli.md).
 
 ## Models
 
@@ -56,7 +69,12 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 
-† Requires [local model setup](../build.md#model-builds). KittenTTS 2 GGUF defaults to the `ternary` precision on Linux from compute capability 7.5, and on Windows on 8.9 (GeForce RTX 40; newer GPUs default to `q8_0` there). Run `multimodal show <model>` for the precisions available on CUDA.
+† Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on CUDA.
+
+KittenTTS 2 GGUF defaults to the `ternary` precision on:
+
+- Linux, from compute capability 7.5.
+- Windows, on 8.9 (GeForce RTX 40). Newer GPUs default to `q8_0` there.
 
 ## Benchmarks
 

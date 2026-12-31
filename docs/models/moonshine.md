@@ -1,6 +1,16 @@
 # Moonshine Streaming speech-to-text
 
-Moonshine Streaming transcribes English speech, from recordings or from live audio. It comes in three sizes: `moonshine-streaming-tiny`, `moonshine-streaming-small` and `moonshine-streaming-medium`. Bigger is more accurate and slower.
+Moonshine Streaming transcribes English speech, from recordings or from live audio.
+
+## Models
+
+| Model | Precisions |
+| --- | --- |
+| `moonshine-streaming-tiny` | `f32` (default), `bf16`, `f16`, `q8_0` |
+| `moonshine-streaming-small` | `f32` (default), `bf16`, `f16`, `q8_0` |
+| `moonshine-streaming-medium` | `f32` (default), `bf16`, `f16`, `q8_0` |
+
+Bigger is more accurate and slower. The weights are [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny). [Licences](../licences.md)
 
 ## Run it
 
@@ -19,19 +29,31 @@ multimodal serve
 
 ### Transcription
 
-A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. Recordings over 30 seconds are split into parts. `max_chunk_sec`, from 1 to 30, makes the parts shorter; each is cut at its quietest point, and very short parts can split a word. `max_tokens` caps the words of each part, in tokens of the model; without it a part gets up to 6.5 tokens for each second of audio, as the publisher sets it. On the command line use `--set`; over HTTP, `control={"max_chunk_sec":10}`.
-
-If a part of at least four seconds gives no text, Moonshine can split it at pauses and try each shorter piece once. Setting `max_tokens` disables this retry.
+CLI:
 
 ```sh
 multimodal run moonshine-streaming-tiny speech.wav
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=moonshine-streaming-tiny -F file=@speech.wav \
   -F response_format=text
 ```
+
+- A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address.
+- Recordings over 30 seconds are split into parts.
+
+| Setting | Effect |
+| --- | --- |
+| `max_chunk_sec` (1 to 30) | Makes the parts shorter. Each is cut at its quietest point, and very short parts can split a word |
+| `max_tokens` | Caps the words of each part, in tokens of the model. Without it a part gets up to 6.5 tokens for each second of audio, as the publisher sets it |
+
+On the command line use `--set`. Over HTTP, use `control={"max_chunk_sec":10}`.
+
+If a part of at least four seconds gives no text, Moonshine can split it at pauses and try each shorter piece once. Setting `max_tokens` disables this retry.
 
 ### Batch transcription
 
@@ -45,9 +67,13 @@ multimodal run moonshine-streaming-tiny --in audio=speech.wav --in audio=speech.
 
 Write subtitles with one time span for each part of the recording. `vad` gives the model only the speech, which helps with long silences and noise.
 
+CLI:
+
 ```sh
 multimodal run moonshine-streaming-tiny speech.wav -o speech.srt
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -57,20 +83,17 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several requests at once
 
-`multimodal serve` transcribes up to 16 requests at the same time on a GPU and 8 on a CPU on Linux x86-64, and lets further ones wait. Other CPUs take one at a time. Send them in parallel; there is nothing to set. On a GPU, requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more memory than one request after another.
+| `multimodal serve` on | Requests at once |
+| --- | --- |
+| GPU | Up to 16 |
+| Linux x86-64 CPU | Up to 8 |
+| Other CPUs | 1 |
+
+- Further requests wait. Send them in parallel; there is nothing to set.
+- On a GPU, requests transcribed together are rounded a little differently. Now and then a word differs from what the same recording gets on its own.
+- While several are open it takes more memory than one request after another.
 
 On a CPU the model computes on one thread per physical core, up to 8 (on a Mac, one for every two cores), unless `--threads` says otherwise. The [benchmarks](../benchmarks.md) use `multimodal serve --threads 8`, and `multimodal serve --device cpu` for the Mac CPU.
-
-### Many requests on a many-core server
-
-The `lanes` setting is for a server that transcribes many recordings at once on a processor with more than 8 L3 caches, such as an AMD EPYC with 12 or 16 of them (`lscpu` shows the number; Linux x86-64). Recordings that arrive together are then worked on by up to that many workers, which share the threads. Raise it to 8 there to get more uploaded recordings through, and leave it at 1 everywhere else: with 8 caches or fewer it can make a server slower.
-
-```sh
-curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
-  -F model=moonshine-streaming-small -F file=@speech.wav -F lanes=8
-```
-
-It is read when the model loads: start the server with `multimodal serve --set lanes=8`, or send it with every request, over HTTP as `lanes` or with `multimodal run ... --set lanes=8`. It costs memory (about 0.5 to 0.7 GB more under load with recordings of a few seconds), kept until the model unloads and not counted by `--max-memory`. The slowest requests can take longer than without it, and live streams gain little (Medium F32 streams get later), so keep it only if it helps your own load.
 
 ### Streaming
 
@@ -78,9 +101,13 @@ To see words as you speak, run `multimodal listen moonshine-streaming-tiny` or p
 
 Print the transcript while it is decoded. Over HTTP, text arrives as `transcript.text.delta` events, then the whole transcript in `transcript.text.done`.
 
+CLI:
+
 ```sh
 multimodal run moonshine-streaming-tiny speech.wav --stream
 ```
+
+HTTP:
 
 ```sh
 curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -94,10 +121,41 @@ For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live
 {"type":"session.config","session":{"model":"moonshine-streaming-tiny"}}
 ```
 
-Text arrives each time the speaker pauses for over half a second, or after 20 seconds without a pause. If a word repeats across a cut, Moonshine may hold the next part while it checks the audio on both sides.
+Live text arrives each time the speaker pauses for over half a second, or after 20 seconds without a pause. If a word repeats across a cut, Moonshine may hold the next part while it checks the audio on both sides.
 
 ## Precisions and memory
 
-Each size comes as `f32` (the default), `bf16`, `f16` and `q8_0`. It runs on Linux x86-64, on a CPU, an NVIDIA card (CUDA) or an AMD card (ROCm), on Linux ARM64 CPUs, on the CPU of Android phones, and on Apple silicon Macs, on the CPU or with Metal, and on Windows on a CPU or with CUDA. On an iPhone it runs with Metal: add `--device iphone`. The weights are [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny). [Licences](../licences.md)
+Each size comes as `f32` (the default), `bf16`, `f16` and `q8_0`.
+
+| Platform | Runs on |
+| --- | --- |
+| Linux x86-64 | CPU, an NVIDIA card (CUDA) or an AMD card (ROCm) |
+| Linux ARM64 | CPU |
+| Android phones | CPU |
+| Apple silicon Macs | CPU or Metal |
+| Windows | CPU or CUDA |
+| iPhone | Metal: add `--device iphone` |
+
+## Moonshine notes
+
+### Many requests on a many-core server
+
+The `lanes` setting is for a server that transcribes many recordings at once on a processor with more than 8 L3 caches (Linux x86-64). An AMD EPYC with 12 or 16 of them is an example; `lscpu` shows the number.
+
+- Recordings that arrive together are then worked on by up to that many workers, which share the threads.
+- Raise it to 8 there to get more uploaded recordings through.
+- Leave it at 1 everywhere else: with 8 caches or fewer it can make a server slower.
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=moonshine-streaming-small -F file=@speech.wav -F lanes=8
+```
+
+It is read when the model loads: start the server with `multimodal serve --set lanes=8`, or send it with every request, over HTTP as `lanes` or with `multimodal run ... --set lanes=8`.
+
+- It costs memory: about 0.5 to 0.7 GB more under load with recordings of a few seconds. That memory is kept until the model unloads and is not counted by `--max-memory`.
+- The slowest requests can take longer than without it.
+- Live streams gain little (Medium F32 streams get later).
+- Keep it only if it helps your own load.
 
 [Build from source](../build.md)

@@ -1,6 +1,13 @@
 # Use it from other apps
 
-Apps that speak the OpenAI API can use `multimodal serve`: give them `http://127.0.0.1:8000/v1` as the address and any text as the API key. Multimodal.cpp does not run chat models, so keep Ollama or llama.cpp for chat.
+Apps that speak the OpenAI API can use `multimodal serve`.
+
+| Setting in the app | Value |
+| --- | --- |
+| Address | `http://127.0.0.1:8000/v1` |
+| API key | Any text |
+
+Multimodal.cpp does not run chat models, so keep Ollama or llama.cpp for chat.
 
 ## Open WebUI
 
@@ -38,7 +45,8 @@ In Windows PowerShell, write `$env:NAME="value"` for each `export NAME=value`.
 
 Open WebUI saves them on its first start. After that, change them in its admin panel, under Audio and Images.
 
-Pictures really want a GPU (on a 4-vCPU machine without one, a 512x512 picture took about 2 minutes); see [FLUX memory](models/flux.md#precision-and-memory). Leave out the last six settings if you don't want them.
+- Pictures really want a GPU. On a 4-vCPU machine without one, a 512x512 picture took about 2 minutes. See [FLUX memory](models/flux.md#precision-and-memory).
+- Leave out the last six settings if you don't want pictures.
 
 ### Open WebUI in Docker
 
@@ -50,15 +58,27 @@ With Docker Desktop on Mac or Windows, this starts Open WebUI with speech. For t
 docker run -d -p 3000:8080 -v open-webui:/app/backend/data --name open-webui -e AUDIO_TTS_ENGINE=openai -e AUDIO_TTS_OPENAI_API_BASE_URL=http://host.docker.internal:8000/v1 -e AUDIO_TTS_OPENAI_API_KEY=none -e AUDIO_TTS_MODEL=kitten-tts-nano-0.8 -e AUDIO_TTS_VOICE=Bella ghcr.io/open-webui/open-webui:main
 ```
 
-Then open <http://localhost:3000>. `host.docker.internal` is what your computer is called from inside Docker. For transcription and pictures, add the settings above with `-e` before the image name, writing `host.docker.internal` wherever they say `127.0.0.1`. For transcription that is:
+Then open <http://localhost:3000>. `host.docker.internal` is what your computer is called from inside Docker.
+
+For transcription and pictures, add the settings above with `-e` before the image name, writing `host.docker.internal` wherever they say `127.0.0.1`. For transcription that is:
 
 ```
 -e AUDIO_STT_ENGINE=openai -e AUDIO_STT_OPENAI_API_BASE_URL=http://host.docker.internal:8000/v1 -e AUDIO_STT_OPENAI_API_KEY=none -e AUDIO_STT_MODEL=kitten-asr-tiny
 ```
 
-Other models work too, such as `kokoro` with the voice `af_heart` for speech, or `moonshine-streaming-tiny` for transcription. Open WebUI saves the settings on its first start and ignores them later, even in a new container that keeps the `open-webui` volume. After the first start, or if you already run Open WebUI in Docker, enter the addresses and model names in its admin panel instead, under Audio and Images. An app that connects this way can use models, but cannot download or delete them or use your saved voices.
+On Linux, change that command like this:
 
-On Linux, add `--network=host` to that command, leave out `-p 3000:8080`, write `127.0.0.1` wherever it says `host.docker.internal`, and open <http://localhost:8080>.
+- add `--network=host`,
+- leave out `-p 3000:8080`,
+- write `127.0.0.1` wherever it says `host.docker.internal`,
+- open <http://localhost:8080>.
+
+### Good to know
+
+- Other models work too, such as `kokoro` with the voice `af_heart` for speech, or `moonshine-streaming-tiny` for transcription.
+- Open WebUI saves the settings on its first start and ignores them later, even in a new container that keeps the `open-webui` volume.
+- After the first start, or if you already run Open WebUI in Docker, enter the addresses and model names in its admin panel instead, under Audio and Images.
+- An app that connects this way can use models, but cannot download or delete them or use your saved voices.
 
 ## llama-swap
 
@@ -78,28 +98,6 @@ llama-swap --config config.yaml --listen 127.0.0.1:9292
 
 Apps then use `http://127.0.0.1:9292/v1`.
 
-## LocalAI
-
-File transcription through [LocalAI's `localai-proxy` backend](https://github.com/mudler/LocalAI/tree/v5.3.1/backend/go/localai-proxy) passed on Debian 12 x86-64 with LocalAI 5.3.1 and a transparent loopback relay. To connect the backend directly on the same machine, start Multimodal.cpp:
-
-```sh
-multimodal pull whisper-turbo:f16 --device cpu
-multimodal serve --host 127.0.0.1 --port 8000 --device cpu --models whisper-turbo --no-ui
-```
-
-Add `whisper-turbo-local.yaml` to LocalAI's models directory and use `whisper-turbo-local` on LocalAI's `/v1/audio/transcriptions` endpoint.
-
-```yaml
-name: whisper-turbo-local
-backend: localai-proxy
-known_usecases: [transcript]
-proxy:
-  upstream_url: http://127.0.0.1:8000
-  upstream_model: whisper-turbo:f16
-```
-
-For speech generation, call Multimodal.cpp's `/v1/audio/speech` directly. LocalAI 5.3.1's proxy sends speech requests to `/tts`, which returns 404 on Multimodal.cpp.
-
 ## Web pages
 
-A page from another address has to be named when the server starts: see [`--allow-origin`](server.md).
+A page from another address has to be named when the server starts: see [`--allow-origin`](server.md#web-pages-and-access).

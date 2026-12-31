@@ -3,7 +3,7 @@ import {readFileSync, readdirSync} from "node:fs";
 
 const source = readFileSync(new URL("../../tools/multimodal/ui/i18n.js", import.meta.url), "utf8");
 const moduleURL = "data:text/javascript;base64," + Buffer.from(source + "\nexport {translations};").toString("base64");
-let stored = null, change, asked = 0, reloads = 0;
+let stored = null, change, asked = 0, reloads = 0, unsaved = true;
 const picker = {addEventListener(type, fn) { assert.equal(type, "change"); change = fn; }};
 // The page asks in its own dialog: the window of the Mac app shows no confirm().
 const ask = {on: {}, addEventListener(type, fn) { this.on[type] = fn; }, showModal() { assert.equal(this.returnValue, ""); ++asked; },
@@ -21,7 +21,7 @@ globalThis.localStorage = {getItem: () => stored, setItem: (_, value) => { store
 let visit = 0;
 async function open(lang) {
   const {setupLanguage, t, translations} = await import(moduleURL + "#" + ++visit);
-  setupLanguage();
+  setupLanguage(() => unsaved);
   assert.equal(document.documentElement.lang, lang);
   assert.equal(document.documentElement.dir, lang === "ar" ? "rtl" : "ltr");
   assert.equal(picker.value, lang);
@@ -56,6 +56,14 @@ for (const answer of ["", null]) {
 assert.equal(asked, 2);
 assert.equal(stored, null);
 assert.equal(reloads, 0);
+// With nothing to lose, the page changes its language at once.
+unsaved = false;
+picker.value = "es";
+change();
+assert.deepEqual([asked, stored, reloads], [2, "es", 1]);
+unsaved = true;
+stored = null;
+reloads = 0;
 const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
 const search = new Function("t", "KIND", app.slice(app.indexOf("const searchKey ="), app.indexOf("function emptyModelSearch("))
   + "return (tasks, query) => matchesModel({tasks}, searchWords(query));");

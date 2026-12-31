@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, onDevice, params, placed, precisionOf, problem, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, missing, note, onDevice, params, placed, precisionOf, problem, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -15,6 +15,7 @@ const queue = [];
 const failed = new WeakMap(), retrying = new WeakMap(), revealRetry = new WeakSet();
 let now = null; // the one the model is working on
 export const picturesBusy = () => !!now || queue.length > 0;
+export const picturesAsked = () => [...now ? [now.take] : [], ...queue];
 const previewTakes = new WeakSet(); // opt-in is per request and never stored with a result
 const previews = {image: {enabled: false, generation: 0}, video: {enabled: false, generation: 0}};
 // The queue lives in this page only, so the browser asks before a reload or a closed tab loses it.
@@ -384,6 +385,7 @@ export async function useSettings(i) {
   }
   if (S.values[m.id]?.embed_settings === false) set.embed_settings = false;
   if (S.values[m.id]?.text_encoder) set.text_encoder = S.values[m.id].text_encoder;
+  if (S.values[m.id]?.offload) set.offload = true;
   unref("image", "image", refs.image.indexOf(ref));
   S.values[m.id] = set;
   delete S.before[m.id]; // or the size would go with the picture
@@ -669,7 +671,7 @@ export function cancelCloud(kind) {
 export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...listed(S.kind).map(tile)); };
 // One press for the whole queue of the screen on show, once there is more than one.
 function drawQueue() {
-  const n = [...now ? [now.take] : [], ...queue].filter(take => take.kind === S.kind).length, button = $("#cancel-all");
+  const n = picturesAsked().filter(take => take.kind === S.kind).length, button = $("#cancel-all");
   button.hidden = n < 2;
   button.textContent = t("Cancel all {0}", n);
 }
@@ -900,7 +902,7 @@ export async function drawStage(fresh) {
     const file = await soundOf(take).catch(() => null);
     const data = file && take.kind === "video" && await videoData(file);
     if (current() !== take) { revealRetry.delete(take); return; }
-    if (!file) { revealRetry.delete(take); el.innerHTML = `<p>${t("This one is no longer in the browser.")}</p>`; }
+    if (!file) { revealRetry.delete(take); el.innerHTML = `<p>${t("This one is no longer in the browser.")}</p>`; missing(take, t("This one is no longer in the browser.")); }
     else {
       shown = data ? "" : URL.createObjectURL(file);
       el.innerHTML = take.kind === "video" ? `<video controls loop playsinline></video>` : `<button type="button" data-tool="large" title="${t("Full screen")}"><img src="${shown}" alt="${esc(take.text)}"></button>`;
@@ -965,7 +967,7 @@ export function usePicture(take, name) {
     if (name === "save") download(file, take.text.slice(0, 40), take.format);
     else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
     else await start(name, file, "picture.png");
-  }).catch(() => note(t("This one is no longer in the browser.")));
+  }).catch(() => missing(take, t("This one is no longer in the browser.")));
   else return;
   return true;
 }
@@ -995,7 +997,7 @@ export function pictureCommand(take, m, view) {
   const usual = (name, v = take.set[name]) => name !== "seed" && v === m.params[name].default && !Object.values(m.params[name].$backend ?? {}).some(own => "default" in own);
   const sized = "output_resolution" in take.set && !usual("output_resolution");
   const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => !usual(name, v) || sized && ["width", "height"].includes(name))), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isFilm(m.inputs[role]) ? quote(ref.name) : isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
-  if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.text_encoder ? [`--text-encoder ${take.text_encoder}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(Array.isArray(v) ? jsonText(v) : String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.text_encoder ? [`--text-encoder ${take.text_encoder}`] : [], ...take.offload ? [`--offload ${take.offload}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(Array.isArray(v) ? jsonText(v) : String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
   const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
   const body = {model: take.key, ...sentDevice(take), ...sentEncoder(take), prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
   return curlJson("/v1/generate", body);

@@ -1,8 +1,16 @@
 # MiniMax-H3-Image
 
-## Run it
+MiniMax-H3-Image makes and edits pictures from text.
 
 MiniMax's licence does not allow using this model or its pictures in the European Union, the United Kingdom, South Korea or the United States. Read the [licence](../licences.md) before you download it.
+
+## Models
+
+| Model | Default weights | Also offered |
+| --- | --- | --- |
+| `minimax-h3-image` | BF16 | `f32`, `f16` (not on AMD yet), `q8_0`, `q4_k` |
+
+## Run it
 
 Follow the instructions from `pull` to convert and install the model pack.
 
@@ -14,11 +22,15 @@ Start [`multimodal serve`](../server.md) for the HTTP examples. The examples use
 
 ### Text to image
 
-Generate a PNG from a text prompt. The examples generate at 512x384: the model needs a large canvas, and at 256x256 or below (with `min_generation_area` lowered to allow it) the picture is noise, as with the publisher's own pipeline.
+Generate a PNG from a text prompt. The examples generate at 512x384, because the model needs a large canvas. At 256x256 or below (with `min_generation_area` lowered to allow it) the picture is noise, as with the publisher's own pipeline.
+
+CLI:
 
 ```sh
 multimodal run minimax-h3-image 'An orange bicycle parked against a teal wall' --size 512x384 --set min_generation_area=196608 --seed 417 -o bicycle.png
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
@@ -31,9 +43,13 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 On CUDA, use a PNG or JPEG and describe the edit.
 
+CLI:
+
 ```sh
 multimodal run minimax-h3-image 'Paint the bicycle yellow' --size 512x384 --set min_generation_area=196608 --seed 417 --in image=bicycle.png -o edited.png
 ```
+
+HTTP:
 
 ```bash
 jq -n --rawfile ref1 <(base64 < bicycle.png | tr -d '\n') \
@@ -47,9 +63,13 @@ jq -n --rawfile ref1 <(base64 < bicycle.png | tr -d '\n') \
 
 On CUDA, pass two PNGs in the order your prompt refers to them. Save the second image as `reference.png`.
 
+CLI:
+
 ```sh
 multimodal run minimax-h3-image 'Apply the color palette in the second image to the first' --size 512x384 --set min_generation_area=196608 --seed 417 --in image=bicycle.png --in image=reference.png -o palette.png
 ```
+
+HTTP:
 
 ```bash
 jq -n --rawfile ref1 <(base64 < bicycle.png | tr -d '\n') --rawfile ref2 <(base64 < reference.png | tr -d '\n') \
@@ -72,9 +92,13 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 | `pack_weights` | `on` stores the `bf16` denoising layers in 13 bits a value on an NVIDIA GPU, `off` as they are; the image is the same. `auto` is `on` for cards of the RTX 30 and 40 generations with up to 24 GB. An image with another choice than the last one loads the layers again | `auto` |
 
+CLI:
+
 ```sh
 multimodal run minimax-h3-image 'An orange bicycle parked against a teal wall' --size 512x384 --set min_generation_area=196608 --seed -1 -o settings.png
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
@@ -85,8 +109,41 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ## Precision and memory
 
-Conversion preserves the publisher's BF16 and F32 tensors by default. Allow about 380 GiB of disk for the checkpoint, cache and converted weights. On CPU, 256×256 generation used about 83 GiB of host RAM.
+- Conversion preserves the publisher's BF16 and F32 tensors by default.
+- Allow about 380 GiB of disk for the checkpoint, cache and converted weights.
+- On CPU, 256×256 generation used about 83 GiB of host RAM.
 
-On CUDA, denoising layers stay in device memory, about 19 GiB on an RTX 4090 and 29 GiB on an RTX 5090 (`q8_0` 21 GiB). With `--set pack_weights=on` it is 25 GiB on an RTX 5090, and images of 2048×2048 take a little longer. With `--offload none`, `q8_0` takes 29 GiB on a 32 GB card for faster new prompts. With less free memory fewer layers stay on the card and images take longer; 5 GiB are enough for 2048×2048. Set a budget with `--offload SIZE`; a `--max-memory` that you give `multimodal serve` on an NVIDIA or AMD GPU is one too. The runner holds 17 GiB of host RAM with an RTX 5090 and 21 GiB with an RTX 4090 (`q8_0` 5 and 7 GiB), more with a smaller budget. New prompts start fastest when another 46 GiB are free for the text encoder's files. `q4_k` peaks at about 13 GiB, but its images differ clearly from full precision.
+### NVIDIA
 
-On AMD too, the layers that do not fit on the card stream from page-locked host memory: 24 of the 50, about 17 GiB, on an RX 7900 XTX, where 7 GiB of the card are enough for 2048×2048. That takes about 25 GiB of free host RAM. With less, they are read from the converted files at every step: supported, but not the optimal path, 147 s instead of 38 s for a 1024×1024 image on that card. `f32` streams twice the bytes and takes that path with 32 GB of RAM: 247 s. `f16` does not work on AMD GPUs yet; use the default BF16.
+On CUDA, denoising layers stay in device memory.
+
+| Card | GPU memory | Host RAM held by the runner |
+| --- | --- | --- |
+| RTX 4090 | about 19 GiB | 21 GiB (`q8_0` 7 GiB) |
+| RTX 5090 | 29 GiB (`q8_0` 21 GiB); 25 GiB with `--set pack_weights=on` | 17 GiB (`q8_0` 5 GiB) |
+
+- With `pack_weights=on`, images of 2048×2048 take a little longer on an RTX 5090.
+- With `--offload none`, `q8_0` takes 29 GiB on a 32 GB card for faster new prompts.
+- With less free memory fewer layers stay on the card and images take longer. 5 GiB are enough for 2048×2048.
+- Set a budget with `--offload SIZE`. A `--max-memory` that you give `multimodal serve` on an NVIDIA or AMD GPU is one too.
+- The runner holds more host RAM with a smaller budget.
+- New prompts start fastest when another 46 GiB are free for the text encoder's files.
+- `q4_k` peaks at about 13 GiB, but its images differ clearly from full precision.
+
+### AMD
+
+On AMD too, the layers that do not fit on the card stream from page-locked host memory. On an RX 7900 XTX:
+
+- 24 of the 50 layers stream, about 17 GiB.
+- 7 GiB of the card are enough for 2048×2048.
+- That takes about 25 GiB of free host RAM.
+
+With less host RAM, the layers are read from the converted files at every step: supported, but not the optimal path.
+
+| RX 7900 XTX, 1024×1024 image | Time |
+| --- | --- |
+| Streaming from host memory | 38 s |
+| Reading from the files | 147 s |
+| `f32` with 32 GB of RAM (twice the bytes, reads from the files) | 247 s |
+
+`f16` does not work on AMD GPUs yet; use the default BF16.

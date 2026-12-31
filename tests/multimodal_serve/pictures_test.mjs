@@ -833,6 +833,17 @@ for (const [answer, said] of [
   }
 }
 
+// Both commands of a result say that it was made with less graphics memory.
+{
+  const usual = {quote: globalThis.quote, said: globalThis.said, sentDevice: globalThis.sentDevice, curlJson: globalThis.curlJson};
+  Object.assign(globalThis, {quote: String, said: (text, options) => [text, ...options], sentDevice: take => ({offload: take.offload}), curlJson: (_, body) => body});
+  const take = {kind: "image", key: "z-image-turbo:bf16", text: "a cliff", set: {}, refs: {}, format: "png", offload: "8GB"};
+  assert.equal(page.pictureCommand(take, zimage, "Command"), "multimodal run z-image-turbo:bf16 a cliff --offload 8GB -o image.png");
+  assert.equal(page.pictureCommand(take, zimage, "API").offload, "8GB");
+  assert.doesNotMatch(page.pictureCommand({...take, offload: undefined}, zimage, "Command"), /offload/);
+  Object.assign(globalThis, usual);
+}
+
 // Qwen previews are opt-in for one local text-to-image request.
 const success = () => [{b64_json: "eA=="}];
 for (const id of ["qwen-image-2.1", "qwen-image-2.1-turbo"]) {

@@ -364,7 +364,7 @@ class Unfinished {
 class Progress {
  public:
   Progress(const DownloadOptions& options, const std::string& file, bool many)
-      : enabled_(options.progress), on_bytes_(options.on_bytes), label_(options.label) {
+      : enabled_(options.progress), on_bytes_(options.on_bytes), on_retry_(options.on_retry), label_(options.label) {
     if (label_.empty() || many) {
       if (!label_.empty()) label_ += "  ";
       label_ += fs::path(file).filename().string();
@@ -381,6 +381,7 @@ class Progress {
   // Without this an offline pull prints nothing for the whole retry window.
   void retrying(const std::string& reason, int retry, int limit, int seconds) {
     if (whole_) return whole_->retrying(reason, retry, limit, seconds);
+    if (on_retry_) on_retry_();
     std::lock_guard lock(mutex_);
     if (!enabled_) return;
     const auto now = Clock::now();
@@ -447,6 +448,7 @@ class Progress {
  private:
   bool enabled_;
   std::function<void(std::uint64_t)> on_bytes_;
+  std::function<void()> on_retry_;
   std::string label_;
   Clock::time_point start_ = Clock::now(), last_{}, window_ = start_;
   std::uint64_t window_bytes_ = 0;
@@ -1270,7 +1272,7 @@ void download_file(const std::string& file, const fs::path& dest, const std::str
       unavailable_model(options, file, response.status, !token.empty());
     }
     const auto reason = response.status ? "HTTP " + std::to_string(response.status) : response.error;
-    throw DownloadError("could not download '" + file + "' (" + reason + ')', download_hint);
+    throw DownloadError("could not download '" + file + "' (" + reason + ')', download_hint, false, response.retry);
   }
   fs::rename(part, dest);
 }
@@ -1335,7 +1337,7 @@ void download_pinned(const std::string& address, const fs::path& dest, const std
   }
   if (!response.complete) {
     const auto reason = response.status ? "HTTP " + std::to_string(response.status) : response.error;
-    throw DownloadError("could not download " + address + " (" + reason + ')', download_hint);
+    throw DownloadError("could not download " + address + " (" + reason + ')', download_hint, false, response.retry);
   }
   if (sha256(part, options) != hash) {
     fs::remove(part);
@@ -1372,8 +1374,8 @@ void download_url(const std::string& address, const fs::path& dest, const std::s
   download_pinned(address, dest, sha256_hex, options);
 }
 
-DownloadError::DownloadError(std::string message, std::string hint, bool interrupted)
-    : std::runtime_error(std::move(message)), hint(std::move(hint)), interrupted(interrupted) {}
+DownloadError::DownloadError(std::string message, std::string hint, bool interrupted, bool offline)
+    : std::runtime_error(std::move(message)), hint(std::move(hint)), interrupted(interrupted), offline(offline) {}
 
 std::shared_ptr<void> lock_file(const fs::path& path, const DownloadOptions& options, bool shared) {
   return std::make_shared<CacheLock>(path, options, shared);
