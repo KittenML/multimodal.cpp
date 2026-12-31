@@ -108,7 +108,7 @@ multimodal run whisper-turbo:f16 speech.wav --set weights=my-turbo.gguf
 
 ### Languages
 
-Set a language hint, such as `en` for English.
+Set a language hint, such as `en` for English. `yue` (Cantonese) works with `whisper-large-v3-turbo` and `whisper-large-v3`; base and small do not have it.
 
 CLI:
 

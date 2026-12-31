@@ -35,6 +35,7 @@
 #include "../../../core/src/registry/json_lite.h"
 #include "whisper.h"
 #include "context_memory.h"
+#include "languages.h"
 #include "segment_text.h"
 #include "word_timing.h"
 #include "vc/platform/usable_cpus.h"
@@ -495,7 +496,8 @@ class Instance final : public ModelInstance {
  public:
   Instance(const LoadContext& load, const Options& options)
       : sink_(load.sink), options_(options), source_{load.desc->pack, load.device_kind, load.device},
-        context_(open_model(source_, options, &mapping_, &aligns_)), worker_([this] { work(); }) {}
+        context_(open_model(source_, options, &mapping_, &aligns_)), n_vocab_(whisper_n_vocab(context_.get())),
+        worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* output) const override {
@@ -650,8 +652,11 @@ class Instance final : public ModelInstance {
     job->temperature = static_cast<float>(request.temperature);
     if (request.prompt) job->prompt = request.prompt;
     if (request.language && *request.language && std::strcmp(request.language, "auto") != 0) {
-      if (whisper_lang_id(request.language) < 0)
-        return Status::Error(MM_ERR_INVALID_LANGUAGE, "unknown Whisper language", "language");
+      const int id = whisper_lang_id(request.language);
+      if (id < 0) return Status::Error(MM_ERR_INVALID_LANGUAGE, "unknown Whisper language", "language");
+      if (!has_language(id, n_vocab_))
+        return Status::Error(MM_ERR_INVALID_LANGUAGE,
+                             "this Whisper model has no language '" + std::string(request.language) + "'", "language");
       job->language = request.language;
     }
     *out = std::move(job);
@@ -860,6 +865,7 @@ class Instance final : public ModelInstance {
   std::shared_ptr<Mapping> mapping_, words_mapping_;  // declared before the contexts: unmapped after whisper_free
   bool aligns_ = false;                               // the main context gives word timestamps
   Context context_;
+  const int n_vocab_;  // says which languages the model has
   Context words_context_{nullptr, whisper_free};  // worker thread only
   int beams_ = 1, words_beams_ = 1;               // decoders each context's KV cache holds; worker thread only
   std::mutex mutex_;

@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "../models/whisper/ggml/context_memory.h"
+#include "../models/whisper/ggml/languages.h"
 #include "../models/whisper/ggml/word_timing.h"
 
 int main() {
@@ -45,6 +46,11 @@ int main() {
     threw = true;
   }
   assert(threw);
+
+  // yue is language 99. base and small (51865 tokens) stop at 98; large-v3 and large-v3-turbo (51866) have it.
+  using vc::whisper::has_language;
+  assert(has_language(98, 51865) && !has_language(99, 51865) && has_language(99, 51866) && !has_language(100, 51866));
+  assert(has_language(0, 51864) && !has_language(1, 51864) && !has_language(-1, 51866));
 
   // A second context is refused unless its weights and 1 GiB of working memory fit.
   constexpr uint64_t gib = uint64_t{1} << 30;
