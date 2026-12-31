@@ -60,7 +60,8 @@
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64"
+          "linux-x86_64",
+          "windows"
         ],
         "rocm": [
           "linux-x86_64"
@@ -145,7 +146,8 @@
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64"
+          "linux-x86_64",
+          "windows"
         ],
         "rocm": [
           "linux-x86_64"

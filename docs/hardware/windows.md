@@ -43,6 +43,7 @@ These models run on an NVIDIA GPU.
 | Audio classification | AST |
 | Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.1 T2V 1.3B](../models/wan21.md), [Wan2.2 TI2V-5B](../models/wan.md) |
+| Background removal | [BiRefNet Lite](../models/birefnet.md) |
 
 † Requires [local model setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
 
@@ -58,7 +59,6 @@ These models run on the CPU:
 | Speaker analysis | Nemotron 3 Diarization, WeSpeaker |
 | Audio classification | AST |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.1 T2V 1.3B](../models/wan21.md), [Wan2.2 TI2V-5B](../models/wan.md) |
-| Background removal | [BiRefNet Lite](../models/birefnet.md) |
 | Upscaling | Real-ESRGAN |
 
 ## Benchmarks
