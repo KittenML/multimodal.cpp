@@ -21,3 +21,6 @@ if [[ $(soname "$built") != "$(soname "$installed")" ]]; then
 fi
 strip --strip-unneeded "$built"
 cp "$built" "$installed"
+# As AMD's: find rocBLAS beside itself. The build tree's RUNPATH names /opt/rocm, which users do not have, and the
+# build image does, so only a machine without ROCm shows it.
+patchelf --force-rpath --set-rpath '$ORIGIN' "$installed"
