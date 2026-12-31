@@ -71,7 +71,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 | Setting | What it does | Default |
 | --- | --- | --- |
-| `seed` | Repeats a result on the same device | random |
+| `seed` | Repeats a result on the same device with the same `cpu_expert_layers` | random |
 | `text_chunk_mode` | `sentence` speaks about a sentence at a time. `tag_aware` takes up to 128 characters, which is faster but skips more | `sentence`; `tag_aware` for a clone |
 | `max_pause_frames` | Longest pause; 10 is about half a second. 0 removes the limit | 10 |
 | `long_take_retries` | How often to try again when a short text gives far too much silence | 2 |

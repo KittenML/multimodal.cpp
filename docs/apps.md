@@ -52,7 +52,7 @@ On Linux, use `--network=host` in place of `-p 3000:8080`, write `127.0.0.1` in 
 
 ## llama-swap
 
-[llama-swap](https://github.com/mostlygeek/llama-swap) puts several servers behind one address and starts each when a request names its model. Pull the models, then save this as `config.yaml`, beside your llama.cpp models.
+[llama-swap](https://github.com/mostlygeek/llama-swap) puts several servers behind one address and starts each when a request names its model. Tested with v286 on Linux. Pull the models, then save this as `config.yaml`, beside your llama.cpp models.
 
 ```yaml
 models:
@@ -70,7 +70,7 @@ Apps then use `http://127.0.0.1:9292/v1`.
 
 ## LocalAI
 
-[LocalAI](https://github.com/mudler/LocalAI) can send recordings to Multimodal.cpp for transcription. Start the server.
+[LocalAI](https://github.com/mudler/LocalAI) can send recordings to Multimodal.cpp for transcription (tested with 5.3.1 on x86-64 Linux). Start the server.
 
 ```sh
 multimodal pull whisper-turbo:f16 --device cpu

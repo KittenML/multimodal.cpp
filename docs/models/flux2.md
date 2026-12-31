@@ -77,7 +77,7 @@ Set these with `--set name=value`, or under the same name in the HTTP request.
 
 ## Precision
 
-BF16 is the default, and Q8_0 on phones and ARM64 Linux.
+BF16 is the default, and Q8_0 on phones and ARM64 Linux CPUs.
 
 ```sh
 multimodal run flux2:q8_0 'A red fox' -o fox.png
@@ -94,8 +94,8 @@ multimodal run flux2:q8_0 'A red fox' -o fox.png
 | `q2_k` | Broken: distorted faces and misspelt text | least |
 | `f32` | Like the publisher's, but slow. Not on a Mac or phone | about 18 GiB |
 
-- With less GPU memory, an NVIDIA card moves parts of the model to main memory. On AMD, add `--offload 12GB`, which needs 11.3 GiB. A size such as `--offload 6GB` sets a limit.
+- With less GPU memory, an NVIDIA card moves parts of the model to main memory. On AMD, add `--offload 12GB`, which needs 11.3 GiB. On NVIDIA, a size such as `--offload 6GB` sets a limit.
 - `--text-encoder q4_k` also loads a smaller text encoder. With `flux2:q4_k` the peak is then 5.9 GiB instead of 9.5, and pictures change.
-- On a CPU, BF16 takes about 13 GiB and the smaller precisions 7 to 10 GiB. A 16 GB Mac is enough.
-- An Android phone needs 16 GB, or 12 GB with `q4_k`. Pass `--size 512x512` there, also for edits.
+- On an x86-64 Linux CPU at 512x512, BF16 takes about 13 GiB and the quantized precisions 7 to 10 GiB. A Windows CPU needs about 25 GiB for BF16. A 16 GB Mac is enough.
+- An Android phone needs 16 GB, or 12 GB with `q4_k`. Pass `--size 512x512` there, also for edits. `bf16` does not fit a phone, and `f32`, `fp8` and `nvfp4` are not offered there.
 - To convert the publisher's files yourself, use [`tools/convert_flux2_klein_gguf.py`](../../tools/convert_flux2_klein_gguf.py).

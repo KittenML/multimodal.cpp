@@ -80,7 +80,7 @@ For your microphone, use `multimodal listen kitten-asr-tiny`. From a program, us
 {"type":"session.config","session":{"model":"kitten-asr-tiny"}}
 ```
 
-On an NVIDIA GPU with `bf16`, `multimodal serve` keeps up to eight live sessions and uploads open for each model.
+On an NVIDIA GPU with `bf16`, `multimodal serve` keeps up to eight live sessions and uploads open for each model, and computes one at a time.
 
 ### Long recordings
 

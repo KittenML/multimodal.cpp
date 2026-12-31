@@ -42,7 +42,7 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
     -H 'Content-Type: application/json' --data-binary @- -o clone.wav
 ```
 
-Without the words, use `--set x_vector_only=true` in place of `ref_text`, or `"control":{"x_vector_only_mode":true}` over HTTP. The voice is then less close, and poor with `q4_k`.
+Without the words, use `--set x_vector_only=true` in place of `ref_text`, or `"control":{"x_vector_only_mode":true}` over HTTP. The voice is then less close, and was unusable in a CPU test with `q4_k`.
 
 ### Streaming
 
@@ -83,9 +83,11 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 | `temperature`, `top_k`, `top_p`, `repetition_penalty` | Sampling |
 | `max_tokens` | Longest answer. 250 is 20 seconds. Set it if short sentences sometimes run on |
 
+CustomVoice can skip French words on Android.
+
 ### Several requests at once
 
-On NVIDIA GPUs under Linux and on AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time. Each one takes about 0.3 GB more memory. `multimodal serve --set max_batch=4` lowers the number for the 0.6B models.
+On NVIDIA GPUs under Linux and on AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time (one at a time with `q4_k`, and with the 1.7B models on NVIDIA). Each one takes about 0.3 GB more memory. `multimodal serve --set max_batch=4` lowers the number for the 0.6B models.
 
 ## 1.7B Base
 
@@ -123,5 +125,7 @@ All models default to `q8_0`. Choose `f32`, `bf16`, `f16` (CPU and Metal) or `q4
 | `qwen3-tts-custom`, `qwen3-tts-base` | 2 GB | 3.5 to 4.7 GB | 4.5 GB | 4.6 to 6.1 GB |
 | `qwen3-tts-base-1.7b` | 3.1 GB | 3.3 GB | 8.8 GB | 8 GB |
 | `qwen3-tts-design-1.7b` | 2.9 GB | 3.9 GB | 8.6 GB | 7.8 GB |
+
+On a Mac with Metal, the 1.7B models take about 5 GB with `q8_0` and 12 GB with `f32`.
 
 [Build from source](../build.md#development-builds).

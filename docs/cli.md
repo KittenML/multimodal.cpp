@@ -14,7 +14,7 @@ multimodal stop <model[:precision]> [--host 127.0.0.1] [--port 8000]
 multimodal mcp
 ```
 
-Leave off `:precision` to use the default for your device. If you have only a smaller one, or the default does not fit the GPU, `run` uses a smaller one and says so.
+Leave off `:precision` to use the default for your device. If you have only a smaller one, `run` uses it and says so. When the default does not fit the GPU, some models use a smaller one.
 
 A file after the model name fills its main input, such as a recording to transcribe. Use `--in` for the other inputs. `multimodal show` lists the inputs and settings of a model.
 
@@ -83,7 +83,7 @@ echo "Hello" | multimodal run kokoro -o hello.wav
 your-program | multimodal run kokoro --play
 ```
 
-Image and video models read a prompt from standard input with `-`. On Linux, `--play` needs `pw-play`, `paplay` or `aplay`.
+Image and video models read a prompt from standard input with `-`. `--play` is tested on Linux only, where it needs `pw-play`, `paplay` or `aplay`.
 
 ### Pauses in speech
 
@@ -95,7 +95,7 @@ multimodal run kokoro "Breathe in. [pause:4s] And out." -o calm.wav
 
 ### Several voices in one text
 
-`[voice:NAME]` changes the voice for the words after it. `multimodal show kokoro` lists the voices.
+`[voice:NAME]` changes the voice for the words after it, in models with voices of their own. `multimodal show kokoro` lists the voices.
 
 ```sh
 multimodal run kokoro "[voice:af_bella] Did you hear that? [voice:am_michael] No. What was it?" -o talk.wav
@@ -216,7 +216,7 @@ multimodal pull kokoro:f32
 multimodal list
 ```
 
-`list` shows downloaded models, and `list --all` shows the full catalog. `run` downloads any missing model files; `pull` downloads ahead of time. Downloads are resumable and checked with SHA-256. In a terminal, a download of 20 GB or more asks first.
+`list` shows downloaded models, and `list --all` shows the full catalog. `run` downloads any missing model files; `pull` downloads ahead of time. Downloads are resumable and checked with SHA-256. In a Linux or macOS terminal, a download of 20 GB or more asks first.
 
 Remove a downloaded precision with `rm`. Files that other downloaded models use stay.
 

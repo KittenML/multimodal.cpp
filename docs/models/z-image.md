@@ -90,10 +90,11 @@ BF16 is the default. A Mac and other ARM computers have smaller defaults: `q8_0`
 | The same, `--offload auto` | 12.9 GiB | 8.7 GiB | |
 
 - With less GPU memory, an NVIDIA card moves parts of the model to main memory. On AMD, add `--offload auto`.
-- `f32` needs `--offload auto` on a 24 GB card. On Windows it runs on the CPU.
+- `f32` needs `--offload auto` on a 24 GB card. On Windows, use `--device cpu` for it.
+- 2048x2048 does not fit a 24 GB card.
 - Without a precision in its name, the model takes `q8_0` when `bf16` does not fit the GPU and is not downloaded.
 - `--text-encoder q4_k` loads a smaller text encoder. With `z-image:q4_k` the peak is then about 7 GiB, and pictures change.
-- A 16 GB Mac is enough. On a CPU, `q4_k` takes about 13 GiB, `q8_0` 16 GiB and `bf16` 21 GiB.
+- A 16 GB Mac is enough. On an ARM64 Linux CPU, `q4_k` takes about 13 GiB, `q8_0` 16 GiB and `bf16` 21 GiB. A Windows CPU needs 20 to 25 GiB at 512x512.
 
 ### On an Android phone
 

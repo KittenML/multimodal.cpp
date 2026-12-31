@@ -85,7 +85,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F 'timestamp_granularities[]=word' -F response_format=verbose_json -o words.verbose_json
 ```
 
-Word timestamps do not work together with `vad`. On ROCm they are not verified.
+Word timestamps do not work together with `vad`. On Android and iOS they need the load option `"word_timestamps": true`. On ROCm they are not verified.
 
 ### Streaming
 
@@ -139,7 +139,7 @@ python -m pip install gguf==0.17.1 numpy==1.26.4
 python models/whisper/ggml/tools/whisper_gguf.py convert ggml-model.bin turbo-f16.gguf
 ```
 
-A fine-tune in OpenAI's `.pt` format also needs `torch==2.8.0`, and our F16 GGUF as a template.
+A fine-tune of this model in OpenAI's `.pt` format also needs `torch==2.8.0`, and our F16 GGUF as a template.
 
 ```sh
 python models/whisper/ggml/tools/whisper_gguf.py convert-pt my-turbo.pt whisper-large-v3-turbo-f16.gguf my-turbo.gguf
@@ -159,7 +159,7 @@ Set these with `--set name=value`.
 | `flash_attention` | `true` or `false` for the whole model. Best set with `multimodal serve --set` | chosen by the device | `flash_attention` |
 | `diarizer` | Puts speakers on the transcript: see [Who said what](../cli.md#who-said-what) | none | `diarizer` |
 
-On a CPU with 16 or more cores, `--threads 8` is faster than the usual 4.
+On a CPU with 16 or more cores, `--threads 8` can be faster than the usual 4.
 
 ## Precisions and memory
 

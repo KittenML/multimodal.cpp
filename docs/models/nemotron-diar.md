@@ -51,7 +51,7 @@ A turn that has ended arrives as `transcript.text.segment`, and one that still g
 
 ## Latency
 
-`latency` sets how much audio each step waits for. A shorter wait needs more computing.
+`latency` sets how much audio each step waits for. A shorter wait needs more computing: `asr_la0` is too slow for live audio on a CPU.
 
 ```sh
 multimodal run nemotron-3-diarization meeting.wav --set latency=low
@@ -90,7 +90,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 | `filter_speech_first` | Drops short turns before it joins. `false` joins first | true |
 | `frame_ms` | Averages probabilities over this many milliseconds, a multiple of 10 | 10 |
 | `frame_probabilities` | Returns the probabilities too | false |
-| `frame_embeddings` | Returns the model's 512 features for each 80 ms too, as base64 32-bit floats. They do not identify a person: see [WeSpeaker](wespeaker.md) | false |
+| `frame_embeddings` | Returns the model's 512 features for each 80 ms too, as base64 32-bit floats, for recordings only. They do not identify a person: see [WeSpeaker](wespeaker.md) | false |
 | `attention` | `flash`, or `exact` for more precise and slower | `flash`; `exact` for `bf16` on CUDA |
 | `chunk_length`, `right_context` | In place of `latency`: frames of 80 ms in one step, and of look-ahead | from `latency` |
 | `fifo_length`, `update_period` | Recent frames that are read again, and how many move on at a time | from `latency` |

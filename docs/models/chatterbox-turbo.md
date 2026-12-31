@@ -42,7 +42,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Voice cloning
 
-Save 5 to 60 seconds of one person as a mono WAV, `reference.wav`.
+Save 5 to 60 seconds of one person as a mono 16-bit WAV of 48 kHz or lower, `reference.wav`.
 
 ```sh
 multimodal run chatterbox-turbo-clone 'Hello there.' --in ref_audio=reference.wav -o clone.wav
@@ -57,7 +57,7 @@ printf '{"model":"chatterbox-turbo-clone","input":"Hello there.","response_forma
 
 - Add `--seed 42` or `"seed":42` to repeat a clone.
 - The recording is brought to the same loudness first. Send `"control":{"norm_loudness":false}` to skip that.
-- It runs on CPUs, on NVIDIA GPUs and on an iPhone (`--device iphone`).
+- It runs on CPUs, on NVIDIA GPUs and on an iPhone (`--device iphone`). On an iPhone, streaming, tags and the watermark are not checked.
 
 ### Streaming
 
@@ -76,7 +76,7 @@ printf '{"model":"chatterbox-turbo-clone","input":"Hello there. How are you toda
 
 ### Several requests at once
 
-On NVIDIA GPUs under Linux, `multimodal serve` speaks up to 8 requests at the same time with the preset model. A seed then no longer gives exactly the same sound.
+On NVIDIA GPUs under Linux, `multimodal serve` speaks up to 8 requests at the same time with the preset model in `f32`, `f16` or `q8_0`. A seed then no longer gives exactly the same sound.
 
 ### Watermark
 

@@ -88,7 +88,7 @@ jq -n --rawfile ref1 <(base64 < boat.mp4 | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > edited.mp4
 ```
 
-The video can be an MP4, MOV, MKV or WebM of up to 120 seconds and about 18 MiB. The result keeps its size and length.
+The video can be an MP4, MOV, MKV or WebM (H.264, H.265, VP8, VP9 or MPEG-4) of up to 120 seconds and about 18 MiB. The result keeps its size and length.
 
 ## Settings
 
@@ -97,7 +97,7 @@ Set these with `--set name=value`, or under the HTTP name in the request.
 | Setting | HTTP name | Values | Default |
 | --- | --- | --- | --- |
 | `size` | `size` | Multiples of 32, or of 64 for `ltx-2.5-distilled`, up to 4096x2304, 3072x3072 or 2304x4096 | 768x448 |
-| `frames` | `num_frames` | One plus a multiple of 8. Up to 625, or 465 at 768x448 and 73 at 1080p | 49 |
+| `frames` | `num_frames` | One plus a multiple of 8. Up to 625, or 465 at 768x448 and 73 at 1080p (49 on a 24 GB card) | 49 |
 | `fps` | `fps` | 1 to 120 | 24 |
 | `seed` | `seed` | 0 or more; -1 picks one | 84037 |
 | `audio` | `audio` | `false` for a silent clip | true |
@@ -122,7 +122,7 @@ The default is `q8_0`, or `q4_k` on Apple silicon. Choose another with a suffix,
 
 - With less memory it still runs, but slower. If a model does not fit, add `--offload 8GB` to `run` or `serve`.
 - On a 12 or 16 GB card, or a 16 GB Mac, use `ltx-2.5:q4_k`.
-- For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster.
+- For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster. Leave it out if clips then take minutes.
 
 Set these in the server's environment if you need them:
 

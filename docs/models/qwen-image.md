@@ -84,12 +84,12 @@ multimodal run qwen-image-2.1 'A red kite over a grassy field' --size 512x384 --
 | --- | --- | --- |
 | `width`, `height` | 2752 | 1024 |
 | `output_resolution` | 2048 | 1024 |
-| Pictures to edit | ten at 1024x1024, on a 48 GB card | about three at 1024x1024 |
+| Pictures to edit | ten at 1024x1024, on a 48 GB card with `--offload auto` | about three at 1024x1024 |
 | Prompt | 4096 tokens | 512 tokens, 4096 for an edit |
 
 ## Precision and memory
 
-BF16 is the default, and Q8_0 on Apple silicon. F32 and F16 are there too, except on Metal.
+BF16 is the default, and Q8_0 on Apple silicon, ARM64 Linux CPUs and phones. F32 and F16 are there too. Metal runs only Q8_0 and Q4_K.
 
 | Precision | Download | GPU memory for a 1024x1024 picture | For an edit |
 | --- | --- | --- | --- |
@@ -128,7 +128,7 @@ Its default is BF16, and Q8_0 on the CPU of a Mac, an ARM64 Linux computer or a 
 | `q8_0` | 8 GB | 14 GB |
 | `q4_k` | 4 GB | 11 GB |
 
-On a phone with 16 GB of memory, or 12 GB with `q4_k`, keep both sizes at 512. On another CPU with 16 GB, use 768 for edits.
+On a phone with 16 GB of memory, keep both sizes at 512. A 12 GB phone makes pictures with `q4_k` at 512. On an ARM64 Linux CPU with 16 GB, use 768 for edits. On a 16 GB Mac, a 1024x1024 edit in BF16 or F16 runs out of memory.
 
 ```sh
 multimodal run qwen-image-2.1-turbo 'Make the kite blue' --size 512x512 --set output_resolution=512 --in image=kite.png -o blue-kite.png

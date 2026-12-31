@@ -13,7 +13,7 @@ The HTTP examples use `jq` to extract MP4s.
 
 ### Text to video
 
-Describe the scene, its motion, the light and the camera. A few sentences work better than one line.
+Describe the scene, its motion, the light and the camera. A few sentences work better than one line. Words past about 370 are ignored.
 
 ```sh
 multimodal run wan2.2-ti2v-5b 'A red paper kite with a long ribbon tail sways in a deep blue sky above a wide grassy field. Realistic documentary footage, natural colours, soft light.' --seed 42 -o kite.mp4
