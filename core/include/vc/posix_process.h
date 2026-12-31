@@ -4,6 +4,7 @@
 #if !defined(__ANDROID__) || __ANDROID_API__ >= 28
 #include <spawn.h>
 #endif
+#include <sys/socket.h>
 #include <unistd.h>
 
 namespace vc {
@@ -17,6 +18,18 @@ inline int pipe_cloexec(int fds[2]) {
   return -1;
 #else
   return pipe2(fds, O_CLOEXEC);
+#endif
+}
+
+inline int socketpair_cloexec(int fds[2]) {
+#if defined(__APPLE__)
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return -1;
+  if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != -1 && fcntl(fds[1], F_SETFD, FD_CLOEXEC) != -1) return 0;
+  close(fds[0]);
+  close(fds[1]);
+  return -1;
+#else
+  return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds);
 #endif
 }
 

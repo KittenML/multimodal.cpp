@@ -1105,6 +1105,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       unplayable.emplace(error.code, "cannot play " + output, error.hint);
     }
   };
+  const auto port = [&] {
+    if (server) return *server;
+    // Once the runner has ended, its port can belong to any program. An iPhone's port is this command's own.
+    if (device.phone.empty() && !runner_alive(runner)) throw RunnerConnectionError("the runner has stopped");
+    return runner.port;
+  };
   const auto speak = [&] {
     for (const auto* name : {"sentences.pcm", "sentences-1.wav", "sentences-2.wav"})
       scratch_files.push_back(scratch.paths.emplace_back(phone_scratch(home, name)));
@@ -1122,7 +1128,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         cannot_speak.emplace(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
         return;
       }
-      const auto said = generate(*model, precision, server ? *server : runner.port, params, inputs, sentences, task,
+      const auto said = generate(*model, precision, port(), params, inputs, sentences, task,
                                  utf8(scratch_files[0]), false, false, options.verbose, false, interrupted, {}, 1,
                                  server ? &target : nullptr);
       std::ifstream file(scratch_files[0], std::ios::binary);
@@ -1166,7 +1172,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   std::set<std::string> warned_wavs;
   const auto request = [&] {
     if (live) return speak();
-    result = generate(*model, precision, server ? *server : runner.port, params, inputs, prompt, task, output,
+    result = generate(*model, precision, port(), params, inputs, prompt, task, output,
                       options.stream, options.json, options.verbose, progress, interrupted, audio_tap,
                       options.count, server ? &target : nullptr, &warned_wavs);
   };

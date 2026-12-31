@@ -87,7 +87,9 @@ def fake_runner():
                 self.reply(503, {"error": {"message": "GGML_CUDA_MMQ_PREC=q8 is required"}})
 
     port = int(sys.argv[sys.argv.index("--port") + 1])
-    HTTPServer(("127.0.0.1", port), Runner).serve_forever()
+    server = HTTPServer(("127.0.0.1", port), Runner)
+    print('{"event":"ready"}', flush=True)
+    server.serve_forever()
 
 
 @contextlib.contextmanager
