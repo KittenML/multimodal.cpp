@@ -208,6 +208,35 @@ std::optional<Rewrite> doctor_title_at(std::string_view text, std::size_t i) {
   return Rewrite{"Doctor", end};
 }
 
+// "+1 (555) 010-4477" or "(555) 010-4477": every digit on its own, a pause between groups.
+std::optional<Rewrite> bracketed_phone_at(std::string_view text, std::size_t i) {
+  std::string speech;
+  if (text[i] == '+') {
+    const auto end = skip_digits(text, i + 1);
+    if (end == i + 1 || end - i > 4) return std::nullopt;
+    speech = "plus " + digits(text.substr(i + 1, end - i - 1)) + ", ";
+    i = skip_space(text, end);
+  }
+  const auto group = [&](std::size_t length) {
+    if (text.size() - i < length || skip_digits(text, i) != i + length) return false;
+    speech += digits(text.substr(i, length));
+    i += length;
+    return true;
+  };
+  const auto skip = [&](char c) {
+    if (i >= text.size() || text[i] != c) return false;
+    ++i;
+    return true;
+  };
+  if (!skip('(') || !group(3) || !skip(')')) return std::nullopt;
+  speech += ", ";
+  i = skip_space(text, i);
+  if (!group(3) || !(skip('-') || skip(' '))) return std::nullopt;
+  speech += ", ";
+  if (!group(4) || !bound(text, i)) return std::nullopt;
+  return Rewrite{std::move(speech), i};
+}
+
 std::optional<Rewrite> phone_at(std::string_view text, std::size_t i) {
   if (text.size() - i < 12 || text[i + 3] != '-' || text[i + 7] != '-' || !bound(text, i + 12)) return std::nullopt;
   const auto area = text.substr(i, 3);
@@ -378,6 +407,15 @@ std::optional<Rewrite> currency_at(std::string_view text, std::size_t i, bool am
     auto amount = number_at(text, skip_space(text, i + currency.symbol.size()));
     if (!amount || amount->sign || !bound(text, amount->finish)) return std::nullopt;
     amount->sign = sign;
+    // "£1.2 billion" is one point two billion pounds.
+    const auto word = skip_space(text, amount->finish);
+    for (const std::string_view scale : {"thousand", "million", "billion", "trillion"}) {
+      if (word == amount->finish || !text.substr(word).starts_with(scale) || !bound(text, word + scale.size())) continue;
+      auto words = number_words(*amount, american);
+      add(words, scale);
+      add(words, currency.plural);
+      return Rewrite{std::move(words), word + scale.size()};
+    }
     if (amount->fraction.size() == 2 && !currency.part.empty()) {
       auto integral = *amount;
       integral.fraction = {};
@@ -425,9 +463,74 @@ std::optional<Rewrite> calendar_at(std::string_view text, std::size_t i) {
   return std::nullopt;
 }
 
+bool upper_letter(char c) { return c >= 'A' && c <= 'Z'; }
+
+// "St.", "Ave.", "Rd." and "vs.": "St. Paul" is Saint, "Baker St." is Street.
+std::optional<Rewrite> abbreviation_at(std::string_view text, std::size_t i) {
+  const auto rest = text.substr(i);
+  if (rest.starts_with("vs.")) return Rewrite{"versus", i + 3};
+  if (rest.starts_with("Mrs.")) return Rewrite{"Missus", i + 4};
+  std::string_view word;
+  std::size_t end = 0;
+  if (rest.starts_with("St.")) word = "Street", end = i + 3;
+  else if (rest.starts_with("Ave.")) word = "Avenue", end = i + 4;
+  else if (rest.starts_with("Rd.")) word = "Road", end = i + 3;
+  else return std::nullopt;
+  const auto next = skip_space(text, end);
+  const bool capital_next = next < text.size() && upper_letter(text[next]);
+  auto before = i;
+  while (before && space(text[before - 1])) --before;
+  auto first = before;
+  while (first && (letter(text[first - 1]) || text[first - 1] == '\'')) --first;
+  const auto previous = text.substr(first, before - first);
+  const bool named = !previous.empty() && upper_letter(previous.front()) && previous != "The" && previous != "A" &&
+                     previous != "In" && previous != "On" && previous != "At" && previous != "Near" && previous != "To";
+  if (word == "Street" && !named) {
+    if (!capital_next) return std::nullopt;
+    return Rewrite{"Saint", end};
+  }
+  std::string speech(word);
+  if (next == text.size() || capital_next) speech += '.';  // the dot also ended the sentence
+  return Rewrite{std::move(speech), end};
+}
+
+// "1990s" is the nineteen nineties, "1800s" the eighteen hundreds.
+std::optional<Rewrite> decade_at(std::string_view text, const Number& n) {
+  if (n.sign || !n.fraction.empty() || n.whole.size() != 4 || n.whole.back() != '0' || n.finish >= text.size() ||
+      text[n.finish] != 's' || !bound(text, n.finish + 1) || n.whole.find(',') != std::string_view::npos) {
+    return std::nullopt;
+  }
+  const auto year = integer(n.whole);
+  if (year < 1000 || year > 2099) return std::nullopt;
+  auto words = year % 100 ? year_words(year) : hundreds(year / 100) + " hundred";
+  if (words.ends_with('y')) words.replace(words.size() - 1, 1, "ies");
+  else words += 's';
+  return Rewrite{std::move(words), n.finish + 1};
+}
+
+// "2.0.1": every part after a further dot is another "point".
+std::optional<Rewrite> version_at(std::string_view text, const Number& n) {
+  auto end = n.finish;
+  const auto more = [&] { return end + 1 < text.size() && text[end] == '.' && digit(text[end + 1]); };
+  if (n.sign || n.fraction.empty() || !more()) return std::nullopt;
+  auto words = cardinal(n.whole);
+  add(words, "point");
+  add(words, cardinal(n.fraction));
+  while (more()) {
+    const auto start = end + 1;
+    end = skip_digits(text, start);
+    add(words, "point");
+    add(words, cardinal(text.substr(start, end - start)));
+  }
+  if (!bound(text, end)) return std::nullopt;
+  return Rewrite{std::move(words), end};
+}
+
 std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool american) {
   if (i && (letter(text[i - 1]) || digit(text[i - 1]) || text[i - 1] == '/')) return std::nullopt;
   if (auto title = doctor_title_at(text, i)) return title;
+  if (auto abbreviation = abbreviation_at(text, i)) return abbreviation;
+  if (auto phone = bracketed_phone_at(text, i)) return phone;
   if (auto currency = currency_at(text, i, american)) return currency;
   if (auto calendar = calendar_at(text, i)) return calendar;
   if (auto date = numeric_date(text, i, american)) return date;
@@ -436,6 +539,8 @@ std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool americ
   const auto n = number_at(text, i);
   if (!n) return std::nullopt;
   if (auto duration = duration_at(text, i, *n)) return duration;
+  if (auto decade = decade_at(text, *n)) return decade;
+  if (auto version = version_at(text, *n)) return version;
   const auto tail = text.substr(n->finish);
   const auto after_space = skip_space(text, n->finish);
   if (after_space < text.size() && text[after_space] == '%') {

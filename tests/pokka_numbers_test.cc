@@ -67,6 +67,18 @@ int main() {
        "I read the report, and I used to read it aloud. [read](/rɛd/)"},
       {"In 2026, it cost $1.25 at 5% off.",
        "In twenty twenty-six, it cost one dollar and twenty-five cents at five percent off."},
+      {"The 1990s, the 1800s and the 2010s.",
+       "The nineteen nineties, the eighteen hundreds and the twenty tens."},
+      {"£1.2 billion or $3 million.",
+       "one point two billion pounds or three million dollars."},
+      {"Call +1 (555) 010-4477.",
+       "Call plus one, five five five, zero one zero, four four seven seven."},
+      {"Version 2.0.1 and 3.12.10.",
+       "Version two point zero point one and three point twelve point ten."},
+      {"St. John's St. is near Baker St., not Oak Ave. or Elm Rd.",
+       "Saint John's Street is near Baker Street, not Oak Avenue or Elm Road."},
+      {"Mrs. Lee vs. us.",
+       "Missus Lee versus us."},
   };
   int failures = 0;
   for (const auto& [input, expected] : cases) {
