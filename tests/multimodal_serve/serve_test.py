@@ -6021,6 +6021,30 @@ def page_textfile(router):
         until("(document.querySelector('#c-model').click(), true)")
         until("""(el => el && (el.click(), true))(document.querySelector('#menu [data-pick="kokoro"]'))""")
         until("document.querySelector('#c-model').innerText.includes('Kokoro')")
+        def undo_open(shown):
+            until(f"(document.querySelector('#script-undo-open').offsetWidth > 0) === {json.dumps(shown)}")
+
+        def type_in(text):
+            until(f"""(box => (box.value = {json.dumps(text)}, box.dispatchEvent(new Event("input", {{bubbles: true}})), true))(
+                      document.querySelector("#text"))""")
+
+        # A typed draft that a file replaces is had back with a button, also after a second file, until an edit.
+        undo_open(False)
+        type_in("My draft.")
+        give("z.txt", b"From the file.", "open")
+        script("From the file.")
+        give("y.txt", b"From another file.", "drop")
+        script("From another file.")
+        undo_open(True)
+        until("(document.querySelector('#script-undo-open').click(), true)")
+        script("My draft.")
+        undo_open(False)
+        give("z.txt", b"From the file.", "open")
+        undo_open(True)
+        type_in("From the file, edited.")
+        undo_open(False)
+        type_in("")
+        undo_open(False)
         give("a.txt", b"One line\nof the first.\n\nThe second.\n", "open")
         script("One line of the first.\nThe second.")
         until("document.querySelector('#note').textContent === '2 paragraphs are in the script.'")

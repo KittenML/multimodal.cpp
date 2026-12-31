@@ -802,6 +802,7 @@ const translations = {
   "Set up {0} for {1}.": ["Configura {0} para {1}.", "请为 {1} 配置 {0}。", "أعِدّ {0} للعمل على {1}."],
   "Shift+Enter starts a new line.": ["Pulsa Mayús+Intro para empezar otra línea.", "按 Shift+Enter 换行。", "اضغط على Shift+Enter لبدء سطر جديد."],
   "Undo clear": ["Deshacer borrado", "撤销清空", "التراجع عن المسح"],
+  "Undo open": ["Deshacer apertura", "撤销打开", "التراجع عن الفتح"],
   "Video preview": ["Vista previa del vídeo", "视频预览", "معاينة الفيديو"],
   "You’re offline. Connect to the internet and try again.": ["No tienes conexión a internet. Conéctate e inténtalo de nuevo.", "你已离线。请连接互联网后重试。", "أنت غير متصل بالإنترنت. اتصل بالإنترنت وحاول مرة أخرى."],
   "We couldn’t confirm your request. Please try again.": ["No pudimos confirmar tu solicitud. Inténtalo de nuevo.", "无法确认你的申请，请重试。", "تعذّر تأكيد طلبك. يُرجى المحاولة مرة أخرى."],

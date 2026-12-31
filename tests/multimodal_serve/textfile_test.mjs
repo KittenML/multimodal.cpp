@@ -69,4 +69,4 @@ assert.deepEqual(paragraphs("Text\n```\nnever closed\n", true), ["Text"]);
 const i18n = read("tools/multimodal/ui/i18n.js");
 const translations = new Function("return {" + i18n.slice(i18n.indexOf("const translations = {") + 22, i18n.indexOf("\n};")) + "}")();
 for (const [, key] of read("tools/multimodal/ui/textfile.js").matchAll(/\bt\("([^"]+)"/g)) assert.ok(key in translations, key);
-assert.ok("Open text file" in translations);
+assert.ok("Open text file" in translations && "Undo open" in translations);

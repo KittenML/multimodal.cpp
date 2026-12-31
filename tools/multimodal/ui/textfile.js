@@ -55,6 +55,14 @@ export function paragraphs(text, markdown) {
   return lines;
 }
 
+// The typed text that a file replaced can be had back until the file's words are edited, or the screen changes. Making
+// editable lines empties the box, which is no edit.
+let replaced = null;
+export function drawUndoOpen(script) {
+  if (replaced && (S.kind !== "speech" || script && script !== replaced.script)) replaced = null;
+  document.getElementById("script-undo-open").hidden = !replaced;
+}
+
 export async function openText(file) {
   const refuse = message => { S.speech.problem = {message, hint: ""}; drawDock(); };
   const large = () => refuse(t("This file is too large. Open one of up to {0} characters.", LIMIT.toLocaleString("en")));
@@ -67,6 +75,7 @@ export async function openText(file) {
   const script = lines.join("\n"), box = document.getElementById("text");
   if (script.length > LIMIT) return large();
   S.speech.problem = null;
+  const draft = replaced?.draft ?? (box.value.trim() ? box.value : null); // the typed one, not an earlier file's
   const long = Math.max(script.length, box.value.length) > UNDOABLE;
   if (!long) insert(script, 0, box.value.length, 0); // Undo brings the old script back
   else if (box.value.trim()) return refuse(t("Clear the script first. A script this long cannot be brought back by Undo."));
@@ -77,9 +86,19 @@ export async function openText(file) {
     box.dispatchEvent(new Event("input", {bubbles: true}));
   }
   box.scrollTop = 0;
+  replaced = draft === null ? null : {draft, script};
+  drawUndoOpen(box.value);
   drawDock();
   note(lines.length === 1 ? t("1 paragraph is in the script.") : t("{0} paragraphs are in the script.", lines.length));
 }
+
+document.getElementById("script-undo-open").addEventListener("click", () => {
+  const box = document.getElementById("text");
+  box.value = replaced.draft;
+  replaced = null;
+  box.focus();
+  box.dispatchEvent(new Event("input", {bubbles: true}));
+});
 
 const picker = document.getElementById("script-file");
 document.getElementById("script-open").addEventListener("click", () => picker.click());

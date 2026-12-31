@@ -8,7 +8,7 @@ import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
 import {leavesOutSilence} from "./transcribe.js";
 import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deploy, forgetKey, openCloud, saveKey} from "./cloud.js";
 import {captureVoiceTokens, checkVoiceTokens, copied, drawCopy, dropCopy, findVoices, gone, linkQueuedReference, lostSound, pickVoice, quiet, sameSound, stopMic, trackReference, useRecording, useVoices} from "./voices.js";
-import {isTextFile, openText} from "./textfile.js";
+import {drawUndoOpen, isTextFile, openText} from "./textfile.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const KIND = {speech: t("Speech"), transcription: t("Transcription"), image: t("Image"), video: t("Video"), upscale: t("Upscaling")};
@@ -1552,6 +1552,7 @@ const box = $("#text");
 let clearedScript = ""; // Undo stays available until the next edit or a change of screen.
 function drawScript(m) {
   if (box.value || S.kind !== "speech") clearedScript = "";
+  drawUndoOpen(box.value);
   if (S.kind !== "speech") return;
   let count = 0;
   for (const _ of box.value) ++count; // Count a surrogate pair once.
