@@ -133,6 +133,21 @@
         "rocm",
         "metal"
       ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
       "default_on": [
         "cpu",
         "cuda",
@@ -192,6 +207,21 @@
         "rocm",
         "metal"
       ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
       "default_on": [],
       "files": [
         "VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
@@ -246,6 +276,21 @@
         "rocm",
         "metal"
       ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
       "default_on": [],
       "files": [
         "VoxCPM2-GGUF/voxcpm2-f16.gguf",
@@ -299,6 +344,21 @@
         "cuda",
         "rocm",
         "metal"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
       ],
       "default_on": [],
       "files": [

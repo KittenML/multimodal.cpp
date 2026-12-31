@@ -136,6 +136,9 @@ GAPS = {
 
     ("ios-arm64", "cohere-transcribe-2.0", "bf16"),  # cannot allocate Cohere weights
     ("ios-arm64", "voxcpm2", "f32"),  # the 9.16 GB file is above the 7.3 GB an app can map
+    ("ios-arm64", "voxcpm2", "bf16"),  # not built or run on an iPhone
+    ("ios-arm64", "voxcpm2", "f16"),  # not built or run on an iPhone
+    ("ios-arm64", "voxcpm2", "q8_0"),  # not built or run on an iPhone
 
     ("ios-arm64", "flux-2-klein-4b", "f32"),  # CLI: is not available on iPhone CPU
     ("ios-arm64", "flux-2-klein-4b", "bf16"),  # CLI: runs on CPU only on linux-x86_64
