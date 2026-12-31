@@ -164,7 +164,8 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cuda": {"memory_gb": 14.8486328125, "memory_gb_source": "measured", "minimum_gb": 11.6806640625},
-        "rocm": {"memory_gb": 15.4384765625, "memory_gb_source": "measured", "minimum_gb": 12.333984375}
+        "rocm": {"memory_gb": 15.4384765625, "memory_gb_source": "measured", "minimum_gb": 12.333984375},
+        "metal": {"memory_gb": 8.6733, "memory_gb_source": "measured", "memory_gb_scope": "416x240, 17 frames on an Apple M6 Mac; process resident size"}
       },
       "server_config": {
         "name": "wan2.1-t2v-1.3b",
