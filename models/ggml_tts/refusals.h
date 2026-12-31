@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,6 +26,13 @@ inline std::string refused_field(std::string_view message, const std::vector<std
 // than "stoll".
 inline bool is_text_control(std::string_view name) {
   return name == "instruct" || name == "text_chunk_mode" || name == "stream_chunk_policy";
+}
+
+// A number written as a string, such as "50". The engine takes these for its numbers.
+inline bool is_number_text(const std::string& text) {
+  char* end = nullptr;
+  const double value = std::strtod(text.c_str(), &end);
+  return !text.empty() && end == text.c_str() + text.size() && std::isfinite(value);
 }
 
 // What a control takes, for a value that is not that.

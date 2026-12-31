@@ -5603,6 +5603,9 @@ def speech_fields(router):
         assert request["control"] == {field: value} and sent not in request, (name, request)
     request = expect_ok(say("qwen3-tts-base", ref_text="Hi.", reference_audio_b64="UklGRg=="))["request"]
     assert request["reference_text"] == "Hi." and "ref_text" not in request, request
+    # An engine takes more spellings of a language than the entry lists, and an empty one is no language.
+    for language in ("en-GB", "en_US", ""):
+        assert expect_ok(say("sano", language=language))["request"]["language"] == language
     for name, field, fields, words in (
             ("omnivoice", "instructions", {"instructions": "female", "control": {"instruct": "male"}}, "both set"),
             ("omnivoice", "instructions", {"instructions": 5}, "must be text"),
@@ -6387,7 +6390,7 @@ def main():
         "page_choices": (page_choices, [], {"real": ("kokoro", "breeze", "qwen3-tts-base", "qwen3-tts-design-1.7b", "moonshine-streaming-tiny"), "missing": {"whisper"}}),
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
         "speech_fields": (speech_fields, [], {"real": ("omnivoice", "breeze", "drama", "mithi", "qwen3-tts-base",
-                                                       "kitten-tts-nano-0.8")}),
+                                                       "kitten-tts-nano-0.8", "sano")}),
         "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),
         "devices": (devices, [], {"gpus": True}),

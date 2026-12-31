@@ -888,6 +888,8 @@ class Instance final : public vc::ModelInstance {
             if (!field.second.is_string())
               return Status::Error(MM_ERR_INVALID_REQUEST, field.first + " must be text", field.first);
             value = field.second.str;
+          } else if (breeze_ && field.second.is_string() && vc::ggml_tts::is_number_text(field.second.str)) {
+            value = field.second.str;
           } else if (breeze_ && field.second.is_number() && std::isfinite(field.second.num)) {
             char number[40];  // guidance_scale, temperature, top_p, top_k, text_chunk_size, stream_*
             std::snprintf(number, sizeof(number), "%.9g", field.second.num);

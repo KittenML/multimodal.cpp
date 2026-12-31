@@ -1220,7 +1220,8 @@ void speech_params(const Model& model, std::string_view backend, json& body) {
         else if (param.type == "int" && !value.is_number_integer()) wanted = "a whole number";
         else if (param.type == "bool" && !value.is_boolean()) wanted = "true or false";
         else if ((param.type == "string" || param.type == "enum") && !value.is_string()) wanted = "text";
-        else if (param.type == "enum" && std::none_of(param.values.begin(), param.values.end(), [&](const std::string& known) {
+        // Engines know more spellings of a language than an entry lists ("en-GB" for "en"), and answer for the rest.
+        else if (param.type == "enum" && name != "language" && std::none_of(param.values.begin(), param.values.end(), [&](const std::string& known) {
                      return wire::case_ignore::equal(known, value.get_ref<const std::string&>());
                  })) {
             wanted = "one of ";
