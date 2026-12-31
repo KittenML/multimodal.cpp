@@ -154,6 +154,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 - On the command line each is a `--set` setting. Over HTTP, `prompt` is a field of its own and the others go in
   `control`.
 - Give either `hotwords` or the texts, not both.
+- The texts together can be up to 16 KiB, and so can the hotwords. Of the hotwords, the first 64 are used.
 - A word that the model writes as a single token is common to it and is not favoured.
 - A high `context_score` can put the words where they were not said.
 - Context needs a `beam_size` above 1, as it is by default. In live audio it applies to the second decode of each

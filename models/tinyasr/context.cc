@@ -255,6 +255,10 @@ std::optional<ContextGraph> ContextGraph::make(const std::vector<std::string>& p
         next = static_cast<uint16_t>(g.nodes_.size());
         g.nodes_[node].edges.emplace_back(id, next);
         g.nodes_.emplace_back();
+        if (!node) {
+          if (id >= g.root_.size()) g.root_.resize(id + 1);
+          g.root_[id] = next;
+        }
       }
       node = next;
     }
@@ -281,6 +285,8 @@ std::optional<ContextGraph> ContextGraph::make(const std::vector<std::string>& p
 }
 
 uint16_t ContextGraph::child(size_t node, uint32_t id) const {
+  // the start has an edge per first token of every phrase, and the search asks it for the whole vocabulary
+  if (!node) return id < root_.size() ? root_[id] : 0;
   for (const auto& [token, next] : nodes_[node].edges) {
     if (token == id) return next;
   }
