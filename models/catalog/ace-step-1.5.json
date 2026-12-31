@@ -259,11 +259,14 @@
     "bf16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm",
+        "metal"
       ],
       "default_on": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "files": [
         "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-bf16.gguf",
@@ -300,6 +303,16 @@
           }
         },
         "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -311,18 +324,27 @@
       },
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       }
     },
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "files": [
@@ -360,6 +382,16 @@
           }
         },
         "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -372,17 +404,26 @@
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       },
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
     },
     "f16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm",
+        "metal"
       ],
       "default_on": [],
       "files": [
@@ -420,6 +461,16 @@
           }
         },
         "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -431,20 +482,31 @@
       },
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       }
     },
     "q8_0": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm",
+        "metal"
       ],
-      "default_on": [],
+      "default_on": [
+        "metal"
+      ],
       "files": [
         "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-q8_0.gguf",
         "ACE-Step-1.5-GGUF/ace-step-1.5-lm-q8_0.gguf",
@@ -480,6 +542,16 @@
           }
         },
         "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -491,11 +563,18 @@
       },
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "darwin-arm64"
       ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
         ]
       }
     }
