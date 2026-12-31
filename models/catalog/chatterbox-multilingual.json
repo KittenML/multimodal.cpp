@@ -68,8 +68,7 @@
         "ru",
         "sv",
         "sw",
-        "tr",
-        "zh"
+        "tr"
       ],
       "default": "en",
       "flag": "--language",

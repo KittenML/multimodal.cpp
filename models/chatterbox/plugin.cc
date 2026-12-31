@@ -36,7 +36,7 @@ using vc::Status;
 
 constexpr const char* kRevision = "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18";
 constexpr const char* kLanguages[] = {"ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it", "ja",
-                                      "ko", "ms", "nl", "no", "pl", "pt", "ru", "sv", "sw", "tr", "zh"};
+                                      "ko", "ms", "nl", "no", "pl", "pt", "ru", "sv", "sw", "tr"};
 
 int64_t now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -153,7 +153,9 @@ class Instance final : public vc::ModelInstance {
         const bool known = std::find(std::begin(kLanguages), std::end(kLanguages), language) != std::end(kLanguages);
         if (!known || (!text_->multilingual() && language != "en"))
           return Status::Error(MM_ERR_INVALID_INPUT,
-                               text_->multilingual() ? "unsupported language" : "this model speaks English only",
+                               language == "zh" ? "Chinese is not supported yet"
+                               : text_->multilingual() ? "unsupported language"
+                                                        : "this model speaks English only",
                                "language");
         job->language = language;
       }

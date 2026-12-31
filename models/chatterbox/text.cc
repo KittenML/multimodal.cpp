@@ -1,6 +1,7 @@
 // punc_norm and the two tokenizers of the publisher (chatterbox/tts.py, mtl_tts.py, models/tokenizers/tokenizer.py):
-// HF tokenizers BPE behind a Whitespace split, and for the multilingual model lower-casing, NFKD and the Chinese
-// Cangjie codes. Every Unicode property the publisher asks Python for comes from tables in the GGUF.
+// HF tokenizers BPE behind a Whitespace split, and for the multilingual model lower-casing and NFKD. Chinese is not
+// offered: the publisher splits it into words with pkuseg first, and without that split clauses go unspoken. (The
+// GGUF already holds the publisher's Cangjie table for when the segmenter is ported.) Every Unicode property the publisher asks Python for comes from tables in the GGUF.
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -77,12 +78,6 @@ Text::Text(const Pack& pack) {
   const auto marks = pack.i32("text.ccc");
   for (size_t i = 0; i + 1 < marks.size(); i += 2)
     combining_.emplace(static_cast<char32_t>(marks[i]), static_cast<uint8_t>(marks[i + 1]));
-  if (multilingual_) {
-    const auto cp = pack.i32("text.cangjie_cp");
-    const auto codes = pack.strings("chatterbox.cangjie");
-    if (cp.size() != codes.size()) throw std::runtime_error("Chatterbox: the Cangjie table is damaged");
-    for (size_t i = 0; i < cp.size(); ++i) cangjie_.emplace(static_cast<char32_t>(cp[i]), codes[i]);
-  }
   const auto tokens = pack.strings("tokenizer.ggml.tokens"), merges = pack.strings("tokenizer.ggml.merges");
   for (size_t i = 0; i < tokens.size(); ++i) vocab_.emplace(tokens[i], static_cast<int32_t>(i));
   for (size_t i = 0; i < merges.size(); ++i) ranks_.emplace(merges[i], static_cast<int32_t>(i));
@@ -175,22 +170,13 @@ std::string Text::normalize_punctuation(const std::string& input) const {
 std::vector<int32_t> Text::encode(const std::string& input, const std::string& language) const {
   std::u32string text = decode_utf8(normalize_punctuation(input));
   if (multilingual_) {
+    // Python's lower(), which the publisher uses, writes a capital sigma that ends a word as the final sigma
+    const auto cased = [&](char32_t c) { return lower_.count(c) || upper_.count(c); };
+    for (size_t i = 1; i < text.size(); ++i)
+      if (text[i] == U'\u03a3' && cased(text[i - 1]) && (i + 1 == text.size() || !cased(text[i + 1])))
+        text[i] = U'\u03c2';
     text = nfkd(map(lower_, text));
-    if (language == "zh") {
-      // shortcut: the publisher first splits Chinese into words with pkuseg (the words' spaces become [SPACE]
-      // tokens); this reads the characters without that split. Port the segmenter if phrasing needs it.
-      std::u32string coded;
-      for (const char32_t c : text) {
-        const auto found = in(lo_, c) ? cangjie_.find(c) : cangjie_.end();
-        if (found == cangjie_.end()) {
-          coded.push_back(c);
-          continue;
-        }
-        for (const char letter : found->second) coded += U"[cj_" + std::u32string(1, letter) + U"]";
-        coded += U"[cj_.]";
-      }
-      text = coded;
-    } else if (language == "ja") {
+    if (language == "ja") {
       // shortcut: the publisher reads kanji as hiragana with pykakasi (GPL-3.0, not portable); refuse them until
       // this port has its own reading dictionary.
       for (const char32_t c : text)

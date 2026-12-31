@@ -134,7 +134,6 @@ class Text {
   std::vector<int32_t> word_, space_, pyspace_, lo_;
   Map lower_, upper_, nfkd_;
   std::unordered_map<char32_t, uint8_t> combining_;
-  std::unordered_map<char32_t, std::string> cangjie_;
   std::unordered_map<std::string, int32_t> vocab_, ranks_;
   std::vector<std::pair<std::string, int32_t>> added_;  // longest first
   int32_t unknown_ = 1;
