@@ -1540,6 +1540,13 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
   return options;
 }
 
+DownloadOptions extra_options(const Model& model, DownloadOptions options) {
+  options.label += " --extras";
+  options.cache_key = model.id + "--extras";
+  options.sha256_sidecars.clear();
+  return options;
+}
+
 namespace {
 
 std::string disk_of(const fs::path& folder) {
@@ -1828,7 +1835,13 @@ std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, cons
     for (const auto& [name, other] : precision.other_encoders)  // what was pulled with another text encoder
       removed += remove_files(files_dir, other->files, {}, download_options(model, *other).cache_key, options);
     if (precision.earlier) removed += remove_weights(home, files_dir, model, *precision.earlier, options);
-    return removed + remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
+    removed += remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
+    // The extra files go with the model's last precision.
+    if (!model.extras.empty() && std::ranges::none_of(model.precisions, [&](const auto& other) {
+          return other.first != precision.tag && cached(other.second, files_dir);
+        }))
+      removed += remove_files(files_dir, extra_files(model, nullptr), {}, extra_options(model, options).cache_key, options);
+    return removed;
   }
   // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.
   std::size_t removed = 0;

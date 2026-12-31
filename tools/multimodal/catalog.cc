@@ -361,6 +361,12 @@ Model load_model(const std::filesystem::path& path) {
     model.precisions.emplace(tag, std::move(precision));
   }
   add_text_encoders(model, doc.value("text_encoders", json::object()));
+  const auto extras = doc.value("extra_files", json::object());  // items() does not keep a temporary alive
+  for (const auto& [file, when] : extras.items()) {
+    if (!when.is_object() || when.size() != 1 || !model.params.contains(when.begin().key()))
+      throw std::runtime_error("extra_files needs one param and its value for " + file);
+    model.extras.push_back({file, when.begin().key(), when.begin().value()});
+  }
   model.manifest = std::move(doc);
   return model;
 }
@@ -797,6 +803,14 @@ const Precision* with_text_encoder(const Precision& precision, std::string_view 
   if (name.empty() || name == precision.default_encoder) return &precision;
   const auto found = precision.other_encoders.find(name);
   return found == precision.other_encoders.end() ? nullptr : found->second.get();
+}
+
+std::vector<std::string> extra_files(const Model& model, const json& params) {
+  std::vector<std::string> files;
+  for (const auto& extra : model.extras)
+    if (params.is_null() || (params.contains(extra.param) && params.at(extra.param) == extra.value))
+      files.push_back(extra.file);
+  return files;
 }
 
 bool phone_precision_cached(const Precision& precision, const std::set<std::string>& files) {
@@ -1465,6 +1479,15 @@ std::string render_show(const Model& model) {
     }
     for (const auto& [names, tags] : voices)
       out << "\nVOICES (" << tags << "): " << names.size() << '\n' << join(names) << '\n';
+  }
+  if (!model.extras.empty()) {
+    out << "\nEXTRA FILES (run downloads one for the first request that needs it; ahead of time: multimodal pull "
+        << model.id << " --extras)\n";
+    std::vector<std::vector<std::string>> extras{{"SETTING", "FILE"}};
+    for (const auto& extra : model.extras)
+      extras.push_back({extra.param + "=" + (extra.value.is_string() ? extra.value.get<std::string>() : extra.value.dump()),
+                        extra.file});
+    table(out, extras);
   }
   if (!model.features.empty()) {
     out << "\nFEATURES\n";

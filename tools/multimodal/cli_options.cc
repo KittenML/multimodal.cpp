@@ -879,6 +879,7 @@ CliOptions parse_cli(int argc, char** argv) {
     }
     else if (!literal && (run || listen || serve) && arg == "--offload") options.offload = next();
     else if (!literal && (run || options.command == "pull") && (arg == "-y" || arg == "--yes")) options.yes = true;
+    else if (!literal && options.command == "pull" && arg == "--extras") options.extras = true;
     else if (!literal && (run || serve || options.command == "pull") && arg == "--text-encoder") options.text_encoder = next();
     else if (!literal && run && (arg == "-o" || arg == "--output")) options.output = next();
     else if (!literal && run && arg == "--task") options.task = next();
