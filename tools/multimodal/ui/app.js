@@ -1,7 +1,7 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, useFiles} from "./transcribe.js";
-import {PICTURES, addRefs, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, fromVideo, lengthOf, ltr, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, resetPreview, sameDraftAfterDownload, setPreview, source, unref, usePicture, useSettings} from "./pictures.js";
+import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, fromVideo, leaveBox, lengthOf, ltr, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, cast, clipPCM, editableLines, editLine, joined, lineWav, plain, wavHeader} from "./cast.js";
 import {speechOptions, switchShown, watching} from "./stream.js";
@@ -426,7 +426,7 @@ async function usePreset(name) {
   $(`#fields [data-preset="${CSS.escape(name)}"]`)?.focus({preventScroll: true});
 }
 const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an edited picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels"};
-const FIRST = ["language", "speed", "instructions", "steps", "seed"], LAST = ["width", "height", "sigmas"]; // the shape and size set the first two
+const FIRST = ["language", "speed", "instructions", "steps", "seed"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
 const label = name => t(LABEL[name] ?? title(name).replaceAll("_", " "));
 const voiceName = (voice, display = true) => { const m = /^([a-z])([fm])_(.+)$/.exec(voice); return m && REGION[m[1]] ? [title(m[3]), display ? t(REGION[m[1]]) : REGION[m[1]]] : [voice.split("_").filter(Boolean).map(title).join(" "), ""]; };
@@ -435,7 +435,7 @@ const voiceName = (voice, display = true) => { const m = /^([a-z])([fm])_(.+)$/.
 const value = (m, name) => (name === "voice" && m.params.voice?.values && !refRole(m) && !presetVoices(m).includes(S.values[m.id]?.voice)
   ? undefined : S.values[m.id]?.[name]) ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : m.params[name]?.default) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
 // Settings that have one possible value, that another setting covers, or that belong to a video to change, which has them beside it.
-const fixed = p => p.type === "array" && p.server !== "sigmas" || p.type === "size" || p.status === "planned" || p.min != null && p.min === p.max || Boolean(p.server?.startsWith("retake_"));
+const fixed = p => p.type === "array" && !["sigmas", "boxes"].includes(p.server) || p.type === "size" || p.status === "planned" || p.min != null && p.min === p.max || Boolean(p.server?.startsWith("retake_"));
 const isRefText = param => param.server === "reference_text";
 const refRole = m => Object.keys(m.inputs).find(role => m.inputs[role].server === "reference_audio_b64");
 const refRequired = m => !m.tasks.includes("tts");
@@ -507,6 +507,7 @@ function field(m, name) {
     return `<label><span>${esc(label(name))} <output>${v}</output></span><input type="range" ${at} aria-label="${esc(label(name))}" min="${p.min}" max="${p.max}" step="${step}" value="${v}"></label>`;
   }
   if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? p.step ?? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="${name === "seed" && m.id !== "kokoro" ? t("A new one every time") : t("Automatic")}"></label>`;
+  if (name === "boxes") return boxList(m);
   if (name === "sigmas") return `<label>${t("Noise levels")}<input type="text" ${at} value="${esc(v)}" placeholder="${t("Automatic")}" dir="ltr" aria-describedby="sigmas-help"></label><p class="dim" id="sigmas-help">${t("For example {0}. Their count replaces Steps.", ltr("1, 0.6, 0.2"))}</p>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(t(p.placeholder ?? (name !== "language" ? "Optional" : "Automatic")))}"></label>`;
 }
@@ -533,12 +534,13 @@ const levels = text => String(text).split(/[\s,;\[\]،，、]+/).filter(Boolean)
 function params(m, all) {
   const out = {};
   for (const [name, p] of Object.entries(m.params)) {
-    if (fixed(p) || name === "sigmas" && inCloud(m.id) && !cloudTakes(m, name)) continue; // Cloud goes by Steps
+    if (fixed(p) || ["sigmas", "boxes"].includes(name) && inCloud(m.id) && !cloudTakes(m, name)) continue; // Cloud goes by Steps
     if (m.kind in PICTURES && needs(m, name)) continue;
     const v = isRefText(p) ? S.ref && S.refText : value(m, name);
     if (v === "" || v == null || v === false && !p.default || (!all && v === p.default)) continue;
     out[name] = p.type === "int" || p.type === "float" ? Number(v) : v;
   }
+  if (out.boxes && !(out.boxes = sentBoxes(out.boxes)).length) delete out.boxes;
   if (out.sigmas && (out.sigmas = levels(out.sigmas)).length) delete out.steps; else delete out.sigmas; // as `multimodal run` sends them
   if (soundOnly(m)) out[SOUND_ONLY] = true;
   if (copied(m)) out.voice = copied(m); else if (refRole(m) && !m.params.voice?.values?.includes(out.voice)) delete out.voice;
@@ -572,11 +574,13 @@ function inShell(line) {
 // A text that starts with "-" goes last, after "--": before it, multimodal would read it as an option. So does one that
 // starts with a longer dash, because the classic console of Windows shortens it as it pastes.
 const said = (text, options) => /^[-\u2013\u2014]/.test(text) ? [...options, "--", quote(text)] : [quote(text), ...options];
-// A copied curl command that posts JSON. On Windows JSON's escapes replace what a shell there reads in its own way.
-function curlJson(path, body, origin = location.origin, extra = "") {
-  const json = JSON.stringify(body), escape = c => "\\u" + c.at(-1).charCodeAt().toString(16).padStart(4, "0");
-  return `${curl()} ${origin}${path}${extra} -H "Content-Type: application/json" -d ${quote(windows() ? json.replace(/\\["\\]|[\x7f\u201c\u201d\u201e]/g, escape) : json)}`;
+// JSON for a copied command. On Windows its escapes replace what a shell there reads in its own way.
+function jsonText(data) {
+  const json = JSON.stringify(data), escape = c => "\\u" + c.at(-1).charCodeAt().toString(16).padStart(4, "0");
+  return windows() ? json.replace(/\\["\\]|[\x7f\u201c\u201d\u201e]/g, escape) : json;
 }
+const curlJson = (path, body, origin = location.origin, extra = "") =>
+  `${curl()} ${origin}${path}${extra} -H "Content-Type: application/json" -d ${quote(jsonText(body))}`;
 // Cloud has no command line: the curl command of its request, without the user's key.
 function cloudCommand(take, m) {
   const auth = ' -H "Authorization: Bearer YOUR_KITTENML_KEY"';
@@ -2447,6 +2451,8 @@ document.addEventListener("click", async event => {
   else if (d.act === "defaults") { const {voice, text_encoder} = S.values[S.model]; S.values[S.model] = {...voice && {voice}, ...text_encoder && {text_encoder}}; S.preset = ""; drawBox(); $("#preset")?.focus({preventScroll: true}); }
   else if (d.act === "earlier") { S.shown += 50; drawTakes(); }
   else if (d.act === "use-settings") useSettings(Number(d.i));
+  else if (d.act === "box-add") { const m = S.manifests[S.model]; addBox(m); drawSettings(); $(`#box-${S.values[m.id].boxes.length - 1}`).focus(); }
+  else if (d.act === "box-delete") { removeBox(S.manifests[S.model], Number(d.row)); drawSettings(); $("#box-add").focus(); }
   else if (d.act === "copy") navigator.clipboard.writeText($("pre", menu).textContent).then(() => note(t("Copied.")), () => note(t("Select the text to copy it.")));
 });
 document.addEventListener("input", ({target: el}) => {
@@ -2455,6 +2461,11 @@ document.addEventListener("input", ({target: el}) => {
   else if (el.dataset.line) correct(el);
   else if (el.id === "volume") setVolume(Number(el.value) / 100);
   else if (el.id === "look") search(el.value);
+  else if (el.dataset.box) {
+    const [i, side] = el.dataset.box.split(" ").map(Number), row = el.closest(".place");
+    setBox(S.manifests[S.model], i, side, el.value);
+    if (side === undefined) { const name = el.value || i + 1; row.setAttribute("aria-label", name); $("button", row).setAttribute("aria-label", t("Remove {0}", name)); }
+  }
   else if (el.id === "frames") {
     const length = lengthOf(S.manifests[S.model], el.value);
     $("output", el.parentNode).textContent = length;
@@ -2497,6 +2508,7 @@ function fit(el) {
 }
 document.addEventListener("change", ({target: el}) => {
   if (el.type === "number" && el.dataset.param && el.value !== "") fit(el);
+  else if (el.type === "number" && el.dataset.box) leaveBox(S.manifests[S.model], ...el.dataset.box.split(" ").map(Number), el);
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) { const files = [...el.files]; el.value = ""; useFiles(files); }
   else if (el.id === "format") S.format = el.value;
@@ -2719,7 +2731,7 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, meterOf, note, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {

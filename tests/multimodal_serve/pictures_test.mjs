@@ -134,7 +134,7 @@ const mp4 = ({width = 512, height = 320, frames = 49, fps = 24, shown = frames /
   S.values[distilled.id].retake_end_time = "9";
   let sent;
   const {manifest: load} = globalThis;
-  Object.assign(globalThis, {manifest: async () => distilled, base64: bytes => Buffer.from(bytes).toString(), api: async (_, {body}) => { sent = body; return {}; }, quote: text => `'${text}'`, said: (text, options) => [text, ...options],
+  Object.assign(globalThis, {manifest: async () => distilled, base64: bytes => Buffer.from(bytes).toString(), api: async (_, {body}) => { sent = body; return {}; }, quote: text => `'${text}'`, jsonText: JSON.stringify, said: (text, options) => [text, ...options],
     eventsOf: async function* () { yield {b64_json: "AA==", effective: {retake: {}, fps: 30, audio: false}}; }, keep: async () => {}, drop() {}, giveBack() {}, drawPlayer() {}, amend() {}});
   await create();
   await new Promise(done => setTimeout(done, 20));
@@ -627,10 +627,9 @@ for (const [answer, said] of [
   Object.assign(globalThis, usual);
 }
 
-// Noise levels: typed with commas, sent as numbers in place of Steps, and back with a saved picture. The boxes of a
-// picture stay off the page.
+// Noise levels: typed with commas, sent as numbers in place of Steps, and back with a saved picture.
 {
-  assert.ok(!fixed(zimage.params.sigmas) && fixed(manifest("flux-3-image-klein").params.boxes));
+  assert.ok(!fixed(zimage.params.sigmas));
   const read = new Function("PICTURES", "needs", "fixed", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
   const typed = sigmas => { const set = read({image: ""}, () => "", fixed, zimage, S, (m, name) => name === "sigmas" ? sigmas : m.params[name].default ?? "", () => false, () => false, () => null, () => null); return [set.sigmas, set.steps]; };
   const {steps} = zimage.params;
@@ -667,6 +666,64 @@ for (const [answer, said] of [
     await page.addRefs([madeWith(5, zimage.id, {sigmas: saved})]);
     await page.useSettings(0);
     assert.deepEqual([S.values[zimage.id].seed, S.values[zimage.id].sigmas], [5, back]);
+  }
+}
+
+// Things and their places: shown in percent from the left, kept as the engine's [top, left, bottom, right].
+{
+  const percentOf = side => String(+(side * 100).toFixed(1));
+  const m = manifest("flux-3-image-klein"), kite = {bbox: [.1, .2, .4, .6], desc: "red kite"};
+  assert.ok(!fixed(m.params.boxes));
+  S.values = {};
+  page.addBox(m);
+  const first = S.values[m.id].boxes, box = () => S.values[m.id].boxes[0];
+  // Every change makes a new list, because an earlier picture keeps its own.
+  const change = (...args) => { for (const {bbox} of S.values[m.id].boxes) Object.freeze(bbox); S.values[m.id].boxes.forEach(Object.freeze); Object.freeze(S.values[m.id].boxes); page.setBox(m, 0, ...args); };
+  for (const [side, v] of [[undefined, " red kite "], [1, "20"], [0, "10"], [3, "60"], [2, "40"]]) change(side, v);
+  for (const [v, kept] of [["140", 1], ["-5", 0], ["33.333", .333], ["", .333], ["abc", .333], ["60", .6]]) { change(3, v); assert.equal(box().bbox[3], kept, v); }
+  // On leaving, the field shows the side that is sent.
+  for (const [v, shown] of [["140", "100"], ["", "100"], ["12.34", "12.3"], ["60", "60"]]) {
+    const field = {value: v, defaultValue: percentOf(box().bbox[3])};
+    page.leaveBox(m, 0, 3, field);
+    assert.deepEqual([field.value, field.defaultValue, percentOf(box().bbox[3])], [shown, shown, shown], v);
+  }
+  page.addBox(m);
+  assert.deepEqual(first, [{bbox: [.25, .25, .75, .75], desc: ""}]);
+  assert.deepEqual(page.sentBoxes(S.values[m.id].boxes), [kite, ...first]);
+  assert.match(page.boxList(m), /id="box-0-1"[^>]*value="20"/);
+  page.removeBox(m, 0);
+  assert.deepEqual(S.values[m.id].boxes, first);
+  S.values[m.id].boxes = Array(63).fill(first[0]);
+  assert.match(page.boxList(m), /id="box-add"/);
+  page.addBox(m); // the last one that the engine takes
+  assert.doesNotMatch(page.boxList(m), /id="box-add"/);
+
+  // Generate stops at a thing without words, width or height, and goes to that field.
+  {
+    const usual = {params: globalThis.params, $: globalThis.$}, focused = [], add = S.takes.length;
+    globalThis.$ = query => query === "#text" ? {value: "a field", focus() {}} : {focus() { focused.push(query); }};
+    Object.assign(S, {kind: "image", image: {model: m.id, refs: {}}});
+    S.manifests[m.id] = m;
+    for (const [wrong, field, message] of [
+      [{bbox: [0, 0, 1, 1], desc: ""}, "#box-1", "One thing in the list has no words."],
+      [{bbox: [0, .3, 1, .3], desc: "a tree"}, "#box-1-3", "a tree needs a width and a height."],
+      [{bbox: [0, .7, 1, .3], desc: "a tree"}, "#box-1-3", "a tree needs a width and a height."],
+      [{bbox: [.5, 0, .5, 1], desc: "a tree"}, "#box-1-2", "a tree needs a width and a height."],
+    ]) {
+      globalThis.params = () => ({boxes: [kite, wrong], seed: 5});
+      await page.create();
+      assert.deepEqual([focused.pop(), S.image.problem.message, S.takes.length], [field, message, add]);
+    }
+    Object.assign(globalThis, usual);
+  }
+
+  S.manifests[m.id] = m;
+  S.models.set(m.id, m);
+  for (const [saved, back] of [[[kite], [kite]], [[{...kite, bbox: [0, 0, 2, 1]}], undefined], [[{desc: "<b>"}], undefined], [[{desc: "", bbox: "1111"}], undefined], ["1", undefined]]) {
+    Object.assign(S, {kind: "image", values: {}, image: {model: m.id, refs: {}}});
+    await page.addRefs([madeWith(5, m.id, {boxes: saved})]);
+    await page.useSettings(0);
+    assert.deepEqual([S.values[m.id].seed, S.values[m.id].boxes], [5, back]);
   }
 }
 

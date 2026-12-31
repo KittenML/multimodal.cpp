@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, precisionOf, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, precisionOf, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -161,6 +161,38 @@ export function drawRefs(m) {
   }).join("") + left.map(([role, ref, i]) => shot(role, ref, i, " off")).join("")
     + left.slice(0, 1).map(file => { const {message, hint} = cannotUse(m, file); return `<p class="dim">${esc(message)} ${esc(hint)}</p>`; }).join("");
 }
+// Things with a place of their own. The engine takes a box as [top, left, bottom, right] from 0 to 1; the page shows percent.
+const SIDES = [[1, t("Left")], [0, t("Top")], [3, t("Right")], [2, t("Bottom")]];
+const percent = side => String(+(side * 100).toFixed(1)); // the engine rounds to a tenth too
+export function boxList(m) {
+  const row = ({desc, bbox}, i) => `<div class="place" role="group" aria-label="${esc(desc || i + 1)}"><input type="text" id="box-${i}" data-box="${i}" aria-label="${t("What to draw there")}" placeholder="${t("What to draw there")}" value="${esc(desc)}"><button type="button" class="icon" data-act="box-delete" data-row="${i}" aria-label="${esc(t("Remove {0}", desc || i + 1))}" title="${t("Remove")}">${icon("close")}</button>${SIDES.map(([side, name]) =>
+    `<label>${name}<input type="number" id="box-${i}-${side}" data-box="${i} ${side}" min="0" max="100" step="any" value="${percent(bbox[side])}"></label>`).join("")}</div>`;
+  const rows = value(m, "boxes") || [];
+  return `<div class="places" role="group" aria-labelledby="boxes"><h2 id="boxes">${t("Things and their places")}</h2>${rows.length ? `<p class="dim">${t("In percent of the picture, from its top left corner.")}</p>` : ""}${rows.map(row).join("")}${rows.length < 64 ? `<button type="button" class="chip" id="box-add" data-act="box-add">${t("Add a thing")}</button>` : ""}</div>`; // the engine takes 64
+}
+// Every change makes a new list: a finished picture keeps the one it was made with. A field without a number moves nothing.
+export function setBox(m, i, side, v) {
+  if (side !== undefined && (!v.trim() || !Number.isFinite(Number(v)))) return;
+  const at = Math.round(Math.min(100, Math.max(0, v)) * 10) / 1000;
+  set(m, {boxes: value(m, "boxes").map((box, row) => row !== i ? box : side === undefined ? {...box, desc: v} : {...box, bbox: box.bbox.map((old, edge) => edge === side ? at : old)})});
+}
+// On leaving, the field shows the side that is sent: the nearest one that fits, or the one before if it holds no number.
+export function leaveBox(m, i, side, el) {
+  setBox(m, i, side, el.value || el.defaultValue);
+  el.value = el.defaultValue = percent(value(m, "boxes")[i].bbox[side]);
+}
+export function addBox(m) { set(m, {boxes: [...value(m, "boxes") || [], {bbox: [.25, .25, .75, .75], desc: ""}]}); }
+export function removeBox(m, i) { set(m, {boxes: value(m, "boxes").filter((_, at) => at !== i)}); }
+export const sentBoxes = boxes => boxes.map(({bbox, desc}) => ({bbox, desc: desc.trim()}));
+// What stops Generate in these settings: the field, what is wrong there and what helps
+function unusable({sigmas = [], boxes = []}) {
+  if (!sigmas.every(x => x > 0 && x <= 1)) return ["f-sigmas", t("Noise levels are numbers above 0, up to 1."), t("Put commas between them, for example {0}.", ltr("1, 0.6, 0.2"))];
+  for (const [i, {desc, bbox: [top, left, bottom, right]}] of boxes.entries()) {
+    if (!desc) return [`box-${i}`, t("One thing in the list has no words."), t("Say what to draw there, or remove it.")];
+    if (left >= right || top >= bottom) return [`box-${i}-${left >= right ? 3 : 2}`, t("{0} needs a width and a height.", desc), t("Right must be larger than Left, and Bottom larger than Top.")];
+  }
+}
+const isBoxes = v => Array.isArray(v) && v.every(box => typeof box?.desc === "string" && Array.isArray(box.bbox) && box.bbox.length === 4 && box.bbox.every(side => Number.isFinite(side) && side >= 0 && side <= 1));
 const drawn = blob => createImageBitmap(blob).catch(() => { throw {message: t("That file could not be read as a picture."), hint: t("Try a PNG, JPEG or WebP file.")}; });
 // In a single-file slot the last choice wins, even if an older file finishes decoding later.
 const latest = new WeakMap();
@@ -283,7 +315,7 @@ export async function useSettings(i) {
   if (!m) return drawBox(); // choose() says why
   for (const [name, p] of Object.entries(m.params)) { // the file may come from anywhere: only values of the right type and range
     const v = saved.settings?.[p.server || name];
-    const right = name === "sigmas" ? Array.isArray(v) && v.every(Number.isFinite) : p.type === "int" || p.type === "float" ? Number.isFinite(v) : typeof v === (p.type === "bool" ? "boolean" : "string");
+    const right = name === "boxes" ? isBoxes(v) : name === "sigmas" ? Array.isArray(v) && v.every(Number.isFinite) : p.type === "int" || p.type === "float" ? Number.isFinite(v) : typeof v === (p.type === "bool" ? "boolean" : "string");
     if (right && !(v > p.max || v < p.min)) set[name] = name === "sigmas" ? v.join(", ") : v;
   }
   if (S.values[m.id]?.embed_settings === false) set.embed_settings = false;
@@ -356,11 +388,13 @@ export async function create() {
     for (const name of KEPT) delete all[name];
     [all[PART[0]], all[PART[1]]] = [from, to];
   }
-  if (all.sigmas?.some(x => !(x > 0 && x <= 1))) {
-    at.problem = {message: t("Noise levels are numbers above 0, up to 1."), hint: t("Put commas between them, for example {0}.", ltr("1, 0.6, 0.2"))};
+  const wrong = unusable(all);
+  if (wrong) {
+    const [field, message, hint] = wrong;
+    at.problem = {message, hint};
     drawBox();
     $("#settings").open = true;
-    return $("#f-sigmas").focus();
+    return $("#" + field).focus();
   }
   const preview = previews[kind], requestedPreview = preview.enabled && canPreview(m, there);
   const requestedPreviewGeneration = preview.generation;
@@ -890,7 +924,7 @@ async function edit(take) {
 }
 export function pictureCommand(take, m, view) {
   const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => name === "seed" || v !== m.params[name].default)), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isFilm(m.inputs[role]) ? quote(ref.name) : isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
-  if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.text_encoder ? [`--text-encoder ${take.text_encoder}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(Array.isArray(v) ? JSON.stringify(v) : String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.text_encoder ? [`--text-encoder ${take.text_encoder}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(Array.isArray(v) ? jsonText(v) : String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
   const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
   const body = {model: take.key, ...sentDevice(take), ...sentEncoder(take), prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
   return curlJson("/v1/generate", body);

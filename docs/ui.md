@@ -56,6 +56,7 @@ Describe what you want and press **Generate**. The page shows each step while it
 
 - **How many**, on the Images screen, makes up to 10 pictures at once, with seeds that follow each other.
 - Add a picture to edit it or to use it as a reference, with models that support this.
+- **Things and their places**, in the settings of FLUX.3 Klein, puts each thing you name in a box of the picture.
 - A finished picture can start a video with **Make a video from it**.
 - If a model needs too much memory, choose a smaller **Precision** in the settings. Some image models also have a smaller **Text encoder**.
 - A saved picture keeps its model, prompt, seed and settings. To bring them back, add it on the Images screen and press **Use its settings**. Words that are already in the box stay. The pictures an edit started from are not kept: add them again.

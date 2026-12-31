@@ -470,6 +470,9 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 pre{margin:0;padding:0 8px 6px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow-y:auto}
 label{display:grid;gap:6px;font-weight:600}
 .fields label:has(>:disabled){opacity:.45}
+.places{display:grid;gap:10px;justify-items:start}.fields .places h2{margin:0;color:inherit;font-size:inherit}
+.place{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.place>input[type=text]{grid-area:1/1/auto/-1;padding-inline-end:40px}.place>.icon{position:relative;grid-area:1/2;justify-self:end;width:38px;height:38px;min-height:0}
 label output{float:right;color:var(--dim);font-weight:400;font-variant-numeric:tabular-nums}
 label.check{display:flex;align-items:center;gap:9px;min-height:36px}
 label.check input{width:17px;height:17px;margin:0;accent-color:var(--act)}
