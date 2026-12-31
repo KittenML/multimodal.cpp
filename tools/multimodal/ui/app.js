@@ -3,7 +3,7 @@ import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
 import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, fromVideo, leaveBox, lengthOf, ltr, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
-import {assembleLines, cast, clipPCM, editableLines, editLine, joined, lineWav, plain, wavHeader} from "./cast.js";
+import {assembleLines, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, wavHeader} from "./cast.js";
 import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
 import {leavesOutSilence} from "./transcribe.js";
 import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deploy, forgetKey, openCloud, saveKey} from "./cloud.js";
@@ -435,7 +435,7 @@ async function usePreset(name) {
   $(`#fields [data-preset="${CSS.escape(name)}"]`)?.focus({preventScroll: true});
 }
 const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels"};
-const FIRST = ["language", "speed", "instructions", "steps", "seed"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
+const FIRST = ["language", "speed", "instructions", "preset", "steps", "seed"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
 // A Kokoro voice speaks one language, which the first letter of its name tells: another language is another voice.
 const SPEAKS = {a: "en-US", b: "en-GB", e: "es", f: "fr", h: "hi", i: "it", j: "ja", p: "pt-BR", z: "zh"};
@@ -1485,20 +1485,56 @@ function drawScript(m) {
   $("#script-pause").hidden = !m || inCloud(m.id);
   $("#script-pause").disabled = !box.value.trim();
 }
+// The directions that a model takes in its text: [an emotion], <a sound> and emphasis. A click adds one. Another word in the same brackets may be spoken.
+const EMPHASIS = "(((word)))";
+const unknownTags = (tags, text) => [...new Set(text.match(/\[[a-z][a-z -]*\]|<[a-z]+>/gi))].filter(tag => !tags.includes(tag.toLowerCase()));
+function drawTags(m) {
+  const menu = $("#tags"), note = $("#unknown-tags"), tags = m && !inCloud(m.id) && m.text_tags || [];
+  menu.hidden = !tags.length;
+  if (tags.length && menu.dataset.model !== m.id) {
+    menu.dataset.model = m.id;
+    $(".chips", menu).innerHTML = tags.map(tag => {
+      const word = tag === EMPHASIS ? "emphasis" : tag.slice(1, -1), meaning = t(word);
+      return `<button type="button" class="chip" data-tag="${esc(tag)}"><bdi>${esc(tag)}</bdi>${tag.includes(meaning) ? "" : `<small>${esc(meaning)}</small>`}</button>`;
+    }).join("");
+  }
+  const unknown = tags.length ? unknownTags(tags, box.value) : [];
+  note.hidden = !unknown.length;
+  note.textContent = unknown.length ? t("{0} has no tag {1} and may read it aloud.", m.name, unknown.join(", ")) : "";
+}
 $("#script-clear").addEventListener("click", () => {
   if (S.kind !== "speech") return;
   [box.value, clearedScript] = [clearedScript, box.value];
   grow();
   box.focus();
 });
-$("#script-pause").addEventListener("click", () => {
-  if (S.kind !== "speech" || inCloud(S.model)) return;
-  const at = box.selectionEnd; // Keep selected words, putting the pause after them.
+// Through the browser's own editing, so that its Undo takes the change back.
+function insert(words, from, to, cursor = from + words.length) {
+  box.focus();
+  box.setSelectionRange(from, to);
+  if (!document.execCommand("insertText", false, words)) box.setRangeText(words, from, to, "end");
+  box.setSelectionRange(cursor, cursor);
+  grow();
+}
+function addMark(mark, inside) { // the cursor goes behind it, or to a place inside
+  const at = box.selectionEnd; // Keep selected words, putting the mark after them.
   const before = at && !/\s/.test(box.value[at - 1]) ? " " : "";
   const after = at < box.value.length && /\s/.test(box.value[at]) ? "" : " ";
-  box.setRangeText(before + "[pause:1s]" + after, at, at, "end");
-  grow();
-  box.focus();
+  insert(before + mark + after, at, at, inside && at + before.length + inside);
+}
+$("#script-pause").addEventListener("click", () => { if (S.kind === "speech" && !inCloud(S.model)) addMark("[pause:1s]"); });
+$("#tags").addEventListener("click", event => {
+  const tag = event.target.closest("[data-tag]")?.dataset.tag, m = S.manifests[S.model];
+  if (!tag) return;
+  const {value, selectionStart, selectionEnd} = box;
+  if (tag === EMPHASIS) {
+    const words = value.slice(selectionStart, selectionEnd).trim(), at = value.indexOf(words, selectionStart), end = at + words.length;
+    if (value.slice(0, at).endsWith("(((") && value.startsWith(")))", end)) return box.focus(); // has it already
+    return /^[^()\n]{1,80}$/.test(words) ? insert(`(((${words})))`, at, end) : addMark("((()))", 3);
+  }
+  if (!tag.startsWith("[")) return addMark(tag); // a sound goes where the cursor is
+  const {from, to, words} = placeEmotion(value, selectionStart, tag, m.text_tags.filter(x => x.startsWith("[")), names(m));
+  insert(words, from, to, from + words.length + Math.max(0, selectionEnd - to));
 });
 function grow() {
   box.style.flex = "none"; box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 320) + "px"; box.style.flex = ""; // measured unstretched
@@ -1763,6 +1799,7 @@ function voiceButton(m) {
 function drawCast() { // who will read the text
   const el = $("#cast"), m = S.manifests[S.model];
   drawScript(m);
+  drawTags(S.kind === "speech" ? m : null);
   drawLineMode(m);
   const known = S.kind === "speech" && m ? names(m) : null;
   el.hidden = !known || known.size < 2;
@@ -1959,7 +1996,7 @@ const MENU = {
   go: () => `<input type="text" role="combobox" id="go-to" autocomplete="off" aria-expanded="true" aria-controls="places" placeholder="${t("Go to a screen, model, voice")}" aria-label="${t("Go to a screen, model, voice or saved settings")}"><div id="places" role="listbox" aria-label="${t("Results")}">${drawPlaces("")}</div>`,
 };
 function speechControls(m, order, format, device, set) {
-  const common = ["language", "speed", "instructions"];
+  const common = ["language", "speed", "instructions", "preset"];
   const show = names => names.map(name => field(m, name)).join("");
   const main = show(order.filter(name => common.includes(name))) + format;
   const more = show(order.filter(name => !common.includes(name))) + device;

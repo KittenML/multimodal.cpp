@@ -905,6 +905,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
 
   if (show_stages && !started_before && !picked.empty()) std::cerr << "note     " << picked << '\n';
+  if (model->kind == "speech" && show_stages) {
+    if (const auto note = unknown_tags(*model, prompt); !note.empty()) std::cerr << "note     " << note << '\n';
+  }
   // No note about an NVIDIA GPU that has told its kind: nvidia-smi works, and is not started again to see that.
   if (show_stages &&
       (device.backend == "cuda" ? gpu_kind(device).empty() : options.device.empty() && device.backend == "cpu")) {

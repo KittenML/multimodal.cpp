@@ -42,6 +42,10 @@ fi
 if [[ ";$models;" == *";fish_drama3;"* ]]; then
   patches+=("$tool_dir/../models/ggml_tts/sdk-drama-long-text.patch")
 fi
+# KittenTTS 2: an expression tag anywhere in a request conditions every chunk of it, as in the KittenTTS package.
+if [[ ";$models;" == *";kitten_tts2;"* ]]; then
+  patches+=("$tool_dir/../models/ggml_tts/sdk-kitten2-expression.patch")
+fi
 # Kokoro: "2.5" and "1,000,000" reach eSpeak whole, as in our own front end.
 if [[ ";$models;" == *";kokoro_tts;"* ]]; then
   patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-numbers.patch")
@@ -150,13 +154,14 @@ if [[ $variant != stock ]]; then
       "$tool_dir/audiocpp_ggml_cuda_flash_f32_sums.patch"
   fi
 fi
-# "test" (PR CI, cpu, models "omnivoice;fish_drama3"): only the tests that a seed's audio does not follow the thread
-# count. They need the patched ggml and one header, not the engine.
+# "test" (PR CI, cpu, models "omnivoice;fish_drama3;kitten_tts2"): only the tests that a seed's audio does not follow
+# the thread count, and which texts of KittenTTS 2 are expressive. They need the patched ggml and one header, not the
+# engine.
 if [[ $variant == test ]]; then
   cmake -S "$source/external/ggml" -B "$source/build-ggml" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
     -DGGML_NATIVE=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
   cmake --build "$source/build-ggml" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
-  for name in cpu_attention_threads omnivoice_noise_order omnivoice_q8_linear; do
+  for name in cpu_attention_threads omnivoice_noise_order omnivoice_q8_linear kitten_tts2_expression; do
     g++ -O2 -std=c++17 -I"$source/include" -I"$source/external/ggml/include" "$source/tests/unittests/test_$name.cpp" \
       "$source"/build-ggml/src/{libggml.a,libggml-cpu.a,libggml-base.a} -fopenmp -lpthread -ldl -o "$source/build-ggml/$name"
     "$source/build-ggml/$name"

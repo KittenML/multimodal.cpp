@@ -278,6 +278,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 
 /* speech lines and the queue */
 #line-mode{align-self:flex-start}
+#tags summary{width:fit-content;cursor:pointer;font-weight:600}#tags .chips{margin-top:8px}#tags .chip{min-height:32px;font-size:13px}#tags small{font-weight:400;color:var(--dim)}
+@media(max-width:860px),(pointer:coarse){#tags summary{padding-block:12px}#tags .chip{min-height:44px}}
 #speech-lines,#speech-queue{margin-bottom:14px;padding:12px;border:1px solid var(--line);border-radius:10px}
 #speech-lines ol,#speech-queue ol{display:grid;gap:12px;margin:10px 0 0}
 #speech-lines ol:empty{display:none}

@@ -36,6 +36,7 @@
 #include "../kokoro/spoken_text.h"
 #include "clone.h"
 #include "perth.h"
+#include "sampling.h"
 #include "stream_limits.h"
 #include "vc/audio.h"
 #include "vc/model.h"
@@ -658,30 +659,11 @@ class Instance final : public vc::ModelInstance {
     // Sampler fields map to the model's request options of the same meaning; anything the model does not list fails closed.
     std::vector<std::pair<const char*, std::string>> sampling;
     if (!breeze_) {
-      const auto& sp = params.sampler;
-      const auto want = [&](uint32_t bit, const char* option, std::string value) {
-        if (!(sp.present & bit)) return true;
-        if (!request_options_.contains(option)) return false;
-        sampling.emplace_back(option, std::move(value));
-        return true;
-      };
-      const auto real = [](double v) { char b[32]; std::snprintf(b, sizeof b, "%.9g", v); return std::string(b); };
-      if ((sp.present & MM_SAMPLER_HAS_TEMPERATURE) && !(std::isfinite(sp.temperature) && sp.temperature >= 0 && sp.temperature <= 5))
-        return Status::Error(MM_ERR_INVALID_REQUEST, "invalid temperature", "temperature");
-      if ((sp.present & MM_SAMPLER_HAS_TOP_P) && !(sp.top_p > 0 && sp.top_p <= 1))
-        return Status::Error(MM_ERR_INVALID_REQUEST, "invalid top_p", "top_p");
-      if ((sp.present & MM_SAMPLER_HAS_TOP_K) && sp.top_k < 0)
-        return Status::Error(MM_ERR_INVALID_REQUEST, "invalid top_k", "top_k");
-      if ((sp.present & MM_SAMPLER_HAS_REPETITION_PENALTY) && !(sp.repetition_penalty > 0 && sp.repetition_penalty <= 5))
-        return Status::Error(MM_ERR_INVALID_REQUEST, "invalid repetition_penalty", "repetition_penalty");
-      if (!want(MM_SAMPLER_HAS_TEMPERATURE, "temperature", real(sp.temperature)) ||
-          !want(MM_SAMPLER_HAS_TOP_P, "top_p", real(sp.top_p)) ||
-          !want(MM_SAMPLER_HAS_TOP_K, "top_k", std::to_string(sp.top_k)) ||
-          !want(MM_SAMPLER_HAS_REPETITION_PENALTY, "repetition_penalty", real(sp.repetition_penalty)) ||
-          !want(MM_SAMPLER_HAS_MAX_NEW_TOKENS, "max_tokens", std::to_string(sp.max_new_tokens)) ||
-          (sp.present & ~(MM_SAMPLER_HAS_TEMPERATURE | MM_SAMPLER_HAS_TOP_P | MM_SAMPLER_HAS_TOP_K |
-                          MM_SAMPLER_HAS_REPETITION_PENALTY | MM_SAMPLER_HAS_MAX_NEW_TOKENS)))
-        return unsupported("sampler field");
+      auto fields = vc::ggml_tts::sampling_options(params.sampler,
+                                                   [this](const char* option) { return request_options_.contains(option); });
+      if (fields.field) return Status::Error(MM_ERR_INVALID_REQUEST, fields.error, fields.field);
+      if (fields.unsupported) return unsupported("sampler field");
+      sampling = std::move(fields.options);
     }
     if (clone_) {
       const std::string_view language = params.language ? params.language : "";

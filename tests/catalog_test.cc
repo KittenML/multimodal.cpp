@@ -173,6 +173,7 @@ int main(int argc, char** argv) {
     require(mm::validate_request(whisper, {}, {{"mic", "default"}}, "transcribe").find("planned") !=
                 std::string::npos,
             "Whisper should report that live microphone input is planned");
+    require(mm::unknown_tags(whisper, "[happy]").empty(), "a model without a tag list named an unknown tag");
     const auto path = std::filesystem::absolute("release with spaces");
     const auto& ltx_fast = find(catalog, "ltx-2.5-distilled");
     for (const auto& [tag, precision] : ltx_fast.precisions) {
@@ -683,6 +684,11 @@ int main(int argc, char** argv) {
     require(kitten2.precisions.at("ternary").runner == "kitten2" && kitten2.precisions.at("q8_0").runner == "ggml-tts",
             "KittenTTS 2 precisions should name their runners");
     require(mm::default_precision(kitten2, "cpu") == "q8_0", "KittenTTS 2 should default to q8_0 on CPU");
+    require(mm::unknown_tags(kitten2, "[Joyful] Well <laugh> [pause:1s] (((so))) x < 5 [3]").empty(),
+            "a tag that KittenTTS 2 knows, a mark or plain text was called unknown");
+    require(mm::unknown_tags(kitten2, "[happy] Hi [speaking softly] <cry> [happy]").starts_with(
+                "KittenTTS 2 GGUF has no tag [happy], [speaking softly], <cry> and may read it aloud. Its tags: [angry] "),
+            "an unknown KittenTTS 2 tag got no clear answer");
 #if defined(__linux__) && defined(__x86_64__)
     require(mm::default_precision(kitten2, "cuda") == "ternary" && mm::default_precision(kitten2, "rocm") == "ternary",
             "KittenTTS 2 should default to kt2n on Linux GPUs");

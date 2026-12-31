@@ -48,6 +48,19 @@ def check_kitten_voices(manifests, root):
             raise ValueError(f"kitten-tts-2-gguf:{tag}: the catalog's voices differ from the ggml_tts plugin's")
 
 
+def check_kitten_tags(manifest, root):
+    """The page and the CLI name the tags of the catalog, so both runners must know exactly those."""
+    listed = sorted(tag[1:-1] for tag in manifest["text_tags"] if tag != "(((word)))")
+    native = re.findall(r'U"([a-z]+)"', (root / "models/kitten_tts/kt2n/src/textplan/spans.cc").read_text())
+    patch = (root / "models/ggml_tts/sdk-kitten2-expression.patch").read_text()
+    gguf = re.findall("[a-z]+", re.search(r'regex tag\(R"\((.*)\)"', patch)[1])
+    if sorted(native) != listed or sorted(gguf) != listed:
+        raise ValueError("kitten-tts-2-gguf: the catalog's text_tags differ from a runner's")
+    # A tag counts for the whole request, so a long text is asked once and not chunk by chunk.
+    if "+        const bool expressive = has_expression(request.text_input->text);" not in patch:
+        raise ValueError("kitten-tts-2-gguf: the GGUF runner no longer looks for tags in the whole request")
+
+
 def check_gpu_packages(manifests, packaging, sources):
     """What the catalog offers on a GPU needs a GPU runner with that plugin in the package, not only the CPU runner."""
     systems = {"linux-x64": "linux-x86_64", "macos-arm64": "darwin-arm64", "windows-x64": "windows"}
@@ -364,6 +377,7 @@ def main():
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
             check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)
+            check_kitten_tags(next(manifest for manifest in manifests.values() if manifest["id"] == "kitten-tts-2-gguf"), root)
         else:
             check_runner_configs(root, args.config.resolve(), manifests, checksums)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
