@@ -54,8 +54,8 @@ def check_kitten_tags(manifest, root):
     native = re.findall(r'U"([a-z]+)"', (root / "models/kitten_tts/kt2n/src/textplan/spans.cc").read_text())
     patch = (root / "models/ggml_tts/sdk-kitten2-expression.patch").read_text()
     gguf = re.findall("[a-z]+", re.search(r'regex tag\(R"\((.*)\)"', patch)[1])
-    feelings = re.search(r'kFeelings\[\] = R"\((.*)\)";', (root / "server/src/host.h").read_text())[1]
-    sounds = re.search(r'"\|<(.*)>"', (root / "server/src/host.cc").read_text())[1]
+    feelings = re.search(r'kFeelings\[\] = R"\((.*)\)";', (root / "server/src/host.h").read_text(encoding="utf-8"))[1]
+    sounds = re.search(r'"\|<(.*)>"', (root / "server/src/host.cc").read_text(encoding="utf-8"))[1]
     server = re.findall("[a-z]+", feelings + sounds)
     if sorted(native) != listed or sorted(gguf) != listed or sorted(server) != listed:
         raise ValueError("kitten-tts-2-gguf: the catalog's text_tags differ from a runner's or the server's")
