@@ -1,8 +1,8 @@
 # BiRefNet Lite background removal
 
 Removes the background of a picture with [ZhengPeng7/BiRefNet_lite](https://huggingface.co/ZhengPeng7/BiRefNet_lite)
-(MIT). The result is a PNG of the same size with the background transparent. It runs on x86-64 Linux CPUs, NVIDIA GPUs
-on x86-64 Linux, and Apple silicon Macs (CPU or Metal).
+(MIT). The result is a PNG of the same size with the background transparent. It runs on Linux (x86-64 and ARM64) and
+Windows CPUs, NVIDIA GPUs on x86-64 Linux, and Apple silicon Macs (CPU or Metal).
 
 ## Run it
 

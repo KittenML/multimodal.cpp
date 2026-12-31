@@ -72,7 +72,7 @@
       "memory_by_backend": {
         "cpu": {
           "memory_gb": 0.8,
-          "memory_gb_source": "estimate",
+          "memory_gb_source": "measured",
           "memory_gb_scope": "host RSS",
           "minimum_gb": 0.8
         },
@@ -146,10 +146,10 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cpu": {
-          "memory_gb": 0.8,
-          "memory_gb_source": "estimate",
+          "memory_gb": 0.9,
+          "memory_gb_source": "measured",
           "memory_gb_scope": "host RSS",
-          "minimum_gb": 0.8
+          "minimum_gb": 0.9
         },
         "metal": {
           "memory_gb": 0.4,

@@ -545,14 +545,15 @@ BirefnetSession::BirefnetSession(const BirefnetModel& model, ggml_backend_t back
   ggml_set_input(g.input);
   // Metal's convolution multiplies in F16 whatever it is asked, so F32 maths means gathers and matmuls.
   const bool metal = std::strncmp(ggml_backend_name(backend), "MTL", 3) == 0;
-  Build build{g.context, model, model.options().gpu, model.options().tile,
-              model.options().gpu && !model.options().f32_math,
-              metal && model.get("bb.patch.w")->type == GGML_TYPE_F32, metal && !model.options().f32_math};
+  // Only Metal reads f32_math: the CUDA backend refuses a matmul that asks for F32 sources.
+  const bool f32_math = metal && model.options().f32_math;
+  Build build{g.context, model, model.options().gpu, model.options().tile, model.options().gpu && !f32_math,
+              metal && model.get("bb.patch.w")->type == GGML_TYPE_F32, metal && !f32_math};
   g.output = build.network(g.input);
   ggml_set_output(g.output);
   g.graph = ggml_new_graph_custom(g.context, kNodes, false);
   ggml_build_forward_expand(g.graph, g.output);
-  if (model.options().f32_math)
+  if (f32_math)
     for (int i = 0; i < ggml_graph_n_nodes(g.graph); ++i)
       if (ggml_tensor* node = ggml_graph_node(g.graph, i); node->op == GGML_OP_MUL_MAT)
         ggml_prec_set_src(node, GGML_PREC_F32, 1);
