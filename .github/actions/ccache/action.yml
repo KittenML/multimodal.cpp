@@ -1,12 +1,15 @@
 name: Compile cache
 description: >-
-  ccache for the CMake builds that follow in the job. Only main saves it, at most once a week, because the release builds
-  share the repository's cache space.
+  ccache for the CMake builds that follow in the job. Only main saves it, at most once a day, because the release builds
+  share the repository's cache space. A week-old cache compiled most files again.
 
 inputs:
   name:
     description: Which job's cache this is
     required: true
+  max-size:
+    description: Enough for the objects of two builds, or each day's new ones push out those still in use
+    default: 200M
 
 runs:
   using: composite
@@ -15,29 +18,54 @@ runs:
     - id: setup
       shell: bash
       run: |
+        dir="$HOME/.ccache-ci"
         if [[ $RUNNER_OS == macOS ]]; then
           HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache
+        elif [[ $RUNNER_OS == Windows ]]; then
+          dir=$(cygpath -m "$dir")  # the next step installs ccache.exe
         else
           $(command -v sudo) apt-get install -y --no-install-recommends ccache
         fi
         {
           for language in C CXX CUDA HIP; do echo "CMAKE_${language}_COMPILER_LAUNCHER=ccache"; done
-          echo "CCACHE_DIR=$HOME/.ccache-ci"
-          echo CCACHE_MAXSIZE=200M
+          echo "CCACHE_DIR=$dir"
+          echo "CCACHE_MAXSIZE=${{ inputs.max-size }}"
           echo CCACHE_COMPILERCHECK=content
           # HIP: hash the preprocessed source, as the release builds do, so a changed header cannot be missed.
           if [[ -d /opt/rocm ]]; then echo CCACHE_NODIRECT=1; fi
         } >> "$GITHUB_ENV"
-        echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+    # Ninja runs ccache as the compiler launcher. The Visual Studio generator knows none, so MSBuild gets a copy under the
+    # compiler's name, in the globals that a configure step passes as -DCMAKE_VS_GLOBALS.
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $name = 'ccache-4.11.3-windows-x86_64'
+        $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+        curl.exe --fail --silent --show-error --retry 3 --location `
+          "https://github.com/ccache/ccache/releases/download/v4.11.3/$name.zip" --output $zip
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'bfd031cad091b7db7e68c3303be542b0f7fee7a3e716d76ec6f7e6c7ef4b3526') {
+          throw 'ccache SHA-256 mismatch.'
+        }
+        Expand-Archive $zip $env:RUNNER_TEMP
+        $root = Join-Path $env:RUNNER_TEMP $name
+        $vs = New-Item -ItemType Directory "$root/vs"
+        Copy-Item "$root/ccache.exe" "$vs/cl.exe"
+        "$root" >> $env:GITHUB_PATH
+        "MM_VS_CCACHE=CLToolExe=cl.exe;CLToolPath=$vs;TrackFileAccess=false;UseMultiToolTask=true" >> $env:GITHUB_ENV
     - if: github.ref == 'refs/heads/main'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ~/.ccache-ci
-        key: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-${{ steps.setup.outputs.week }}
+        key: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-${{ steps.setup.outputs.day }}
         restore-keys: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-
     - if: github.ref != 'refs/heads/main'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ~/.ccache-ci
-        key: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-${{ steps.setup.outputs.week }}
+        key: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-${{ steps.setup.outputs.day }}
         restore-keys: ccache-ci-${{ runner.arch }}-${{ inputs.name }}-
+    - shell: bash
+      run: ccache --zero-stats  # the restored counts are those of earlier runs

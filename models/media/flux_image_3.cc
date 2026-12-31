@@ -61,7 +61,7 @@ void float32_panel_matmul(ggml_tensor* output, int thread, int threads, void*) {
 
 constexpr int kHeads = 24;
 constexpr int kWidth = 128;
-constexpr int kAxis = 32;
+constexpr int kAxis = FluxImage3Positions::kAxisWidth;
 constexpr float kEpsilon = 1e-6f;
 constexpr float kRopeBase = 10000.0f;
 
@@ -111,6 +111,13 @@ ggml_tensor* rotary(ggml_context* context,
     return ggml_rope_multi(context, heads, positions.axes[0], positions.factors, kWidth, sections, GGML_ROPE_TYPE_MROPE,
                            0, kRopeBase, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
   }
+  if (positions.interleaved) {
+    // Each axis is a contiguous row. Rotate all rows at once without slicing and joining the heads.
+    auto* rows = ggml_reshape_3d(context, heads, kAxis, 1, ggml_nelements(heads) / kAxis);
+    auto* rotated = ggml_rope_ext(context, rows, positions.interleaved, nullptr, kAxis, GGML_ROPE_TYPE_NORMAL,
+                                  0, kRopeBase, spatial_scale, 0.0f, 1.0f, 0.0f, 0.0f);
+    return ggml_reshape_3d(context, rotated, kWidth, kHeads, heads->ne[2]);
+  }
   ggml_tensor* rotated = nullptr;
   for (size_t axis = 0; axis < positions.axes.size(); ++axis) {
     const auto offset = axis * kAxis * heads->nb[0];
@@ -136,31 +143,42 @@ ggml_tensor* flux_image_3_block(ggml_context* context,
                               bool bfloat_compute, float spatial_rope_scale) {
   const auto tokens = hidden->ne[1];
   const auto round = [&](ggml_tensor* value) { return rounded(context, value, bfloat_compute); };
+  const auto project = [&](ggml_tensor* weight, ggml_tensor* input) {
+    auto* product = ggml_mul_mat(context, weight, input);
+    // GGML_TENSOR_FLAG_METAL_HALF_TILE (tools/ggml_metal_half_tile.patch) lets a short projection use narrower tiles.
+    if (positions.interleaved) product->flags |= 1 << 28;
+    return round(product);
+  };
   auto* features = modulate(context, hidden, shift, scale, bfloat_compute);
   const auto transform = [&](ggml_tensor* projection, ggml_tensor* norm) {
-    auto* heads = ggml_reshape_3d(context, round(ggml_mul_mat(context, projection, features)), kWidth, kHeads, tokens);
+    auto* heads = ggml_reshape_3d(context, project(projection, features), kWidth, kHeads, tokens);
     auto* scaled = ggml_mul(context, ggml_rms_norm(context, heads, kEpsilon), norm);
-    return ggml_cont(context, ggml_permute(context, round(rotary(context, scaled, positions, spatial_rope_scale)), 0, 2, 1, 3));
+    auto* view = ggml_permute(context, round(rotary(context, scaled, positions, spatial_rope_scale)), 0, 2, 1, 3);
+    return positions.interleaved ? view : ggml_cont(context, view);
   };
   auto* query = transform(weights.query, weights.query_norm);
   auto* key = transform(weights.key, weights.key_norm);
-  auto* values = ggml_reshape_3d(context, round(ggml_mul_mat(context, weights.value, features)), kWidth, kHeads, tokens);
+  auto* values = ggml_reshape_3d(context, project(weights.value, features), kWidth, kHeads, tokens);
   auto* value_by_head = ggml_cont(context, ggml_permute(context, values, 1, 2, 0, 3));
   auto* scores = ggml_mul_mat(context, key, query);
   auto* distribution = ggml_soft_max_ext(context, scores, mask, 1.0f / std::sqrt(float(kWidth)), 0.0f);
   auto* attended = round(ggml_mul_mat(context, value_by_head, distribution));
   auto* contiguous_attention = ggml_cont(context, ggml_permute(context, attended, 0, 2, 1, 3));
-  auto* attention = round(ggml_mul_mat(context, weights.attention_out,
-                                      ggml_reshape_2d(context, contiguous_attention, kHeads * kWidth, tokens)));
-  auto* packed = round(ggml_mul_mat(context, weights.mlp_in, features));
-  const auto expanded = packed->ne[0] / 2;
-  auto* drive = ggml_view_2d(context, packed, expanded, tokens, packed->nb[1], 0);
-  auto* content = ggml_view_2d(context, packed, expanded, tokens, packed->nb[1], expanded * packed->nb[0]);
-  drive = ggml_cont(context, drive);
-  content = ggml_cont(context, content);
-  auto* gated = bfloat_compute ? round(ggml_mul(context, round(ggml_silu(context, drive)), content))
-                              : ggml_swiglu_split(context, drive, content);
-  auto* mlp = round(ggml_mul_mat(context, weights.mlp_out, gated));
+  auto* attention = project(weights.attention_out, ggml_reshape_2d(context, contiguous_attention, kHeads * kWidth, tokens));
+  auto* packed = project(weights.mlp_in, features);
+  ggml_tensor* gated;
+  if (positions.interleaved && !bfloat_compute) {
+    gated = ggml_swiglu(context, packed);
+  } else {
+    const auto expanded = packed->ne[0] / 2;
+    auto* drive = ggml_view_2d(context, packed, expanded, tokens, packed->nb[1], 0);
+    auto* content = ggml_view_2d(context, packed, expanded, tokens, packed->nb[1], expanded * packed->nb[0]);
+    drive = ggml_cont(context, drive);
+    content = ggml_cont(context, content);
+    gated = bfloat_compute ? round(ggml_mul(context, round(ggml_silu(context, drive)), content))
+                           : ggml_swiglu_split(context, drive, content);
+  }
+  auto* mlp = project(weights.mlp_out, gated);
   auto* combined = round(ggml_add(context, attention, mlp));
   return round(ggml_add(context, hidden, round(ggml_mul(context, combined, gate))));
 }

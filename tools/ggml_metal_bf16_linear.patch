@@ -1,0 +1,308 @@
+Metal tensor matmul for the opt-in BF16 weight cast in FLUX.3 text encoding.
+A single-use BF16 to F32 cast followed by an F32 tensor matmul can widen each
+tile in the kernel. Keep the same activation, tile type and accumulation as
+the two operations. Apply after ggml_metal_encoder_a19.patch.
+
+Run test-metal-encoder-kernels to compare the fused and plain graphs.
+
+diff --git a/src/ggml-metal/ggml-metal-fusion.h b/src/ggml-metal/ggml-metal-fusion.h
+--- a/src/ggml-metal/ggml-metal-fusion.h
++++ b/src/ggml-metal/ggml-metal-fusion.h
+@@ -36,6 +36,7 @@
+     GGML_METAL_FUSION_NORM_MUL,     // NORM/RMS_NORM + MUL
+     GGML_METAL_FUSION_NORM_MUL_ADD, // NORM/RMS_NORM + MUL + ADD
+     GGML_METAL_FUSION_NORM_SCALE,   // NORM/RMS_NORM + SCALE
++    GGML_METAL_FUSION_BF16_LINEAR,  // BF16 weight cast to F32 + tensor matmul
+     GGML_METAL_FUSION_NORM_F16,     // NORM + MUL + ADD + CPY to F16, for a NORM that opts in
+     GGML_METAL_FUSION_ADD_CHAIN,    // ADD x N (N in [2, 7])
+     GGML_METAL_FUSION_SNAKE,        // MUL + SIN + SQR + MUL + ADD
+diff --git a/src/ggml-metal/ggml-metal-fusion.cpp b/src/ggml-metal/ggml-metal-fusion.cpp
+--- a/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -164,6 +164,31 @@
+     return true;
+ }
+
++// ggml_cast is a CPY to itself. The only two uses allowed are that self-reference and this matmul.
++// Check them explicitly: the generic chain check expects equal shapes and counts no self-reference.
++static bool ggml_metal_fusion_check_bf16_linear(
++        const ggml_metal_fusion *, const ggml_tensor * const * nodes,
++        const ggml_cgraph * gf, const int * idxs, int idx, ggml_metal_fusion_mode) {
++    const ggml_tensor * cast = nodes[0];
++    const ggml_tensor * mm   = nodes[1];
++    const ggml_tensor * w    = cast->src[0];
++    if (!(cast->flags & GGML_TENSOR_FLAG_METAL_ENCODER) || !(cast->flags & GGML_TENSOR_FLAG_COMPUTE) ||
++        !(mm->flags & GGML_TENSOR_FLAG_COMPUTE) || (cast->flags & GGML_TENSOR_FLAG_OUTPUT) ||
++        cast->type != GGML_TYPE_F32 || !w || w->type != GGML_TYPE_BF16 || w->op != GGML_OP_NONE ||
++        cast->src[1] != cast || cast->view_src || mm->src[0] != cast || mm->src[1] == cast ||
++        ggml_node_get_use_count(gf, idxs[idx]) != 2 || ggml_get_src_scale(mm, 0) ||
++        ggml_get_op_params_i32(mm, 1) != GGML_HINT_NONE || ggml_prec_get_acc(mm) != GGML_PREC_UNDEFINED) {
++        return false;
++    }
++
++    // Keep small-batch MMA, transposes, unusual layouts and explicit precision requests on the original path.
++    return mm->type == GGML_TYPE_F32 && mm->src[1]->type == GGML_TYPE_F32 &&
++           ggml_prec_get_src(mm, 1) == GGML_PREC_UNDEFINED && ggml_are_same_shape(cast, w) &&
++           ggml_is_contiguous(w) && ggml_is_contiguous(cast) && ggml_is_contiguous(mm->src[1]) &&
++           ggml_is_matrix(w) && ggml_is_matrix(mm->src[1]) && mm->src[1]->ne[1] > 16 &&
++           w->ne[0] % 32 == 0 && !ggml_metal_op_mul_mat_use_mma(mm) && ggml_metal_op_mul_mat_use_mm(mm, true);
++}
++
+ // NORM + MUL + ADD + CPY to F16: the norm kernel writes the F16 itself. Only a NORM that opts in
+ static bool ggml_metal_fusion_check_norm_f16(
+         const ggml_metal_fusion       * fusion,
+@@ -1005,6 +1030,7 @@
+ static const std::vector<ggml_op> ops_mul_mat_cpy       = { GGML_OP_MUL_MAT, GGML_OP_VIEW, GGML_OP_CPY };
+
+ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
++    { GGML_METAL_FUSION_BF16_LINEAR, { GGML_OP_CPY, GGML_OP_MUL_MAT }, {}, true, ggml_metal_fusion_check_bf16_linear },
+     { GGML_METAL_FUSION_NORM_MUL,     ops_norm_mul,         {}, false, ggml_metal_fusion_check_norm },
+     { GGML_METAL_FUSION_NORM_MUL_ADD, ops_norm_mul_add,     {}, false, ggml_metal_fusion_check_norm },
+     { GGML_METAL_FUSION_NORM_SCALE,   ops_norm_scale,       {}, false, ggml_metal_fusion_check_norm },
+@@ -1114,7 +1140,8 @@
+                 continue;
+             }
+             // graphs that did not opt in keep the allocator's choices
+-            if ((fusion.id == GGML_METAL_FUSION_MUL_MAT_TAIL || fusion.id == GGML_METAL_FUSION_NORM_F16) &&
++            if ((fusion.id == GGML_METAL_FUSION_MUL_MAT_TAIL || fusion.id == GGML_METAL_FUSION_NORM_F16 ||
++                 fusion.id == GGML_METAL_FUSION_BF16_LINEAR) &&
+                 !(gf->nodes[i]->flags & GGML_TENSOR_FLAG_METAL_ENCODER)) {
+                 continue;
+             }
+diff --git a/src/ggml-metal/ggml-metal-device.h b/src/ggml-metal/ggml-metal-device.h
+--- a/src/ggml-metal/ggml-metal-device.h
++++ b/src/ggml-metal/ggml-metal-device.h
+@@ -155,7 +155,7 @@
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ext        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nxpsg, int r1ptg);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nt, int rt, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool add);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op, int tail);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op, int tail, bool bf16_linear);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-device.cpp
+--- a/src/ggml-metal/ggml-metal-device.cpp
++++ b/src/ggml-metal/ggml-metal-device.cpp
+@@ -980,7 +980,7 @@
+     return res;
+ }
+
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_metal_library_t lib, const ggml_tensor * op, int tail) {
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_metal_library_t lib, const ggml_tensor * op, int tail, bool bf16_linear) {
+     char base[256];
+     char name[256];
+
+@@ -1015,7 +1015,7 @@
+     const bool use_tensor = has_tensor && !prec_f32;
+
+     const char * infix = use_tensor ? "_tensor" : "";
+-    const char * suffix = prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
++    const char * suffix = bf16_linear ? "_from_bf16" : prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
+     snprintf(base, 256, "kernel_mul_mm%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+     snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d_tail=%d",
+              base, bc_inp, bc_out, ne12, ne13, r2, r3, tail);
+diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
+--- a/src/ggml-metal/ggml-metal-ops.cpp
++++ b/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2450,8 +2450,18 @@
+     return 1;
+ }
+
++static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx, bool bf16_linear);
++static int ggml_metal_op_try_fusion(ggml_metal_op_t, int, ggml_metal_fusion_id);
++
+ int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
++    if (op->flags & GGML_TENSOR_FLAG_METAL_ENCODER) {
++        const auto * props = ggml_metal_device_get_props(ctx->dev);
++        if (props->is_m6 && props->has_tensor && props->has_simdgroup_mm && props->has_bfloat &&
++            ggml_metal_op_try_fusion(ctx, idx, GGML_METAL_FUSION_BF16_LINEAR) == 2) {
++            return 1 + ggml_metal_op_mul_mat_impl(ctx, idx + 1, true);
++        }
++    }
+
+     ggml_metal_library_t lib = ctx->lib;
+     ggml_metal_encoder_t enc = ctx->enc;
+@@ -2884,7 +2894,7 @@
+     ggml_metal_encoder_dispatch_threadgroups(enc, op->ne[1], op->ne[2]*op->ne[3], 1, nth, 1, 1);
+ }
+
+-static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
++static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx, bool bf16_linear) {
+     ggml_tensor * op = ctx->node(idx);
+
+     ggml_metal_library_t lib = ctx->lib;
+@@ -3030,7 +3040,7 @@
+         //}
+
+         // the tensor kernel (not the F32-precision one) can apply the nodes after the mat-mul to each tile it stores
+-        const int n_fuse = props_dev->has_tensor && props_dev->is_m6 && ggml_prec_get_src(op, 1) != GGML_PREC_F32
++        const int n_fuse = !bf16_linear && props_dev->has_tensor && props_dev->is_m6 && ggml_prec_get_src(op, 1) != GGML_PREC_F32
+             ? ggml_metal_op_try_fusion(ctx, idx, GGML_METAL_FUSION_MUL_MAT_TAIL) : 1;
+
+         int tail = 0; // bits: 1 bias, 2 residual, 4 GELU, 8 F16 output
+@@ -3053,14 +3063,15 @@
+
+         ggml_tensor * dst = ctx->node(idx + n_fuse - 1);
+
+-        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op, tail);
++        const auto * weight = bf16_linear ? op->src[0]->src[0] : op->src[0];
++        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op, tail, bf16_linear);
+
+         ggml_metal_kargs_mul_mm args = {
+             /*.ne00 =*/ ne00,
+             /*.ne02 =*/ ne02,
+-            /*.nb01 =*/ nb01,
+-            /*.nb02 =*/ nb02,
+-            /*.nb03 =*/ nb03,
++            /*.nb01 =*/ weight->nb[1],
++            /*.nb02 =*/ weight->nb[2],
++            /*.nb03 =*/ weight->nb[3],
+             /*.ne12 =*/ ne12,
+             /*.nb10 =*/ nb10,
+             /*.nb11 =*/ nb11,
+@@ -3074,7 +3085,7 @@
+
+         ggml_metal_encoder_set_pipeline(enc, pipeline);
+         ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+-        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(weight),     1);
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(dst),        3);
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(bias),       4);
+@@ -3101,7 +3112,7 @@
+ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+
+-    const int n_fuse = ggml_metal_op_mul_mat_impl(ctx, idx);
++    const int n_fuse = ggml_metal_op_mul_mat_impl(ctx, idx, false);
+
+     GGML_ASSERT(ggml_get_src_scale(op, 0) == nullptr || n_fuse == 1);
+
+diff --git a/src/ggml-metal/kernels/mul_mm_tensor.metal b/src/ggml-metal/kernels/mul_mm_tensor.metal
+--- a/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -414,6 +414,12 @@
+ template [[host_name("kernel_mul_mm_tensor_f32_f32")]] kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, float4x4, 1, dequantize_f32, float, float>;
+ template [[host_name("kernel_mul_mm_tensor_f16_f32")]] kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, half4x4,  1, dequantize_f16, half,  float>;
+ #if defined(GGML_METAL_HAS_BF16)
++// Stage the BF16 values through float as the separate CPY and F32 tensor matmul do.
++template <typename type4x4>
++void bf16_through_float(device const bfloat4x4 * src, short, thread type4x4 & reg) {
++    reg = type4x4(float4x4(*src));
++}
++template [[host_name("kernel_mul_mm_tensor_f32_f32_from_bf16")]] kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, bfloat4x4, 1, bf16_through_float, bfloat, float>;
+ template [[host_name("kernel_mul_mm_tensor_f32_f32_prec_bf16")]] kernel mul_mm_tensor_t kernel_mul_mm_tensor<bfloat, bfloat, float4x4, 1, dequantize_f32, float, float>;
+ #endif
+
+diff --git a/tests/test-metal-encoder-kernels.cpp b/tests/test-metal-encoder-kernels.cpp
+--- a/tests/test-metal-encoder-kernels.cpp
++++ b/tests/test-metal-encoder-kernels.cpp
+@@ -25,7 +25,8 @@
+ // instead follows x with a layer norm, its weight and bias, and the F16 copy
+ // NORM_CHUNK: two of those norms placed so that the first crosses a command buffer chunk (256 nodes) and packing on
+ // past it would cut the second at the 16-node fusion cap
+-enum graph_case { CAST, BIAS_CAST, BIAS_GELU_CAST, BIAS_RESIDUAL, NORM_CAST, NORM_CHUNK };
++enum graph_case { CAST, BIAS_CAST, BIAS_GELU_CAST, BIAS_RESIDUAL, NORM_CAST, NORM_CHUNK,
++                  BF16_LINEAR, BF16_SAVED, BF16_REUSED, BF16_SHORT, BF16_PRECISE, BF16_ACC };
+
+ struct result {
+     std::vector<float> out;
+@@ -38,7 +39,11 @@
+     std::uniform_real_distribution<float> dis(-0.5f, 0.5f);
+     std::vector<float> v(ggml_nelements(t));
+     for (auto & x : v) x = dis(gen);
+-    if (t->type == GGML_TYPE_F16) {
++    if (t->type == GGML_TYPE_BF16) {
++        std::vector<ggml_bf16_t> h(v.size());
++        ggml_fp32_to_bf16_row(v.data(), h.data(), v.size());
++        ggml_backend_tensor_set(t, h.data(), 0, ggml_nbytes(t));
++    } else if (t->type == GGML_TYPE_F16) {
+         std::vector<ggml_fp16_t> h(v.size());
+         ggml_fp32_to_fp16_row(v.data(), h.data(), v.size());
+         ggml_backend_tensor_set(t, h.data(), 0, ggml_nbytes(t));
+@@ -55,7 +60,8 @@
+     // weights, and the residual: they have memory before the graph is optimized
+     ggml_context * wctx = ggml_init({ ggml_tensor_overhead()*16, NULL, true });
+     ggml_tensor * w0 = ggml_new_tensor_2d(wctx, GGML_TYPE_F16, K0, width);
+-    ggml_tensor * w1 = ggml_new_tensor_2d(wctx, GGML_TYPE_F16, width, M);
++    const bool linear = c >= BF16_LINEAR;
++    ggml_tensor * w1 = ggml_new_tensor_2d(wctx, linear ? GGML_TYPE_BF16 : GGML_TYPE_F16, width, M);
+     ggml_tensor * g  = ggml_new_tensor_1d(wctx, GGML_TYPE_F32, width); // the norm's weight and bias
+     ggml_tensor * gb = ggml_new_tensor_1d(wctx, GGML_TYPE_F32, width);
+     ggml_tensor * b  = ggml_new_tensor_1d(wctx, GGML_TYPE_F32, M);
+@@ -67,7 +73,9 @@
+     for (ggml_tensor * t : { w0, w1, b, r, g, gb, sq }) fill(t, gen);
+
+     ggml_context * ctx = ggml_init({ ggml_tensor_overhead()*512 + ggml_graph_overhead(), NULL, true });
+-    ggml_tensor * in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K0, N);
++    // Exercise a partly filled output tile. At 16 positions the few-row path must keep the cast.
++    const int64_t columns = linear ? (c == BF16_SHORT ? 16 : 127) : N;
++    ggml_tensor * in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K0, columns);
+     ggml_set_input(in);
+     ggml_set_output(in); // kept, so that the only slot of the output's size the allocator can reuse is x's
+     // x is computed, and the second matmul reads it last: the allocator may hand its memory to what comes after
+@@ -78,7 +86,15 @@
+         if (opt_in) n->flags |= OPT_IN;
+         return ggml_add(ctx, ggml_mul(ctx, n, g), gb);
+     };
+-    if (c == NORM_CAST) {
++    if (linear) {
++        ggml_tensor * cast = ggml_cast(ctx, w1, GGML_TYPE_F32);
++        if (opt_in) cast->flags |= OPT_IN;
++        if (c == BF16_SAVED) ggml_set_output(cast);
++        y = ggml_mul_mat(ctx, cast, x);
++        if (c == BF16_REUSED) y = ggml_add(ctx, y, ggml_mul_mat(ctx, cast, x));
++        if (c == BF16_PRECISE) ggml_prec_set_src(y, GGML_PREC_F32, 1);
++        if (c == BF16_ACC) ggml_prec_set_acc(y, GGML_PREC_F32);
++    } else if (c == NORM_CAST) {
+         y = norm(x);
+     } else if (c == NORM_CHUNK) {
+         auto mm = [&](ggml_tensor * a) { // opted in either way, so that the matmuls' patterns fill the group
+@@ -94,14 +110,15 @@
+         y = ggml_mul_mat(ctx, w1, x);
+         if (opt_in) y->flags |= OPT_IN;
+     }
+-    if (c != CAST && c != NORM_CAST && c != NORM_CHUNK) {
++    if (!linear && c != CAST && c != NORM_CAST && c != NORM_CHUNK) {
+         // as a view (GELU case) the bias adds a node between the two, and the pattern's alloc dependencies do not match
+         y = ggml_add(ctx, y, c == BIAS_GELU_CAST ? ggml_view_1d(ctx, b, M, 0) : b);
+     }
+     if (c == BIAS_GELU_CAST) y = ggml_gelu(ctx, y);
+-    y = c == BIAS_RESIDUAL ? ggml_add(ctx, y, r) : ggml_cast(ctx, y, GGML_TYPE_F16);
++    if (!linear) y = c == BIAS_RESIDUAL ? ggml_add(ctx, y, r) : ggml_cast(ctx, y, GGML_TYPE_F16);
+     ggml_set_output(y);
+     ggml_cgraph * gf = ggml_new_graph(ctx);
++    if (linear) ggml_build_forward_expand(gf, x); // weight cast immediately before its matmul
+     ggml_build_forward_expand(gf, y);
+
+     ggml_backend_t backends[2] = { gpu, cpu };
+@@ -180,6 +197,14 @@
+         { "norm+cast w322",    NORM_CAST,      true, 322 },
+         { "norm+cast w1280",   NORM_CAST,      true, 1280 },  // Whisper large's width
+         { "norm not-opted-in", NORM_CAST,      false },
++        { "BF16 linear",       BF16_LINEAR,    true  },
++        { "BF16 plain",        BF16_LINEAR,    false },
++        { "BF16 saved",        BF16_SAVED,     true  },
++        { "BF16 reused",       BF16_REUSED,    true  },
++        { "BF16 short",        BF16_SHORT,     true  },
++        { "BF16 precise",      BF16_PRECISE,   true  },
++        { "BF16 accumulator",  BF16_ACC,       true  },
++        { "BF16 unaligned",    BF16_LINEAR,    true, 322 },
+     };
+
+     int n_fail = 0;
+@@ -217,6 +242,12 @@
+             norm_ok = got.out == run(t.c, false, true, t.width, false).out;
+             placed_ok = true;
+         }
++        if (t.c >= BF16_LINEAR) {
++            const bool fused = got.fused.find("CPY+MUL_MAT") != std::string::npos;
++            const bool expected = kernels && t.c == BF16_LINEAR && t.opt_in && t.width % 32 == 0;
++            norm_ok = got.out == run(t.c, false, true, t.width).out;
++            placed_ok = fused == expected;
++        }
+         const bool ok = nmse < 5e-4 && fused_ok && placed_ok && norm_ok;
+         n_fail += !ok;
+         printf("%s nmse=%.3g output_on_input=%d fused=[%s]\n", ok ? "OK  " : "FAIL", nmse, (int) got.on_input,

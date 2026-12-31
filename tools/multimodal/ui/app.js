@@ -4,17 +4,19 @@ import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecord
 import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesAsked, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, builtIn, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, strangers, wavHeader} from "./cast.js";
+import {designChip, drawDesign, keepable, keepVoice} from "./design.js";
 import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
 import {leavesOutSilence} from "./transcribe.js";
 import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deploy, forgetKey, openCloud, saveKey} from "./cloud.js";
 import {captureVoiceTokens, checkVoiceTokens, copied, drawCopy, dropCopy, findVoices, gone, linkQueuedReference, lostSound, pickVoice, quiet, sameSound, stopMic, trackReference, useRecording, useVoices} from "./voices.js";
+import {drawUndoOpen, isTextFile, openText} from "./textfile.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const KIND = {speech: t("Speech"), transcription: t("Transcription"), image: t("Image"), video: t("Video")};
+const KIND = {speech: t("Speech"), transcription: t("Transcription"), image: t("Image"), video: t("Video"), upscale: t("Upscaling")};
 const ICON = {
   info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 8v.2",
   cloud: "M7 19a5 5 0 0 1-.9-9.9A6.5 6.5 0 0 1 18.7 11A4 4 0 0 1 18 19Z",
-  speech: "M4 12h2m3-5v10m3-13v16m3-12v8m3-4h2", transcription: "M5 7h14M5 12h14M5 17h9", image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4", video: "M4 6h11v12H4zM15 10l5-3v10l-5-3z",
+  speech: "M4 12h2m3-5v10m3-13v16m3-12v8m3-4h2", transcription: "M5 7h14M5 12h14M5 17h9", image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4", video: "M4 6h11v12H4zM15 10l5-3v10l-5-3z", upscale: "M4 14h6v6H4zM4 10V4h16v16h-6M14 10l4-4m0 0h-4m4 0v4",
   models: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9", down: "M7 10l5 5 5-5", settings: "M4 8h9m4 0h3M4 16h3m4 0h9M15 5.5v5M9 13.5v5", record: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4",
   send: "M12 19V5M6 11l6-6 6 6", again: "M4 12a8 8 0 1 0 3-6.2M4 4v5h5", edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", save: "M12 4v11m-5-4l5 5 5-5M5 20h14", code: "M8 7l-5 5 5 5M16 7l5 5-5 5", star: "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z", bin: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   play: "M8 5l11 7-11 7z", pause: "M7 5h4v14H7zM13 5h4v14h-4z", stop: "M7 7h10v10H7z", copy: "M9 9h11v11H9zM5 15V4h11", next: "M5 12h14M13 6l6 6-6 6", close: "M7 7l10 10M17 7L7 17",
@@ -36,7 +38,7 @@ const S = {
   before: {}, // by model, the size from before a picture set another
 };
 // Every kind has a chosen model, a running job, an open result and a problem. S.model is the one on screen.
-const FIRST_MODEL = {speech: "kokoro", transcription: "kitten-asr-tiny", image: "flux-3-image-klein", video: "wan2.2-ti2v-5b"};
+const FIRST_MODEL = {speech: "kokoro", transcription: "kitten-asr-tiny", image: "flux-3-image-klein", video: "wan2.2-ti2v-5b", upscale: "real-esrgan-x4plus"};
 for (const kind in FIRST_MODEL) S[kind] = {model: store.get(kind + "-model"), stream: store.get(kind + "-stream") !== "off", cloud: false, job: null, on: null, problem: null, refs: {}};
 for (const name of ["model", "job", "on", "problem"]) Object.defineProperty(S, name, {get: () => S[S.kind][name], set: value => { S[S.kind][name] = value; }});
 const KEEP = 500; // results kept in this browser, and every favourite
@@ -143,6 +145,11 @@ const deviceField = id => S.runOn[id] ? {device: S.runOn[id]} : {};
 // Save graphics memory: a part of the model waits in main memory. The server says with which size, for models where it helps.
 const saves = (id, p) => S.values[id]?.offload === true && p.offload || "";
 const offloadField = (id, offload = saves(id, precisionOf(id))) => offload ? {offload} : {};
+// CPU threads, chosen under Settings for this browser, as `--threads`. None for a server that does not say how many it has,
+// which is one that others reach, nor for a count that it does not have. The server's own count needs no saying.
+const threadCount = () => { const n = Number(store.get("threads")), c = S.computer; return Number.isInteger(n) && n >= 1 && n <= c?.max_threads && n !== c.threads ? n : 0; };
+// A precision whose engine has no count, as Turbo's on an NVIDIA card, says so in the model list: none is named for it.
+const threadField = id => threadCount() && precisionOf(id)?.threads !== false ? {threads: threadCount()} : {};
 function deviceName(id) {
   if (id === "cpu") return t("Processor");
   const all = S.computer?.devices ?? [], d = all.find(x => x.id === id) ?? (S.computer?.device.id === id ? S.computer.device : null), same = all.filter(x => x.id !== "cpu" && x.name === d?.name); // a Mac's chip is both
@@ -237,7 +244,8 @@ const refresh = () => refreshing ??= (async () => {
     S.modelListings = listings;
     // Without a model of the user's own, a screen starts with a downloaded one, or with one that fits this computer.
     const unset = kind => S.models.get(S[kind].model)?.kind !== kind;
-    if (Object.keys(FIRST_MODEL).some(unset)) S.computer ??= await computer;
+    // A chosen thread count is sent only to a server that has that many, so it waits for that answer too.
+    if (store.get("threads") || Object.keys(FIRST_MODEL).some(unset)) S.computer ??= await computer;
     for (const [kind, first] of Object.entries(FIRST_MODEL)) {
       const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
       if (unset(kind)) {
@@ -256,7 +264,7 @@ const refresh = () => refreshing ??= (async () => {
 })();
 const changingDevice = id => !!id && S.deviceChange?.id === id;
 // A saved result can name hardware that has gone since. It is then made again on Automatic.
-const sentDevice = take => ({...S.models.get(take.model)?.devices?.includes(take.device) ? {device: take.device} : {}, ...take.offload && {offload: take.offload}});
+const sentDevice = take => ({...S.models.get(take.model)?.devices?.includes(take.device) ? {device: take.device} : {}, ...take.offload && {offload: take.offload}, ...take.threads && {threads: take.threads}});
 async function useDevice(id, device, wanted = () => true) {
   S.deviceChange?.controller.abort();
   if (device && !S.models.get(id).devices.includes(device)) device = ""; // a saved result can name hardware that has gone since
@@ -354,7 +362,7 @@ function follow() {
     const request = asked || S.after;
     if (S.after?.key === event.model) S.after = null;
     // Another task is open now than the one it was asked for on: nothing starts there, and it is said.
-    if (request.kind && S.kind !== request.kind) return note(request.kind === "transcription" ? t("Download complete. Open Transcribe to continue.") : t("Download complete. Review your changes and press Generate."));
+    if (request.kind && S.kind !== request.kind) return note(request.kind === "transcription" ? t("Download complete. Open Transcribe to continue.") : request.kind === "upscale" ? t("Download complete. Review your changes and press Upscale.") : t("Download complete. Review your changes and press Generate."));
     if (S.job || !S.model || changingDevice(S.model) || jobOf(S.model) !== event.model) return;
     // What was asked for with the download was asked of this computer: it never starts in Cloud.
     if (S.kind === "transcription") { if (S.files.length && !S.files.cloud) useFiles(S.files); }
@@ -362,7 +370,7 @@ function follow() {
       if (S.kind === "speech") speak();
       else if (S.kind in PICTURES && ready(S.model, false) && request.sameDraft) {
         if (S.page === pageOf(S.kind) && request.sameDraft()) create();
-        else note(t("Download complete. Review your changes and press Generate."));
+        else note(S.kind === "upscale" ? t("Download complete. Review your changes and press Upscale.") : t("Download complete. Review your changes and press Generate."));
       }
     }
   };
@@ -500,8 +508,9 @@ async function usePreset(name) {
   drawSettings();
   $(`#fields [data-preset="${CSS.escape(name)}"]`)?.focus({preventScroll: true});
 }
-const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels"};
-const FIRST = ["language", "speed", "instructions", "preset", "steps", "seed"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
+const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels",
+  outscale: "Scale", tile: "Tile size", tile_pad: "Tile overlap", pre_pad: "Border", repeats: "Times to run the model", alpha_upsampler: "Transparency", denoise_strength: "Noise removal"};
+const FIRST = ["language", "speed", "instructions", "preset", "steps", "seed", "outscale", "tile"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
 // A Kokoro voice speaks one language, which the first letter of its name tells: another language is another voice.
 const SPEAKS = {a: "en-US", b: "en-GB", e: "es", f: "fr", h: "hi", i: "it", j: "ja", p: "pt-BR", z: "zh"};
@@ -733,6 +742,7 @@ function commandOf(take, m) {
     const options = Object.entries(take.set).map(([name, v]) => name === "voice" ? `--voice ${quote(v)}` : m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
     if (take.ref) options.push(`--in ${refRole(m)}=${quote(take.ref)}`);
     if (sentDevice(take).device) options.push(`--device ${take.device}`);
+    if (take.threads) options.push(`--threads ${take.threads}`);
     return ["multimodal run", take.key, ...said(take.text, [...options, "-o", `speech${take.part ?? ""}.${take.format}`])].join(" ");
   }
   const body = {model: take.key, ...sentDevice(take), input: take.text, response_format: take.format, ...fields(m, take.set)};
@@ -974,10 +984,11 @@ function speechTake(m, key, text, lines, format) {
   };
 }
 // What a result remembers of where it was made: the hardware here, or Cloud and only the settings it takes.
+export {threadCount}; // for voices.js
 // Where a job goes is settled when the user starts it: a caller that waits for something first says it in `there`.
 export const placed = (m, set, there = inCloud(m.id)) => there
   ? {cloud: true, name: m.name + " (Cloud)", set: cloudSet(m, set)}
-  : {name: m.name, set, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id)};
+  : {name: m.name, set, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id), ...threadField(m.id)};
 async function speechInputs(m, reference, words) {
   const role = refRole(m);
   if (!reference || !role) return undefined;
@@ -1016,7 +1027,7 @@ function speak(replay) {
     take.set = withoutReference(m, take.set);
     take.values = withoutReference(m, take.values);
   }
-  const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...deviceField(m.id), params: {...params(m, true), ...options}};
+  const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...sentDevice(take), params: {...params(m, true), ...options}};
   if (!usesReference) body.params = withoutReference(m, body.params);
   const saved = savedVoices(m, lines, body.params.voice);
   const item = {id: ++speechQueueId, m, take, body, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, at.stream), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
@@ -1222,7 +1233,7 @@ const isCold = job => job.take.cloud || api("/v1/models/loaded").then(r => r.jso
   const {key, model} = job.take, m = S.models.get(model);
   if (!m) return;
   const place = sentDevice(job.take).device ?? placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
-  const held = data.find(x => x.id === key && x.device === place && x.offload === job.take.offload);
+  const held = data.find(x => x.id === key && x.device === place && x.offload === job.take.offload && x.threads === job.take.threads);
   if (!["loading", "busy"].includes(held?.state)) job.cold = held?.state !== "idle"; // else it is for another request, and nobody says when this one starts
 }, () => {});
 // The live list says when the load has ended. Until it has the model, the answer above stands.
@@ -1230,7 +1241,7 @@ function isLoading({take, cold}) {
   if (take.cloud) return false;
   const model = S.models.get(take.model);
   const device = sentDevice(take).device ?? model?.precisions?.find(p => `${take.model}:${p.id}` === take.key)?.device ?? model?.device;
-  const loaded = S.loaded?.models?.find(m => m.id === take.key && m.device === device && m.offload === take.offload);
+  const loaded = S.loaded?.models?.find(m => m.id === take.key && m.device === device && m.offload === take.offload && m.threads === take.threads);
   return loaded ? loaded.state === "loading" : cold;
 }
 const base64 = bytes => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
@@ -1511,7 +1522,7 @@ function drawPlayer() {
   swap(el, (seen ? `<b>${esc(take.text)}</b>` : `<button type="button" class="round" id="tool-play" data-tool="play" ${noLines}></button><div class="wave" id="seek" role="slider" tabindex="${noLines ? -1 : 0}" aria-label="${t("Position")}" aria-valuemin="0" aria-valuemax="${take.seconds.toFixed(1)}">${line}${line}</div><time></time>${take.done ? `<select id="speed" aria-label="${t("Playback speed")}" title="${t("Playback speed")}">${SPEEDS.map(speed => `<option value="${speed}"${speed === audio.defaultPlaybackRate ? " selected" : ""}>${speed}×</option>`).join("")}</select>` : "<span></span>"}`)
     + (seen ? "" : `<label class="volume">${t("Volume")} <input id="volume" type="range" min="0" max="100" value="${Math.round(volume * 100)}" aria-label="${nativeVolume ? t("Playback volume") : t("Live playback volume; use device controls for saved sound")}">${nativeVolume ? "" : `<span>${t("Use device controls for saved sound")}</span>`}</label>`)
     + (beside ? `<div class="tools">${tool("close", t("Close"))}</div>` : !take.done ? `<div class="tools"></div>` : S.asking === take.id ? `<div class="tools"><span>${t("Delete it?")}</span><button type="button" class="chip danger" data-tool="delete">${t("Delete")}</button><button type="button" class="chip" id="tool-keep" data-tool="keep">${t("Keep")}</button></div>`
-      : `<div class="tools">${seen ? pictureTools(take) : take.kind === "speech" ? tool("again", t("Say it again"), noLines) + tool("edit", t("Edit the text"), noLines) + tool("save", t("Save {0}", take.format.toUpperCase()), noLines)
+      : `<div class="tools">${seen ? pictureTools(take) : take.kind === "speech" ? tool("again", t("Say it again"), noLines) + tool("edit", t("Edit the text"), noLines) + tool("save", t("Save {0}", take.format.toUpperCase()), noLines) + (keepable(take) ? `<button type="button" class="chip" id="tool-voice" data-tool="voice">${t("Keep this voice")}</button>` : "")
         : tool("again", t("Transcribe again")) + (take.lines.length ? (take.compared ? "" : tool("edit", t("Correct the text"), `aria-pressed="${S.editing === take.id}"`)) + tool("copy", t("Copy the text")) : "") + tool("save", t("Save"), menuOf("save"))}${tool("star", take.star ? t("Remove from favourites") : t("Keep in favourites"), `aria-pressed="${!!take.star}"`)}${tool("code", t("Command and API request"), menuOf("code"))}${tool("bin", t("Delete"))}</div>`)
     + `<p${vietnamese(who(take))}>${seen ? esc(pictureFacts(take)) : `${esc(who(take))}<span>${facts(take) && ", " + facts(take)}</span>`}</p>`);
   if (!seen) mark(take);
@@ -1550,6 +1561,7 @@ const box = $("#text");
 let clearedScript = ""; // Undo stays available until the next edit or a change of screen.
 function drawScript(m) {
   if (box.value || S.kind !== "speech") clearedScript = "";
+  drawUndoOpen(box.value);
   if (S.kind !== "speech") return;
   let count = 0;
   for (const _ of box.value) ++count; // Count a surrogate pair once.
@@ -1585,7 +1597,7 @@ $("#script-clear").addEventListener("click", () => {
   box.focus();
 });
 // Through the browser's own editing, so that its Undo takes the change back.
-function insert(words, from, to, cursor = from + words.length) {
+export function insert(words, from, to, cursor = from + words.length) {
   box.focus();
   box.setSelectionRange(from, to);
   if (!document.execCommand("insertText", false, words)) box.setRangeText(words, from, to, "end");
@@ -1616,7 +1628,7 @@ function grow() {
   box.style.flex = "none"; box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 320) + "px"; box.style.flex = ""; // measured unstretched
   drawCast();
   const generate = $("#after-download");
-  if (generate) generate.hidden = !box.value.trim();
+  if (generate) generate.hidden = !asked();
 }
 const chip = (menu, inner, text) => `<button type="button" class="chip" id="c-${menu}" data-menu="${menu}" aria-haspopup="dialog" aria-expanded="${S.menu === menu}" ${text ? `aria-label="${text}" title="${text}"` : ""}>${inner}</button>`;
 // Keep the phase near Generate, even if a search hides the running take in History.
@@ -1715,6 +1727,8 @@ function showRecording() {
   $("#recording").hidden = S.page === "transcribe" || S.transcription.job?.doing !== "Listening";
 }
 
+// Whether there is something to work on: a prompt, or files to upscale.
+const asked = () => S.kind === "upscale" ? !!S.upscale.refs.image?.length : !!box.value.trim();
 function drawDock() {
   renderSpeechProgress();
   if (S.transcription.opening && !S.transcription.opening.wanted()) {
@@ -1726,6 +1740,7 @@ function drawDock() {
   drawChosen();
   const m = S.manifests[S.model], bar = $("#bar"), key = m && jobOf(m.id), job = S.pulls[key];
   drawLineMode(m);
+  drawDesign(m);
   const invite = !S.computer || S.computer.cloud || cloud.url || S.speech.job || S.transcription.job || picturesBusy() || active(job) ? "" :
     `<button type="button" class="chip" id="cloud-invite" aria-haspopup="dialog" aria-label="${t("Request Cloud access")}" title="${t("Request Cloud access")}">${icon("cloud")}<span>${t("Cloud access")}</span></button>`;
   if (!m) { swap(bar, invite); $("#alert").innerHTML = S.problem ? problem(S.problem) : ""; return; }
@@ -1741,7 +1756,7 @@ function drawDock() {
   const inside = bar.contains(focus) || $("#mic-action").contains(focus);
   const recording = S.kind === "transcription" && (S.transcription.opening || S.job?.doing === "Listening");
   if (S.kind !== "transcription") $("#mic-action").replaceChildren();
-  const queue = S.kind === "speech" && S.job && ready(m.id), verb = remote ? t("Generate in cloud") : t("Generate");
+  const queue = S.kind === "speech" && S.job && ready(m.id), verb = remote ? t("Generate in cloud") : S.kind === "upscale" ? t("Upscale") : t("Generate");
   const voice = S.kind !== "speech" ? "" : voices(m).length || refRole(m) ? voiceButton(m)
     : presetVoices(m).length === 1 ? `<span id="fixed-voice" class="dim">${esc(t("Voice: {0}", voiceLabel(m)))}</span>` : "";
   const sound = videoSoundKey(model);
@@ -1749,15 +1764,15 @@ function drawDock() {
   const chooseModel = chip("model", `<span>${esc(m.name)}</span>${audio ? `<em class="tag">${audio}</em>` : ""}${cloud.opened && !setup ? `<em class="tag">${remote ? t("Cloud") : blocked(p) ? setupLabel(p) : t("Runs here")}</em>` : ""}${icon("down")}`);
   const precision = !remote && usable(model).length ? precisions(model, "c-precision") : "";
   const shortcut = media ? `<button type="button" class="chip" id="media-jump" aria-label="${t("Go to settings")}" aria-controls="media-options">${icon("settings")}${t("Settings")}</button>` : "";
-  swap(bar, chooseModel + shortcut + precision + voice + invite
+  swap(bar, chooseModel + shortcut + precision + voice + designChip(m) + invite
     + (queue ? `<button type="button" class="chip" id="queue-speech" data-act="speak">${t("Queue speech")}</button>` : "")
     + (recording || S.kind === "transcription" && remote && !cloudReady() && !S.job ? "" : S.job ? `<button type="button" class="get end" id="go" data-act="stop">${icon("stop")}${t("Stop")}</button>`
       : remote && !cloudReady() ? `<button type="button" class="get end" id="go" disabled>${S.kind === "transcription" ? t("Record") : verb}</button>`
       : !remote && active(job) ? `<div class="load end">${pulling(key, job)}<button type="button" class="chip" id="go" data-cancel="${esc(key)}">${t("Cancel")}</button></div>`
-      : setup ? `<button type="button" class="get end" id="go" data-how-model="${esc(m.id)}" aria-haspopup="dialog" aria-controls="how-model" aria-describedby="media-setup" title="${esc(t("How to run {0}", m.name))}">${icon("info")}${t("Generate")}</button>`
+      : setup ? `<button type="button" class="get end" id="go" data-how-model="${esc(m.id)}" aria-haspopup="dialog" aria-controls="how-model" aria-describedby="media-setup" title="${esc(t("How to run {0}", m.name))}">${icon("info")}${verb}</button>`
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="get end" id="go" data-act="${S.kind === "speech" ? "speak" : "create"}">${icon("send")}${verb}${matchMedia("(pointer:fine)").matches ? ` <kbd aria-hidden="true">${t("Enter")}</kbd>` : ""}</button>` : ""
-      : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}<span>${load(p)}${media ? `<span id="after-download"${box.value.trim() ? "" : " hidden"}> ${t("and generate")}</span>` : ""}</span></button>` : "")
-    + (setup ? `<span id="media-setup">${esc(m.name)} · ${esc(reason)} ${t("Generate opens setup.")}</span>` : ""));
+      : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}<span>${load(p)}${media ? `<span id="after-download"${asked() ? "" : " hidden"}> ${S.kind === "upscale" ? t("and upscale") : t("and generate")}</span>` : ""}</span></button>` : "")
+    + (setup ? `<span id="media-setup">${esc(m.name)} · ${esc(reason)} ${S.kind === "upscale" ? t("Upscale opens setup.") : t("Generate opens setup.")}</span>` : ""));
   if (S.kind === "transcription") drawRecorder(m, active(job));
   if (changingDevice(m.id)) {
     for (const button of $$("#bar #go:not([data-act=stop],[data-cancel]), #queue-speech, #line-mode")) button.disabled = true;
@@ -1842,7 +1857,7 @@ function drawVoices() {
   if (S.kind in PICTURES) {
     if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); }
     const ask = m && source(m) ? t("For example: {0}", t("A red sailboat drifts on a calm lake in front of green mountains. Suddenly a dense wall of thick white fog pours across the water from the left. It swallows the mountains, the shore and the sky, until the whole picture is white and the sailboat has disappeared in the fog.")) : ASK[S.kind];
-    if (box.placeholder !== ask) { box.placeholder = ask; grow(); }  // room for the whole example
+    if (ask && box.placeholder !== ask) { box.placeholder = ask; grow(); }  // room for the whole example
     return;
   }
   $("#voice-find").hidden = all.length <= 12;
@@ -2091,12 +2106,17 @@ function speechControls(m, order, format, device, set) {
   const reset = `<button type="button" class="chip" id="speech-reset" data-act="defaults" title="${t("Reset speech parameters except the voice")}" ${set ? "" : "disabled"}>${t("Reset")}</button>`;
   return main + `<div class="speech-options">${advanced}${reset}</div>`;
 }
+// What the settings of an upscaler do, where their names do not say it.
+const HINTS = {outscale: t("How much larger the result is. Empty: the model's own scale."), tile: t("0 takes the picture whole. A smaller number needs less memory."), fps: t("For videos. 0 keeps the video's own.")};
+// The file type of an upscaled picture. A video comes out as MP4.
+const typeField = m => `<label>${t("File type")}<select id="f-output_format" data-param="output_format">${[["", t("Same as the input")], ["png", "PNG"], ["jpg", "JPEG"], ["bmp", "BMP"], ["tiff", "TIFF"]].map(([v, name]) => `<option value="${v}" ${v === (S.values[m.id]?.output_format ?? "") ? "selected" : ""}>${name}</option>`).join("")}</select></label>`;
 function modelFields(m, order) {
   let main = "", more = "";
   for (const name of order) {
     if (m.kind === "transcription" && ["max_chunk_sec", "parallel_chunks", "chunk_length", "vad", "vad_threshold"].includes(name)) more += field(m, name);
-    else main += field(m, name);
+    else main += field(m, name) + (m.kind === "upscale" && HINTS[name] ? `<p class="dim">${HINTS[name]}</p>` : "");
   }
+  if (m.kind === "upscale") main += typeField(m);
   return main + (more ? `<details id="asr-options" ${$("#asr-options")?.open ? "open" : ""}><summary>${t("Advanced settings")}${icon("down")}</summary><div>${more}</div></details>` : "");
 }
 const saving = (id, p = precisionOf(id)) => p.offload ? `<label class="check"><input type="checkbox" id="f-offload" data-param="offload" aria-describedby="offload-help" ${saves(id, p) ? "checked" : ""}> ${t("Save graphics memory")}</label><p class="dim" id="offload-help">${t("Slower, but needs less graphics memory: a part of the model waits in main memory.")}</p>` : "";
@@ -2105,7 +2125,7 @@ function settingsHTML(m) {
   const saved = presetsHere(), set = Object.keys(S.values[m.id] ?? {}).some(name => name !== "voice" && name !== "text_encoder");
   const order = [...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))];
   const device = `${remote ? "" : `<label>${t("Precision")}${precisions(entry)}</label>${encoders(entry)}`}${remote ? "" : runOn(entry) && `<label>${t("Run on")}${runOn(entry)}</label><p class="dim">${t("The next request loads the model there. A copy loaded on other hardware stays in memory until it unloads.")}</p>`}`;
-  const format = S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>${t("File type")}<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`;
+  const format = S.kind === "transcription" || S.kind === "upscale" || formats(m).length < 2 ? "" : `<label>${t("File type")}<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`;
   const speech = S.kind === "speech";
   const controls = speech ? speechControls(m, order, format, device, set)
     : `${modelFields(m, order)}${translates(m) && !remote ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> ${t("Translate to English")}</label>` : ""}${device}${remote ? "" : saving(m.id)}${format}`;
@@ -2136,6 +2156,7 @@ function drawPlaces(text) {
     ...presets().map(p => [p.name, t("Saved settings"), async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = pageOf(p.kind); drawSettings(); } }]),
     ...models.filter(m => ready(m.id, false)).map(m => [m.name, KIND[m.kind], () => use(m.id), m]),
     [t("Light or dark look"), t("Page"), () => theme(true)],
+    [t("Settings"), t("Page"), () => openSettings()],
     // The rest shows once something is typed.
     ...words.length ? [
       ...(speech ? voices(speech) : []).map(x => [voiceName(x)[0], t("Voice of {0}", S.models.get(speech.id).name), () => { (S.values[speech.id] ??= {}).voice = x; location.hash = "create"; if (S.kind === "speech") drawBox(); }]),
@@ -2221,6 +2242,7 @@ function howExample(m) {
     const extra = clone ? " --in ref_audio=voice.wav" + (transcript ? " --in ref_text=voice.txt" : "") : design ? ` --instructions ${quote("A calm, warm voice.")}` : "";
     return [tip, `${quote(words)}${extra} -o speech.wav`, transcript ? t("Use your recording for voice.wav and its exact transcript for voice.txt.") : clone ? t("Replace voice.wav with the reference recording.") : ""];
   }
+  if (m.kind === "upscale") return [t("Add pictures or videos on the Upscale screen and press Upscale."), "photo.png -o large.png", t("Replace photo.png with your file.")];
   const video = m.kind === "video", edit = m.tasks.includes("i2i"), animate = m.tasks.includes("i2v");
   const tip = video ? t("Describe a scene and how it moves, then press Generate.") + (animate ? " " + t("Add an image to animate it.") : "")
     : t("Describe the picture you want and press Generate.") + (edit ? " " + t("To edit a picture, add it with your prompt.") : "");
@@ -2247,7 +2269,7 @@ async function showHow(id, remote) {
   const commands = [`multimodal show ${quote(id)}`];
   if (p.available || other || p.missing_runner) {
     if (!installed) commands.push(`multimodal pull ${quote(key)}${encoder} --device ${quote(device)}`);
-    commands.push(`multimodal run ${quote(key)} ${example}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}`);
+    commands.push(`multimodal run ${quote(key)} ${example}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}${threadCount() && p.threads !== false ? ` --threads ${threadCount()}` : ""}`);
   }
   const missing = !other && p.missing_runner;
   const state = other ? t("Choose {0} under Run on, in Settings.", deviceName(other))
@@ -2257,7 +2279,7 @@ async function showHow(id, remote) {
     : t("{0} before running.", load(p));
   const facts = [!other && p.id, deviceName(device), !other && p.memory_gb && t("about {0} GB of memory", gbFigure(p.memory_gb))].filter(Boolean);
   const license = /^https:\/\//.test(m.license_url) ? `<a href="${esc(m.license_url)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
-  const canUse = (remote ? cloud.opened && cloud.models.has(id) : installed)
+  const canUse = m.kind in FIRST_MODEL && (remote ? cloud.opened && cloud.models.has(id) : installed)
     && !(m.kind === "transcription" && S.files.length);
   const screen = m.kind in PICTURES ? PAGES[pageOf(m.kind)][0] : t("Playground");
   body.innerHTML = (remote ? `<p><b>KittenML Cloud</b> · ${t("Your input goes to Cloud when you run the model.")} ${cloudReady() ? t("Usage may be billed to your account.") : t("Connect your account and deploy before running.")}</p>` : "")
@@ -2391,7 +2413,7 @@ async function drawRequests() { // from this page and from every app that uses t
 }
 
 // The frame around it
-const PAGES = {create: [t("Speech"), "speech"], transcribe: [t("Transcribe"), "transcription"], images: [t("Images"), "image"], video: [t("Video"), "video"], models: [t("Models"), "models"]};
+const PAGES = {create: [t("Speech"), "speech"], transcribe: [t("Transcribe"), "transcription"], images: [t("Images"), "image"], video: [t("Video"), "video"], upscale: [t("Upscale"), "upscale"], models: [t("Models"), "models"]};
 // An install can have no model of a kind (the Kitten package has no pictures): its screen is left out unless it has results.
 const offered = kind => kind === "models" || !S.models.size || list(kind).length > 0 || S.takes.some(t => t.kind === kind);
 const pages = () => Object.entries(PAGES).filter(([, [, kind]]) => offered(kind));
@@ -2401,15 +2423,16 @@ function side(toggled) { // collapsed to icons on a wide window, opened as a dra
   document.body.classList.toggle("side", toggled);
   $("#side").setAttribute("aria-expanded", narrow.matches === toggled);
 }
-const TALK = {create: t("Speech"), transcribe: t("Transcribe"), images: t("Images"), video: t("Video")};
+const TALK = {create: t("Speech"), transcribe: t("Transcribe"), images: t("Images"), video: t("Video"), upscale: t("Upscale")};
 const talking = () => Object.entries(TALK).filter(([page]) => offered(PAGES[page][1]));
-const here = page => page === S.page ? ' aria-current="page"' : "";
+const here = page => page === S.page && setup !== "settings" ? ' aria-current="page"' : "";
 function drawTabs() {
   const n = Object.values(S.pulls).filter(active).length, talk = talking();
-  const item = (page, symbol, name, about, more = "", id = `to-${page}`, at = here(page)) => `<a class="item" href="#${page}" id="${id}" title="${name}"${at}><i>${icon(symbol)}</i><span><b>${name}</b><small>${about}</small></span>${more}</a>`;
-  swap($("#tabs"), `<p class="sec">${t("Create")}</p>` + (talk.length ? item(talk[0][0], "speech", t("Playground"), t("Create with models"), "", "to-playground", S.page in TALK ? ' aria-current="true"' : "")
+  const item = (page, symbol, name, about, more = "", id = `to-${page}`, at = setup === "settings" ? "" : here(page)) => `<a class="item" href="#${page}" id="${id}" title="${name}"${at}><i>${icon(symbol)}</i><span><b>${name}</b><small>${about}</small></span>${more}</a>`;
+  swap($("#tabs"), `<p class="sec">${t("Create")}</p>` + (talk.length ? item(talk[0][0], "speech", t("Playground"), t("Create with models"), "", "to-playground", S.page in TALK && setup !== "settings" ? ' aria-current="true"' : "")
       + `<div class="sub">${talk.map(([page, name]) => `<a href="#${page}" id="to-${page}"${here(page)}>${name}</a>`).join("")}</div>` : "")
-    + `<p class="sec">${t("Models")}</p>` + item("models", "models", t("Models"), t("Download and delete"), n ? `<em aria-label="${t("{0} downloading", n)}">${n}</em>` : ""));
+    + `<p class="sec">${t("Models")}</p>` + item("models", "models", t("Models"), t("Download and delete"), n ? `<em aria-label="${t("{0} downloading", n)}">${n}</em>` : "")
+    + `<button type="button" class="item" id="to-settings" data-setup="settings" title="${t("Settings")}"${setup === "settings" ? ' aria-current="page"' : ""}><i>${icon("settings")}</i><span><b>${t("Settings")}</b><small>${t("This computer and privacy")}</small></span></button>`);
 }
 function drawMemory() {
   const {models} = S.loaded, used = ram(models);
@@ -2458,25 +2481,28 @@ async function openSetup(asked) {
 }
 function closeSetup() { // for this visit: someone went elsewhere
   if (!setup) return;
+  const settings = setup === "settings";
   setup = "";
   drawSetup();
+  if (settings) drawTabs();
   drawBox();
 }
 function endSetup() { // for good
   store.set("setup", "done");
   closeSetup();
 }
-// What this computer has, as rows of a name and a fact.
-function setupFacts() {
+// What this computer has, as rows of a name and a fact: what it is, and what its disk holds.
+function computerFacts() {
   const c = S.computer, gb = n => n !== undefined && esc(size(n * 1e9)), devices = c.devices ?? [c.device];
   const cards = devices.filter(d => d.id !== "cpu").map(d => esc(d.name) + (d.memory_gb ? `, ${gb(d.memory_gb)}` : ""));
   const unused = c.virtual_gpu ? t("This virtual machine’s GPU cannot run the models, so they run on the CPU.") : t("None is used. Models run on the processor.");
   const card = [...cards, ...c.device.id !== "cpu" ? [] : [cards.length ? t("Models run on the processor.") : unused]].join("<br>");
   const note = c.gpu_note?.replace(/^the /, "The "); // the server's own words: why, and what to do
   return [[t("Processor"), esc(devices.find(d => d.id === "cpu")?.name ?? "")], [t("Memory"), c.ram_gb && t("Multimodal.cpp can use {0}", gb(c.ram_gb))],
-    [t("Models on disk"), gb(c.models_gb)], [t("Free disk space"), gb(c.disk_free_gb)],
     [t("Graphics card"), card + (note ? `<span lang="en" dir="ltr">${esc(note)}</span>` : "")]];
 }
+const diskFacts = () => [[t("Models on disk"), S.computer.models_gb], [t("Free disk space"), S.computer.disk_free_gb]].map(([name, n]) => [name, n !== undefined && esc(size(n * 1e9))]);
+const factRows = rows => rows.filter(([, fact]) => fact).map(([name, fact]) => `<dt>${name}</dt><dd>${fact}</dd>`).join("");
 function setupChoice(m) {
   const p = precisionOf(m.id), key = jobOf(m.id, p), job = S.pulls[key], link = S.manifests[m.id]?.license_url, warn = short(m, p);
   const license = link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
@@ -2491,15 +2517,17 @@ const setupButton = (act, text, look = "chip") => `<button type="button" class="
 function drawSetup() {
   if (S.models.get(wanted)?.pulled) { // it came: on to Speech, where it is chosen
     wanted = "";
-    if (setup) { endSetup(); location.hash = "create"; return drawChosen(); }
+    if (setup && setup !== "settings") { endSetup(); location.hash = "create"; return drawChosen(); }
   }
   const el = $("#setup");
   el.hidden = !setup;
   document.body.classList.toggle("setting-up", !!setup);
+  if (PAGES[S.page]) $("#where").textContent = setup === "settings" ? t("Settings") : S.page in TALK ? t("Playground") : PAGES[S.page][0];
   if (!setup) return;
+  if (setup === "settings") return S.computer && swap(el, screenHTML());
   const m = setupModel(), busy = m && active(S.pulls[jobOf(m.id)]);
   swap(el, `<div class="page"><div class="head"><div><h1 id="setup-title" tabindex="-1">${t(setup === "first" ? "Set up this computer" : "This computer")}</h1><p class="about">${t("Nothing downloads until you press Download.")}</p></div></div>
-    <dl class="card">${setupFacts().filter(([, fact]) => fact).map(([name, fact]) => `<dt>${name}</dt><dd>${fact}</dd>`).join("")}</dl>
+    <dl class="card">${factRows([...computerFacts().slice(0, 2), ...diskFacts(), ...computerFacts().slice(2)])}</dl>
     ${m ? setupChoice(m) : ""}
     <div class="chips">${setupButton("other", t("Choose another"))}${busy ? "" : setup === "first" ? setupButton("skip", t("Skip")) : setupButton("close", t("Close"))}</div></div>`);
 }
@@ -2528,7 +2556,7 @@ function drawChosen() {
   if (el.innerHTML !== html) swap(el, html);
 }
 // What stays here and what goes online. Every sentence is a fact of the code: change it with the code.
-function openPrivacy() {
+function privacyHTML() {
   const c = S.computer, desktop = !!window.__TAURI__; // this is the desktop app's window
   const counted = !!window.multimodalMade; // and it is a build of the app that sends statistics
   const online = [
@@ -2540,14 +2568,92 @@ function openPrivacy() {
     t("Installing on an iPhone from the command line: your Apple ID and password go to Apple. Signing in can also use the server mac-ani.jkcoxson.com, which gets a device identifier and setup data, not the password. The tools come from GitHub, and the iPhone’s developer disk image can come from deviceboxhq.com."),
     desktop && t("This desktop app checks GitHub for a newer version of the engine."),
   ].filter(Boolean);
-  $("#privacy-body").innerHTML = `<p>${t("Unless you run a model in KittenML Cloud, models run on this computer: your text, recordings and pictures are processed here. Results are kept in this browser.")}</p>
+  return `<p>${t("Unless you run a model in KittenML Cloud, models run on this computer: your text, recordings and pictures are processed here. Results are kept in this browser.")}</p>
     <h3>${t("When something goes online")}</h3><ul>${online.map(line => `<li>${line}</li>`).join("")}</ul>
     <p>${counted ? t("This desktop app sends anonymous usage statistics to PostHog, under a random installation number: versions, downloads, which model and feature each request uses, its status, how long it takes and its size, your hardware and country code. Never your text, sound or pictures. You can turn this off under Help. “Report a problem” sends what it shows you, when you press Send.")
       : t("The page and the command line send no usage statistics.")}</p>`;
-  $("#privacy-view").showModal();
 }
-function useSetup(act) {
-  if (act === "open") { closeMenu(); return openSetup(true); }
+// The Settings screen holds what is not about one request. It takes the setup screen's place.
+let held; // the room that the results in this browser take, once it is counted
+let clearing = false; // Clear history asks first
+const room = value => value instanceof Blob ? value.size : value && typeof value === "object" ? Object.values(value).reduce((sum, part) => sum + room(part), 0) : 0;
+const clearable = () => S.takes.filter(take => take.done && !take.star);
+async function countHistory() {
+  try {
+    held = room(await records("readonly", takes => takes.getAll())) + room(await records("readonly", (_, sounds) => sounds.getAll()));
+  } catch { held = undefined; } // a browser that keeps nothing
+  drawSetup();
+}
+// What the server's engine takes when the count is Automatic, for the model of each screen: those that are downloaded, if any.
+let automatic = [];
+async function countThreads() {
+  const chosen = [...new Set(Object.keys(FIRST_MODEL).map(kind => S[kind].model))].filter(id => S.models.has(id));
+  const here = chosen.filter(id => S.models.get(id).pulled), models = here.length ? here : chosen;
+  automatic = (await Promise.all(models.map(async id => {
+    const device = S.runOn[id] ? `?device=${encodeURIComponent(S.runOn[id])}` : "";
+    const found = await api(`/v1/models/${encodeURIComponent(`${id}:${precisionOf(id).id}`)}/threads${device}`).then(reply => reply.json()).catch(() => ({}));
+    return found.default ? t("{0}: {1}", S.models.get(id).name, found.default) : "";
+  }))).filter(Boolean);
+  drawSetup();
+}
+function threadsRow() {
+  const most = S.computer.max_threads, chosen = threadCount();
+  if (!most) return "";
+  const counts = Array.from({length: most}, (_, i) => `<option${i + 1 === chosen ? " selected" : ""}>${i + 1}</option>`).join("");
+  return `<label for="setup-threads">${t("Processor threads")}</label><select id="setup-threads" aria-describedby="threads-help"><option value="">${t("Automatic")}</option>${counts}</select>
+    <p class="dim" id="threads-help">${automatic.length ? esc(t("Automatic takes, by model: {0}.", automatic.join(", "))) + " " : ""}${t("The count applies to what you start in this browser. A model in memory with another count loads again.")}</p>`;
+}
+async function openSettings(part) {
+  closeMenu();
+  clearing = false;
+  setup = "settings";
+  drawSetup();
+  drawTabs();
+  if (narrow.matches) side(false);
+  const title = $(part ? `#settings-${part}` : "#setup-title");
+  title?.focus({preventScroll: true});
+  if (part) title?.scrollIntoView(); else $("main").scrollTo(0, 0);
+  await Promise.all([countHistory(), countThreads()]);
+}
+// One command for another program, with the model that is chosen on Speech.
+function exampleCommand() {
+  const chosen = setupModel(), m = chosen?.pulled ? chosen : S.models.get(S.speech.model) ?? chosen;
+  return m ? inShell(`${curlJson("/v1/audio/speech", {model: jobOf(m.id), input: "Hello from this computer.", response_format: "wav"})} -o hello.wav`) : "";
+}
+const settingsCard = (id, title, body) => `<section class="card" aria-labelledby="settings-${id}"><h2 id="settings-${id}" tabindex="-1">${title}</h2>${body}</section>`;
+const commandBlock = text => `<div class="cmd"><pre dir="ltr" tabindex="0">${esc(text)}</pre><button type="button" class="chip" data-setup="copy">${t("Copy")}</button></div>`;
+const out = (href, text) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+function screenHTML() {
+  const c = S.computer, takes = clearable().length, example = exampleCommand();
+  const memory = c.max_memory_gb && [t("Kept loaded"), esc(t("Models up to {0} together. A bigger one runs alone.", size(c.max_memory_gb * 1e9)))];
+  const history = [t("History"), S.takes.length ? t("Results: {0}", S.takes.length) + (held ? `, ${size(held)}` : "") : t("Empty")];
+  const disk = diskFacts();
+  const clear = clearing ? `<p role="alert">${t("Delete the history in this browser ({0})? Favourites stay.", takes)}</p><div class="chips"><button type="button" class="chip danger" id="setup-clear-yes" data-setup="clear-yes">${t("Delete")}</button><button type="button" class="chip" id="setup-clear-no" data-setup="clear-no">${t("Keep")}</button></div>`
+    : `<div class="chips">${setupButton("models", t("Manage models"))}<button type="button" class="chip" id="setup-clear" data-setup="clear"${takes ? "" : " disabled"}>${t("Clear history")}</button></div>`;
+  const dark = document.documentElement.dataset.theme === "dark", source = esc(c.repository ?? ""); // the server names it: the page's own files hold no address
+  return `<div class="page"><div class="head"><div><h1 id="setup-title" tabindex="-1">${t("Settings")}</h1></div></div>
+    ${settingsCard("computer", t("This computer"), `<dl>${factRows([...computerFacts(), ...memory ? [memory] : []])}</dl>${threadsRow()}<div class="chips">${setupButton("open", t("Run setup again"))}</div>`)}
+    ${settingsCard("storage", t("Storage"), `<dl>${factRows([disk[0], history, disk[1]])}</dl>${clear}`)}
+    ${settingsCard("apps", t("Use from other apps"), `<p>${t("API address")}</p>${commandBlock(location.origin + "/v1")}${example ? `<p>${t("Example")}</p>${commandBlock(example)}` : ""}<p>${t("For coding agents, as in Claude Code:")}</p>${commandBlock("claude mcp add multimodal -- multimodal mcp")}`)}
+    ${settingsCard("privacy", t("Privacy"), privacyHTML())}
+    ${settingsCard("look", t("Theme and language"), `<div class="chips"><button type="button" class="chip" id="setup-theme" data-act="theme">${dark ? t("Switch to light") : t("Switch to dark")}</button><select id="setup-language" aria-label="${t("Interface language")}">${$("#ui-language").innerHTML.replace(`value="${document.documentElement.lang}"`, "$& selected")}</select></div>`)}
+    ${settingsCard("about", t("About"), `<dl>${factRows([[t("Version"), c.version && esc(c.version)]])}</dl>${source ? `<p class="links">${out(source + "/tree/main/docs", t("Documentation"))} ${out(source, "GitHub")} ${out(source + "/blob/main/LICENSE", t("License"))} ${out(source + "/blob/main/NOTICE", t("Third-party notices"))}</p>` : ""}<p class="dim">${t("Each model has its own license. The Models screen names it.")}</p>`)}</div>`;
+}
+async function clearHistory() {
+  clearing = false;
+  const gone = clearable();
+  takeAway(gone);
+  await erase(gone).then(() => tabs?.postMessage(gone.filter(take => !S.takes.includes(take)).map(take => take.id))).catch(() => note(t("The browser could not keep this change.")));
+  await countHistory();
+  $("#settings-storage")?.focus({preventScroll: true});
+}
+function useSetup(act, button) {
+  if (act === "settings") return openSettings();
+  if (act === "open") { closeMenu(); return openSetup(true).then(() => { drawTabs(); $("main").scrollTo(0, 0); }); }
+  if (act === "copy") return navigator.clipboard.writeText($("pre", button.parentElement).textContent).then(() => note(t("Copied.")), () => note(t("Select the text to copy it.")));
+  if (act === "models") { closeSetup(); return location.hash = "models"; }
+  if (act === "clear" || act === "clear-no") { clearing = act === "clear"; drawSetup(); return $(clearing ? "#setup-clear-no" : "#setup-clear")?.focus(); }
+  if (act === "clear-yes") return clearHistory();
   if (act === "download") return downloadSetup();
   if (act === "use") return useModel(setupModel().id);
   if (act === "dismiss") { store.set("setup-model", ""); drawChosen(); return box.focus(); }
@@ -2559,7 +2665,8 @@ function useSetup(act) {
 const TITLE = {speech: [t("Text to speech"), t("Choose a model and a voice to read your script."), t("Script")],
   transcription: [t("Speech to text"), t("Record with your microphone or choose a file."), t("Audio")],
   image: [t("Images"), t("Describe a picture, or add one to change it."), t("Prompt")],
-  video: [t("Video"), t("Describe a short clip, or start from a frame."), t("Prompt")]};
+  video: [t("Video"), t("Describe a short clip, or start from a frame."), t("Prompt")],
+  upscale: [t("Upscale"), t("Make pictures and videos larger."), t("Files")]};
 function layout(kind) {
   const [title, about, input] = TITLE[kind], picture = kind in PICTURES, studio = $(".studio");
   $(".head h1").textContent = title;
@@ -2579,13 +2686,13 @@ function layout(kind) {
   if (picture) {
     $("#media-options").append($("#voices"), $("#settings"));
     $("#media-options").hidden = false;
-    $("#output .ph h2").textContent = kind === "image" ? t("Canvas") : t("Video preview");
+    $("#output .ph h2").textContent = kind === "image" ? t("Canvas") : kind === "video" ? t("Video preview") : t("Result");
   } else {
     $("#media-options").hidden = true;
     if (kind === "speech") $("#output").before($("#settings"));
     else studio.append($("#settings"));
   }
-  $("#stage").dataset.empty = kind === "video" ? t("Your clip appears here") : t("Your picture appears here");
+  $("#stage").dataset.empty = kind === "video" ? t("Your clip appears here") : kind === "image" ? t("Your picture appears here") : t("The larger file appears here");
   if (picture) $("#output").append($("#player"));
   else (kind === "speech" ? $("#bar") : $("#paper")).before($("#player"));
 }
@@ -2712,6 +2819,7 @@ async function useTool(take, tool) {
     if (!sound) return missing(take, t("This sound is no longer in the browser."));
     download(sound, take.text.slice(0, 40), take.format);
   }
+  else if (tool === "voice") keepVoice(take);
   else if (tool === "code") { if (S.menu === "code") return closeMenu("code"); try { await manifest(take.model); openMenu("code"); } catch (error) { note(error.message); } }
   else if (tool === "bin" || tool === "keep") { S.asking = tool === "bin" ? take.id : null; drawPlayer(); $(tool === "bin" ? "#tool-keep" : "#tool-bin").focus(); }
   else if (tool === "delete") discard([take]);
@@ -2750,9 +2858,8 @@ document.addEventListener("click", async event => {
   if (spot && getSelection().isCollapsed) return play(current(), Number(spot.dataset.at)); // a word or a line of a transcript
   if (!button) return;
   const d = button.dataset, el = button.closest("[id^='t-']"), take = el ? S.takes.find(t => "t-" + t.id === el.id) : d.tool && current();
-  if (d.setup) return useSetup(d.setup);
-  if (d.act === "privacy") return openPrivacy();
-  if (d.privacyClose !== undefined) return $("#privacy-view").close();
+  if (d.setup) return useSetup(d.setup, button);
+  if (d.act === "privacy") return openSettings("privacy");
   if (button.id === "media-jump" || button.id === "media-return") {
     const back = button.id === "media-return", target = back ? $("#media-jump") : $("#media-options");
     target?.focus({preventScroll: true});
@@ -2853,7 +2960,7 @@ document.addEventListener("click", async event => {
     S.problem = null;
     const key = jobOf(S.model);
     S.after = {key, kind: S.kind};
-    if (S.kind in PICTURES) S.after = box.value.trim() && $("#after-download:not([hidden])") ? {key, kind: S.kind, sameDraft: sameDraftAfterDownload()} : null;
+    if (S.kind in PICTURES) S.after = asked() && $("#after-download:not([hidden])") ? {key, kind: S.kind, sameDraft: sameDraftAfterDownload()} : null;
     if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate);
     pull(key);
   }
@@ -2861,7 +2968,7 @@ document.addEventListener("click", async event => {
   else if (d.voices) useVoices(d.voices, S.manifests[S.model]);
   else if (d.unload) unload(d.unload, d.device).catch(error => note(error.message));
   else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
-  else if (d.act === "theme") theme(true);
+  else if (d.act === "theme") { theme(true); drawSetup(); }
   else if (d.act === "side") side(!document.body.classList.contains("side"));
   else if (d.place) goTo(d.place);
   else if (d.preset) usePreset(d.preset);
@@ -3051,7 +3158,7 @@ document.addEventListener("pointerup", event => {
 });
 document.addEventListener("keydown", event => {
   if (event.target.closest?.("#access-dialog")) return;
-  if (howDialog.open || $("#privacy-view")?.open) return;
+  if (howDialog.open) return;
   if (event.key === "Enter" && event.target.id === "preset") return keepPreset(false);
   if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
     event.preventDefault();
@@ -3090,6 +3197,13 @@ document.addEventListener("keydown", event => {
   else if (event.target.id === "voice-new-name" && event.key === "Enter" && !event.isComposing) { event.preventDefault(); $("#voice-rename").click(); }
   else if (event.target.id === "voice-new-name" && event.key === "Escape") { event.preventDefault(); $("[data-voices=keep]").click(); } // the sheet stays open
   else if (slider && by) { const take = current(); event.preventDefault(); if (take?.done) play(take, Math.max(0, Math.min(take.seconds - .05, position(take) + by))); }
+  // The Upscale screen has no text box: Enter starts it from the page, the files and the settings.
+  else if (S.kind === "upscale" && S.page === pageOf(S.kind) && event.key === "Enter" && !event.isComposing && !event.repeat && S.upscale.refs.image?.length
+    && (event.target === document.body || event.target.matches("#refs input, #fields input")) && matchMedia("(pointer:fine)").matches) {
+    event.preventDefault();
+    const go = $("#go");
+    if (!changingDevice(S.model) && (go?.dataset.act === "create" || go?.dataset.howModel)) go.click();
+  }
   // Enter sends and Shift+Enter starts a line. A phone keyboard has no Shift+Enter, so there Enter starts a line.
   // Enter can also open setup instructions. Downloads still require the button itself.
   else if (event.target === box && event.key === "Enter" && !event.shiftKey && !event.isComposing && matchMedia("(pointer:fine)").matches) {
@@ -3109,7 +3223,7 @@ for (const type of ["dragover", "dragleave", "drop"]) document.addEventListener(
   }
   $("#left").classList.toggle("over", type === "dragover" && file);
   if (type !== "drop" || !sound || !m || S.page === "models" || setup) return;
-  if (S.kind in PICTURES) addRefs([...event.dataTransfer.files]); else if (S.kind === "transcription") useFiles([...event.dataTransfer.files]); else if (refRole(m)) useRecording(sound);
+  if (S.kind in PICTURES) addRefs([...event.dataTransfer.files]); else if (S.kind === "transcription") useFiles([...event.dataTransfer.files]); else if (S.kind === "speech" && isTextFile(sound)) openText(sound); else if (refRole(m)) useRecording(sound);
 });
 document.addEventListener("paste", event => {
   const files = event.clipboardData?.files;
@@ -3150,6 +3264,14 @@ sheet.addEventListener("keydown", event => {
   (cards[at + step] ?? (event.key === "ArrowUp" && !search.hidden ? search : null))?.focus();
 });
 addEventListener("hashchange", () => { closeSetup(); route(); });
+$("#setup").addEventListener("change", event => {
+  if (event.target.id === "setup-threads") return store.set("threads", event.target.value);
+  if (event.target.id !== "setup-language") return;
+  const picker = $("#ui-language");
+  picker.value = event.target.value;
+  event.target.value = document.documentElement.lang;
+  picker.dispatchEvent(new Event("change"));
+});
 $("#sidebar").addEventListener("click", event => { if (event.target.closest("a")) closeSetup(); });
 addEventListener("pagehide", () => { if (S.transcription.opening) { cancelOpening(); drawBox(); } });
 // Speech or a transcript being made lives in this page only, so the browser asks before a reload or a closed tab loses it.
@@ -3203,7 +3325,7 @@ await openSetup();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, missing, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who, needsWords};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawSettings, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, missing, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, speak, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who, needsWords};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {
