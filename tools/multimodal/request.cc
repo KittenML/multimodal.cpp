@@ -531,6 +531,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     client.set_read_timeout(reply_wait(request_timeout(), asr, count).count(), 0);
     client.set_write_timeout(30, 0);
     client.set_keep_alive(false);
+    if (speech && stream) request.headers.emplace("TE", vc::kStreamError);  // see server/src/util.h
     const auto start = Clock::now();
     std::atomic<size_t> chunks{0};
     std::atomic<int> first_step{0}, step{0}, steps{0};
@@ -653,8 +654,11 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             auto event = json::parse(std::string_view(line).substr(5), nullptr, false);
             if (!event.is_object()) continue;
             const auto type = event.value("type", "");
-            if (media_events && type == "error")
-                throw RunnerResponseError(500, error_field(event, "message", "the runner failed"), error_field(event, "hint"));
+            if (type == "error") {
+                if (live_text && text_stdout && !streamed_text.empty()) destination.write("\n", true);  // the error gets its own line
+                throw RunnerResponseError(event.value("status", 500), error_field(event, "message", "the runner failed"),
+                                          error_field(event, "hint"));
+            }
             if (type.ends_with(".progress") && event.value("steps", 0) > 0) {
                 steps = event.value("steps", 0);
                 step_s = seconds_since(start);
@@ -663,7 +667,6 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 step = done;
             }
             if (type.ends_with(".completed")) media.push_back(std::move(event));
-            if (type == "error") throw std::runtime_error(error_field(event, "message", "runner reported a streaming error"));
             if (type == "transcript.text.delta") text_delta(event.value("delta", ""));
             if (type == "transcript.text.snapshot") {
                 const auto replacement = event.value("text", "");
@@ -691,6 +694,11 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         throw ServerRefused("it does not answer");
     if (!response) throw RunnerConnectionError("could not read the runner response (" + httplib::to_string(response.error()) + ")");
     status = response->status;
+    // The engine failed after the audio had started. The output, if a file, is dropped as after any other error.
+    if (const auto failed = json::parse(response->get_header_value(vc::kStreamErrorTrailer), nullptr, false);
+        failed.is_object())
+        throw RunnerResponseError(failed.value("status", 500), error_field(failed, "message", "the runner failed"),
+                                  error_field(failed, "hint"));
     if (status < 200 || status >= 300) {
         const auto body = json::parse(buffered, nullptr, false);
         const auto fallback = "runner rejected the " + model.kind + " request (HTTP " + std::to_string(status) + ")";
