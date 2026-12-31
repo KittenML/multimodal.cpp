@@ -390,7 +390,9 @@ image)
   done
   on_demand_kernels "$S/media-ggml"
   tensor_bfloat "$S/media-ggml"
-  report_failures "$S/media-ggml"
+  # A cancelled picture stops inside its step. Its patch changes lines next to those of report_failures: both once.
+  grep -q ggml_backend_set_abort_callback "$S/media-ggml/src/ggml-metal/ggml-metal.cpp" ||
+    { report_failures "$S/media-ggml"; git -C "$S/media-ggml" apply "$repo/tools/ggml_metal_abort.patch"; }
   P="$out/sdk/media"
   cmake -S "$S/media-ggml" -B "$out/b-media-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$P"
