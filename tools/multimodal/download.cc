@@ -1100,16 +1100,18 @@ Pieces plan_pieces(const fs::path& part, std::uint64_t size) {
 void append_piece(const fs::path& part, std::uint64_t first, const fs::path& piece, const DownloadOptions& options) {
   std::vector<char> block(1 << 20);
   fs::resize_file(part, first);
-  std::ifstream input(piece, std::ios::binary);
+  vc::FileRange input(piece);
   std::ofstream output(part, std::ios::binary | std::ios::app);
-  while (input.read(block.data(), static_cast<std::streamsize>(block.size())), input.gcount()) {
+  std::uint64_t done = 0;
+  while (const auto got = input.read(done, block.data(), block.size())) {
     check_interrupt(options);
-    output.write(block.data(), input.gcount());
+    output.write(block.data(), static_cast<std::streamsize>(got));
+    done += got;
   }
   output.close();
   if (!output) cache_write_error(part, errno);
-  if (!input.eof() || input.bad()) throw DownloadError("could not read '" + piece.string() + "'", cache_hint);
-  input.close();  // Windows does not delete an open file
+  if (!input || done != input.size()) throw DownloadError("could not read '" + piece.string() + "'", cache_hint);
+  input = {};  // Windows does not delete an open file
   fs::remove(piece);
 }
 
