@@ -25,6 +25,9 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 import zlib
 
+# An HTTPServer looks up its own name as it binds, which takes 35 s on some Macs; the stand-ins need no name.
+socket.getfqdn = lambda name="": name
+
 
 SPEECH = "/v1/audio/speech"
 ASR = "/v1/audio/transcriptions"
