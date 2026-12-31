@@ -1,3 +1,4 @@
+#include "engine/weight_upload.hpp"
 #include "conv_int8.hpp"
 #include "backend/cpu/ops_neon.hpp"
 #include "backend/backend.hpp"
@@ -169,9 +170,7 @@ void ConvInt8::upload_weights(Allocator& alloc)
     if (alloc.mem_space() == MemSpace::Host) return;
     auto upload = [&](Buffer& tb) {
         if (!tb.valid()) return;
-        Buffer d = alloc.make_buffer(tb.bytes());
-        alloc.copy_h2d(d.ptr(), tb.ptr(), tb.bytes());
-        tb = std::move(d);
+        tb = upload_weight(alloc, tb.ptr(), tb.bytes(), &tb);
     };
     // Upload w_packed_nhwc BEFORE w_packed: for 1×1 conv, w_packed_nhwc is a
     // non-owning view into w_packed's host buffer, so w_packed must not be
