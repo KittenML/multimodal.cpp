@@ -104,9 +104,9 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenTTS 2 Mini | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp | **47.0 ms**<br>225 ms |
 | KittenTTS 2 Nano | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | **20.7 ms**<br>63.4 ms |
 | KittenTTS 2 Pico | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>PyTorch | **17.0 ms**<br>54.8 ms |
-| KittenTTS Mini 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **133 ms**<br>215 ms<br>798 ms |
-| KittenTTS Mini 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **192 ms**<br>220 ms<br>840 ms |
-| KittenTTS Micro 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>ONNX Runtime | **131 ms**<br>429 ms |
+| KittenTTS Mini 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp | **133 ms**<br>215 ms |
+| KittenTTS Mini 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **192 ms**<br>220 ms<br>798 ms |
+| KittenTTS Micro 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp | 131 ms |
 | KittenTTS Micro 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>ONNX Runtime | **165 ms**<br>429 ms |
 | KittenTTS Nano 0.8 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>ONNX Runtime | **135 ms**<br>218 ms |
 | KittenTTS Nano 0.8 | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>ONNX Runtime | **164 ms**<br>412 ms |

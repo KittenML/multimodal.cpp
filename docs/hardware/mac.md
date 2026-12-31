@@ -94,12 +94,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenTTS 2 | Apple M6 Mac GPU | mixed (ternary) | Multimodal.cpp<br>PyTorch | **4.05 s**<br>16.4 s |
 | KittenTTS 2 | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 11.5 s<br>11.4 s |
 | KittenTTS 2 | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | 21.9 s<br>**21.3 s** |
-| KittenTTS Mini 0.8 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | 1.07 s<br>**1.02 s** |
+| KittenTTS Mini 0.8 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp | 1.07 s |
 | KittenTTS Mini 0.8 | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **556 ms**<br>1.02 s |
-| KittenTTS Micro 0.8 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | 577 ms<br>**531 ms** |
+| KittenTTS Micro 0.8 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp | 577 ms |
 | KittenTTS Micro 0.8 | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **330 ms**<br>531 ms |
 | KittenTTS Nano 0.8 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | **526 ms**<br>811 ms |
-| KittenTTS Nano 0.8 | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **291 ms**<br>575 ms |
+| KittenTTS Nano 0.8 | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **291 ms**<br>572 ms |
 | Chatterbox Turbo Clone | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 6.07 s<br>**4.58 s** |
 | Whisper large-v3-turbo | Apple M6 Mac CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.18 s<br>5.06 s<br>**1.74 s** |
 | Whisper large-v3-turbo | Apple M6 Mac GPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | **556 ms**<br>720 ms<br>889 ms |

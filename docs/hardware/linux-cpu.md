@@ -93,12 +93,12 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | KittenTTS 2 Pico | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **109 ms**<br>374 ms |
 | KittenTTS 2 Pico | Ryzen 9 7950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **111 ms**<br>555 ms |
 | KittenTTS 2 Pico | Ryzen 9 7950X3D CPU | 4-bit | Multimodal.cpp<br>ONNX Runtime | **110 ms**<br>504 ms |
-| KittenTTS Mini 0.8 | Ryzen 9 9950X3D CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **560 ms**<br>2.15 s<br>917 ms |
-| KittenTTS Mini 0.8 | Ryzen 9 9950X3D CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **308 ms**<br>2.05 s<br>932 ms |
-| KittenTTS Micro 0.8 | Ryzen 9 9950X3D CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | **306 ms**<br>494 ms |
-| KittenTTS Micro 0.8 | Ryzen 9 9950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **186 ms**<br>500 ms |
-| KittenTTS Nano 0.8 | Ryzen 9 9950X3D CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | **267 ms**<br>488 ms |
-| KittenTTS Nano 0.8 | Ryzen 9 9950X3D CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **162 ms**<br>512 ms |
+| KittenTTS Mini 0.8 | Ryzen 9 9950X CPU | 32-bit | Multimodal.cpp<br>audio.cpp | **543 ms**<br>2.13 s |
+| KittenTTS Mini 0.8 | Ryzen 9 9950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime | **315 ms**<br>2.04 s<br>911 ms |
+| KittenTTS Micro 0.8 | Ryzen 9 9950X CPU | 32-bit | Multimodal.cpp | 296 ms |
+| KittenTTS Micro 0.8 | Ryzen 9 9950X CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **184 ms**<br>502 ms |
+| KittenTTS Nano 0.8 | Ryzen 9 9950X CPU | 32-bit | Multimodal.cpp<br>ONNX Runtime | **266 ms**<br>498 ms |
+| KittenTTS Nano 0.8 | Ryzen 9 9950X CPU | 8-bit | Multimodal.cpp<br>ONNX Runtime | **160 ms**<br>514 ms |
 | Kyutai TTS 1.6B | Ryzen 9 7950X3D CPU | 16-bit | Multimodal.cpp<br>PyTorch | **28.2 s**<br>47.1 s |
 | Mithi V1 Flash | Ryzen 9 7950X3D CPU | 32-bit | Multimodal.cpp<br>PyTorch | **1.30 s**<br>4.80 s |
 | Chatterbox Turbo Clone | Ryzen 9 5950X CPU | 32-bit | Multimodal.cpp<br>PyTorch | **11.6 s**<br>11.9 s |
