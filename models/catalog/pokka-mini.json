@@ -87,20 +87,21 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm",
+        "metal"
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64"
+          "linux-x86_64",
+          "windows"
         ]
       },
-      "cpu_platforms": [
-        "linux-x86_64",
-        "linux-arm64"
-      ],
       "default_on": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm",
+        "metal"
       ],
       "files": ["Pokka-Mini-GGUF/pokka-mini-f32.gguf"],
       "memory_gb": 0,
@@ -118,17 +119,16 @@
     "f16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm",
+        "metal"
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64"
+          "linux-x86_64",
+          "windows"
         ]
       },
-      "cpu_platforms": [
-        "linux-x86_64",
-        "linux-arm64"
-      ],
       "default_on": [],
       "files": ["Pokka-Mini-GGUF/pokka-mini-f16.gguf"],
       "memory_gb": 0,
@@ -146,17 +146,16 @@
     "q8_0": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm",
+        "metal"
       ],
       "backend_platforms": {
         "cuda": [
-          "linux-x86_64"
+          "linux-x86_64",
+          "windows"
         ]
       },
-      "cpu_platforms": [
-        "linux-x86_64",
-        "linux-arm64"
-      ],
       "default_on": [],
       "files": ["Pokka-Mini-GGUF/pokka-mini-q8_0.gguf"],
       "memory_gb": 0,
