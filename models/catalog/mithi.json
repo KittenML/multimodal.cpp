@@ -32,20 +32,21 @@
       "backends": ["cpu", "cuda", "rocm"],
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"],
       "default_on": ["cpu", "cuda", "rocm"],
-      "files": ["Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf", "Mithi-V1-Flash-GGUF/mithi-v1-flash-f32-data.zip"],
+      "files": ["Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf", "Mithi-V1-Flash-GGUF/mithi-v1-flash-text.tar"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
       "memory_by_backend": {"cpu": {"memory_gb": 1.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.6}},
       "server_config": {
         "name": "mithi",
         "backend": "multimodal",
-        "pack": "$file:.",
+        "pack": "$file:Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf",
         "revision": "01716823f690fe90d986d2deeb2d52e589fbf157",
         "dtype": "fp32",
         "quant": "none",
         "default_voice": "charvi",
-        "options": {"assets": "$file:fe_assets"}
-      }
+        "options": {"text": "$file:Mithi-V1-Flash-GGUF/mithi-v1-flash-text.tar"}
+      },
+      "converted_config": {"pack": "$file:.", "options": {"text": null, "assets": "$file:fe_assets"}}
     }
   },
   "features": {
@@ -53,8 +54,5 @@
     "preset_voices": "partial",
     "languages": "partial",
     "long_text": "partial"
-  },
-  "source": "convert",
-  "convert_command": "python3 tools/get_model.py mithi --backend $backend",
-  "convert_reason": "Preparing the pack needs Python: it writes the native text front end's lexicons, tagger weights and normaliser tables from the publisher's packages. Running the prepared pack needs no Python. No ready pack with those files is published yet."
+  }
 }

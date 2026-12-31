@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import signal
@@ -169,7 +170,7 @@ class Router:
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None,
                  short_card=False, whisper_weights=False, visible=None,
-                 converted_voice=None, without_runners=(), several=False):
+                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -193,7 +194,7 @@ class Router:
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"].update(
-                source="convert", convert_command="prepare --backend $backend",
+                source="convert", convert_command="prepare",
                 backends=converted_voice, default_on=converted_voice,
                 server_config={"pack": "$file:gpu.bin", "$backend": {"cpu": {"pack": "$file:cpu.bin"}}})
             path.write_text(json.dumps(manifest))
@@ -202,6 +203,16 @@ class Router:
             (pack / "gpu.bin").write_bytes(b"weights")
             if "cpu" not in converted_voice:
                 (pack / "cpu.bin").write_bytes(b"weights")
+        if earlier_voice:  # its files are published, and a pack that was converted before that is here
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            usual = manifest["precisions"]["q8_0"]
+            manifest["precisions"] = {"q8_0": {**usual, "default_on": [], "converted_config": {"pack": "$file:earlier.bin"}},
+                                      "f32": {**usual, "aliases": [], "files": [WHISPER_FILE.format("f32")]}}  # larger, not downloaded
+            path.write_text(json.dumps(manifest))
+            pack = self.home / "converted" / VOICE / "q8_0"
+            pack.mkdir(parents=True)
+            (pack / "earlier.bin").write_bytes(b"weights")
         if sized:  # the page reads dimensions for both pictures and clips
             for name in ("flux", "ltx"):
                 path = self.catalog / f"{name}.json"
@@ -277,6 +288,11 @@ class Router:
             manifest = json.loads(path.read_text())
             manifest["precisions"]["newer"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"],
                                                "default_on": [], "cuda_min_compute_capability": [9, 0]}
+            path.write_text(json.dumps(manifest))
+        if virtual_mac:  # the speech model runs on Metal and on the processor
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            manifest["precisions"]["q8_0"].update(backends=["cpu", "metal"], default_on=["cpu", "metal"])
             path.write_text(json.dumps(manifest))
         if old_card:  # the speech model with a precision for the processor, and one for cards newer than these two
             path = self.catalog / f"{VOICE}.json"
@@ -372,6 +388,8 @@ class Router:
             smi.chmod(0o700)
             env.pop("CUDA_VISIBLE_DEVICES", None)
             env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"])
+        if virtual_mac:  # a test build stands in for the Metal package on a virtual machine's GPU
+            env.update(MULTIMODAL_TEST_BACKEND="metal", MULTIMODAL_TEST_VIRTUAL_GPU="1")
         if gpus:  # a computer with two unlike cards, where CUDA counts the card in the second slot first
             env["MULTIMODAL_TEST_CUDA_ORDER"] = "GPU-fast,GPU-slow"
             if card_mib:  # both cards with this much memory
@@ -1188,6 +1206,16 @@ def playground_env(router, port):
     return env
 
 
+def port_for_later():
+    """A free port for a server that starts a little later. It is below the range that bind(0) picks from, so no other
+    test's server gets it in between."""
+    while True:
+        port = random.randrange(20000, 30000)
+        with socket.socket() as probe, suppress(OSError):
+            probe.bind(("127.0.0.1", port))
+            return port
+
+
 def playground(router):
     """Only open a page after binding it. The API alone and an explicit serve never open a browser."""
     log = router.home / "browser.log"
@@ -1235,9 +1263,7 @@ def playground(router):
 
     @contextmanager
     def start(*args, **changes):
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            page = SimpleNamespace(port=free.getsockname()[1])
+        page = SimpleNamespace(port=port_for_later())
         env = playground_env(router, page.port)
         if args[0] == "serve":
             args += ("--port", str(page.port))
@@ -1314,9 +1340,7 @@ def playground(router):
 def run_playground(router):
     """A real foreground terminal opens one local page after success, without passing any model or file name."""
     router.mirror.flow.set()
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+    port = port_for_later()
     env = playground_env(router, port)
     log = router.home / "browser.log"
     audio, out = router.state / "private recording.wav", router.state / "out.json"
@@ -1357,12 +1381,58 @@ def run_playground(router):
     terminal("--quiet")
     terminal(SSH_TTY="remote")
     assert not log.exists()
-    terminal()
-    assert healthy_within(router, port)
-    assert get(SimpleNamespace(port=port), "/")[0] == 200
-    time.sleep(2)
-    assert log.read_text().splitlines() == [f"http://127.0.0.1:{port}/"]
-    assert not router.healthy(port), "the detached helper did not exit after the page closed"
+
+    lock = router.home / "serve" / f"{port}.page.lock"  # the helper holds it while it shows the page
+
+    def shows_page():
+        import fcntl
+        if not lock.exists():
+            return False
+        with open(lock) as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+
+    def no_page():
+        if shows_page():
+            return "the helper started but does not answer"
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                return "another program took the helper's port"
+        return "the helper ended early" if lock.exists() else "the helper never started to serve"
+
+    # The recorded "browser" is a pipe. The helper writes the address before its idle time starts, and that write waits
+    # for a reader: the helper cannot end before this test has its page open, however long the command takes to exit
+    # (ThreadSanitizer adds a second, which is the helper's whole idle time here).
+    os.mkfifo(log)
+    browser = None
+    try:
+        terminal()
+        assert healthy_within(router, port, 20), no_page()
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=20)) as tab:
+            tab.request("GET", "/v1/events")  # an open page holds this stream
+            with closing(tab.getresponse()) as events:  # it owns the socket: closing only `tab` keeps it open
+                first = json.loads(events.readline().removeprefix(b"data: "))
+                assert first["type"] == "temporary", "another server has the helper's port"
+                assert shows_page()
+                browser = os.open(log, os.O_RDONLY | os.O_NONBLOCK)  # lets the helper go on
+                status = "the helper ended early, with the page open"
+                with suppress(OSError):
+                    status = get(SimpleNamespace(port=port), "/")[0]
+                assert status == 200, status
+        eventually(lambda: not shows_page(), "the detached helper did not exit after the page closed", 20)
+        assert not router.healthy(port)
+        assert os.read(browser, 4096) == f"http://127.0.0.1:{port}/\n".encode(), "the page was not opened once"
+    finally:
+        if browser is None:  # a failed test must not leave a helper waiting for a reader
+            browser = os.open(log, os.O_RDONLY | os.O_NONBLOCK)
+        log.unlink()
+        os.close(browser)
 
 
 def bare_name(router):
@@ -3597,6 +3667,26 @@ def page_prepared(router):
     check(True)
 
 
+def earlier_pack(router):
+    """A pack converted before its model's files were published runs, counts as downloaded and can be deleted."""
+    def listed():
+        voice = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+        entry = next(p for p in voice["precisions"] if p["id"] == "q8_0")
+        return voice["pulled_precisions"], entry, (voice["default_precision"], voice["precision"])
+    pulled, entry, taken = listed()
+    assert taken == ("f32", "q8_0"), taken  # the model's name alone means it too
+    assert pulled == ["q8_0"] and entry["missing_bytes"] == 0 < entry["download_bytes"], entry
+    assert "needs_conversion" not in entry, entry
+    speech(router)
+    config = json.loads(next((router.home / "runners").glob(f"*{VOICE}*.json")).read_text())["models"][0]
+    pack = router.home / "converted" / VOICE / "q8_0"
+    assert Path(config["pack"]) == pack / "earlier.bin", config
+    expect_ok(router.request("/v1/models/unload", {"model": VOICE}))
+    expect_ok(router.send("DELETE", f"/v1/models/{VOICE}:q8_0"))
+    pulled, entry, taken = listed()
+    assert not pack.exists() and pulled == [] and taken == ("f32", "f32") and entry["missing_bytes"] == entry["download_bytes"], entry
+
+
 def page_quiet(router):
     """Loading the page asks nothing of anyone but its own server, with a Cloud address set or not. With one set the page
     offers Cloud, and calls it only once a key is saved or, with a key from before, once the user opens it."""
@@ -4079,6 +4169,49 @@ def page_find_across(router):
         until("!plays[0].hasAttribute('src') && !!document.getElementById(takeId)")
 
 
+def virtual_mac(router):
+    """The Metal package where the GPU is the virtual one of a macOS virtual machine: the CPU takes everything."""
+    listed = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}[VOICE]
+    assert (listed["device"], listed["devices"]) == ("cpu", ["cpu"]), listed
+    system = expect_ok(router.request("/v1/system"))
+    assert [d["id"] for d in system["devices"]] == ["cpu"] and system["device"]["id"] == "cpu", system
+    assert system["virtual_gpu"] is True, system
+    said = "models run on the CPU: this virtual machine's GPU cannot run them"
+    assert router.log.read_text().count(said) == 1, router.log.read_text()
+    say = {"model": VOICE, "input": "hello"}
+    assert expect_ok(router.request(SPEECH, say))["port"] == expect_ok(router.request(SPEECH, {**say, "device": "cpu"}))["port"]
+    refusal = "the GPU of this virtual machine cannot run the models"
+    for query in (router.request(SPEECH, {**say, "device": "metal"}), router.request("/v1/models?device=metal")):
+        assert expect_error(query, 400)["message"] == refusal
+
+    def command(*args, **environment):
+        return subprocess.run([str(router.cli), *args], capture_output=True, text=True, timeout=20,
+                              env={**router.start["env"], **environment})
+
+    for args in (["serve", "--port", str(router.port), "--device", "metal"], ["run", VOICE, "hi", "--device", "metal"],
+                 ["pull", VOICE, "--device", "metal"]):
+        refused = command(*args)
+        assert refused.returncode == 2 and refused.stderr.count("error:") == 1 and refusal in refused.stderr, (args, refused)
+    note = "runs on the CPU: this virtual machine's GPU cannot run it"
+    pulled = command("pull", VOICE)
+    assert pulled.returncode == 0 and pulled.stderr.count(note) == 1, pulled
+    pulled = command("pull", "whisper")  # it runs on the CPU on every Mac
+    assert pulled.returncode == 0 and "virtual machine" not in pulled.stderr, pulled
+    # A real Mac's GPU is named and used as before.
+    real = {key: value for key, value in router.start["env"].items() if key != "MULTIMODAL_TEST_VIRTUAL_GPU"}
+    pulled = subprocess.run([str(router.cli), "pull", VOICE, "--device", "metal"], capture_output=True, text=True,
+                            timeout=20, env=real)
+    assert pulled.returncode == 0 and "CPU" not in pulled.stderr, pulled
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        until("""document.querySelector('#run-target').textContent === 'CPU'""")
+        until("""(document.querySelector('#run-target').click(), true)""")
+        until("""document.querySelector('#menu.hardware:popover-open')?.textContent.includes('virtual machine') &&
+                 [...document.querySelectorAll('#menu [data-hardware]')].every(b => b.dataset.hardware !== 'metal')""")
+
+
 def page_old_card(router):
     """A card too old for a model's GPU precision, and a processor precision that main memory does not hold: the page
     still offers the model, on the processor."""
@@ -4270,6 +4403,7 @@ def main():
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
+        "virtual_mac": (virtual_mac, [], {"virtual_mac": True}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
@@ -4287,6 +4421,7 @@ def main():
         "page_off": (page_off, ["--no-ui"], {}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
+        "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),
         "page_missing_runner": (page_missing_runner, ["--device", "cpu"],
                                 {"without_runners": {RUNNERS[VOICE], RUNNERS["flux"], RUNNERS["ltx"]}, "missing": {"flux"}, "sized": True}),
         "page_unavailable_pack": (page_unavailable_pack, ["--device", "cpu"],

@@ -546,8 +546,7 @@ const U32 kZwnj = U"\u200c";
 
 // Also what a pack of an earlier version gets: Android's had these files with less in them.
 const char* const kPrepareAgain =
-    " (prepare the model pack again: run `multimodal rm mithi`, then `multimodal pull mithi`, and follow its "
-    "instructions)";
+    " (run `multimodal rm mithi`, then `multimodal pull mithi`)";
 
 struct MayaImpl {
   std::string dir;

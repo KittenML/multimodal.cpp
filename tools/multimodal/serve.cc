@@ -173,7 +173,7 @@ double quantity(const std::string& text, const std::string& flag,
 }
 
 std::string pull_hint(const Model& model, const Precision& precision, const Device& device) {
-  if (!precision.convert_command.empty()) return convert_command(precision, device.backend);
+  if (!precision.convert_command.empty()) return precision.convert_command;
   return "run multimodal pull " + model.id + ":" + precision.tag + " --device " + device.backend +
          (precision.text_encoder.empty() ? "" : " --text-encoder " + precision.text_encoder);
 }
@@ -283,8 +283,9 @@ class RunnerPool {
     return lease;
   }
 
-  void acquire(Lease& lease, const Model& model, const Precision& precision, const Device& device,
+  void acquire(Lease& lease, const Model& model, const Precision& listed, const Device& device,
                const json& offload, const json& load, const Connected& connected, std::string_view& start, bool stuck = false) {
+    const auto& precision = installed_form(options_.home, model, listed, device.backend);
     const std::string key = model.id + ":" + precision.tag;
     std::unique_lock lock(mutex_);
     Slot& slot = *lease.slot;
@@ -3149,6 +3150,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
   if (args.device.empty()) {
     for (const auto& choice : device_choices()) note_free_memory(chosen_device(choice.id));
     if (const auto note = gpu_note(); !note.empty()) std::cerr << "note     " << note << '\n';
+    if (unusable_virtual_gpu())
+      std::cerr << "note     models run on the CPU: this virtual machine's GPU cannot run them\n";
   }
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
       {{"", 1}, {"MS", 0.001}, {"S", 1}, {"M", 60}, {"H", 3600}}, "5m"));
@@ -3355,15 +3358,6 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     const auto* own = with_text_encoder(listed, args.text_encoder);
     return own ? *own : listed;
   };
-  const auto pulled_precisions = [&](const Model& model) {
-    std::vector<std::string> pulled;
-    for (const auto& [tag, listed] : model.precisions) {
-      const auto& precision = served(listed);
-      if (needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
-                                             : cached(precision, files_dir)) pulled.push_back(tag);
-    }
-    return pulled;
-  };
   // Where a request runs: the device it names, or the one that serve was started with. An explicit --device is a hard
   // limit, and naming the device that is used anyway means the same copy of the model.
   const bool offloading = !args.offload.empty() && args.offload != "none";
@@ -3383,6 +3377,18 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     } catch (const CliError& error) {
       throw ServeError{400, error.what(), error.hint, "invalid_request"};
     }
+  };
+  const auto pulled_precisions = [&](const Model& model, const std::string& asked) {
+    std::vector<std::string> pulled;
+    for (const auto& [tag, listed] : model.precisions) {
+      const auto& precision = served(listed);
+      // An earlier pack was converted for one device: on another one, the model is still to be downloaded.
+      const bool earlier = precision.earlier && &installed_form(home, model, precision, device_for(asked, &model, tag,
+                                                                    args.text_encoder).backend) != &precision;
+      if (needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
+                                             : earlier || cached(precision, files_dir)) pulled.push_back(tag);
+    }
+    return pulled;
   };
   const auto respond = [](httplib::Response& res, const auto& action) {
     try {
@@ -3411,7 +3417,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       }
     json listing = json::array();
     for (const auto* model : catalog.all()) {
-      auto pulled = pulled_precisions(*model);
+      auto pulled = pulled_precisions(*model, asked);
       const auto device = device_for(asked, model, {}, args.text_encoder);
       json precisions = json::array(), devices = json::array();
       for (const auto& choice : choices) {
@@ -3435,11 +3441,12 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
           // Inventory includes packs prepared for another device. Only offer to run a matching pack.
           entry["prepared"] = available && converted(precision, named.backend, converted_dir(home, *model, precision));
         } else if (const auto bytes = download_size(precision.files)) {
-          auto missing = precision.files;  // precisions share files
+          const auto& own = installed_form(home, *model, precision, named.backend);
+          auto missing = own.files;  // precisions share files
           std::erase_if(missing, [&](const auto& file) { return files_cached(files_dir, {file}); });
           entry["download_bytes"] = bytes;
           entry["missing_bytes"] = download_size(missing);
-          if (!cached(precision, files_dir))
+          if (&own == &precision && !cached(precision, files_dir))
             if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(*model, precision).cache_key))
               entry["partial_bytes"] = left;
         }
@@ -3496,7 +3503,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     for (const auto* model : catalog.all()) {
       if (model->kind != "speech" || (only ? model != only : !allowed.empty() && !allowed.contains(model->id))) continue;
       // A named model can be inspected before download. Without a selector, combine installed packs only.
-      const auto tags = only ? std::vector{tag} : pulled_precisions(*model);
+      const auto tags = only ? std::vector{tag} : pulled_precisions(*model, {});
       if (tags.empty()) continue;
       if (const auto voice = model->params.find("voice"); voice != model->params.end()) {
         for (const auto& key : tags) {

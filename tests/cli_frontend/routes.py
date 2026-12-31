@@ -121,10 +121,13 @@ class Runner(BaseHTTPRequestHandler):
             assert body.get("reference_text", "own recording") == body["input"], body
             return self.reply(wav_bytes(), "audio/wav")
         assert body["model"] == "fake-voice" and "weights" not in body, body
-        if body["input"] in ("say this", "say it slowly", "say it in a second"):
+        if body["input"] in ("say this", "say it slowly", "say it when seen"):
             if body["input"] != "say this":
                 Path("speaking").touch()
-                time.sleep(30 if body["input"] == "say it slowly" else 1)
+                give_up = time.monotonic() + 30
+                # "when seen": the test removes the file after it has looked at this process.
+                while time.monotonic() < give_up and (body["input"] == "say it slowly" or Path("speaking").exists()):
+                    time.sleep(0.02)
             assert body.get("voice", "calm") == "calm", body
             return self.reply(wav_bytes(), "audio/wav")
         assert body["stream_format"] == "audio", body
@@ -857,8 +860,9 @@ def test_mcp(executable, root):
         write(process, "notifications/cancelled", dict(requestId=100))
         assert stopped(), runners()
         assert call("transcribe", audio="ref.wav") == "hello world"
-        slow(process, 103, "say it in a second", save_as="late.wav")
+        slow(process, 103, "say it when seen", save_as="late.wav")
         (root / "late.wav").write_text("a new file of the user")
+        (root / "speaking").unlink()  # now the model may answer
         assert answer(process)["result"]["isError"] and (root / "late.wav").read_text() == "a new file of the user"
         slow(process, 102)
         process.stdin.close()

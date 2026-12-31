@@ -204,7 +204,6 @@ An NVIDIA build also writes a `-runtime` archive with the CUDA libraries. If you
 
 | Model | Extra step | Command |
 |---|---|---|
-| [Mithi](models/mithi.md) | Prepare the model pack | `python3 tools/get_model.py mithi --backend cpu` (`cuda` on NVIDIA, `rocm` on AMD) |
 | [MiniMax-H3-Image](models/minimax-h3.md) | Convert the publisher weights | `python3 tools/get_model.py minimax-h3 --backend cpu` |
 
 ### Qwen3-TTS 1.7B

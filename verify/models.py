@@ -230,19 +230,19 @@ class Checker:
                 yield "transcribe", [str(self.speech("english", SENTENCE))], \
                     lambda r: judge_words(SENTENCE, r.get("text", ""), 0.15)
         if "tts" in tasks:
-            path = out / "speech.wav"
+            speech = out / "speech.wav"
             described = manifest.get("features", {}).get("voice_design") == "now" and "clone" not in tasks
             extra = ["--instructions", "A calm, warm female voice."] if described else []  # VoiceDesign speaks only from a description
-            yield "tts", [sentence, *extra, "-o", str(path)], lambda _: spoken(path, sentence, language)
+            yield "tts", [sentence, *extra, "-o", str(speech)], lambda _: spoken(speech, sentence, language)
         if "clone" in tasks and manifest["kind"] == "speech":
-            path = out / "clone.wav"
+            clone = out / "clone.wav"
             reference = self.speech("english", SENTENCE)
             extra = ["--in", f"ref_audio={reference}"]
             if "ref_text" in inputs:
                 text_file = self.work / "english.txt"
                 text_file.write_text(SENTENCE, encoding="utf-8")
                 extra += ["--in", f"ref_text={text_file}"]
-            yield "clone", [SECOND, *extra, "-o", str(path)], lambda _: spoken(path, SECOND, "en")
+            yield "clone", [SECOND, *extra, "-o", str(clone)], lambda _: spoken(clone, SECOND, "en")
         if manifest["kind"] == "image":
             first, edit = out / "image.png", out / "edit.png"
             yield "t2i", ["A red apple on a wooden table, studio photo", "--seed", "1", "-o", str(first)], \
@@ -370,6 +370,15 @@ def selftest():
     done = "ERROR SUMMARY: 0 errors"
     assert memory_errors([done, done]) == (0, "") and memory_errors([done, "killed"])[1] and memory_errors([])[1]
     assert memory_errors([done, "ERROR SUMMARY: 2 errors"])[0] == 2
+    with tempfile.TemporaryDirectory() as folder:
+        checker = Checker(None, folder)
+        checker.speech = lambda name, *_: Path(folder, name)
+        both = {"id": "both", "kind": "speech", "tasks": ["tts", "clone"], "inputs": {}}
+        for task, arguments, judge in list(checker.checks(both, "both")):  # listed first, as check_model does
+            made = Path(arguments[arguments.index("-o") + 1])
+            made.write_bytes(b"RIFF\0\0\0\0WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 24000, 48000, 2, 16) + b"data" + bytes(4))
+            assert "0.0 s of sound" in judge({})[1], f"{task} must judge the file it made"
+            made.unlink()
     assert cosine([1, 0], [1, 0]) > 0.99 and abs(cosine([1, 0], [0, 1])) < 1e-9
     one = {"precisions": {"f32": {"backends": ["cpu"], "default_on": ["cpu"]}, "q": {"backends": ["cuda"]}}}
     assert offered(one, "cpu") == ["f32"] and default_precision(one, "cpu") == "f32" and offered(one, "metal") == []

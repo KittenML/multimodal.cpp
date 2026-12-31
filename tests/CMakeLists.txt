@@ -341,6 +341,7 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
   endif()
   mm_add_test(mm_bundled_dlls_test SOURCES bundled_dlls_test.cc LABELS cpu)
   target_include_directories(mm_bundled_dlls_test PRIVATE "${catalog_source}")
+  mm_add_test(mm_mithi_weights_test SOURCES mithi_weights_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
   mm_add_test(mm_media_fields_test SOURCES media_fields_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
   target_include_directories(mm_media_fields_test PRIVATE "${PROJECT_SOURCE_DIR}/server/src")
   target_compile_definitions(mm_media_fields_test PRIVATE MM_CATALOG_DIR="${PROJECT_SOURCE_DIR}/models/catalog")
@@ -409,9 +410,9 @@ if(NOT MSVC AND NOT WIN32 AND NOT ANDROID AND NOT IOS)
 endif()
 
 # Mithi's native text front end. Its word tables are written from the publisher's packages, so the comparison with the
-# reference's output runs only with a prepared pack: -DMM_MITHI_FE_DATA=<pack>/mithi_fe_data
+# reference's output runs only with them: -DMM_MITHI_FE_DATA=<mithi-v1-flash-text.tar, extracted>/mithi_fe_data
 if(TARGET mithi_fe_cli)
-  set(MM_MITHI_FE_DATA "" CACHE PATH "mithi_fe_data/ of a prepared Mithi pack, for mm_mithi_norm_test")
+  set(MM_MITHI_FE_DATA "" CACHE PATH "mithi_fe_data/ of Mithi's text data, for mm_mithi_norm_test")
   set(_cases "${PROJECT_SOURCE_DIR}/models/mithi/phone/tests/norm_cases.jsonl")
   if(MM_MITHI_FE_DATA)
     add_test(NAME mm_mithi_norm_test COMMAND mithi_fe_cli norm --data "${MM_MITHI_FE_DATA}" --inp "${_cases}")

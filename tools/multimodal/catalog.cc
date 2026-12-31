@@ -334,6 +334,13 @@ Model load_model(const std::filesystem::path& path) {
         precision.backend_platforms.emplace(backend, std::move(names));
       }
     }
+    if (const auto patch = entry.find("converted_config"); patch != entry.end()) {
+      auto earlier = std::make_shared<Precision>(precision);
+      earlier->source = "convert";
+      earlier->files.clear();
+      earlier->server_config.merge_patch(*patch);
+      precision.earlier = std::move(earlier);
+    }
     model.precisions.emplace(tag, std::move(precision));
   }
   add_text_encoders(model, doc.value("text_encoders", json::object()));
@@ -914,15 +921,6 @@ std::filesystem::path converted_dir(const std::filesystem::path& home, const Mod
   return std::filesystem::absolute(home / "converted" / model.id / precision.tag);
 }
 
-std::string convert_command(const Precision& precision, std::string_view backend) {
-  auto command = precision.convert_command;
-  constexpr std::string_view token = "$backend";
-  // Android's CPU engine reads a pack of its own (Mithi), which the converter calls "android".
-  if (backend == "cpu" && std::string_view(cpu_platform()) == "android-arm64") backend = "android";
-  if (const auto at = command.find(token); at != std::string::npos) command.replace(at, token.size(), backend);
-  return command;
-}
-
 namespace {
 
 // The "$file:" paths in the config a converted precision runs with on `backend`.
@@ -989,6 +987,12 @@ bool converted(const Precision& precision, std::string_view backend, const std::
   return true;
 }
 
+const Precision& installed_form(const std::filesystem::path& home, const Model& model, const Precision& precision,
+                                std::string_view backend) {
+  return precision.earlier && converted(*precision.earlier, backend, converted_dir(home, model, precision)) ? *precision.earlier
+                                                                                                           : precision;
+}
+
 bool converted_any(const Precision& precision, const std::filesystem::path& dir) {
   if (precision.backends.empty()) return converted(precision, "", dir);
   return std::any_of(precision.backends.begin(), precision.backends.end(),
@@ -996,7 +1000,7 @@ bool converted_any(const Precision& precision, const std::filesystem::path& dir)
 }
 
 std::string conversion_hint(const Precision& precision, std::string_view backend, const std::filesystem::path& dir) {
-  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + convert_command(precision, backend) +
+  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + precision.convert_command +
                      "; then copy the contents of the folder it prints (FOLDER) to " + dir.string();
 #if defined(__ANDROID__)
   hint += " (over adb: adb push FOLDER/. " + dir.string() + ")";
@@ -1288,14 +1292,10 @@ std::string render_show(const Model& model) {
     out << "\nMEMORY\n";
     table(out, memory);
   }
-  const auto by_backend = [](std::string_view command) { return command.find("$backend") != std::string_view::npos; };
-  if (!model.convert_command.empty() && !by_backend(model.convert_command))
+  if (!model.convert_command.empty())
     out << "Prepare with " << model.convert_command << '\n';
   for (const auto& [tag, precision] : model.precisions) {
-    if (by_backend(precision.convert_command)) {
-      for (const auto& backend : precision.backends)
-        out << "Prepare " << tag << " on " << backend << " with " << convert_command(precision, backend) << '\n';
-    } else if (!precision.convert_command.empty() && precision.convert_command != model.convert_command) {
+    if (!precision.convert_command.empty() && precision.convert_command != model.convert_command) {
       out << "Prepare " << tag << " with " << precision.convert_command << '\n';
     }
   }

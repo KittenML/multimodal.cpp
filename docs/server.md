@@ -113,7 +113,7 @@ curl -fsS http://127.0.0.1:8000/v1/models/kokoro
 | `GET /v1/models/loaded` | Loaded models |
 | `POST /v1/models/unload` | Unloads `{"model":"kokoro"}` or `{"model":"kokoro:f32"}`, on one `device` if you name it. Returns the models in `unloaded` and `busy` |
 | `GET /v1/audio/voices?model=kokoro` | Voices of a model. Yours have `"saved":true` |
-| `GET /v1/system` † | Devices, memory and disk space in GB |
+| `GET /v1/system` † | Devices, memory and disk space in GB. `virtual_gpu` says that a virtual Mac uses the CPU, because its GPU cannot run the models |
 | `GET /v1/requests` † | The last 100 requests, with time, status and error. Never the text, sound or pictures |
 
 † Only from this computer: not with a network `--host`, from a container, or from a web page of another address or port.

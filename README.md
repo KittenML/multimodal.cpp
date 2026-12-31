@@ -149,7 +149,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Speech | [`kitten-tts-nano-0.8`](docs/models/kittentts.md) | f32, int8 | CPU, CUDA (Linux) |
 | Speech | [`kokoro`](docs/models/kokoro.md) | f32, bf16, f16, q4_k, f32-multilingual | CPU, CUDA, ROCm, Metal |
 | Speech | [`kyutai`](docs/models/kyutai.md) | bf16 | CPU |
-| Speech | [`mithi`](docs/models/mithi.md) † | f32 | CPU, CUDA, ROCm |
+| Speech | [`mithi`](docs/models/mithi.md) | f32 | CPU, CUDA, ROCm |
 | Speech | [`omnivoice`](docs/models/omnivoice.md) | q8_0 | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-base`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-base-1.7b`](docs/models/qwen3-tts.md#17b-base) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |

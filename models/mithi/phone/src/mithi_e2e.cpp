@@ -29,6 +29,7 @@
 #include "backend/cpu/ops/work_split.hpp"
 #include "bench_common.hpp"
 #include "engine/model.hpp"
+#include "../../decoder_source.h"
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -38,40 +39,9 @@
 
 namespace {
 
-// ------------------------------------------------------------------ weights (MSW1)
-struct Ten { std::vector<int> dims; std::vector<float> f; std::vector<uint16_t> h; size_t n = 0; };
-std::unordered_map<std::string, Ten> g_w;
-
-void load_msw(const std::string& path) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) throw std::runtime_error("cannot open " + path);
-    char magic[4];
-    uint32_t cnt;
-    if (std::fread(magic, 1, 4, f) != 4 || std::memcmp(magic, "MSW1", 4) || std::fread(&cnt, 4, 1, f) != 1)
-        throw std::runtime_error("bad msw");
-    for (uint32_t i = 0; i < cnt; ++i) {
-        uint16_t nl;
-        uint8_t dt, nd;
-        if (std::fread(&nl, 2, 1, f) != 1) throw std::runtime_error("msw truncated");
-        std::string name(nl, '\0');
-        if (std::fread(name.data(), 1, nl, f) != nl || std::fread(&dt, 1, 1, f) != 1 || std::fread(&nd, 1, 1, f) != 1)
-            throw std::runtime_error("msw truncated");
-        Ten t;
-        t.dims.resize(nd);
-        if (nd && std::fread(t.dims.data(), 4, nd, f) != nd) throw std::runtime_error("msw truncated");
-        t.n = 1;
-        for (int d : t.dims) t.n *= (size_t)d;
-        if (dt == 1) {
-            t.h.resize(t.n);
-            if (std::fread(t.h.data(), 2, t.n, f) != t.n) throw std::runtime_error("msw truncated");
-        } else {
-            t.f.resize(t.n);
-            if (std::fread(t.f.data(), 4, t.n, f) != t.n) throw std::runtime_error("msw truncated");
-        }
-        g_w[name] = std::move(t);
-    }
-    std::fclose(f);
-}
+// ------------------------------------------------------------------ weights
+using mithi::Ten;
+mithi::Store g_w;
 
 inline float bf2f(uint16_t v) {
     uint32_t u = (uint32_t)v << 16;
@@ -850,7 +820,7 @@ int main(int argc, char** argv) {
         const std::string voice = mb::arg(argc, argv, "--voice", "charvi");
         const bool dump = mb::flag(argc, argv, "--dump");
         const double t0 = mb::now_s();
-        load_msw(mb::arg(argc, argv, "--msw"));
+        mithi::load_msw(mb::arg(argc, argv, "--msw"), g_w);
         Bert bert; bert.init();
         WriterEnc wenc; wenc.init();
         WriterDec wdec; wdec.init();

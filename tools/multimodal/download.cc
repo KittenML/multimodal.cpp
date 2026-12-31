@@ -1424,6 +1424,7 @@ const Precision* cached_variant(const fs::path& files_dir, const Precision& prec
 
 bool pulled(const fs::path& home, const fs::path& files_dir, const Model& model, const Precision& precision) {
   if (needs_conversion(model, precision)) return converted_any(precision, converted_dir(home, model, precision));
+  if (precision.earlier && pulled(home, files_dir, model, *precision.earlier)) return true;
   return cached_variant(files_dir, precision) != nullptr;  // with any of its text encoders
 }
 
@@ -1732,6 +1733,7 @@ std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, cons
       removed += remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
     for (const auto& [name, other] : precision.other_encoders)  // what was pulled with another text encoder
       removed += remove_files(files_dir, other->files, {}, download_options(model, *other).cache_key, options);
+    if (precision.earlier) removed += remove_weights(home, files_dir, model, *precision.earlier, options);
     return removed + remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
   }
   // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.

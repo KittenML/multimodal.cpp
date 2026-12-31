@@ -69,6 +69,8 @@ std::string utf8(const std::filesystem::path& path);
 // running: false for a download or a removal, which may name a GPU that is hidden.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {},
                      std::string_view text_encoder = {}, bool served = false, bool running = true);
+// The Metal package in a macOS virtual machine whose virtual GPU ggml's kernels do not run on. The CPU is used there.
+bool unusable_virtual_gpu();
 // Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked until the drivers answer.
 std::vector<Choice> device_choices();
 // The device that a request names, which has to be one of device_choices().

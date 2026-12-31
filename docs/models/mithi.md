@@ -2,16 +2,13 @@
 
 ## Run it
 
-`pull` prints how to prepare the model on a computer with Python. See [model builds](../build.md#model-builds).
+On Windows, first install the current [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). With an older one, Mithi does not run.
 
 ```sh
 multimodal pull mithi
 ```
 
 Then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
-
-- On Windows, first install the current [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-- A model that you prepared before version 0.1.7 has to be removed with `multimodal rm mithi` and prepared again.
 
 ### Text to speech
 
@@ -30,7 +27,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Preset voices
 
-The desktop packs offer `charvi` and `satvik`.
+Choose `charvi` or `satvik`.
 
 ```sh
 multimodal run mithi 'Hello from Mithi.' --voice satvik -o speech.wav
@@ -45,7 +42,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Languages
 
-Set the language to match the text. The Linux CPU pack accepts English and Hindi.
+Set the language to match the text: `en` (English), `hi` (Hindi), `bn` (Bengali), `gu` (Gujarati), `kn` (Kannada), `ml` (Malayalam), `mr` (Marathi), `or` (Odia), `pa` (Punjabi), `ta` (Tamil) or `te` (Telugu).
 
 ```sh
 multimodal run mithi 'नमस्ते, आप कैसे हैं? आज मौसम बहुत अच्छा है। चलिए बाहर चलते हैं।' --voice charvi --language hi -o hindi.wav
@@ -60,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Long text
 
-On Linux CPU, long text is spoken in pieces and joined in one WAV. Save the text as `passage.txt`. The HTTP example uses `jq`.
+Long text is spoken in pieces and joined in one WAV. Save the text as `passage.txt`. The HTTP example uses `jq`.
 
 ```sh
 multimodal run mithi passage.txt -o long.wav

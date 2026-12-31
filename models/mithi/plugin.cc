@@ -11,7 +11,8 @@
 // (Maya normaliser, misaki/espeak-ng G2P, SentencePiece) runs in out-of-process helpers: the native mithi_fe_native
 // (phone/frontend.cmake), which starts the GPL espeak-ng helper as a further process (never loaded here).
 //
-// Load: desc->pack = the pack directory (tools/export_mithi_pack.py); options_json:
+// Load: desc->pack = the published GGUF, with options_json {"text": the text data archive (tools/mithi_pack_to_gguf.py)}.
+// Or desc->pack = a pack directory converted on this computer, with its own weights. options_json:
 //   {"assets": "/path/to/fe_assets", "helpers": 2, "cpus": "0-4,6-10", "helper_cpus": "", "slots": 0, "rule": "v7", "timing_log": false,
 //    "default_voice": "charvi", "default_language": "en"}
 // "helper_python" + "helper_script" (.../mithi_fe_helper.py) run the Python reference front end instead.
@@ -29,6 +30,7 @@
 #include <nlohmann/json.hpp>
 
 #include "mithi/engine.h"
+#include "vc/data_archive.h"
 #include "vc/model.h"
 #include "vc/registry.h"
 #if !defined(MM_MITHI_PHONE_ENGINE)
@@ -272,6 +274,14 @@ class MithiPlugin final : public vc::ModelPlugin {
         }
         mithi::EngineConfig c;
         c.pack_dir = ctx.desc->pack;
+        try {
+            if (o.contains("text")) {
+                c.weights = c.pack_dir;
+                c.pack_dir = vc::resolve_data_dir(o["text"].get<std::string>());
+            }
+        } catch (const std::exception& e) {
+            return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("mithi: ") + e.what());
+        }
         c.assets_dir = o.value("assets", c.pack_dir + "/assets");
         c.helper_python = o.value("helper_python", std::string("python3"));
         c.helper_script = o.value("helper_script", c.pack_dir + "/frontend/mithi_fe_helper.py");
@@ -283,8 +293,7 @@ class MithiPlugin final : public vc::ModelPlugin {
             if (!std::filesystem::exists(std::filesystem::path(c.assets_dir) / "vocab.json", ec))
                 return Status::Error(MM_ERR_INVALID_ARGUMENT,
                                      "mithi: no text front-end data in " + c.assets_dir +
-                                         " (prepare the model pack again: run `multimodal rm mithi`, then `multimodal pull "
-                                         "mithi`, and follow its instructions)");
+                                         " (run `multimodal rm mithi`, then `multimodal pull mithi`)");
         }
 #endif
         c.helpers = o.value("helpers", 2);

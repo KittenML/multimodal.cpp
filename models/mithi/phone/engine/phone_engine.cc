@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -100,14 +101,24 @@ class PhoneEngine final : public Engine {
     // The caller's environment wins (setenv overwrite = 0).
     setenv("KITTEN_FP32_CONV1D_DIRECT", opt.value("conv1d_direct", std::string("1")).c_str(), 0);
     try {
-      load_msw(P + "/mithi_small.msw");
+      std::unique_ptr<GgufPack> gguf;
+      std::optional<DecoderSource> source;
+      std::string decoder = P + "/mithi_decoder_fp32.bin";
+      if (cfg.weights.empty()) {
+        load_msw(P + "/mithi_small.msw", g_w);
+      } else {
+        decoder = cfg.weights;
+        gguf = std::make_unique<GgufPack>(decoder);
+        load_gguf_small(*gguf, g_w);
+        source.emplace(decoder, gguf.get());
+      }
       bert_.init();
       wenc_.init();
       wdec_.init();
       tenc_.init();
       // memory_mode option: "latency" (initial measured default) | "low" (tts08 low-memory mode; same direct conv)
       const std::string mm = opt.value("memory_mode", std::string(std::getenv("MITHI_PHONE_MEMORY_MODE") ? std::getenv("MITHI_PHONE_MEMORY_MODE") : "latency"));
-      dec_ = std::make_unique<InferenceModel>(P + "/mithi_decoder_fp32_arch.json", P + "/mithi_decoder_fp32.bin",
+      dec_ = std::make_unique<InferenceModel>(P + "/mithi_decoder_fp32_arch.json", decoder,
                                               mm == "low" ? InferenceMemoryMode::LowMemory : mm == "extreme" ? InferenceMemoryMode::ExtremeLowMemory : InferenceMemoryMode::Latency);
     } catch (const std::exception& e) {
       *err = std::string("mithi-phone: load: ") + e.what();

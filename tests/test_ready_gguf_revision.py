@@ -77,5 +77,14 @@ class MixedRevisions(unittest.TestCase):
         self.assertEqual(self.calls[-1], (self.repository, self.old, "latest/file", self.hashes["latest/file"]))
 
 
+class PinnedPacks(unittest.TestCase):
+    def test_every_pack_has_the_commit_that_holds_it(self):
+        """All packs were uploaded after the release's own revision, so a pull without their commit gets a 404."""
+        release = ready_gguf._RELEASE
+        for pack in sorted(set(release["packed"].values())):
+            self.assertRegex(release["file_revisions"].get(pack, ""), "^[0-9a-f]{40}$",
+                             f"{pack}: upload it, then run the tool that made it with --pin COMMIT")
+
+
 if __name__ == "__main__":
     unittest.main()

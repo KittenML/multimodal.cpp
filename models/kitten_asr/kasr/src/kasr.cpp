@@ -181,10 +181,27 @@ std::string own_dir() {
     return "";
 }
 
-int32_t argmax(const float * logits, int32_t n) {
+int32_t argmax(const float * logits, int32_t n, bool blocks) {
     int32_t best = 0;
     float bv = logits[0];
-    for (int32_t i = 1; i < n; i++) {
+    int32_t i = 1;
+    // 64 at a time: compilers vectorize the comparisons but not the search, and the vocabulary is read for every token
+    for (; blocks && i + 64 <= n; i += 64) {
+        int32_t above = 0;
+        for (int32_t j = i; j < i + 64; j++) {
+            above |= logits[j] > bv;
+        }
+        if (!above) {
+            continue;
+        }
+        for (int32_t j = i; j < i + 64; j++) {
+            if (logits[j] > bv) {
+                bv = logits[j];
+                best = j;
+            }
+        }
+    }
+    for (; i < n; i++) {
         if (logits[i] > bv) {
             bv = logits[i];
             best = i;
@@ -1171,7 +1188,7 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
     out->n_prompt = n_past;
     if (prompt_cancelled()) return 0;
 
-    int32_t cur = argmax(llama_get_logits_ith(c->lctx, -1), c->n_vocab);
+    int32_t cur = argmax(llama_get_logits_ith(c->lctx, -1), c->n_vocab, c->params.use_gpu);
     llama_batch_ext * batch = llama_batch_ext_init(c->lctx);
     int32_t finish = 1;
     const int32_t room = c->n_ctx - 1;
@@ -1193,7 +1210,7 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
             for (int32_t j = 0; j < k; j++) {
                 c->tokens.push_back(draft[j]);
                 acc++;
-                int32_t pred = argmax(llama_get_logits_ith(c->lctx, j), c->n_vocab);
+                int32_t pred = argmax(llama_get_logits_ith(c->lctx, j), c->n_vocab, c->params.use_gpu);
                 if (j + 1 < k && draft[j + 1] == pred && !llama_vocab_is_eog(c->vocab, pred)) {
                     continue;
                 }
@@ -1268,11 +1285,11 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
                 return 0;
             }
             int32_t n = 0;           // candidates (feed[1..]) greedy decoding agrees with
-            int32_t pred = argmax(llama_get_logits_ith(c->lctx, 0), c->n_vocab);
+            int32_t pred = argmax(llama_get_logits_ith(c->lctx, 0), c->n_vocab, c->params.use_gpu);
             while (n + 1 < (int32_t) feed.size() && pred == feed[n + 1] && !llama_vocab_is_eog(c->vocab, pred)) {
                 c->tokens.push_back(feed[n + 1]);
                 n++;
-                pred = argmax(llama_get_logits_ith(c->lctx, n), c->n_vocab);
+                pred = argmax(llama_get_logits_ith(c->lctx, n), c->n_vocab, c->params.use_gpu);
             }
             if (sout) {
                 sout->resyncs++;
@@ -1291,7 +1308,7 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
         }
         n_past++;
         out->n_steps++;
-        cur = argmax(llama_get_logits_ith(c->lctx, -1), c->n_vocab);
+        cur = argmax(llama_get_logits_ith(c->lctx, -1), c->n_vocab, c->params.use_gpu);
     }
     out->decode_ms = ms_since(td);
     llama_batch_ext_free(batch);
@@ -1466,7 +1483,7 @@ static int batch_start(kasr_ctx * c, batch_slot & sl, int32_t s, int32_t w, cons
     r.n_prompt = n_past;
     sl.win = w;
     sl.n_past = n_past;
-    sl.cur = argmax(llama_get_logits_ith(c->lctx_b, -1), c->n_vocab);
+    sl.cur = argmax(llama_get_logits_ith(c->lctx_b, -1), c->n_vocab, c->params.use_gpu);
     return 1;
 }
 
@@ -1495,22 +1512,26 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
                                   std::max(0, max_new_tokens[i]) + 1);
     }
     const int32_t ctx_seq = std::min((need + 255) / 256 * 256, std::max(256, c->adaptive_ctx ? c->params.n_ctx : c->n_ctx));
-    c->lctx_b = make_batch_ctx(c, n_slots, ctx_seq);
-    if (!c->lctx_b) {
-        set_error("could not create the batch decoding context: " + g_error);
-        return 0;
-    }
     // The encoder's and ggml's own buffers still grow during the call (0.2 GB measured), and ggml ends the process when
-    // the card is full. Leave them room.
-    size_t mem_free = 0, mem_total = 0;
-    if (ggml_backend_dev_t gpu = c->params.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr) {
-        ggml_backend_dev_memory(gpu, &mem_free, &mem_total);
-    }
-    if (mem_total && mem_free < (size_t) 512 << 20) {
+    // the card is full. Leave them room: where that or the context itself does not fit, decode four together, then
+    // half as many (halving 5 to 7 slots would leave fewer than four).
+    for (;; n_slots = n_slots > 4 ? 4 : n_slots / 2) {
+        c->lctx_b = make_batch_ctx(c, n_slots, ctx_seq);
+        size_t mem_free = 0, mem_total = 0;
+        if (ggml_backend_dev_t gpu = c->params.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr) {
+            ggml_backend_dev_memory(gpu, &mem_free, &mem_total);
+        }
+        if (c->lctx_b && (!mem_total || mem_free >= (size_t) 512 << 20)) {
+            break;
+        }
+        const std::string why = c->lctx_b ? "less than 512 MB of GPU memory would be left"
+                                          : "could not create the batch decoding context: " + g_error;
         llama_free(c->lctx_b);
         c->lctx_b = nullptr;
-        set_error("less than 512 MB of GPU memory would be left");
-        return 0;
+        if (n_slots <= 2) {
+            set_error(why);
+            return 0;
+        }
     }
     const int32_t room = ctx_seq - 1;
     std::memset(out, 0, sizeof(kasr_result) * (size_t) n);
@@ -1520,6 +1541,11 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
     std::vector<batch_slot> slots((size_t) n_slots);
     std::vector<int32_t> rest;          // windows whose prompt did not fit a slot
     llama_batch_ext * batch = llama_batch_ext_init(c->lctx_b);
+    // Q4_K products can round differently when a step has extra rows, changing words. Keep the original row order.
+    const auto & weights = llama_internal_get_tensor_map(c->model);
+    const bool fill_gaps = c->params.use_gpu && std::none_of(weights.begin(), weights.end(), [](const auto & entry) {
+        return entry.second && entry.second->type == GGML_TYPE_Q4_K;
+    });
     int32_t next = 0;
     bool ok = true;
     const auto stopped = [&] {
@@ -1553,44 +1579,49 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
             break;
         }
         llama_batch_ext_clear(batch);
-        int32_t n_active = 0;
+        int32_t n_active = 0, last = 1;     // last: the highest sequence this step must reach
         for (int32_t s = 0; s < n_slots; s++) {
-            batch_slot & sl = slots[(size_t) s];
-            if (sl.win < 0) {
-                continue;
+            if (slots[(size_t) s].win >= 0) {
+                n_active++;
+                last = std::max(last, s);
             }
-            sl.idx = llama_batch_ext_add_token(batch, s, sl.cur);
-            if (sl.idx < 0) {
-                set_error("decoder batch is full");
-                ok = false;
-                break;
-            }
-            llama_pos pos = sl.n_past;
-            llama_batch_ext_set_pos(batch, sl.idx, &pos);
-            llama_batch_ext_set_output_logits(batch, sl.idx, true);
-            n_active++;
         }
-        if (!ok || n_active == 0) {
+        if (n_active == 0) {
+            break;
+        }
+        // llama.cpp splits a step at every gap in sequence IDs. Filling the gaps avoids another pass over the
+        // weights for each split. A lone window always gets a second row to stay on the batched kernels.
+        const auto add_row = [&](int32_t s, bool live) {
+            if (!live) {
+                llama_memory_seq_rm(llama_get_memory(c->lctx_b), s, -1, -1);
+            }
+            const int32_t i = llama_batch_ext_add_token(batch, s, live ? slots[(size_t) s].cur : 0);
+            llama_pos pos = live ? slots[(size_t) s].n_past : 0;
+            if (i < 0 || !llama_batch_ext_set_pos(batch, i, &pos)) {
+                set_error("decoder batch is full");
+                return false;
+            }
+            if (live) {
+                slots[(size_t) s].idx = i;
+                llama_batch_ext_set_output_logits(batch, i, true);
+            }
+            return true;
+        };
+        for (int32_t s = 0; s <= last && ok; s++) {
+            const bool live = s < n_slots && slots[(size_t) s].win >= 0;
+            if (live || fill_gaps) {
+                ok = add_row(s, live);
+            }
+        }
+        if (ok && !fill_gaps && n_active == 1) {
+            ok = add_row(slots[0].win < 0 ? 0 : 1, false);
+        }
+        if (!ok) {
             break;
         }
         if (stopped()) {
             ok = false;
             break;
-        }
-        // A step is never one row: with one row ggml takes its single-token kernels (matrix-vector products and,
-        // from 512 cached positions, attention split across threads), whose summation order differs from the
-        // batched ones. A throwaway row in a free slot's sequence keeps every step on the batched kernels, so a window's
-        // text does not depend on which other windows share its steps (or on being alone at the end of a list).
-        if (n_active == 1) {
-            const llama_seq_id pad_seq = slots[0].win < 0 ? 0 : 1;
-            llama_memory_seq_rm(llama_get_memory(c->lctx_b), pad_seq, -1, -1);
-            int32_t pi = llama_batch_ext_add_token(batch, pad_seq, 0);
-            llama_pos p0 = 0;
-            if (pi < 0 || !llama_batch_ext_set_pos(batch, pi, &p0)) {
-                set_error("decoder batch is full");
-                ok = false;
-                break;
-            }
         }
         auto t = std::chrono::steady_clock::now();
         pause_other_pool(c, true);   // every step here runs on the batch pool (a lone window has its padding row)
@@ -1610,7 +1641,7 @@ int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * co
             r.decode_ms += share;
             r.n_steps++;
             sl.n_past++;
-            sl.cur = argmax(llama_get_logits_ith(c->lctx_b, sl.idx), c->n_vocab);
+            sl.cur = argmax(llama_get_logits_ith(c->lctx_b, sl.idx), c->n_vocab, c->params.use_gpu);
             if (!batch_needs_step(c, sl, max_new_tokens[sl.win], room, r)) {
                 sl.win = -1;
             }

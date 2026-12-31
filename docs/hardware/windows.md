@@ -48,7 +48,7 @@ These models run on the CPU.
 
 | Kind | Models |
 |---|---|
-| Speech | KittenTTS 0.8, KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, Mithi V1 Flash †, Sano, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo |
+| Speech | KittenTTS 0.8, KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, Mithi V1 Flash, Sano, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and Hindi (NeMo), Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR |
 | Speaker analysis | Nemotron 3 Diarization, WeSpeaker |
 | Audio classification | AST |
