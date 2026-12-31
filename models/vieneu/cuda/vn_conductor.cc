@@ -140,9 +140,8 @@ void Conductor::loop() {
         }
       }
       if (prof) tp = mono_ms();
-      for (auto& a : admits) {
-        ++p_adm;
-        stats_.queued.fetch_sub(1);
+      for (size_t ai = 0; ai < admits.size(); ++ai) {
+        auto& a = admits[ai];
         auto& req = a.first;
         if (req->cancelled.load()) continue;
         int slot = -1;
@@ -151,6 +150,16 @@ void Conductor::loop() {
             slot = s;
             break;
           }
+        // no memory for one more slot: the rest wait for a slot in use to free
+        if (!req->cancelled.load() && !e_->ensure_room(slot, req->chunks[a.second].ids.size(), req->voice) &&
+            std::any_of(rows_.begin(), rows_.end(), [](const Row& r) { return r.req != nullptr; })) {
+          std::lock_guard<std::mutex> lk(mu_);
+          pending_.insert(pending_.begin(), admits.begin() + ai, admits.end());
+          break;
+        }
+        ++p_adm;
+        stats_.queued.fetch_sub(1);
+        if (req->cancelled.load()) continue;
         const Chunk& ch = req->chunks[a.second];
         RowParams p = req->params;
         p.cap = ch.cap;
@@ -161,7 +170,8 @@ void Conductor::loop() {
         p.seed = z ^ (z >> 31);
         const std::string err = e_->admit(slot, ch.ids, req->voice, p);
         if (!err.empty()) {
-          if (!req->cancelled.exchange(true)) push_out(OutItem{req, {}, a.second, true, MM_ERR_INVALID_REQUEST, err});
+          const int code = err == "out of GPU memory" ? MM_ERR_GPU_MEMORY_LIMIT : MM_ERR_INVALID_REQUEST;
+          if (!req->cancelled.exchange(true)) push_out(OutItem{req, {}, a.second, true, code, err});
           continue;
         }
         e_->codec_reset(slot);
