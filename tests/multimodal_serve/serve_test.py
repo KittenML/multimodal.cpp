@@ -190,7 +190,10 @@ class Router:
             if gpus:
                 precision.update(backends=["cpu", "cuda"], default_on=["cpu", "cuda"])
             manifest.pop("convert_command", None)
-            manifest.update(aliases=[], runner=stand_in["runner"], precisions={"q8_0": precision}, text_encoders={}, source="hf",
+            precisions = {"q8_0": precision}
+            if name == "kokoro":  # the one with the Japanese voices
+                precisions["f32-multilingual"] = {**precision, "default_on": []}
+            manifest.update(aliases=[], runner=stand_in["runner"], precisions=precisions, text_encoders={}, source="hf",
                             server_model=f"fake-speakers-{name}" if name in SPEAKERS else stand_in["server_model"])
             (self.catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
         if whisper_weights:
@@ -2881,6 +2884,13 @@ def websocket_deferred(router):
         refused = json.loads(ws_frame(stream)[1])["error"]
         assert refused["code"] == "model_not_found", refused
     listed(router, refused["message"], 101)
+    # A model that must be told the language gets the one of its catalog entry, as with a recording, unless one is named.
+    for named, language in (({}, "hi"), ({"language": "bn"}, "bn")):
+        with ws_connect(router, f"{ASR}/stream") as (conn, stream):
+            ws_frame(stream)
+            ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "indic-conformer-nemo-hi", **named}}).encode())
+            session = json.loads(ws_frame(stream)[1])["session"]
+            assert session == {"model": RUNNERS["whisper"], "language": language}, session
     # An OpenAI Realtime client names the model deep in its session settings, and its message goes on unchanged.
     update = {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
         "transcription": {"model": "whisper"}}}}}
@@ -4517,6 +4527,134 @@ def page_speech(router):
         assert until("asked.join()") == "af_heart+af_bella,af_heart+af_bella"
 
 
+def defaults(router):
+    """What a request for speech or a transcript leaves out gets the catalog's default, also at /v1/generate."""
+    design = "qwen3-tts-design-1.7b"
+    for route, text in ((SPEECH, "input"), ("/v1/generate", "prompt")):
+        sent = expect_ok(router.request(route, {"model": design, text: "Hello."}))["request"]
+        assert sent["instructions"] == "A calm, warm female voice." and sent["language"] == "auto", (route, sent)
+    sent = expect_ok(router.request("/v1/generate", {"model": design, "prompt": "Hello.", "params": {"instructions": "A deep voice."}}))
+    assert sent["request"]["instructions"] == "A deep voice.", sent
+    hindi = {"model": "indic-conformer-nemo-hi", "inputs": {"audio": "UklGRg=="}}
+    for given in ({}, {"params": {"language": "hi"}}):
+        sent = expect_ok(router.request("/v1/generate", hindi | given))["contents"]
+        assert sent.count('name="language"\r\n\r\nhi\r\n') == 1, sent
+
+
+def page_choices(router):
+    """The page offers what the chosen voice can do, and asks for what a model needs before it makes speech."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    part = b'--v\r\nContent-Disposition: form-data; name="'
+    expect_ok(router.request("/v1/audio/voices", part + b'name"\r\n\r\nWordless\r\n' + part + b'audio_sample"; filename="a.wav"\r\n\r\n'
+                             + silence(2) + b"\r\n--v--\r\n", "multipart/form-data; boundary=v"))
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def fill(selector, text, event="input"):
+            until(f"""(el => el && (el.value = {json.dumps(text)}, el.dispatchEvent(new Event({json.dumps(event)}, {{bubbles: true}})), true))(
+                      document.querySelector({json.dumps(selector)}))""")
+
+        def pick(model):
+            click("#c-model")
+            click(f'#menu [data-pick="{model}"]')
+            until(f"document.querySelector('#c-model').innerText.includes({json.dumps(names[model])})")
+
+        def generate():
+            fill("#text", "Hello.")
+            click('#go[data-act="speak"]')
+
+        names = {name: json.loads((REAL_CATALOG / f"{name}.json").read_text(encoding="utf-8"))["name"]
+                 for name in ("kokoro", "breeze", "qwen3-tts-base", "qwen3-tts-design-1.7b", "moonshine-streaming-tiny")}
+        # Kokoro: a language that 0.1.7 kept beside the voice becomes a voice that speaks it, also in settings with a name.
+        until("""(localStorage.setItem("settings", '[{"kokoro":{"language":"es"}},"wav"]'),
+            localStorage.setItem("presets", JSON.stringify([{kind: "speech", name: "French", model: "kokoro", key: "kokoro:f32",
+              values: {voice: "af_heart", language: "fr-fr"}, format: "wav"}])),
+            Storage.prototype.setItem = () => {}, window.before = true, location.reload(), true)""")  # the page keeps its own when it closes
+        until("!window.before && document.readyState === 'complete'")
+        pick("kokoro")
+        until("""(ask => (window.asked = [], window.fetch = async (url, options) => {
+            if (String(url).endsWith("/v1/generate")) asked.push(JSON.parse(options.body));
+            return ask(url, options);
+          }, true))(window.fetch)""")
+        for voice, name, language in (("ef_dora", "Dora", "es"), ("ff_siwis", "Siwis", "fr")):
+            if language == "fr":
+                until("!document.querySelector('#go[data-act=stop]')")
+                click('[data-preset="French"]')
+            until(f"document.querySelector('#c-voice').innerText.startsWith('{name}') && document.querySelector('#f-language').value === '{language}'")
+            generate()
+            asked = until("asked.length && asked.pop().params")
+            assert asked["voice"] == voice and "language" not in asked, asked
+        until("!document.querySelector('#go[data-act=stop]')")
+        # Another language is another voice. The Japanese ones need another precision.
+        fill("#f-language", "en-US", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Heart')")
+        assert until("[...document.querySelector('#f-language').options].map(o => o.value).join()") == "en-US,en-GB,es,fr,hi,it,pt-BR,zh"
+        assert until("document.querySelectorAll('#voices [data-voice]').length") == 49
+        until("document.querySelector('#voices').textContent.includes('Japanese voices need the f32-multilingual precision')")
+        until("(document.querySelectorAll('#settings, #fields details').forEach(part => part.open = true), true)")
+        fill('#fields [data-precision="kokoro"]', "f32-multilingual", "change")
+        until("document.activeElement.dataset.precision === 'kokoro'")
+        fill("#f-language", "ja", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Alpha')")
+        fill('#fields [data-precision="kokoro"]', "q8_0", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Heart') && document.querySelector('#f-language').value === 'en-US'")
+        fill("#f-language", "es", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Dora')")
+        click('#voices [data-voice="bf_emma"]')
+        until("document.querySelector('#f-language').value === 'en-GB'")
+        fill("#f-language", "en-US", "change")
+        until("document.querySelector('#c-voice').innerText.startsWith('Heart')")
+        generate()
+        asked = until("asked.length && asked.pop().params")
+        assert asked["voice"] == "af_heart" and "language" not in asked, asked
+
+        # Breeze cannot copy a voice without the words of the recording, and says so before anything is asked.
+        until("!document.querySelector('#go[data-act=stop]')")
+        pick("breeze")
+        until(f"""(input => input && (files => (files.items.add(new File([new Uint8Array({list(short_sound())})], "ann.wav")), input.files = files.files,
+                  input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(new DataTransfer()))(document.querySelector("#ref"))""")
+        until("document.querySelector('#ref-text')?.placeholder === 'This model needs them'")
+        fill("#ref-text", " ")
+        generate()
+        until("document.querySelector('#alert').innerText.includes('This model needs the words spoken in your recording.')")
+        assert until("String(asked.length)") == "0"
+        fill("#ref-text", "Good morning.")
+        generate()
+        assert until("asked.length && asked.pop().params")["reference_text"] == "Good morning."
+        # So does a voice that was saved without its words.
+        until("!document.querySelector('#go[data-act=stop]')")
+        click('[data-voices="remove"]')
+        click('#voices [data-copy="Wordless"]')
+        generate()
+        until("document.querySelector('#alert').innerText.includes('The voice Wordless was saved without its words.')")
+        assert until("String(asked.length)") == "0"
+        until("!document.querySelector('#go[data-act=stop]')")
+        until("(document.querySelector('#alert').replaceChildren(), true)")
+        fill("#text", "Hello.\nGood morning.")
+        click("#line-mode")
+        until("document.querySelector('#alert').innerText.includes('The voice Wordless was saved without its words.')")
+        assert until("String(asked.length)") == "0"
+        # Qwen3-TTS copies the sound of the voice alone.
+        until("!document.querySelector('#go[data-act=stop]')")
+        pick("qwen3-tts-base")
+        click('#voices [data-copy="Wordless"]')
+        generate()
+        assert until("asked.length && asked.pop().params")["voice"] == "Wordless"
+
+        # VoiceDesign starts with a description.
+        until("!document.querySelector('#go[data-act=stop]')")
+        pick("qwen3-tts-design-1.7b")
+        until("document.querySelector('#f-instructions').value === 'A calm, warm female voice.'")
+        generate()
+        assert until("asked.length && asked.pop().params")["instructions"]
+
+        # Moonshine writes while a person speaks.
+        until("(location.hash = 'transcribe', document.querySelector('#mic-title').textContent === 'Live microphone')")
+
+
 def silence(seconds):
     data = bytes(seconds * 32000)
     return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, 1, 1, 16000, 32000, 2, 16, b"data", len(data)) + data
@@ -4862,7 +5000,7 @@ def main():
         "upload_headers": (upload_headers, [], {}),
         "memory": (memory, [], {}),
         "memory_load": (memory_load, [], {"pressure": "full"}),
-        "websocket_deferred": (websocket_deferred, [], {}),
+        "websocket_deferred": (websocket_deferred, [], {"real": ["indic-conformer-nemo-hi"]}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
@@ -4873,6 +5011,8 @@ def main():
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
         "page_speech": (page_speech, [], {"real": (*SPEAKERS, "kitten-asr-tiny", "cohere-transcribe-2.0-nano", "kokoro")}),
+        "defaults": (defaults, [], {"real": ("qwen3-tts-design-1.7b", "indic-conformer-nemo-hi")}),
+        "page_choices": (page_choices, [], {"real": ("kokoro", "breeze", "qwen3-tts-base", "qwen3-tts-design-1.7b", "moonshine-streaming-tiny"), "missing": {"whisper"}}),
         "limits": (limits, [], {"real": sorted(path.stem for path in REAL_CATALOG.glob("*.json"))}),
         "limits_devices": (limits_devices, [], {"gpus": True, "real": ("sano", "mithi", "chatterbox-turbo")}),
         "devices_late": (devices_late, [], {"driver": LATE_SMI}),

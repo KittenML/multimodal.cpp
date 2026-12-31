@@ -144,6 +144,8 @@ speaker_0: Shall we start?
 speaker_1: Yes, go ahead.
 ```
 
+`-o meeting.rttm` writes who spoke when, without the words, as diarization tools read it.
+
 The words are still the speech model's. The [diarization model](models/nemotron-diar.md) tells up to eight speakers apart and runs on Linux x86-64 and ARM64, Android, Apple silicon Macs and Windows. Times of words are not exact, so a word next to a change of speaker can get the other speaker.
 
 ## Your microphone

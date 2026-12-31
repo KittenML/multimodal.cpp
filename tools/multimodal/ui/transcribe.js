@@ -760,7 +760,12 @@ export function correct(el) {
 // Copies for other programs
 const stamp = (seconds, point) => new Date(Math.round(seconds * 1000)).toISOString().slice(11, 23).replace(".", point);
 export const transcriptLine = line => line.speaker ? `${line.speaker}: ${line.text}` : line.text;
+const turned = take => take.lines[0]?.start !== undefined && (NUMBERS.includes(take.model) || take.lines.some(line => line.speaker));
+const oneWord = text => text.replace(/[\s\x00-\x1f]/g, "_");
 export const FILES = {
+  // Who spoke when, as `multimodal run ... -o x.rttm` writes it. A speaker model's lines are the names themselves.
+  rttm: take => take.lines.filter(line => line.speaker || NUMBERS.includes(take.model)).map(line =>
+    `SPEAKER ${oneWord(take.mic ? "recording" : take.voice.replace(/\.[^.]*$/, "")) || "audio"} 1 ${line.start.toFixed(3)} ${(line.end - line.start).toFixed(3)} <NA> <NA> ${oneWord(line.speaker || line.text)} <NA> <NA>\n`).join(""),
   txt: take => take.lines.map(transcriptLine).join("\n") + "\n",
   markers: take => take.lines.map(line => transcriptLine({...line, text: line.enrich_text || line.text})).join("\n") + "\n",
   srt: take => take.lines.map((line, i) => `${i + 1}\n${stamp(line.start, ",")} --> ${stamp(line.end, ",")}\n${transcriptLine(line)}\n`).join("\n"),
@@ -774,6 +779,7 @@ export function saveMenu() {
   if (take.lines.length) files.push(["txt", markers ? t("Clean text") : t("Text")]);
   if (markers) files.push(["markers", t("Text with emotion markers"), "txt"]);
   if (timed) files.push(["srt", t("Subtitles")], ["vtt", t("Subtitles for the web")]);
+  if (turned(take)) files.push(["rttm", t("Who spoke when")]);
   if (take.whole) files.push(["json", t("Everything the model returned")]);
   else if (timed) files.push(["json", markers ? t("Everything, with times and markers") : t("Everything, with times")]);
   files.push(["sound", t("The sound"), take.format]);
@@ -787,10 +793,13 @@ export async function save(take, kind) {
   download(sound, name, kind === "sound" ? take.format : kind);
 }
 export function transcriptCommand(take, m, view) {
-  const timed = take.lines[0]?.start !== undefined, file = take.mic ? "recording.wav" : take.voice;
-  const set = {...take.set, ...timed && take.set.timestamps === "word" && {timestamps: "segment"}, ...take.set.diarizer && {diarizer: speakersFrom(m, take)}}; // word times would put one word in each subtitle
+  // Without a line, as in a recording where nobody speaks, the times are the ones that were asked for.
+  const timed = take.lines.length ? take.lines[0].start !== undefined
+    : m.outputs?.default === "srt" || Boolean(take.set.diarization) || (take.set.timestamps ?? "none") !== "none";
+  const file = take.mic ? "recording.wav" : take.voice;
+  const set = {...take.set, ...timed && take.set.timestamps === "word" && !take.set.align_text && {timestamps: "segment"}, ...take.set.diarizer && {diarizer: speakersFrom(m, take)}}; // word times would put one word in each subtitle, but a given text is aligned word by word
   const files = take.compared?.map(({name}) => name) ?? [file];
-  if (view === "Command") return ["multimodal run", take.key, ...(take.compared ? (_, options) => [...files.map(name => `--in audio=${quote(name)}`), ...options] : said)(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", take.compared ? "scores.json" : take.numbers ? "speakers.verbose_json" : "transcript." + (timed ? "srt" : "txt")])].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, ...(take.compared ? (_, options) => [...files.map(name => `--in audio=${quote(name)}`), ...options] : said)(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", take.compared ? "scores.json" : take.numbers ? "speakers.verbose_json" : "transcript." + (take.set.align_text ? "verbose_json" : timed ? "srt" : "txt")])].join(" ");
   // curl reads "," and ";" in a file name as its own syntax, unless the name is quoted. --form-string takes a value as it is.
   const upload = file => `-F ${quote(/[,;"]/.test(file) ? `file=@"${file.replace(/["\\]/g, "\\$&")}"` : `file=@${file}`)}`;
   return [`${curl()} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], ...files.map(upload), ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed || take.numbers ? "verbose_json" : "json"}`].join(" ");

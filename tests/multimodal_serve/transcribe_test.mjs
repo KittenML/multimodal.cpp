@@ -145,6 +145,35 @@ assert.equal(FILES.txt(labelled), "speaker_0: Hello again.\nspeaker_1: Yes.\n");
 assert.match(FILES.srt(labelled), /00:00:01,000 --> 00:00:02,000\nspeaker_1: Yes\./);
 assert.match(FILES.vtt(labelled), /00:00:01.000 --> 00:00:02.000\nspeaker_1: Yes\./);
 assert.equal(JSON.parse(FILES.json(labelled)).segments[0].speaker, "speaker_0");
+// Who spoke when, as multimodal run writes it. The recording's name is one word in it.
+assert.match(saveMenu(), /data-save="rttm"/);
+assert.equal(FILES.rttm(labelled), "SPEAKER one 1 0.000 1.000 <NA> <NA> speaker_0 <NA> <NA>\nSPEAKER one 1 1.000 1.000 <NA> <NA> speaker_1 <NA> <NA>\n");
+{
+  const turns = {model: "nemotron-3-diarization", voice: "team meeting 2.wav", lines: [{start: .32, end: 4.8, text: "speaker_0"}, {start: 5, end: 6.25, text: "Ann Lee"}]};
+  assert.equal(FILES.rttm(turns), "SPEAKER team_meeting_2 1 0.320 4.480 <NA> <NA> speaker_0 <NA> <NA>\nSPEAKER team_meeting_2 1 5.000 1.250 <NA> <NA> Ann_Lee <NA> <NA>\n");
+  assert.match(FILES.rttm({...turns, mic: true}), /^SPEAKER recording 1 /);
+}
+// A recording where nobody speaks gets the same command as one with speakers: a diarization cannot be written as text.
+{
+  Object.assign(globalThis, {quote: text => text, said: (text, options) => [text, ...options], curl: () => "curl", location: {origin: ""}});
+  const quiet = {key: "asr", model: "nemotron-3-diarization", voice: "one.wav", set: {}, lines: []}, turns = {params: {}, outputs: {default: "srt"}};
+  for (const lines of [[], [{start: 0, end: 1, text: "speaker_0"}]]) {
+    assert.match(transcriptCommand({...quiet, lines}, turns, "Command"), /-o transcript\.srt$/);
+    assert.match(transcriptCommand({...quiet, lines}, turns, "API"), /-F response_format=verbose_json$/);
+  }
+  const words = {params: {}, outputs: {default: "txt"}};
+  assert.match(transcriptCommand({...quiet, set: {diarization: true}}, words, "Command"), /-o transcript\.srt$/);
+  assert.match(transcriptCommand({...quiet, set: {timestamps: "segment"}}, words, "Command"), /-o transcript\.srt$/);
+  assert.match(transcriptCommand({...quiet, set: {timestamps: "none"}}, words, "Command"), /-o transcript\.txt$/);
+  assert.match(transcriptCommand(quiet, words, "Command"), /-o transcript\.txt$/);
+}
+// The words of a text that is given are timed one by one: the model refuses to time whole segments of it.
+{
+  Object.assign(globalThis, {quote: text => text, said: (text, options) => [text, ...options]});
+  const take = {key: "asr", voice: "one.wav", set: {timestamps: "word", align_text: "Hello again."}, lines: [{start: 0, end: 1, text: "Hello again."}]};
+  assert.equal(transcriptCommand(take, {params: {}}, "Command"), "multimodal run asr one.wav --set timestamps=word --set align_text=Hello again. -o transcript.verbose_json");
+  assert.match(transcriptCommand({...take, set: {timestamps: "word"}}, {params: {}}, "Command"), /--set timestamps=segment -o transcript\.srt$/);
+}
 
 reset();
 S.transcription.stream = false;
@@ -152,6 +181,7 @@ settings = {};
 await useFiles(files.slice(0, 1));
 assert.equal(posted.has("diarizer"), false);
 assert.equal(FILES.txt(S.takes[0]), "Hello again.\nYes.\n");
+assert.doesNotMatch(saveMenu(), /rttm/);
 
 // Recordings to compare go in one request, in the order chosen. One alone is not sent: it waits for the next.
 {

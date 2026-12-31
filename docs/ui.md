@@ -44,7 +44,7 @@ Drop sound or video files of up to 250 MB each, or speak into the microphone. Se
 
 With models that support live transcription, words appear as you speak, or after each pause. To hide them, clear **Show words as they come** in Settings. The microphone leaves out silence and noise.
 
-**Save** downloads a transcript as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON.
+**Save** downloads a transcript as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. A transcript with speakers can also be saved as RTTM, which says who spoke when.
 
 The KittenASR Enhanced models also show how the words were said: the tone, such as Happy, pauses, sounds such as a chuckle, and emphasis from 1 (light) to 3 (strong). Switch between **Emotion-aware** and **Clean text**. You can download the text with these markers or without them.
 
