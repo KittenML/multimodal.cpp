@@ -33,10 +33,12 @@ def main(server):
         port = probe.getsockname()[1]
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "server.json"
-        config.write_text(json.dumps({"engines": {name: {"device_kind": "cpu"} for name in ("default", "second", "third")},
+        config.write_text(json.dumps({"engines": {name: {"device_kind": "cpu"} for name in ("default", "second", "third", "fourth")},
                                       "models": [{"name": "stub-tts", "backend": "multimodal", "max_inflight": 1},
                                                  {"name": "brief", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "third", "max_chunk_chars": 12},
+                                                 {"name": "moody", "plugin": "stub-tts", "backend": "multimodal",
+                                                  "engine": "fourth", "expression_tags": True},
                                                  {"name": "slow", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "second", "options": {"chunk_delay_ms": 1200}}]}))
         process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port),
@@ -95,6 +97,27 @@ def main(server):
                 assert post(port, text, model="brief", stream=False) == sound, text
             assert post(port, "Hello.", model="brief") == hello
             assert post(port, "Hello. [voice:alpha] Bye now.", voice="beta") == post(port, "Hello.", voice="beta") + bye
+            # KittenTTS 2: a tag anywhere counts for every part of the text, and a feeling alone is nothing to say.
+            def part(text, emotion=True, **fields):
+                return post(port, text, model="moody", control={"emotion": emotion}, **fields)
+
+            gap, plain = silence(1), post(port, "Bye now.", model="moody")
+            assert part("Bye now.") != plain, "the stub ignores the control"
+            for text, sound in {
+                "[sad] Hello. [pause:1s] Bye now.": part("[sad] Hello.") + gap + part("Bye now."),
+                "Hello. [pause:1s] [SAD] Bye now.": part("Hello.") + gap + part("[SAD] Bye now."),
+                "<sigh> [pause:1s] Bye now.": part("<sigh>") + gap + part("Bye now."),
+                "(((Hello))) there. [voice:beta] Bye now.": part("(((Hello))) there.") + part("Bye now.", voice="beta"),
+                "Hello. [pause:1s] [voice:beta] Bye now. [joyful]": part("Hello.") + gap + part("Bye now. [joyful]", voice="beta"),
+                "[sad] [voice:beta] Bye now.": part("Bye now.", voice="beta"),
+                "[sad] [pause:1s] Bye now. [pause:1s] [sad]": gap + part("Bye now.") + gap,
+                "(((  ))) Hello. [pause:1s] Bye now.": post(port, "(((  ))) Hello.", model="moody") + gap + plain,
+            }.items():
+                for stream in (True, False):
+                    assert post(port, text, model="moody", stream=stream) == sound, (text, stream)
+            assert post(port, "[sad] Hello. [pause:1s] Bye now.", model="moody", control={"emotion": False}) == \
+                part("[sad] Hello.", False) + gap + part("Bye now.", False), "the client's own choice stands"
+            assert post(port, "[sad] Hello. [pause:1s] Bye now.") == post(port, "[sad] Hello.") + gap + bye, "other models"
             assert b"unknown voice 'nobody'" in post(port, "Hello. [voice:nobody] Bye now.", status=400)
             # OpenAI's voice names, which apps send unasked, get the default voice of a model without them.
             assert post(port, "Bye now.", voice="alloy") == post(port, "Bye now.", voice="onyx") == bye

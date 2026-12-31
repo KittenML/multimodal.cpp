@@ -147,6 +147,8 @@ class StubTts final : public vc::ModelInstance {
     job->text.assign(p.text, p.text_len);
     job->voice = p.voice ? p.voice : 1;
     job->seed = (p.flags & MM_REQ_SEED) ? p.seed : 0x5eed;
+    // Another sound, so a test can tell which parts of a text were asked for with expression.
+    if (p.control_json && std::strstr(p.control_json, "\"emotion\":true")) job->seed ^= 1;
     job->format = p.format;
     job->output = p.output;
     track(job);

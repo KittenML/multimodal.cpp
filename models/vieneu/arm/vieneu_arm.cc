@@ -42,6 +42,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../../core/platform/include/vc/platform/usable_cpus.h"
 #include "../../../core/src/registry/json_lite.h"
 #include "../backend.h"
 #include "../cpu/vieneu_cpu.h"
@@ -186,6 +187,7 @@ Placement auto_placement() {
   std::vector<int> big;
   for (auto& c : caps)
     if (c.first * 10 >= top * 6) big.push_back(c.second);
+  if (const size_t allowed = vc::platform::within_cpu_limit(int(big.size())); big.size() > allowed) big.resize(allowed);
   const int nb = (int)big.size();
   p.lm_cpus = big;
   p.dec_threads = nb >= 8 ? 4 : std::min(2, nb);

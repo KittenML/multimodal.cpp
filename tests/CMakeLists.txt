@@ -35,6 +35,7 @@ mm_add_test(mm_read_ahead_test SOURCES core/read_ahead_test.cc LIBS mm_core_stat
 mm_add_test(mm_multimodal_timeout_test SOURCES multimodal_timeout_test.cc LABELS cpu)
 mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
+mm_add_test(mm_zonos3_irfft_test SOURCES zonos3_irfft_test.cc LABELS cpu)
 # the HIP pool is Linux code: it starts its helpers with pipes and poll
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   mm_add_test(mm_mithi_fe_pool_timeout_test SOURCES mithi_fe_pool_timeout_test.cc ../models/mithi/hip/fe_pool.cc LIBS mm_core_iface LABELS cpu)
@@ -361,7 +362,8 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
   find_package(nlohmann_json 3.10 REQUIRED)
   set(catalog_source "${PROJECT_SOURCE_DIR}/tools/multimodal")
   add_executable(mm_catalog_test catalog_test.cc "${catalog_source}/catalog.cc")
-  target_include_directories(mm_catalog_test PRIVATE "${catalog_source}" "${PROJECT_SOURCE_DIR}/core/include")
+  target_include_directories(mm_catalog_test PRIVATE "${catalog_source}" "${PROJECT_SOURCE_DIR}/core/include"
+    "${PROJECT_SOURCE_DIR}/core/platform/include")
   target_link_libraries(mm_catalog_test PRIVATE nlohmann_json::nlohmann_json)
   mm_target(mm_catalog_test)
   add_test(NAME mm_catalog_test COMMAND mm_catalog_test "${PROJECT_SOURCE_DIR}/models/catalog")
@@ -391,6 +393,9 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
       "${CMAKE_CURRENT_SOURCE_DIR}/test_multimodal_catalog.py" --root "${PROJECT_SOURCE_DIR}"
       --config "$<TARGET_FILE:mm_catalog_test>")
     set_tests_properties(mm_catalog_config_test PROPERTIES LABELS cpu)
+    add_test(NAME mm_cpu_limit_asked_test COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_cpu_limit_asked.py" "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(mm_cpu_limit_asked_test PROPERTIES LABELS cpu)
   endif()
 endif()
 mm_add_test(mm_qwen_image_noise_test SOURCES qwen_image_21_noise_test.cc LABELS cpu)

@@ -40,6 +40,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../../../core/platform/include/vc/platform/usable_cpus.h"
 #include "../../../../core/src/registry/json_lite.h"
 #include "backend.h"
 #include "in_parts.h"
@@ -100,7 +101,7 @@ void auto_cores(std::string* cores, int* threads) {
   }
 #endif
   cores->clear();
-  *threads = std::max(1, std::min<int>(8, int(std::thread::hardware_concurrency())));
+  *threads = vc::platform::within_cpu_limit(std::max(1, std::min<int>(8, int(std::thread::hardware_concurrency()))));
 }
 
 std::string lang_code(const char* l) {

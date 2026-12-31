@@ -1,6 +1,6 @@
 diff --git a/include/engine/community_models/kitten_tts2/expression.h b/include/engine/community_models/kitten_tts2/expression.h
 new file mode 100644
-index 0000000..57c90e9
+index 0000000..b77a6d1
 --- /dev/null
 +++ b/include/engine/community_models/kitten_tts2/expression.h
 @@ -0,0 +1,23 @@
@@ -21,14 +21,14 @@ index 0000000..57c90e9
 +        const size_t end=text.find_first_of("()\n",open+3);
 +        if (end==std::string::npos) break;
 +        const auto characters=std::count_if(text.begin()+open+3,text.begin()+end,[](char c){return (c&0xC0)!=0x80;});
-+        if (characters>=1 && characters<=80 && text.compare(end,3,")))")==0) return true;
++        if (characters>=1 && characters<=80 && text.find_first_not_of(" \t\r\f\v",open+3)<end && text.compare(end,3,")))")==0) return true;
 +    }
 +    return false;
 +}
 +
 +}  // namespace engine::community_models::kitten_tts2
 diff --git a/src/community_models/kitten_tts2/session.cpp b/src/community_models/kitten_tts2/session.cpp
-index 38acf01..9f1f2c0 100644
+index 87cdb69..e06d4cd 100644
 --- a/src/community_models/kitten_tts2/session.cpp
 +++ b/src/community_models/kitten_tts2/session.cpp
 @@ -1,5 +1,6 @@
@@ -38,11 +38,24 @@ index 38acf01..9f1f2c0 100644
  #include "engine/community_models/kitten_tts2/speaker.h"
  #include "engine/community_models/kitten_tts2/reference.h"
  #include "engine/framework/audio/conversion.h"
-@@ -224,10 +225,11 @@ public:
+@@ -174,7 +175,9 @@ public:
+         // Include reference conditioning and lazy cloning encoder loads.
+         const auto start = std::chrono::steady_clock::now();
+         require_prepared("Kitten TTS 2 run");
+-        runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "Kitten TTS 2");
++        auto named = request.options;
++        named.erase("emotion");  // the server's word on the whole text: the contract embedded in a pack does not name it
++        runtime::validate_spec_backed_request_options(named, request.option_arrays, *contract_, "Kitten TTS 2");
+         if (!request.text_input || request.text_input->text.empty())
+             throw std::runtime_error("Kitten TTS 2 requires non-empty text_input");
+         std::string name = json::optional_string(assets_->config, "default_voice", "Bruno");
+@@ -207,10 +210,13 @@ public:
          if (size < 32 || size > 1000) throw std::runtime_error("Kitten text_chunk_size must be between 32 and 1000");
          auto mode = text::parse_text_chunk_mode_override(request.options).value_or(text::TextChunkMode::TagAware);
          const auto chunks = runtime::chunk_text_request(request, size, mode);
-+        const bool expressive = has_expression(request.text_input->text);
++        const auto emotion = request.options.find("emotion");
++        const bool expressive = emotion != request.options.end() ? emotion->second == "true"
++            : has_expression(request.text_input->text);
          runtime::AudioBuffer audio{24000, 1, {}};
          std::mt19937 rng(static_cast<uint32_t>(seed));
          for (size_t i = 0; i < chunks.size(); ++i) {
@@ -51,7 +64,7 @@ index 38acf01..9f1f2c0 100644
              const auto waveform_start = std::chrono::steady_clock::now();
              auto samples = waveform_->decode(codes, voice.prompt_tokens, voice.mel, voice.embedding,
                  seed + i);
-@@ -422,7 +424,7 @@ private:
+@@ -405,7 +411,7 @@ private:
          }
          return result;
      }
@@ -60,7 +73,7 @@ index 38acf01..9f1f2c0 100644
          const std::unordered_map<std::string,std::string> & options, std::mt19937 & rng) {
          const auto & t=assets_->tokens;
          auto encode=[this](const std::string & text){return assets_->tokenizer->tokenize(text).token_ids;};
-@@ -433,8 +435,7 @@ private:
+@@ -416,8 +422,7 @@ private:
          for (auto code:voice.reference_codes) prompt.push_back(t.audio_base+code);
          prompt.push_back(t.ref_speech_end);
          const int64_t reference_steps=static_cast<int64_t>(prompt.size());
@@ -72,7 +85,7 @@ index 38acf01..9f1f2c0 100644
          }
 diff --git a/tests/unittests/test_kitten_tts2_expression.cpp b/tests/unittests/test_kitten_tts2_expression.cpp
 new file mode 100644
-index 0000000..1d87743
+index 0000000..2408131
 --- /dev/null
 +++ b/tests/unittests/test_kitten_tts2_expression.cpp
 @@ -0,0 +1,33 @@
@@ -105,7 +118,7 @@ index 0000000..1d87743
 +    expect(true, late + " <sigh>");
 +    expect(true, late + " f(((a+b)*c)-d) (((really)))");
 +    for (const auto & text : {std::string(), late, std::string("[happy] Hello."), std::string("sad <b>joyful</b> [1]"),
-+             std::string("f(((a+b)*c)-d)"), std::string("((()))"), std::string("(((open"), "(((" + word + "a)))", std::string("(((two\nlines)))")})
++             std::string("f(((a+b)*c)-d)"), std::string("((()))"), std::string("(((  )))"), std::string("(((open"), "(((" + word + "a)))", std::string("(((two\nlines)))")})
 +        expect(false, text);
 +    return failed ? 1 : 0;
 +}

@@ -22,6 +22,7 @@
 
 #include "src/engine.h"
 #include "vc/model.h"
+#include "../../../core/platform/include/vc/platform/usable_cpus.h"
 #include "vc/registry.h"
 #include "vc/status.h"
 
@@ -182,7 +183,7 @@ Status load_cpu(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
   cfg.pack_dir = ctx.desc->pack;
   cfg.assets_dir = opt.value("assets", cfg.pack_dir);
   cfg.max_batch = opt.value("max_batch", 16);
-  cfg.lm_threads = opt.value("lm_threads", 4);
+  cfg.lm_threads = opt.value("lm_threads", vc::platform::within_cpu_limit(4));
   cfg.lm_cpus = opt.value("lm_cpus", std::string());
   cfg.mimi_threads = opt.value("mimi_threads", 1);
   cfg.mimi_cpus = opt.value("mimi_cpus", std::string());
