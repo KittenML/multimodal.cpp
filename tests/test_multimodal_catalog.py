@@ -278,9 +278,10 @@ def cpu_limited():
     """Whether a CPU set or a quota leaves this process fewer CPUs than the computer has (Linux)."""
     if not hasattr(os, "sched_getaffinity"):
         return False
-    quota = Path("/sys/fs/cgroup/cpu.max")
+    quota, quota_v1 = Path("/sys/fs/cgroup/cpu.max"), Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
     return (len(os.sched_getaffinity(0)) < os.sysconf("SC_NPROCESSORS_ONLN")
-            or quota.is_file() and not quota.read_text().startswith("max"))
+            or quota.is_file() and not quota.read_text().startswith("max")
+            or quota_v1.is_file() and int(quota_v1.read_text()) > 0)  # cgroup v1; -1 means no limit
 
 
 def legacy_config(get_model, model, tag, backend, destination, release_root, checksums):
