@@ -1,8 +1,8 @@
 # Wan2.1 T2V 1.3B video generation
 
-## Run it
-
 The smaller Wan text-to-video model, run natively on GGML. It makes 832x480 clips and needs less memory than [Wan2.2 TI2V-5B](wan.md). It takes text only, not images.
+
+## Run it
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP example.
 
@@ -11,9 +11,13 @@ multimodal pull wan2.1-t2v-1.3b
 multimodal serve
 ```
 
+CLI:
+
 ```sh
 multimodal run wan2.1-t2v-1.3b 'A cat walks on the grass, realistic style.' --seed 42 -o cat.mp4
 ```
+
+HTTP:
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/clips \
@@ -46,11 +50,9 @@ Fewer steps or a smaller size are faster but look worse. The publisher recommend
 
 CPU, CUDA, ROCm and Metal default to mixed weights (F16 transformer and VAE, Q8_0 text encoder). See `multimodal show wan2.1-t2v-1.3b` for all precisions.
 
-For 832 × 480 and 81 frames in mixed precision, the RTX 4090 peaked at 14.8 GiB. The RTX 3060 peaked at 7.3 GiB with phase loading. [Benchmarks](../benchmarks/wan2-1-t2v-1-3b.md) include the step counts and other precisions.
+[Benchmarks](../benchmarks/wan2-1-t2v-1-3b.md) list time and peak memory by device and precision.
 
-Use `--offload auto` to load weights by phase or `--offload none` to keep them resident. Numeric budgets are unavailable.
-
-On NVIDIA cards of the Ampere generation (RTX 30) and newer, BF16, F16 and quantized weights run fused kernels with 16-bit activations. F32 weights, older cards and other GPUs run standard GGML kernels.
+Use `--offload auto` to load weights by phase or `--offload none` to keep them resident.
 
 ## Convert the weights yourself
 

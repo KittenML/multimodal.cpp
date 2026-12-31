@@ -172,12 +172,6 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Ideogram 4.6 dev | GB10 Arm CPU, 20 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **41.2 s**<br>105 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, 16-bit | Multimodal.cpp<br>PyTorch | **52.2 s**<br>257 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, repeat request, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.6 s<br>**25.8 s** |
-| Wan2.1 T2V 1.3B | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **156 s**<br>232 s |
-| Wan2.1 T2V 1.3B | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **181 s**<br>280 s<br>507 s |
-| Wan2.1 T2V 1.3B | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, FP16 | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **151 s**<br>239 s<br>451 s |
-| Wan2.1 T2V 1.3B | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 179 s<br>314 s<br>**134 s** |
-| Wan2.1 T2V 1.3B | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **168 s**<br>210 s |
-| Wan2.1 T2V 1.3B | EPYC 7763 CPU | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **138 s**<br>171 s |
 | LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 238 s<br>346 s<br>**133 s** |
 | LTX-2.5 | Ryzen 9 7950X CPU, 16 cores | 768x448, 9 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **233 s**<br>338 s |
 | LTX-2.5 distilled | Ryzen 9 9950X CPU | 768x448, 49 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **290 s**<br>531 s |

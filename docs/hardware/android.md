@@ -234,7 +234,6 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | FLUX.2 Klein | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 523 s<br>**467 s** |
 | Qwen Image 2.1 Turbo | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 681 s<br>**667 s** |
 | Wan2.2 TI2V-5B | Galaxy S25 | tiny test clip, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **47.6 s**<br>152 s |
-| Wan2.1 T2V 1.3B | Galaxy S25 | 416x240, 17 frames, 10 steps, 4-bit | Multimodal.cpp | 1048 s |
 
 ## Build into an Android app
 
