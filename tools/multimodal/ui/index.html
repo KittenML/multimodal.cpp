@@ -15,8 +15,11 @@
 <link rel="modulepreload" href="/ui/pictures.js">
 <link rel="modulepreload" href="/ui/library.js">
 <link rel="modulepreload" href="/ui/cast.js">
+<link rel="modulepreload" href="/ui/design.js">
 <link rel="modulepreload" href="/ui/stream.js">
 <link rel="modulepreload" href="/ui/cloud.js">
+<link rel="modulepreload" href="/ui/upscale.js">
+<link rel="modulepreload" href="/ui/textfile.js">
 <script type="module" blocking="render" src="/ui/app.js"></script>
 </head>
 <body>
@@ -58,6 +61,8 @@
 <div id="script-tools" data-for="speech" hidden>
 <small id="script-count"></small>
 <button type="button" id="script-pause" aria-label="Add pause of 1 second" title="Add pause of 1 second" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h8M7 8v8m9-10v12m5-12v12"/></svg><span data-i18n>Add pause</span></button>
+<button type="button" id="script-open" data-i18n>Open text file</button><input type="file" id="script-file" accept=".txt,.text,.md,.markdown,text/plain,text/markdown" hidden>
+<button type="button" id="script-undo-open" data-i18n hidden>Undo open</button>
 <button type="button" id="script-clear" disabled data-i18n>Clear</button>
 </div></div>
 <section id="recorder" data-for="transcription" aria-label="Microphone" hidden>
@@ -65,11 +70,14 @@
 <svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>
 <div id="transcribe-microphone"></div>
 </section>
-<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div class="chips" id="held" data-for="transcription" hidden></div><div id="refs" data-for="image video" hidden></div><textarea id="text" data-for="speech image video" rows="3" autocomplete="off"></textarea></div>
+<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div class="chips" id="held" data-for="transcription" hidden></div><div id="refs" data-for="image video upscale" hidden></div><textarea id="text" data-for="speech image video" rows="3" autocomplete="off"></textarea></div>
+<label class="chip upscaling" id="upscale-add" hidden><span data-i18n>Upscale a file</span><input type="file" id="upscale-files" accept="image/*,video/*,.mkv,.ts,.flv,.avi,.m4v,.tif,.tiff" multiple></label>
+<a class="chip upscaling" id="upscale-back" href="#images" hidden data-i18n>Back to the prompt</a>
 <p class="words" id="cast" hidden></p>
 <details class="words" id="tags" hidden><summary data-i18n>Emotions and sounds</summary><div class="chips"></div></details>
 <p class="words" id="unknown-tags" role="status" hidden></p>
 <button type="button" class="chip" id="line-mode" data-act="speak-lines" hidden data-i18n>Make editable lines</button>
+<section id="design" class="words" aria-labelledby="design-title" hidden></section>
 <div id="alert" role="alert"></div>
 <div id="voices"></div>
 <div id="speech-progress" hidden><strong role="status"></strong><span></span><time></time></div>
@@ -79,7 +87,7 @@
 <div id="output">
 <div class="ph"><h2 data-i18n>Output</h2></div>
 <div data-for="speech"><section id="speech-queue" aria-labelledby="speech-queue-title" hidden><h2 id="speech-queue-title" data-i18n>Speech queue</h2><ol></ol></section><section id="speech-lines" aria-labelledby="speech-lines-title" hidden><h2 id="speech-lines-title" tabindex="-1" data-i18n>Recording lines</h2><p class="dim" role="status"></p><ol></ol></section></div>
-<figure id="stage" data-for="image video" hidden></figure>
+<figure id="stage" data-for="image video upscale" hidden></figure>
 <article id="paper" data-empty="Your transcript will appear here" data-for="transcription" hidden></article>
 </div>
 <details id="settings"><summary><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg><i data-advanced="Advanced" data-i18n>settings</i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></summary><div id="fields"></div></details>
@@ -88,7 +96,7 @@
 <div class="ph"><h2 data-i18n>History</h2></div>
 <div id="library" role="group" aria-label="Earlier results" hidden></div>
 <div data-for="speech"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden data-i18n>Show earlier</button></div>
-<div data-for="image video" hidden><button type="button" class="chip" id="cancel-all" data-act="cancel-all" hidden></button><ul id="tiles"></ul></div>
+<div data-for="image video upscale" hidden><button type="button" class="chip" id="cancel-all" data-act="cancel-all" hidden></button><ul id="tiles"></ul></div>
 <div id="transcripts" data-for="transcription" hidden></div>
 <div id="empty" hidden><img class="cat" src="/ui/kitten.svg" alt=""><h2 data-i18n>Type something and hear it</h2><p data-i18n>Everything runs on this computer.</p></div>
 </div>
@@ -106,6 +114,9 @@
 </dialog>
 <dialog id="speech-line-editor" aria-labelledby="speech-line-editor-title">
 <form method="dialog" class="fields words"><h2 id="speech-line-editor-title" data-i18n>Edit line</h2><label><span data-i18n>Line text</span><textarea id="speech-line-text" rows="4" required autofocus></textarea></label><div class="chips"><button type="submit" class="chip" data-i18n>Redo with this text</button><button type="button" class="chip" id="speech-line-cancel" data-i18n>Cancel</button></div></form>
+</dialog>
+<dialog id="keep-voice" aria-labelledby="keep-voice-title">
+<div class="fields words"><h2 id="keep-voice-title" data-i18n>Keep this voice</h2><label><span data-i18n>Name of this voice</span><input type="text" id="keep-voice-name" maxlength="60" autocomplete="off" autofocus></label><label><span data-i18n>Words spoken in it</span><textarea id="keep-voice-words" rows="4" dir="auto"></textarea></label><p id="keep-voice-note"></p><p class="warn" id="keep-voice-error" role="alert" hidden></p><div class="chips"><button type="button" class="chip" id="keep-voice-save" data-i18n>Save voice</button><button type="button" class="chip" id="keep-voice-cancel" data-i18n>Cancel</button></div></div>
 </dialog>
 <dialog id="change-language" aria-labelledby="change-language-question">
 <div class="fields words"><h2 id="change-language-question" data-i18n>Reload to change languages? Unsaved work will be lost.</h2><div class="chips"><button type="button" class="chip" value="reload" data-i18n>Reload</button><button type="button" class="chip" autofocus data-i18n>Cancel</button></div></div>

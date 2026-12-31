@@ -1,0 +1,10 @@
+{
+  "name": "multimodal",
+  "description": "Speech, transcripts, pictures and videos made on your computer with Multimodal.cpp.",
+  "author": { "name": "KittenML" },
+  "repository": "https://github.com/KittenML/multimodal.cpp",
+  "license": "Apache-2.0",
+  "mcpServers": {
+    "multimodal": { "command": "multimodal", "args": ["mcp"] }
+  }
+}

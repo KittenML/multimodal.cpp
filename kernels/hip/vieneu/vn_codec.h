@@ -36,13 +36,13 @@ struct StageCall {
   const int* nvalid;                          // [nr]
   const int* off;                             // [slots] stage offsets (read)
   float fc;  // (float)(-log(max_period) * 2 / 64): RoPE frequency i = exp(i * fc), as the vendor computes it
+  uint8_t* const* history;  // [slots] device table of full histories
+  size_t ring_offset;       // bytes to this layer's contiguous K, V pair in each slot
 };
-// q/k RoPE (interleaved pairs, fp32) for the valid tokens; K, V into the rings (ring[slot] + layer part), rotated
-// q into Q [nr * T][256]. kring/vring point at [slot 0][head 0][0][0] of this layer; slot stride = layer_stride.
-hipError_t qkv_rope_ring(hipStream_t s, const float* qkv, const StageCall& sc, float* kring, float* vring, float* Q);
+// q/k RoPE (interleaved pairs, fp32) for the valid tokens; K, V into the rings, rotated q into Q [nr * T][256].
+hipError_t qkv_rope_ring(hipStream_t s, const float* qkv, const StageCall& sc, float* Q);
 // Sliding-window causal attention: query at p attends keys in [max(0, p - context + 1), p]. O [nr * T][256].
-hipError_t ring_attn(hipStream_t s, const float* Q, const StageCall& sc, const float* kring, const float* vring,
-                     float* O);
+hipError_t ring_attn(hipStream_t s, const float* Q, const StageCall& sc, float* O);
 // off[slot_of[r]] += nvalid[r] * tpf (after the stage's last layer).
 hipError_t advance(hipStream_t s, const StageCall& sc, int* off);
 // Reset: off_all[stage * slots + slot_of[r]] = 0 for every stage where reset[r] != 0 (before the call).
