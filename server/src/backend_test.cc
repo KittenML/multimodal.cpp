@@ -283,6 +283,9 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
   if (b == "ideogram4") return make_ideogram4_backend(name, cfg, err);
   if (b == "birefnet") return make_birefnet_backend(name, cfg, err);
 #endif
+#ifdef MM_WAN
+  if (b == "wan") return make_wan_backend(name, cfg, err);
+#endif
 #ifdef MM_MINIMAX_H3_IMAGE
   if (b == "minimax-h3-image") return make_minimax_h3_backend(name, cfg, err);
 #endif
@@ -298,6 +301,9 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
 #endif
 #ifdef MM_FLUX_IMAGE_3
          ", flux-image-3, flux2-klein, z-image, ideogram4, birefnet"
+#endif
+#ifdef MM_WAN
+         ", wan"
 #endif
 #ifdef MM_MINIMAX_H3_IMAGE
          ", minimax-h3-image"

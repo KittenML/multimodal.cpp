@@ -176,7 +176,93 @@ struct Shard {
 
 }  // namespace
 
+namespace {
+
+// The records of a GGUF with tensor names GGML cannot hold (GGML_MAX_NAME bytes or more: transformers' umT5 names in the
+// Wan2.2 FP32 and BF16 encoder files). Empty for every other file, which gguf_init_from_file reads.
+std::map<std::string, GgufRecord, std::less<>> long_named_records(const std::filesystem::path& path) {
+  std::map<std::string, GgufRecord, std::less<>> records;
+  std::ifstream in(path, std::ios::binary);
+  std::error_code error;
+  const uint64_t size = std::filesystem::file_size(path, error);
+  if (!in || error) return {};
+  const auto fail = [&] { in.setstate(std::ios::failbit); };
+  const auto number = [&](int bytes) {  // little-endian, as GGUF is
+    uint64_t value = 0;
+    in.read(reinterpret_cast<char*>(&value), bytes);
+    return value;
+  };
+  const auto name = [&] {
+    const auto length = number(8);
+    if (!in || length > 65535) return fail(), std::string();
+    std::string text(size_t(length), '\0');
+    in.read(text.data(), std::streamsize(length));
+    return text;
+  };
+  const auto skip = [&](uint64_t bytes) {
+    if (bytes > size) return fail();
+    in.seekg(std::streamoff(bytes), std::ios::cur);
+  };
+  constexpr uint64_t kWidth[] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};  // GGUF value types; 8 string, 9 array
+  const auto skip_value = [&](uint64_t type) {
+    if (type == 8) return skip(number(8));
+    if (type < 13 && kWidth[type]) return skip(kWidth[type]);
+    const auto item = number(4), count = number(8);
+    if (type != 9 || count > size) return fail();
+    if (item < 13 && kWidth[item]) return skip(count * kWidth[item]);
+    if (item != 8) return fail();
+    for (uint64_t i = 0; i < count && in; ++i) skip(number(8));
+  };
+  char magic[4] = {};
+  in.read(magic, 4);
+  const auto version = number(4), tensors = number(8), keys = number(8);
+  if (!in || std::memcmp(magic, "GGUF", 4) || version < 2 || version > 3 || tensors > size || keys > size) return {};
+  uint64_t alignment = 32;
+  for (uint64_t i = 0; i < keys && in; ++i) {
+    const auto key = name();
+    const auto type = number(4);
+    if (key == "general.alignment" && type == 4) alignment = number(4);
+    else skip_value(type);
+  }
+  bool long_name = false;
+  for (uint64_t i = 0; i < tensors && in; ++i) {
+    const auto tensor = name();
+    const auto dimensions = number(4);
+    if (dimensions < 1 || dimensions > GGML_MAX_DIMS) return {};
+    GgufRecord record{};
+    record.shape.fill(1);
+    uint64_t elements = 1;
+    for (uint64_t d = 0; d < dimensions; ++d) {
+      const auto extent = number(8);
+      if (!extent || elements > size * 64 / extent) return {};
+      elements *= extent;
+      record.shape[d] = int64_t(extent);
+      if (extent > 1) record.dimensions = int(d) + 1;
+    }
+    record.dimensions = std::max(record.dimensions, 1);
+    const auto type = number(4);
+    if (type >= GGML_TYPE_COUNT) return {};
+    record.type = ggml_type(type);
+    if (!ggml_type_size(record.type) || record.shape[0] % ggml_blck_size(record.type)) return {};
+    record.bytes = ggml_row_size(record.type, record.shape[0]) * size_t(elements / uint64_t(record.shape[0]));
+    record.offset = number(8);
+    long_name |= tensor.size() >= GGML_MAX_NAME;
+    if (!records.emplace(tensor, record).second) return {};
+  }
+  if (!in || !long_name || !alignment) return {};
+  const uint64_t start = (uint64_t(in.tellg()) + alignment - 1) / alignment * alignment;
+  for (auto& [tensor, record] : records) {
+    if (start > size || record.offset > size - start || record.bytes > size - start - record.offset)
+      throw std::runtime_error("GGUF tensor exceeds the file: " + tensor);
+    record.offset += start;
+  }
+  return records;
+}
+
+}  // namespace
+
 std::map<std::string, GgufRecord, std::less<>> read_gguf_records(const std::filesystem::path& path) {
+  if (auto records = long_named_records(path); !records.empty()) return records;
   ggml_context* metadata = nullptr;
   const auto filename = path.u8string();
   std::unique_ptr<gguf_context, decltype(&gguf_free)> index(

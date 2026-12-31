@@ -72,6 +72,12 @@ struct QwenImage21Prompt {
   std::vector<float> positive, negative;
 };
 
+// Host inputs shared by the pictures of one request. The prompt rows exclude the reference slots.
+struct QwenImage21RepeatedInputs {
+  std::vector<float> positive, negative, reference_latents;
+  size_t phase_bytes = 0;  // of the accelerator's phase memory, held while the encoding picture denoised
+};
+
 class QwenImage21Pipeline {
  public:
   explicit QwenImage21Pipeline(const std::filesystem::path& checkpoint,
@@ -105,7 +111,8 @@ class QwenImage21Pipeline {
                              std::span<const float> sigmas, const QwenImage21Prompt& prepared,
                              const std::function<void(int)>& step_done = {},
                              // Optional clean VAE input before step_done, [64][height / 16][width / 16].
-                             const std::function<void(std::span<const float>)>& preview = {}) const;
+                             const std::function<void(std::span<const float>)>& preview = {},
+                             QwenImage21RepeatedInputs* repeated = nullptr) const;
 
   // Encodes the prompts of a later request without references, from another thread while generate() runs. Returns an empty
   // result when the text encoder is not on the accelerator or there is too little free memory. shortcut: an edit waits for its

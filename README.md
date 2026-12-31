@@ -126,7 +126,7 @@ Each guide lists what you need, the install command, an example run, the models 
 
 ## Benchmarks
 
-![How many times faster Multimodal.cpp finishes one request than other engines and the original PyTorch code, for each model and device](docs/benchmark-latency.png)
+![How many times faster Multimodal.cpp finishes one request than other engines and each model's original code, for each model and device](docs/benchmark-latency.png)
 
 [All benchmark results](docs/benchmarks.md)
 
@@ -186,6 +186,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal (`q4_k` only) |
 | Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CPU (Linux, Windows), CUDA, ROCm |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Video | [`wan2.1-t2v-1.3b`](docs/models/wan21.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 
 † Requires [local model setup](docs/build.md#model-builds).
 
