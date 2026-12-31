@@ -15,6 +15,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -141,6 +142,17 @@ QMat int4_mat(const std::vector<float>& w, size_t rows, size_t cols) {
   return q;
 }
 #endif
+
+// ggml records a graph as a HIP graph on its second run, and makes a backend's BLAS handle in its first matrix product.
+// hipBLASLt clears that handle's buffer on HIP's legacy stream, which fails, and spoils the recording, while any thread
+// records: ggml then stops the process. So on ROCm the process launches one graph at a time; they still run together.
+ggml_status launch(ggml_backend_t backend, ggml_cgraph* graph) {
+  static std::mutex launches;
+  const char* api = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend)));
+  std::unique_lock<std::mutex> one(launches, std::defer_lock);
+  if (std::strcmp(api, "ROCm") == 0) one.lock();
+  return ggml_backend_graph_compute(backend, graph);
+}
 
 // ggml's CPU_REPACK buffer type, or null (no CPU backend, or one built without it).
 ggml_backend_buffer_type_t cpu_repack_type(ggml_backend_t backend) {
@@ -1504,7 +1516,7 @@ Encoded Encoder::run(const float* feats, int t, int lang, EncoderState* st, bool
     ggml_backend_tensor_set(tensor, data.data(), 0, data.size() * sizeof(float));
     std::vector<float>().swap(data);  // the graph has its own copy now
   }
-  if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) fail("the encoder graph failed");
+  if (launch(backend_, graph) != GGML_STATUS_SUCCESS) fail("the encoder graph failed");
   for (const auto& [tensor, dst] : g.out) {
     dst->resize(static_cast<size_t>(ggml_nelements(tensor)));
     ggml_backend_tensor_get(tensor, dst->data(), 0, ggml_nbytes(tensor));

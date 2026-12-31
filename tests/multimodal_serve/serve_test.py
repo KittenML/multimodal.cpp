@@ -4230,6 +4230,7 @@ def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
              "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/upscale.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
+    parts["/ui/textfile.js"] = "text/javascript"
     for path, kind in parts.items():
         status, headers, body = get(router, path)
         charset = "; charset=utf-8" if kind.startswith("text/") else ""
@@ -5994,6 +5995,91 @@ def limits_devices(router):
     expect_ok(router.request(SPEECH, {"model": "mithi", "input": "Hello.", "device": "cuda:0", "top_p": .5}))
 
 
+def page_textfile(router):
+    """A .txt or .md file, opened or dropped on Speech, becomes one line per paragraph. A file that is too large or in
+    another encoding is refused."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        def give(name, data, way):
+            made = data if isinstance(data, str) else json.dumps(list(data))  # a large file is made in the page
+            until(f"""(() => {{
+                const data = new DataTransfer();
+                data.items.add(new File([new Uint8Array({made})], {json.dumps(name)}));
+                if ({json.dumps(way)} === "drop")
+                    document.body.dispatchEvent(new DragEvent("drop", {{dataTransfer: data, bubbles: true, cancelable: true}}));
+                else {{
+                    const picker = document.querySelector("#script-file");
+                    picker.files = data.files;
+                    picker.dispatchEvent(new Event("change"));
+                }}
+                return true;
+            }})()""")
+
+        def script(expected):
+            until(f"document.querySelector('#text').value === {json.dumps(expected)}")
+
+        until("!!document.querySelector('#c-model') && !document.querySelector('#script-open').hidden")
+        until("(document.querySelector('#c-model').click(), true)")
+        until("""(el => el && (el.click(), true))(document.querySelector('#menu [data-pick="kokoro"]'))""")
+        until("document.querySelector('#c-model').innerText.includes('Kokoro')")
+        def undo_open(shown):
+            until(f"(document.querySelector('#script-undo-open').offsetWidth > 0) === {json.dumps(shown)}")
+
+        def type_in(text):
+            until(f"""(box => (box.value = {json.dumps(text)}, box.dispatchEvent(new Event("input", {{bubbles: true}})), true))(
+                      document.querySelector("#text"))""")
+
+        # A typed draft that a file replaces is had back with a button, also after a second file, until an edit.
+        undo_open(False)
+        type_in("My draft.")
+        give("z.txt", b"From the file.", "open")
+        script("From the file.")
+        give("y.txt", b"From another file.", "drop")
+        script("From another file.")
+        undo_open(True)
+        until("(document.querySelector('#script-undo-open').click(), true)")
+        script("My draft.")
+        undo_open(False)
+        give("z.txt", b"From the file.", "open")
+        undo_open(True)
+        type_in("From the file, edited.")
+        undo_open(False)
+        type_in("")
+        undo_open(False)
+        give("a.txt", b"One line\nof the first.\n\nThe second.\n", "open")
+        script("One line of the first.\nThe second.")
+        until("document.querySelector('#note').textContent === '2 paragraphs are in the script.'")
+        until("!document.querySelector('#line-mode').hidden")
+        give("b.md", "\ufeff# Title\n\nSome **bold** words.".encode("utf-16-le"), "drop")
+        script("Title\nSome bold words.")
+        until("(document.execCommand('undo'), true)")  # the browser's own Undo takes the file back
+        script("One line of the first.\nThe second.")
+        give("c.txt", "café".encode("latin-1"), "drop")
+        until("document.querySelector('#alert').innerText.includes('not UTF-8 or UTF-16')")
+        script("One line of the first.\nThe second.")
+        give("d.txt", "new Array(100001).fill(97)", "open")
+        until("document.querySelector('#alert').innerText.includes('100,000 characters')")
+        give("e.txt", b" \n\n", "open")
+        until("document.querySelector('#alert').innerText.includes('no text')")
+        give("f.txt", b"Fine again.", "drop")
+        script("Fine again.")
+        until("!document.querySelector('#alert').innerText.includes('no text')")
+        # A long file does not take the place of a script, nor a file that of a long script: Undo could not bring it back.
+        long = "new TextEncoder().encode('a line of a long file\\n'.repeat(400))"
+        give("g.txt", long, "open")
+        until("document.querySelector('#alert').innerText.includes('Clear the script')")
+        script("Fine again.")
+        until("(document.querySelector('#script-clear').click(), true)")
+        give("g.txt", long, "open")
+        until("document.querySelector('#text').value.split('\\n').length === 400")
+        until("!document.querySelector('#line-mode').hidden")
+        give("h.txt", b"Short.", "drop")
+        until("document.querySelector('#alert').innerText.includes('Clear the script')")
+        assert until("String(document.querySelector('#text').value.split('\\n').length)") == "400"
+
+
 def page_speech(router):
     """What the speech and speaker models can do besides words works on the page as it does in the command it shows."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -6834,6 +6920,7 @@ def main():
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
+        "page_textfile": (page_textfile, [], {"real": ("kokoro",)}),
         "page_speech": (page_speech, [], {"real": (*SPEAKERS, "kitten-asr-tiny", "cohere-transcribe-2.0-nano", "kokoro")}),
         "defaults": (defaults, [], {"real": ("qwen3-tts-design-1.7b", "indic-conformer-nemo-hi")}),
         "page_files": (page_files, [], {"missing": {"whisper"}, "mirror": True, "sized": True}),
