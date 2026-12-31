@@ -4814,6 +4814,26 @@ def earlier_pack(router):
     assert not pack.exists() and pulled == [] and taken == ("f32", "f32") and entry["missing_bytes"] == entry["download_bytes"], entry
 
 
+def page_two_downloads(router):
+    """A download goes on in sight, with its Cancel, when another precision of the model is chosen."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        until("""!!document.querySelector('#p-whisper option[value="q8_0"]:checked')""")
+        click('#model-row-whisper [data-pull="whisper:q8_0"]')
+        until("""document.querySelector('#model-row-whisper [data-cancel="whisper:q8_0"]') && document.querySelector('#models h2').innerText.toLowerCase() === 'downloading'""")
+        until("(field => (field.value = 'whole', field.dispatchEvent(new Event('change', {bubbles: true})), true))(document.querySelector('#p-whisper'))")
+        until("""document.querySelector('#p-whisper').value === 'whole' && !!document.querySelector('#model-row-whisper [data-pull="whisper:whole"]')""")
+        assert until("document.querySelector('#model-row-whisper').closest('ul').previousElementSibling.innerText.toLowerCase()") == "downloading"
+        assert until("document.querySelector('#model-row-whisper .load').innerText").startswith("q8_0")
+        click('#model-row-whisper [data-cancel="whisper:q8_0"]')
+        until("!document.querySelector('#model-row-whisper .load')")
+
+
 def page_errors(router):
     """What went wrong is said where it happened, until that page is left or the server answers again."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -6037,6 +6057,7 @@ def main():
         "page_offline": (page_offline, [], {"missing": {"whisper"}, "mirror": True}),
         "page_errors": (page_errors, [], {"sized": True, "real": ("kokoro",)}),
         "page_reload": (page_reload, [], {"sized": True, "real": ("kokoro",)}),
+        "page_two_downloads": (page_two_downloads, [], {"missing": {"whisper"}, "mirror": True}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),
