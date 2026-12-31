@@ -79,7 +79,7 @@ def install_sdk(destination, build_bin, sdk_dirs):
             for library in sorted((sdk / subdir).glob("*")):
                 # Nor does it use BLAS: the shared ggml's BLAS backend would only add to every start
                 backend = library.name.removeprefix("lib").split(".")[0]  # libggml-cpu-x.so, ggml-cpu-x.dll
-                if destination.name == "kitten-asr" and (backend == "ggml-blas" or backend.startswith("ggml-cpu-")
+                if destination.name.removesuffix("-cpu") == "kitten-asr" and (backend == "ggml-blas" or backend.startswith("ggml-cpu-")
                                                          and backend[len("ggml-cpu-"):] not in KITTEN_ASR_CPU_BACKENDS):
                     continue
                 if library.is_file() and shared_library(library):

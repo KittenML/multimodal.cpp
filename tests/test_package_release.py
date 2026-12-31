@@ -607,6 +607,31 @@ for platform, runners in platforms.items():
             or recipe.get("shared_ggml"), \
             f"{platform} {name} builds audio.cpp for CUDA without the long-attention patch"
 
+# Kitten ASR on Linux x64 links the shared ggml, so that build takes its weight types and kernels on the CPU too.
+def ggml_patches(backend, platform):
+    applied = []
+
+    def run(argv, *_, **__):
+        if str(argv[0]) == "cmake":
+            raise StopIteration
+        if "apply" in argv:
+            applied.append(Path(argv[-1]).name)
+
+    with mock.patch.object(package_release, "run", run), TemporaryDirectory() as cache:
+        try:
+            package_release.shared_ggml_sdk([], Path(cache), {"backend": backend, "platform": platform, "jobs": 1}, {}, None)
+        except StopIteration:
+            pass
+    return applied
+
+
+for backend in ("cpu", "cuda", "rocm"):
+    recipe = platforms[f"linux-x64-{backend}"]["kitten-asr"]
+    assert recipe.get("shared_ggml") and "${ggml}" in recipe["sdk"][0], backend
+    applied = ggml_patches(backend, "linux-x64")
+    assert {"llama.cpp.patch", "llama-arm-packed.patch", "ggml_kitten_asr.patch"} <= set(applied), (backend, applied)
+assert not {"llama.cpp-cuda-packed.patch", "ggml_kitten_asr_cuda.patch"} & set(ggml_patches("cpu", "linux-x64"))
+
 # The out-of-memory patch fails a graph on CUDA's own message, so a patch that raises any other one ends the runner again.
 for patch in (ROOT / "tools").glob("*.patch"):
     assert not re.search(r"^\+.*\bggml_cuda_error\(", patch.read_text(encoding="utf-8", errors="replace"), re.M), \

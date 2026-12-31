@@ -49,6 +49,10 @@ with TemporaryDirectory(prefix="mm-runner-notices-") as tmp:
         install_sdk(kitten, root, [sdk])
         assert sorted(path.name for path in kitten.glob("*ggml*")) == [
             "ggml-cpu-haswell.dll", "ggml-cuda.dll", "libggml-cpu-haswell.so", "libggml-cuda.so"]
+        twin = root / "kitten-asr-cpu"  # the CPU runner inside a GPU package takes the same CPU backends
+        twin.mkdir()
+        install_sdk(twin, root, [sdk])
+        assert sorted(path.name for path in twin.glob("*ggml*")) == sorted(path.name for path in kitten.glob("*ggml*"))
         (asr / "licenses/speech.cpp/LICENSE").unlink()
         try:
             install_sdk(asr, root, [])

@@ -151,13 +151,17 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     else:
         # A refused compute buffer leaves no layout behind. ggml_cuda_report_failure.patch does this for CUDA and ROCm.
         patches.append(ROOT / "tools" / "ggml_failed_buffer_layout.patch")
-    if variables["platform"] == "linux-x64" and variables["backend"] in ("cuda", "rocm"):
-        # Kitten ASR's weight types and kernels: its Linux GPU runner links this ggml. The ggml half of its llama.cpp
+    if variables["platform"] == "linux-x64":
+        # Kitten ASR's weight types and kernels: its Linux runners link this ggml. The ggml half of its llama.cpp
         # patches applies as it is, except for the files that the ggml_kitten_asr*.patch files carry.
         kasr = ROOT / "models" / "kitten_asr" / "kasr"
-        gpu = "cuda" if variables["backend"] == "cuda" else "hip"
-        patches += [kasr / "llama.cpp.patch", kasr / "llama-arm-packed.patch", kasr / "llama.cpp-cuda-packed.patch",
-                    ROOT / "tools" / "ggml_kitten_asr.patch", ROOT / "tools" / f"ggml_kitten_asr_{gpu}.patch"]
+        gpu = {"cuda": "cuda", "rocm": "hip"}.get(variables["backend"])
+        patches += [kasr / "llama.cpp.patch", kasr / "llama-arm-packed.patch"]
+        if gpu:
+            patches.append(kasr / "llama.cpp-cuda-packed.patch")
+        patches.append(ROOT / "tools" / "ggml_kitten_asr.patch")
+        if gpu:
+            patches.append(ROOT / "tools" / f"ggml_kitten_asr_{gpu}.patch")
     if variables["backend"] == "cuda":
         # Graph slices and CUDA graph/stream procs that audio.cpp calls (models/ggml_tts/shared_ggml).
         patches.append(ROOT / "tools" / "ggml_graph_slice.patch")
