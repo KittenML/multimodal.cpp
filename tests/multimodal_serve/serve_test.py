@@ -3869,6 +3869,54 @@ def page_media_settings(router):
         until("document.querySelector('#frames').max === '389'")  # one frame and steps of 4; steps of 8 would end at 385
 
 
+def page_boxes(router):
+    """Things with a place in the picture: add, name, move and delete them, and the request holds the engine's boxes."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        def type_in(box, text):
+            until(f"""(el => el && (el.focus(), el.value = {json.dumps(text)}, el.dispatchEvent(new Event("input", {{bubbles: true}})), true))(document.querySelector("#{box}"))""")
+
+        until("!!document.querySelector('#f-seed')")
+        until("""(send => (window.fetch = (to, options) => { if (String(to).endsWith("/v1/generate")) window.sent = options.body; return send(to, options); }, true))(window.fetch)""")
+        until("(document.querySelector('#settings').open = true)")
+        until("(button => button && (button.click(), true))(document.querySelector('#c-model'))")
+        until("""(button => button && (button.click(), true))(document.querySelector('#menu [data-pick="flux-3-image-klein"]'))""")
+        for name in ("red kite", '<b>"tree"</b>', ""):
+            until("(button => button && (button.click(), true))(document.querySelector('#box-add'))")
+            row = until("document.activeElement.id")
+            assert row.startswith("box-") and until("!document.querySelector('.places b')"), row
+            type_in(row, name)
+        assert until("[...document.querySelectorAll('[id]')].every((el, i, all) => all.findIndex(other => other.id === el.id) === i)")
+        def side(name, percent, shown=None):  # by the word that a person reads; the field then shows what is sent
+            until(f"""(label => (label.lastElementChild.value = {json.dumps(percent)}, ["input", "change"].forEach(type => label.lastElementChild.dispatchEvent(new Event(type, {{bubbles: true}}))), true))
+                ([...document.querySelectorAll(".place:first-of-type label")].find(label => label.firstChild.textContent === "{name}"))""")
+            assert until(f"""[...document.querySelectorAll(".place:first-of-type label")].find(label => label.firstChild.textContent === "{name}").lastElementChild.value""") == (shown or percent)
+
+        def generate():
+            until("""(box => (box.value = "a field", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector("#go[data-act=create]").click(), true))(document.querySelector("#text"))""")
+
+        for name, percent in (("Left", "10"), ("Top", "20"), ("Right", "40"), ("Bottom", "50")):
+            side(name, percent)
+        side("Right", "140", "100")
+        side("Right", "", "100")
+        side("Right", "10")
+        assert until("document.querySelector('#box-1').value") == '<b>"tree"</b>'
+        until("""document.querySelector('.place').ariaLabel === 'red kite' && document.querySelector('.place button').ariaLabel === 'Remove red kite'""")
+        until("""(button => (button.click(), document.activeElement.id === "box-add"))(document.querySelector('[data-act="box-delete"][data-row="1"]'))""")
+        until("document.querySelectorAll('.place').length === 2 && document.querySelector('#box-0').value === 'red kite'")
+        generate()  # Right is where Left is
+        until("document.activeElement.id === 'box-0-3' && document.body.innerText.includes('Red kite needs a width and a height.')")
+        side("Right", "40")
+        generate()  # and one has no words
+        until("document.activeElement.id === 'box-1' && document.body.innerText.includes('One thing in the list has no words.') && !window.sent")
+        until("""(button => (button.click(), true))(document.querySelector('[data-act="box-delete"][data-row="1"]'))""")
+        generate()
+        assert json.loads(until("window.sent"))["params"]["boxes"] == [{"bbox": [.2, .1, .5, .4], "desc": "red kite"}]
+
+
 def page_prepared(router):
     """Keep the other device's pack in the inventory without offering to run it here."""
     def check(prepared):
@@ -4654,6 +4702,7 @@ def main():
         "page_text_encoder": (page_text_encoder, [], {"text_encoder": True, "sized": True}),
         "page_video_change": (page_video_change, [], {"gpus": True, "sized": True}),
         "page_media_settings": (page_media_settings, [], {"shipped_media": True}),
+        "page_boxes": (page_boxes, [], {"shipped_media": True}),
         "page_unavailable_pack": (page_unavailable_pack, ["--device", "cpu"],
                                   {"converted_voice": ["cuda"], "without_runners": {RUNNERS[VOICE]}}),
         "page_quiet_cloud": (page_quiet, [], {}),

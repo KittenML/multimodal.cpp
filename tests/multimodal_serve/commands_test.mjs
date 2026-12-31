@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {delimiter, dirname, join} from "node:path";
 const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
 const code = app.slice(app.indexOf("const windows = "), app.indexOf("// Results stay in this browser")), S = {};
-const page = userAgent => new Function("navigator", "location", "S", "PICTURES", "fields", "sentDevice", "cloud", "cloudRequest", code + "return {quote, said, curlJson, inShell, command}")(
+const page = userAgent => new Function("navigator", "location", "S", "PICTURES", "fields", "sentDevice", "cloud", "cloudRequest", code + "return {quote, said, curlJson, jsonText, inShell, command}")(
   {userAgent}, {origin: "http://host"}, S, {}, () => ({}), () => ({}), {url: "https://cloud"}, (m, {prompt}) => ["/v1/audio/speech", {input: prompt}]);
 const linux = page("X11; Linux"), windows = page("Windows NT 10.0");
 const texts = ["plain.wav", "two words", "it's", 'say "hi"', "$(echo run) `echo run` $HOME", "wow!", "-n", "two\nlines", "a;b & c | d > e",
@@ -50,13 +50,15 @@ const lines = texts.flatMap(text => {
   const heard = text.replace(/[\x00-\x1f\x7f]+/g, " "), body = {prompt: text, seed: 1};
   const run = windows.inShell(["multimodal run key", ...windows.said(text, ["-o", "a.wav"])].join(" "));
   const post = windows.inShell(windows.curlJson("/v1/generate", body) + " -o a.wav");
+  const set = windows.inShell("multimodal run key a.wav --set boxes=" + windows.quote(windows.jsonText([{desc: text}])));
   // A plain text keeps the plain line.
   assert.equal(run.startsWith("cmd --% /c multimodal run key "), /["`$“”„]|\\$|%.*%/.test(text), text);
   assert.ok(post.startsWith("cmd --% /c curl.exe http://host/v1/generate "), text);
   // The classic console changes curly quotes as it pastes, and cmd completes a file name at a tab.
-  for (const line of [run, post]) assert.doesNotMatch(line, /[“”„\x00-\x1f\x7f]/, text);
-  return [[run, linux.said(text, ["-o", "a.wav"]).map(arg => arg.startsWith("'") ? heard.replace(/[“”„]/g, '"') : arg)], [post, body]];
+  for (const line of [run, post, set]) assert.doesNotMatch(line, /[“”„\x00-\x1f\x7f]/, text);
+  return [[run, linux.said(text, ["-o", "a.wav"]).map(arg => arg.startsWith("'") ? heard.replace(/[“”„]/g, '"') : arg)], [post, body], [set, [{desc: text}]]];
 }).map(([line, want]) => ({line, check(args, shell) {
+  if (want[0]?.desc) return assert.deepEqual([...args.slice(0, 4), JSON.parse(args[4].slice("boxes=".length))], ["run", "key", "a.wav", "--set", want], `${shell}: ${line}`);
   if (Array.isArray(want)) return assert.deepEqual(args, ["run", "key", ...want], `${shell}: ${line}`);
   assert.deepEqual([...args.slice(0, 4), ...args.slice(5)], ["http://host/v1/generate", "-H", "Content-Type: application/json", "-d", "-o", "a.wav"], `${shell}: ${line}`);
   assert.deepEqual(JSON.parse(args[4]), want, `${shell}: ${line}`);
