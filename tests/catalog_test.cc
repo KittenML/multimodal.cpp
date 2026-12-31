@@ -405,6 +405,8 @@ int main(int argc, char** argv) {
       require(!accepts(ternary, "unlisted") && !accepts(q8, "unlisted") &&
                   mm::render_show(model).find("\nVOICES (q8_0, ternary): 115\nAirportAnnouncer, ") != std::string::npos,
               "KittenTTS 2 should list its voices once, with their number, and refuse unknown ones");
+      require(mm::render_show(model).find("wav, 1 to 30 s, q8_0 only") != std::string::npos,
+              "KittenTTS 2 should say which recordings it copies, and with which precision");
       const auto refusal = [&](const mm::Precision& pack, const std::string& name) {
         return mm::validate_request(model, {{"voice", name}}, {{"text", "Hello."}}, "tts", &pack);
       };

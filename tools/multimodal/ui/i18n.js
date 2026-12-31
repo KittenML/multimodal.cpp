@@ -81,6 +81,7 @@ const translations = {
   "Copy": ["Copiar", "复制", "نسخ"],
   "Copy it again, with no spaces.": ["Vuelve a copiarla sin espacios.", "请重新复制，去掉空格。", "انسخه مجددًا من دون مسافات."],
   "Copy the text": ["Copiar el texto", "复制文本", "نسخ النص"],
+  "Copying a voice uses the {0} precision.": ["Para imitar una voz se usa la precisión {0}.", "模仿声音时使用 {0} 精度。", "تستخدم محاكاة الصوت الدقة {0}."],
   "Correct the text": ["Corregir el texto", "校正文本", "تصحيح النص"],
   "Could not read the whole recording.": ["No se pudo leer la grabación completa.", "无法读取完整录音。", "تعذّرت قراءة التسجيل بالكامل."],
   "Cpu expert layers": ["Capas de expertos en CPU", "在 CPU 上运行的专家层数", "طبقات الخبراء على المعالج"],

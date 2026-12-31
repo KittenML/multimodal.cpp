@@ -155,6 +155,9 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   }
   const auto& [model, tags] = *found;
   auto tag = colon == std::string::npos ? std::string(catalog.alias_precision(name)) : name.substr(colon + 1);
+  // A saved voice needs the precision that copies one, where not every precision does.
+  const auto voice = input.value("voice", "");
+  if (tag.empty() && !voice.empty() && !built_in_voice(*model, voice) && saved_voice(voice)) tag = copying_precision(*model);
   const bool chosen = !tag.empty();
   const auto device = select_device("", model);
   const auto& usual = device.backend;
@@ -166,7 +169,8 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
     }
   }
   if (std::find(tags.begin(), tags.end(), tag) == tags.end()) {
-    if (chosen) throw CliError(1, name + " is not downloaded", pull);
+    const auto full = model->id + ":" + tag;
+    if (chosen) throw CliError(1, full + " is not downloaded", "the user can download it with: multimodal pull " + full);
     // One that runs where the default would, before one that only the CPU can run.
     const auto here = std::find_if(tags.begin(), tags.end(), [&](const auto& one) {
       const auto& backends = model->precisions.at(one).backends;
@@ -177,7 +181,7 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
 
   std::vector<std::string> args{utf8(frontend_binary()), "run", model->id + ":" + tag, "--quiet"};
   const auto add = [&](const std::string& flag, const std::string& value) { args.insert(args.end(), {flag, value}); };
-  if (const auto voice = input.value("voice", ""); !voice.empty()) add("--voice", voice);
+  if (!voice.empty()) add("--voice", voice);
   // The call downloads nothing, so a model that was pulled with another text encoder runs with that one.
   if (const auto* here = cached_variant(files, model->precisions.at(tag)); here && !here->text_encoder.empty())
     add("--text-encoder", here->text_encoder);

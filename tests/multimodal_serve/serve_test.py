@@ -173,8 +173,8 @@ class Router:
                  configured="flux", mirror=False, gpus=False, old_card=False, driver=None, card_mib=None, video_gb=None,
                  preview_fixture=False, text_encoder=False, copy_only=False, sized=False, params=None, shipped_media=False, needs=None,
                  short_card=False, whisper_weights=False, visible=None,
-                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, real=(),
-                 larger=None):
+                 converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
+                 real=(), larger=None):
         self.cli = cli
         self.release = release
         self.state = state
@@ -197,6 +197,14 @@ class Router:
             manifest.update(aliases=[], runner=stand_in["runner"], precisions=precisions, text_encoders={}, source="hf",
                             server_model=f"fake-speakers-{name}" if name in SPEAKERS else stand_in["server_model"])
             (self.catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
+        if one_copies:  # a model whose usual precision copies no voice, and which needs the words of a short recording
+            manifest = json.loads((self.catalog / f"{VOICE}.json").read_text())
+            manifest.update(id="picky", name="Picky", aliases=[])
+            manifest["inputs"]["ref_audio"].update(server="reference_audio_b64", required=True, precisions=["q8_0"],
+                                                   min_seconds=1, max_seconds=30, needs_words=True)
+            usual = {**manifest["precisions"]["q8_0"], "aliases": []}
+            manifest["precisions"] = {"fast": usual, "q8_0": {**usual, "default_on": []}}
+            (self.catalog / "picky.json").write_text(json.dumps(manifest))
         if whisper_weights:
             path = self.catalog / "whisper.json"
             manifest = json.loads(path.read_text())
@@ -3287,6 +3295,38 @@ def saved_voices(router):
     assert expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": {"id": 5}}))["request"]["voice"] == {"id": 5}
     assert expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": "lee"}))["request"]["voice"] == "lee"
 
+    # Of a model that copies voices with one precision only, a request that names none gets that one. What it cannot copy
+    # is refused before it loads.
+    running = lambda: {m["id"] for m in expect_ok(router.request("/v1/models/loaded"))["data"] if m["id"].startswith("picky")}
+    def copy(model, **fields):
+        status, payload = router.request(SPEECH, {"model": model, "input": "hello", **fields})
+        generic = {"voice": fields.get("voice"), "ref_text": fields.get("reference_text")}
+        inputs = {"ref_audio": fields["reference_audio_b64"]} if "reference_audio_b64" in fields else {}
+        same = router.request("/v1/generate", {"model": model, "prompt": "hello", "inputs": inputs,
+                                               "params": {key: value for key, value in generic.items() if value}})
+        assert same[0] == status and (status != 200 or same[1]["request"].get("reference_audio_b64") ==
+                                      payload["request"].get("reference_audio_b64")), (payload, same)
+        assert status == 200 or same[1]["error"]["message"] == payload["error"]["message"], (payload, same)
+        return status, payload
+    said = lambda seconds: base64.b64encode(wav(seconds)).decode()
+    for model, fields, error, hint in (
+        ("picky", {"reference_audio_b64": said(31), "reference_text": "Hi."},
+         "the recording is 31.0 seconds long, and Picky copies 1 to 30 seconds", "5 to 30 seconds"),
+        ("picky", {"reference_audio_b64": said(0), "reference_text": "Hi."}, "the recording is 0.0 seconds long", "5 to 30"),
+        ("picky", {"reference_audio_b64": said(2)}, "Picky needs the words spoken in the recording", "reference_text"),
+        ("picky", {"reference_audio_b64": said(2), "reference_text": " \n"}, "Picky needs the words", "reference_text"),
+        ("picky", {"reference_audio_b64": "UklGRg==", "reference_text": "Hi."}, "not a WAV file that Picky can read", "16-bit PCM WAV"),
+        ("picky:fast", {"reference_audio_b64": said(2), "reference_text": "Hi."}, "picky:fast does not copy a voice", "use picky:q8_0"),
+        ("picky:fast", {"voice": "Anna María"}, "picky:fast does not copy a voice", "use picky:q8_0")):
+        refused = expect_error(copy(model, **fields), 400)
+        assert error in refused["message"] and hint in refused["hint"], refused
+    assert running() == set(), "a refused recording loaded a model"
+    sent = expect_ok(copy("picky", voice="Anna María"))["request"]
+    assert {key: sent[key] for key in by_hand} == by_hand and running() == {"picky:q8_0"}, (sent, running())
+    expect_ok(copy("picky", reference_audio_b64=said(30), reference_text="Hi."))
+    assert running() == {"picky:q8_0"}
+    assert expect_ok(copy("picky", voice="lee"))["request"]["voice"] == "lee" and "picky:fast" in running()
+
     # A voice without words needs no text file.
     (folder / "copied.wav").write_bytes(sound)
     sent = expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": "copied"}))["request"]
@@ -5592,7 +5632,7 @@ def main():
         "memory_load": (memory_load, [], {"pressure": "full"}),
         "websocket_deferred": (websocket_deferred, [], {"real": ["indic-conformer-nemo-hi"]}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
-        "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
+        "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {"one_copies": True}),
         "page": (page, [], {"missing": {"ltx"}}),
         "virtual_mac": (virtual_mac, [], {"virtual_mac": True, "mirror": True}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),

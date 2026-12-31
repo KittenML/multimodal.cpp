@@ -70,7 +70,7 @@ constexpr Family families[] = {
     {"omnivoice", "omnivoice", 24000, false, false, nullptr, true},
     {"breeze", "breeze_tts", 24000, false, false, nullptr, true},
     {"drama", "fish_drama3", 44100, false, false, nullptr, true},
-    {"kitten-tts-2-gguf", "kitten_tts2", 24000, false, false, "Bruno"},
+    {"kitten-tts-2-gguf", "kitten_tts2", 24000, false, false, "Bruno", true},
     {"chatterbox-turbo-ggml", "chatterbox_turbo", 24000},
     {"kokoro-ggml", "kokoro_tts", 24000, false, false, "af_heart"},
 };
@@ -639,6 +639,7 @@ class Instance final : public vc::ModelInstance {
       return Status::Error(MM_ERR_INVALID_REQUEST, "BreezeTTS has no text to speak", "input");
     const bool speed = params.speed != 0 && params.speed != 1;
     const bool omni = std::string_view(family_.runtime_id) == "omnivoice";
+    const bool kitten = std::string_view(family_.runtime_id) == "kitten_tts2";
     if (speed && !((kokoro() || omni) && request_options_.contains("speed")))
       return Status::Error(MM_ERR_UNSUPPORTED, "this model supports speed 1.0 only", "speed");
     if (params.marking == MM_MARKING_WATERMARK && !watermark_) return unsupported("watermark without the Perth tensors");
@@ -819,12 +820,22 @@ class Instance final : public vc::ModelInstance {
               !std::all_of(pcm.begin(), pcm.end(), [](float value) { return std::isfinite(value); }))
             return Status::Error(MM_ERR_INVALID_REQUEST, "reference must be a valid PCM WAV of at most 60 seconds",
                                  "reference_audio_b64");
+          std::string words = ref_text ? ref_text->str : "";
+          if (kitten) {
+            if (pcm.size() < size_t(rate) || pcm.size() > size_t(rate) * 30)
+              return Status::Error(MM_ERR_INVALID_REQUEST, "reference must be a PCM WAV of 1 to 30 seconds", "reference_audio_b64");
+            // The publisher strips the transcript: a line end after it would become part of the prompt.
+            words.erase(words.find_last_not_of(" \t\r\n") + 1);
+            words.erase(0, words.find_first_not_of(" \t\r\n"));
+            if (words.empty())
+              return Status::Error(MM_ERR_INVALID_REQUEST, "cloning requires the words spoken in the reference", "reference_text");
+          }
           if (omni && reference_transcriber_ && (!ref_text || ref_text->str.empty())) {
             job.reference_to_transcribe = std::move(pcm);
             job.reference_rate = rate;
           } else {
             check(audiocpp_request_set_voice_audio(request.get(), pcm.data(), pcm.size(), rate, 1));
-            if (ref_text) check(audiocpp_request_set_option(request.get(), "reference_text", ref_text->str.c_str()));
+            if (ref_text) check(audiocpp_request_set_option(request.get(), "reference_text", words.c_str()));
           }
           job.client_reference = true;
         } else if (family_.needs_reference && reference_.empty()) {

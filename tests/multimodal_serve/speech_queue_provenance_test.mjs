@@ -16,7 +16,7 @@ const context = vm.createContext({
   S: {speech: {model: 'qwen', job: {}}, manifests: {qwen: {id: 'qwen', params: {voice: {values: []}, ref_text: {server: 'reference_text'}, x_vector_only: {server: 'control.x_vector_only_mode'}, speed: {type: 'float'}}}}, ref: {name: 'Unrelated.wav'}, refText: 'unrelated'},
   box: {value: 'Studio: First\nOther: Second', focus() {}},
   micOpen: () => false, keyOf: x => x, refRole: () => 'ref_audio',
-  names: () => [], cast: () => [{voice: 'Studio', text: 'First'}, {voice: 'Other', text: 'Second'}],
+  names: () => [], builtIn: () => false, cast: () => [{voice: 'Studio', text: 'First'}, {voice: 'Other', text: 'Second'}],
   formatOf: () => 'wav', copyProblem: () => null, tagOf: () => 'f32',
   SOUND_ONLY: 'x_vector_only', isRefText: p => p.server === 'reference_text',
   speechOptions: () => ({response_format: 'wav'}), speechTake: () => ({ref: 'Unrelated.wav', set: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}, values: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}}), deviceField: () => ({}),

@@ -1600,6 +1600,29 @@ std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Requ
     return std::pair{std::string(std::istreambuf_iterator<char>(file), {}), saved->words};
 }
 
+// Refuses a recording that this model cannot copy, before the model is loaded.
+void check_recording(const Model& model, const Precision& precision, const json& fields) {
+    const auto recording = fields.find("reference_audio_b64");
+    if (recording == fields.end() || !recording->is_string()) return;
+    std::string wav;
+    if (!vc::decode_reference_base64(recording->get_ref<const std::string&>(), wav)) wav.clear();
+    const auto words = fields.find("reference_text");
+    if (const auto problem = recording_problem(model, precision, wav, words != fields.end() && words->is_string() &&
+            words->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos))
+        invalid_proxy_input(problem->error, problem->hint);
+}
+
+// Whether a speech request brings a recording to copy, or names a saved voice.
+bool copies_voice(const httplib::Request& request, const Model& model) {
+    const bool generic = request.path == "/v1/generate";
+    if (request.method != "POST" || (!generic && request.path != "/v1/audio/speech")) return false;
+    const auto body = proxy_json(request);
+    const auto inputs = generic ? body.value("inputs", json()) : body;
+    const auto fields = generic ? body.value("params", json()) : body;
+    return inputs.contains(generic ? voice_fields(model).audio : "reference_audio_b64") ||
+           (fields.is_object() && saved_for(request, model, fields));
+}
+
 ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision,
                                std::string_view backend, bool phone) {
     const auto body = proxy_json(request);
@@ -1796,6 +1819,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input");
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
+    if (speech) check_recording(model, precision, fields);
     try {
         ForwardRequest forward{std::move(target), fields.dump(), "application/json"};
         forward.load = load_options(model, fields);
@@ -1964,6 +1988,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         }
     }
     if (speech) {
+        check_recording(model, precision, body);
         // Some engines answer a value that they refuse as if they had failed. Every other number goes to the engine,
         // also one that /v1/generate does not take: programs that speak OpenAI's language send what they always sent.
         for (const auto& [name, param] : model.params) {
@@ -3659,6 +3684,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     std::string declared;
     const auto weights = whisper_weights(req, *model, declared);
     if (!declared.empty() && selector.find(':') == selector.npos) tag = declared;
+    // One precision of the model copies voices: a request that names no precision gets that one.
+    if (const auto copying = copying_precision(*model); tag.empty() && !copying.empty() && copies_voice(req, *model)) tag = copying;
     auto encoder = model->kind == "image" ? encoder_field(req) : std::string();
     if (encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
     auto device = device_for(asked, model, tag, encoder);

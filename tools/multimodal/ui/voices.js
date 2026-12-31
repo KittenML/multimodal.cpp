@@ -1,10 +1,12 @@
 import {t} from "./i18n.js";
 // Voices to copy: saved ones, and a new one from a file or the microphone.
-import {$, S, TONES, WORDLESS, amend, api, base64, clock, decode, download, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, needsWords, note, path, problem, ready, refRequired, refRole, renameVoice, select, wavHeader} from "./app.js";
+import {$, S, TONES, WORDLESS, amend, api, base64, clock, copyTags, decode, download, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, needsWords, note, path, problem, ready, refRequired, refRole, renameVoice, select, voices, wavHeader} from "./app.js";
+import {builtIn} from "./cast.js";
 import {micOpen, openMic} from "./transcribe.js";
 import {microphoneChoice} from "./microphone.js";
 
-const RATE = 24000, LONGEST = 60; // what speech models take
+const RATE = 24000;
+const longest = m => m?.inputs?.[refRole(m)]?.max_seconds ?? 60; // what speech models take
 const VOICE_FILE = "multimodal-voice-1"; // marks an exported voice: {format, name, text, audio as base64}
 const sample = new Audio(); // plays a recording, not a result
 let mic = null, asking = "", renaming = false; // asking: "delete" or "rename" the chosen voice
@@ -27,7 +29,7 @@ const MIC = "Recording";
 export const sameSound = take => !!S.ref && (S.ref.takes.includes(take) || S.ref.name === take.ref && take.ref !== MIC);
 export const lostSound = take => take.ref === MIC ? t("That recording was not saved. Edit the text to use another voice.") : t("Add {0} again first.", take.ref);
 // A result can name a saved voice that was deleted since.
-export const gone = (m, name) => !!name && !!refRole(m) && !S.saved.includes(name) && !m.params.voice?.values?.includes(name);
+export const gone = (m, name) => !!name && !!refRole(m) && !S.saved.includes(name) && !builtIn(m, name);
 
 // Names can be reused after deletion. Keep save identity and queued text in this tab.
 const savedVoiceTokens = new Map(), queuedReferenceText = new WeakMap();
@@ -74,8 +76,9 @@ export function drawCopy(m) {
       <label class="words">${t("Words spoken in it")}<textarea id="ref-text" rows="2" placeholder="${wordsHint(m, ref)}">${esc(S.refText)}</textarea></label>
       <div class="name"><input type="text" id="voice-name" maxlength="60" autocomplete="off" aria-label="${t("Name of this voice")}" placeholder="${t("Name it to keep it")}" value="${esc(ref.title)}"><button type="button" class="chip" id="voice-save" data-voices="save" ${ref.saving ? "disabled" : ""}>${ref.saving ? t("Saving") : t("Save voice")}</button></div>`
     : `${cards ? `<div class="cards">${cards}</div>${chosen}` : ""}<div class="name"><label class="ref" id="drop">${icon("save")}<span>${cards ? t("Add a voice from a file") : t("Drop a recording or an exported voice here, or choose a file. 5 to 30 seconds of one person works best.")}</span><input type="file" id="ref" accept="audio/*,video/*,.json"></label><button type="button" class="chip" id="voice-record" data-voices="record">${icon("record")}${t("Record")}</button></div>`;
+  const only = copyTags(m), rule = only ? `<p class="words">${esc(t("Copying a voice uses the {0} precision.", only[0]))}</p>` : "";
   // The form says what went wrong too, but this sheet lies over it.
-  return `<h2>${refRequired(m) ? t("Voice to copy") : t("Voice to copy, if you want one")}</h2>${body}${S.speech.problem ? problem(S.speech.problem) : ""}${!mic && !ref ? microphoneChoice() : ""}`;
+  return `<h2>${refRequired(m) ? t("Voice to copy") : t("Voice to copy, if you want one")}</h2>${body}${rule}${S.speech.problem ? problem(S.speech.problem) : ""}${!mic && !ref ? microphoneChoice() : ""}`;
 }
 
 function failed(error) { S.speech.problem = error.message ? error : {message: String(error), hint: ""}; drawBox(); $("#voices .problem")?.scrollIntoView({block: "nearest"}); }
@@ -94,7 +97,7 @@ export async function useRecording(file, fromMic = false) {
   try {
     const voice = /\.json$/i.test(file.name) ? await readVoice(file) : null;
     const {pcm, seconds} = await decode(voice?.wav ?? file, RATE).catch(() => { throw {message: t("That file could not be read as sound."), hint: t("Try a WAV or MP3 file.")}; });
-    if (seconds > LONGEST) throw {message: t("That recording is too long."), hint: t("Use 5 to 30 seconds of one person speaking.")};
+    if (seconds > longest(S.manifests[S.speech.model])) throw {message: t("That recording is too long."), hint: t("Use 5 to 30 seconds of one person speaking.")};
     const wav = voice?.wav ?? new Blob([wavHeader(pcm.length * 2, RATE), pcm], {type: "audio/wav"});
     S.ref = {name: file.name, fromMic, seconds, wav, title: voice?.name ?? "", saving: false, takes: []};
     S.refText = voice?.text ?? "";
@@ -135,7 +138,7 @@ async function record() {
       $("#level path")?.setAttribute("d", path(meter.heights.slice(-100)));
       const time = $("#mic-time");
       if (time) time.textContent = clock(meter.count / RATE);
-      if (meter.count >= LONGEST * RATE - data.length) mic.stop();
+      if (meter.count >= longest(S.manifests[model]) * RATE - data.length) mic.stop();
     }, () => mic?.stop(), wanted);
   } catch (error) { return failed(error); }
   if (!close) return;
@@ -285,8 +288,15 @@ export function useVoices(act, m) {
     if (asking === "rename") $("#voice-new-name").select();
   }
 }
+// A built-in voice takes the place of the voice to copy. Whether there was one.
+export function dropCopy(m) {
+  const had = !!refRole(m) && !!(S.ref || copied(m));
+  if (had) { S.ref = null; S.refText = ""; asking = ""; quiet(); }
+  return had;
+}
 export function pickVoice(name, m) {
-  (S.values[m.id] ??= {}).voice = name === copied(m) && !refRequired(m) ? "" : name;
+  const set = S.values[m.id] ??= {}, off = name === copied(m) && !refRequired(m);
+  if (off && voices(m).length) delete set.voice; else set.voice = off ? "" : name;
   asking = "";
   quiet();
   drawBox();

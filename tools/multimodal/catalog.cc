@@ -1408,9 +1408,12 @@ std::string render_show(const Model& model) {
       auto label = role;
       if (definition.value("main", false)) label += " (main)";
       if (!status.empty()) label += " (" + status + ")";
-      inputs.push_back({std::move(label),
-                        join(definition.value("types", std::vector<std::string>{})),
-                        join(definition.value("tasks", model.tasks))});
+      auto types = join(definition.value("types", std::vector<std::string>{}));
+      if (definition.contains("max_seconds"))
+        types += ", " + definition.value("min_seconds", json(0)).dump() + " to " + definition.at("max_seconds").dump() + " s";
+      if (definition.contains("precisions"))
+        types += ", " + join(definition.at("precisions").get<std::vector<std::string>>()) + " only";
+      inputs.push_back({std::move(label), std::move(types), join(definition.value("tasks", model.tasks))});
     }
     table(out, inputs);
   }
