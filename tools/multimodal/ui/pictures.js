@@ -550,7 +550,7 @@ async function work() {
         if (event.type === "error") terminal = event.error;
         throw event.error;
       }
-      if (!event.steps) { last = made ? {...event, b64_json: event.image_b64 ?? event.video_b64} : event; continue; }
+      if (!event.steps) { last = event; continue; }
       if (event.preview_b64 && previewTakes.has(take)) {
         const shown = await paintPreview($("#stage canvas"), event.preview_b64, job.stop.signal, () => now === job &&
           previewTakes.has(take) && S.kind === take.kind && S[take.kind].model === take.model && current() === take);
