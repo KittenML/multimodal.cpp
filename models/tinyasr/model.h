@@ -56,6 +56,7 @@ class Weights {
   struct Panels {
     std::vector<float> w;
     int in = 0, out = 0;  // channels
+    bool plain = false;   // w is out x (inputs) row-major, for Accelerate on Apple, not panels
   };
   const Panels* panels(const std::string& name) const;
   std::vector<int64_t> shape(const std::string& name) const;  // ggml order: ne0 (inputs) first
