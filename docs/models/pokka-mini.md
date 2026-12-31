@@ -52,7 +52,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 ### Sampling
 
 ```sh
-multimodal run pokka-mini 'Hello there.' --seed 1 --set temperature=0.3 -o speech.wav
+multimodal run pokka-mini 'Hello there.' --seed 1 --set temperature=0.5 -o speech.wav
 ```
 
 ### Streaming

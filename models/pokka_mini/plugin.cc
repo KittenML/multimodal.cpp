@@ -95,7 +95,8 @@ class Instance final : public vc::ModelInstance {
     if (!default_voice_) throw std::runtime_error("missing the default English Pokka preset");
     frontend_ = std::make_unique<mm_pokka::EnglishFrontend>(metadata);
     const auto config = json::parse(gguf_string(metadata, "pokka_mini.synthesis.defaults_json"));
-    defaults_.temperature = config.at("temp").get<float>();
+    // The publisher's and audio.cpp's runtimes speak at 0.25; the bundle's 0.3 is its training default.
+    defaults_.temperature = 0.25f;
     defaults_.eos_threshold = config.at("eos_threshold").get<float>();
     defaults_.min_steps_before_eos = config.at("min_steps_before_eos").get<int32_t>();
     defaults_.steps_after_eos = config.at("steps_after_eos").get<int32_t>();
@@ -253,6 +254,10 @@ class Instance final : public vc::ModelInstance {
     const auto tokens = frontend_->encode(job.text, language);
     if (tokens.empty()) return Status::Error(MM_ERR_INVALID_INPUT, "Pokka found no English tokens", "input");
 
+    auto options = job.options;
+    // The publisher's frame budget for one text: a voice that never ends stops in proportion to what it was given.
+    options.max_frames = static_cast<int32_t>(std::clamp<size_t>(4 * tokens.size() + 20, 32, 300));
+
     std::vector<uint8_t> buffer;
     int64_t position = 0;
     int32_t chunk = 0;
@@ -264,7 +269,7 @@ class Instance final : public vc::ModelInstance {
     };
     mm_pokka::SynthesisRunner::AudioSink on_final_audio;
     if (job.stream) on_final_audio = collect_pcm;
-    runner_.synthesize(tokens, job.voice, job.options, [&](std::span<const float> pcm) {
+    runner_.synthesize(tokens, job.voice, options, [&](std::span<const float> pcm) {
       if (!collect_pcm(pcm)) return false;
       if (job.stream) {
         std::lock_guard lock(mutex_);
