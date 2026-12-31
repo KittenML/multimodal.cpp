@@ -280,6 +280,8 @@ See `multimodal show whisper-large-v3-turbo` for other memory figures.
 | `whisper-small` | 1.3 GB | 0.8 GB |
 | `whisper-large-v3` | 4.8 GB | 4.1 GB |
 
+An iPhone 17 Pro runs these in every precision except `whisper-large-v3:f32`, which is larger than the memory an app may use.
+
 ## Whisper notes
 
 ### Flash attention

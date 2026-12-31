@@ -15,7 +15,8 @@ IPHONE = "ios-arm64"
 # loaded is 5.08 GB).
 IPHONE_MAP_LIMIT = 7_300_000_000
 # Precisions these rules would let the app run that an iPhone 17 Pro could not, or never loaded: see GAPS.
-IPHONE_FAILED = {("cohere-transcribe-2.0", "bf16"), ("wan2.2-ti2v-5b", "q4_k"), ("wan2.2-ti2v-5b", "q8_0")}
+IPHONE_FAILED = {("cohere-transcribe-2.0", "bf16"), ("wan2.2-ti2v-5b", "q4_k"), ("wan2.2-ti2v-5b", "q8_0"),
+                 ("whisper-large-v3", "f32")}
 # The names a catalog uses in cpu_platforms and backend_platforms, by the start of the package's name.
 SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm64": "darwin-arm64",
            "windows-x64": "windows", "android-arm64": "android-arm64"}
@@ -213,6 +214,8 @@ GAPS = {
     ("ios-arm64", "wan2.2-ti2v-5b", "f32"),  # NOT RUN: 43.4 GB in all, the test host had 19 GB free
     ("ios-arm64", "wan2.2-ti2v-5b", "q8_0"),  # NOT RUN: not tried after q4_k could not allocate
     ("ios-arm64", "wan2.2-ti2v-5b", "q4_k"),  # Metal buffer of 2975 MiB failed to allocate, then the app crashed
+
+    ("ios-arm64", "whisper-large-v3", "f32"),  # 5.9 GB Metal buffer failed to allocate (app limit 3.3 GB)
 
     ("ios-arm64", "z-image-turbo", "bf16"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "f32"),  # CLI: runs on CPU only on linux-x86_64
