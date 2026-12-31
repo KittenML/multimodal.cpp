@@ -108,14 +108,11 @@ class Engine {
   void enqueue_codec(int nrows, int k, cudaStream_t s);
   template <class F>
   cudaGraphExec_t capture(cudaStream_t s, F&& enqueue);
-  // ensure_slots, and the prefill scratch for a prompt of `prompt` ids: all that admit() into `slot` needs.
-  bool ensure_room(int slot, size_t prompt, int voice);
   int codec_bucket(int rows) const;
   size_t codec_scratch(int rows, char* base);  // bytes for a codec call of `rows`; with `base`, points cz_.. into it
   size_t prefill_scratch(int T, char* base);   // the same for a prompt of T positions (px_.. pg_)
   // A device buffer of `bytes` that is backed (and zeroed) as it is used; allocated whole where the GPU cannot.
-  // keep: what a map leaves free for the launches and cuBLAS; everything else is allocated already
-  char* reserve(std::unique_ptr<kt2n::LazyRange>* range, size_t bytes, size_t keep = size_t(256) << 20);
+  char* reserve(std::unique_ptr<kt2n::LazyRange>* range, size_t bytes);
   static bool back(const std::unique_ptr<kt2n::LazyRange>& range, size_t off, size_t len);
   void sgemm(const float* X, const float* W, float* Y, int M, int N, int K, cudaStream_t s);
   const bf16* tb(const std::string& name) const;
@@ -142,7 +139,7 @@ class Engine {
   // LM device state
   bf16 *kc_ = nullptr, *vc_ = nullptr;  // slot 0; [layers][4][maxlen][64]
   // one block of slot_stride_ bytes per slot: backbone K, backbone V, then every codec ring
-  std::unique_ptr<kt2n::LazyRange> slots_, cscratch_, pscratch_;
+  std::unique_ptr<kt2n::LazyRange> slots_, cscratch_;
   char* slot_base_ = nullptr;
   size_t slot_stride_ = 0, kv_bytes_ = 0;
   int slots_ready_ = 0;

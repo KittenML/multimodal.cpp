@@ -194,7 +194,7 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
   std::memset(status_h_, 0, (size_t)B * 4 * sizeof(int));
   VN_CK(cudaHostGetDevicePointer((void**)&status_d_, status_h_, 0));
   // a small margin: at most tens of MiB, and admit() has no way to wait for it once every slot is free
-  pscratch_base_ = reserve(&pscratch_, prefill_scratch(ML, nullptr), size_t(16) << 20);
+  pscratch_base_ = dalloc<char>(prefill_scratch(ML, nullptr));  // whole: a prompt never fails for memory later
   pids_ = dalloc<int>(ML);
   ppos_ = dalloc<int>(ML);
   pslot_ = dalloc<int>(ML);
@@ -312,10 +312,10 @@ int Engine::bucket_for(int rows) const {
   return buckets_.back();
 }
 
-char* Engine::reserve(std::unique_ptr<kt2n::LazyRange>* range, size_t bytes, size_t keep) {
+char* Engine::reserve(std::unique_ptr<kt2n::LazyRange>* range, size_t bytes) {
   *range = kt2n::LazyRange::reserve(device_, bytes);
   if (!*range) return dalloc<char>(bytes);
-  (*range)->keep_free(keep);
+  (*range)->keep_free(size_t(256) << 20);  // for the launches and cuBLAS; everything else is allocated already
   return (*range)->base();
 }
 
@@ -330,11 +330,6 @@ bool Engine::ensure_slots(int n) {
     return false;
   slots_ready_ = n;
   return true;
-}
-
-bool Engine::ensure_room(int slot, size_t prompt, int voice) {
-  const size_t T = std::min(prompt + voices_.at(voice).ref_frames, (size_t)opt_.maxlen);  // admit() refuses longer ones
-  return ensure_slots(slot + 1) && back(pscratch_, 0, prefill_scratch((int)T, nullptr));
 }
 
 int Engine::codec_bucket(int rows) const {
@@ -465,7 +460,7 @@ std::string Engine::admit(int slot, const std::vector<int>& ids, int voice, cons
   const Voice& v = voices_.at(voice);
   const int T = (int)ids.size() + v.ref_frames;
   if (T + p.cap + 2 > opt_.maxlen) return "prompt + frame cap exceed the KV length";
-  if (!ensure_room(slot, ids.size(), voice)) return "out of GPU memory";
+  if (!ensure_slots(slot + 1)) return "out of GPU memory";
   prefill_scratch(T, pscratch_base_);
   cudaStream_t s = s_lm_;
   int* hids = pids_h_ + (size_t)slot * opt_.maxlen;

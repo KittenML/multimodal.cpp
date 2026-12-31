@@ -160,8 +160,7 @@ void Conductor::loop() {
             slot = s;
             break;
           }
-        // No memory for one more slot: the rest wait for a slot in use to free. (A prompt too long for the memory left
-        // is not helped by that: admit() fails that request alone.)
+        // no memory for one more slot: the rest wait for a slot in use to free
         if (!e_->ensure_slots(slot + 1) &&
             std::any_of(rows_.begin(), rows_.end(), [](const Row& r) { return r.req != nullptr; })) {
           if (!std::exchange(waited_, true))
