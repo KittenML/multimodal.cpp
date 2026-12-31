@@ -26,6 +26,15 @@ TEST(unavailable_language_lists_only_loaded_tags) {
   CHECK(mm_kokoro::unavailable_language("").message == "Kokoro has no languages loaded.");
 }
 
+TEST(the_length_limit_counts_characters) {
+  std::string japanese;
+  for (int i = 0; i < 40000; ++i) japanese += "\u3042";  // 120,000 bytes
+  CHECK(!mm_kokoro::too_long(japanese, 100000));
+  CHECK(!mm_kokoro::too_long(japanese, 40000));
+  CHECK(mm_kokoro::too_long(japanese + "\u3042", 40000));
+  CHECK(mm_kokoro::too_long(std::string(100001, 'a'), 100000));
+}
+
 TEST(sentence_lines_leave_abbreviations_alone) {
   using mm_kokoro::sentence_lines;
   CHECK(sentence_lines("It rained. We left! Why? \"Because.\" He\u2026 The end.") == "It rained.\nWe left!\nWhy?\n\"Because.\"\nHe\u2026\nThe end.");

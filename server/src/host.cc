@@ -56,12 +56,6 @@ Error unavailable_error(const std::string& why) {
 }
 
 // ------------------------------------------------------------------------------------ TtsParams
-static size_t utf8_chars(const std::string& s) {
-  size_t n = 0;
-  for (unsigned char c : s) n += (c & 0xC0) != 0x80;
-  return n;
-}
-
 Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
                   std::vector<std::string>* voices) {
   static const std::regex mark(R"(\[(?:pause: ?([0-9]{1,6}(?:\.[0-9]{1,6})?) ?(ms|s)? ?|voice: ?([^\[\]\n]{1,100}?) ?)\])",
@@ -164,7 +158,7 @@ Error TtsParams::parse(const json& b, TtsParams* p, size_t max_input_chars) {
   if (const auto invalid = validate_speech_input(b))
     return Error::make(MM_ERR_INVALID_REQUEST, 400, invalid->code, invalid->message, "input");
   p->input = b.at("input").get<std::string>();
-  if (utf8_chars(p->input) > max_input_chars)
+  if (vc::utf8_chars(p->input) > max_input_chars)
     return Error::make(MM_ERR_INVALID_REQUEST, 413, "request_too_large",
                        "input is longer than " + std::to_string(max_input_chars) + " characters", "input");
   if ((it = b.find("voice")) != b.end() && !it->is_null()) {
