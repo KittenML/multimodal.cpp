@@ -311,7 +311,7 @@ mod tests {
     #[test]
     #[ignore = "needs an X server"]
     fn letters_wait_for_keys_and_go_only_to_their_own_window() {
-        let _connected = Front::here(); // Xvfb begins anew when nobody is
+        std::mem::forget(Front::here()); // Xvfb begins anew when nobody is connected
         // Ctrl goes down in the middle, and up later.
         for late in [false, true] {
             let mut desk = Desk::new(4, late, |other: &Front, _| {

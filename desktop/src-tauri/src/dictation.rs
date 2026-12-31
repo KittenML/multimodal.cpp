@@ -50,6 +50,14 @@ fn keys<T: Send + 'static>(app: &AppHandle, act: impl FnOnce(&mut Option<GlobalH
     answer.recv().ok()
 }
 
+/// Gives these back. On X11 the library only notes that, and tells the system with its next question to it. Without one,
+/// no other program would get the last key any more. The second round asks one.
+fn give_back(manager: &GlobalHotKeyManager, keys: &[HotKey]) {
+    for key in keys.iter().chain(keys) {
+        let _ = manager.unregister(*key);
+    }
+}
+
 pub struct Dictation {
     orders: mpsc::Sender<Order>,
     /// The key that it has now.
@@ -170,7 +178,7 @@ impl Dictation {
         keys(app, move |keys| {
             // On X11 its end comes a moment later, and the key is wanted at once: by the window, or again.
             if let (Some(old), Some(key)) = (keys.take(), key) {
-                let _ = old.unregister(key);
+                give_back(&old, &[key]);
             }
         });
     }
@@ -196,7 +204,7 @@ impl<'a> Escape<'a> {
 impl Drop for Escape<'_> {
     fn drop(&mut self) {
         let these = std::mem::take(&mut self.keys);
-        keys(self.app, move |keys| keys.iter().for_each(|keys| these.iter().for_each(|key| drop(keys.unregister(*key)))));
+        keys(self.app, move |keys| keys.iter().for_each(|keys| give_back(keys, &these)));
     }
 }
 
@@ -837,6 +845,26 @@ mod tests {
         assert_eq!(away, (Typed::UpTo("größ".len()), "gr|öß|".into()));
         assert_eq!(run(&[Away], &mut |_| true), (Typed::UpTo(0), String::new()));
         assert_eq!(run(&[Free, Held], &mut |now| now != Held), (Typed::Cancelled, "gr|".into()));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "needs an X server"]
+    fn other_programs_get_the_keys_back_at_once() {
+        std::mem::forget(Front::here()); // Xvfb begins anew when nobody is connected
+        for keys in [&["Escape"][..], &["Escape", "Control+Shift+Escape"]] {
+            let keys: Vec<HotKey> = keys.iter().map(|key| key.parse().unwrap()).collect();
+            let (own, other) = (GlobalHotKeyManager::new().unwrap(), GlobalHotKeyManager::new().unwrap());
+            for key in &keys {
+                own.register(*key).unwrap();
+                assert!(other.register(*key).is_err());
+            }
+            give_back(&own, &keys);
+            for key in &keys {
+                other.register(*key).unwrap();
+            }
+            give_back(&other, &keys);
+        }
     }
 
     /// Writes down each block. Like macOS it takes only so many UTF-16 units of one.
