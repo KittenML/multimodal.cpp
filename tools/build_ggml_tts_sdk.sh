@@ -50,6 +50,9 @@ fi
 if [[ ";$models;" == *";kokoro_tts;"* ]]; then
   patches+=("$tool_dir/../models/ggml_tts/sdk-kokoro-numbers.patch")
 fi
+# KittenTTS 2 (its decoder is also BreezeTTS 2's): a request attends over the steps it needs. Before, a longer request
+# left a larger cache, and a seed's audio followed the size of the cache.
+patches+=("$tool_dir/../models/ggml_tts/sdk-cache-steps.patch")
 # A load read a GGUF's embedded files (voices, dictionaries) many times, on macOS one character at a time and on Windows
 # 4 KB at a time.
 patches+=("$tool_dir/../models/ggml_tts/sdk-read-files-in-blocks.patch"
@@ -107,8 +110,8 @@ if [[ -n $shared_ggml ]]; then
   flags+=("-DAUDIOCPP_GGML_SOURCE_DIR=$tool_dir/../models/ggml_tts/shared_ggml" "-DCMAKE_PREFIX_PATH=$shared_ggml")
 fi
 
-# The patched tests of Drama 3's chunking and pause limit, and of attention across thread counts, run in the x86-64 Linux
-# CPU build.
+# The patched tests of Drama 3's chunking and pause limit, and of attention across thread counts and cache sizes, run in
+# the x86-64 Linux CPU build.
 run_tests=
 if [[ $variant == patched && $backend == cpu && ";$models;" == *";fish_drama3;"* && $(uname -sm) == "Linux x86_64" ]]; then
   run_tests=1
@@ -155,14 +158,21 @@ if [[ $variant != stock ]]; then
   fi
 fi
 # "test" (PR CI, cpu, models "omnivoice;fish_drama3;kitten_tts2"): only the tests that a seed's audio does not follow
-# the thread count, and which texts of KittenTTS 2 are expressive. They need the patched ggml and one header, not the
-# engine.
+# the thread count or an earlier request, and which texts of KittenTTS 2 are expressive. They need the patched ggml and a
+# few files, not the engine.
 if [[ $variant == test ]]; then
   cmake -S "$source/external/ggml" -B "$source/build-ggml" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
     -DGGML_NATIVE=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
   cmake --build "$source/build-ggml" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
-  for name in cpu_attention_threads omnivoice_noise_order omnivoice_q8_linear kitten_tts2_expression; do
-    g++ -O2 -std=c++17 -I"$source/include" -I"$source/external/ggml/include" "$source/tests/unittests/test_$name.cpp" \
+  framework=("$source"/src/framework/{core/{backend,execution_context,host_memory,module},debug/trace,io/{filesystem,json}}.cpp
+             "$source"/src/framework/modules/{activation_modules,linear_module,lookup_modules,norm_modules}.cpp
+             "$source"/src/framework/modules/{positional_modules,primitive_modules,structural_modules}.cpp
+             "$source"/src/framework/modules/{optimizations/fast_kv_modules,transformers/{causal_decoder,causal_decoder_runtime,decoder}}.cpp
+             "$source"/{src/framework/runtime/kv_cache.cpp,external/cJSON/cJSON.c})
+  for name in cpu_attention_threads omnivoice_noise_order omnivoice_q8_linear kitten_tts2_expression causal_decoder_cache_steps; do
+    files=("$source/tests/unittests/test_$name.cpp")
+    [[ $name != causal_decoder_cache_steps ]] || files+=("${framework[@]}")
+    g++ -O2 -std=c++17 -I"$source/include" -I"$source/external/ggml/include" -I"$source/external/cJSON" "${files[@]}" \
       "$source"/build-ggml/src/{libggml.a,libggml-cpu.a,libggml-base.a} -fopenmp -lpthread -ldl -o "$source/build-ggml/$name"
     "$source/build-ggml/$name"
   done
@@ -171,9 +181,10 @@ fi
 cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
 cmake --build "$source/build" --target audiocpp --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
 if [[ -n $run_tests ]]; then
-  cmake --build "$source/build" --target text_chunking_test fish_drama3_sampler_test cpu_attention_threads_test \
-    --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
-  ctest --test-dir "$source/build" -R '^(text_chunking|fish_drama3_sampler|cpu_attention_threads)_test$' --no-tests=error --output-on-failure
+  cmake --build "$source/build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}" --target \
+    text_chunking_test fish_drama3_sampler_test cpu_attention_threads_test causal_decoder_cache_steps_test
+  ctest --test-dir "$source/build" -R '^(text_chunking|fish_drama3_sampler|cpu_attention_threads|causal_decoder_cache_steps)_test$' \
+    --no-tests=error --output-on-failure
 fi
 if [[ $backend != android ]]; then
   # The GGUF writer tools/get_model.py --precision runs on the publisher checkpoints of Chatterbox Turbo and BreezeTTS 2.
