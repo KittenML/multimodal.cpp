@@ -86,6 +86,9 @@ int main() {
                    ("mm-stem-test-" + std::to_string(std::filesystem::file_time_type::clock::now()
                                                          .time_since_epoch().count()));
   const std::vector<float> planar{0.25f, -0.5f, 0.75f, 1.0f};
+  write_bundle(dir / "new" / "song", 44100, {"vocals"}, {planar});  // makes the folders above it
+  CHECK(std::filesystem::exists(dir / "new" / "song" / "vocals.wav"));
+  std::filesystem::remove_all(dir);
   write_bundle(dir, 44100, {"vocals"}, {planar});
   std::ifstream file(dir / "vocals.wav", std::ios::binary);
   const Audio back = read_wav({std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()});

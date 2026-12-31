@@ -91,6 +91,7 @@ void write_bundle(const fs::path& dir, int rate, const std::vector<std::string>&
   if (fs::exists(dir)) throw std::runtime_error("the output folder exists: " + dir.string());
   fs::path partial = dir;
   partial += ".partial";
+  if (partial.has_parent_path()) fs::create_directories(partial.parent_path());
   // Fails when another writer, or a killed one, left the folder; what is in it is not ours to remove.
   if (!fs::create_directory(partial)) throw std::runtime_error("the folder exists: " + partial.string());
   try {
