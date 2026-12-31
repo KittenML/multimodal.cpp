@@ -144,7 +144,7 @@ When an NVIDIA card has too little memory for a request, part of the denoiser wa
 
 | Tested card | Ran |
 | --- | --- |
-| RTX 3060 12 GB | BF16 at 1024×1024, and a ten-reference Q8_0 edit at 512×512 |
+| RTX 3060 12 GB | BF16 at 1024×1024, and a ten-reference edit at 512×512 in Q8_0 or BF16 |
 | RTX 3070 8 GB | Q8_0 at 1024×1024 |
 
 Lent blocks need system memory, up to about 11 GB of weights in BF16 or 6 GB in Q8_0. The tested pictures matched and lending took longer.
