@@ -159,6 +159,7 @@ function lines({text, segments = [], words = []}, diarizer) {
   const all = segments.map((segment, i) => {
     const line = {start: segment.start, end: segment.end, text: segment.text.trim()}, until = segments[i + 1]?.start ?? Infinity, cuts = [];
     if (diarizer && segment.speaker) line.speaker = segment.speaker;
+    if (/^\s*\n/.test(segment.text)) line.para = true; // a new paragraph
     // Enhanced KittenASR returns these per segment. Keep the display independent of the raw marker syntax.
     if (Array.isArray(segment.word_level_annotations)) {
       line.word_level_annotations = segment.word_level_annotations;
@@ -741,7 +742,7 @@ function paperLine(line, i, timed, edit) {
   const text = edit ? esc(line.text) : line.words ? line.words.map(([start, , word]) => `<span data-at="${start}">${esc(word.trimEnd())}</span>${/\s$/.test(word) ? " " : ""}`).join("") : expression(line.text, line.word_level_annotations);
   const spoken = `<p data-line="${i}" dir="auto" ${edit ? `contenteditable="plaintext-only" role="textbox" aria-label="${esc(t("Line {0}", i + 1))}"` : timed ? `data-at="${line.start}"` : ""}>${text}</p>`;
   const content = line.speaker ? `<div><b class="speaker-label" data-tone="${letters(String(line.speaker)) % TONES}" dir="auto">${esc(line.speaker)}</b>${spoken}</div>` : spoken;
-  return `<li>${time}${content}</li>`;
+  return `<li${line.para ? ` class="para"` : ""}>${time}${content}</li>`;
 }
 // Both views share the same lines, so a search match and the playing word survive a change of view.
 let reading = false;
@@ -789,7 +790,7 @@ export function drawPaper() {
     : take.failed ? `${problem(take.failed)}<button type="button" class="chip" data-tool="again">${icon("again")}${t("Transcribe again")}</button>`
     : take.numbers?.embedding ? `<p dir="auto">${esc(aboutNumbers(take.numbers))}</p>`
     : !take.lines.length ? `<p>${t("No speech was found in this recording.")}</p>`
-    : (take.compared ? `<p dir="auto">${esc(t("Each recording is compared with the first, {0}. The closer a score is to 1, the more alike the voices.", take.compared[0].name))}</p>` : take.numbers ? `<p dir="auto">${esc(aboutNumbers(take.numbers))}</p>` : "") + `<ol class="${timed ? "timed" : ""}${reading && !edit ? " reading" : ""}${markers && expressive ? " expressive" : ""}">${take.lines.map((line, i) => paperLine(line, i, timed, edit)).join("")}</ol>`);
+    : (take.compared ? `<p dir="auto">${esc(t("Each recording is compared with the first, {0}. The closer a score is to 1, the more alike the voices.", take.compared[0].name))}</p>` : take.numbers ? `<p dir="auto">${esc(aboutNumbers(take.numbers))}</p>` : "") + `<ol class="${timed ? "timed" : ""}${take.lines.some(line => line.para) ? " paragraphs" : ""}${reading && !edit ? " reading" : ""}${markers && expressive ? " expressive" : ""}">${take.lines.map((line, i) => paperLine(line, i, timed, edit)).join("")}</ol>`);
   $("#copy-draft", el)?.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText($("#draft", el).textContent); note(t("Draft copied.")); }
     catch { note(t("The browser did not allow copying.")); }
@@ -860,12 +861,12 @@ export const FILES = {
   // Who spoke when, as `multimodal run ... -o x.rttm` writes it. A speaker model's lines are the names themselves.
   rttm: take => take.lines.filter(line => line.speaker || !take.set?.diarizer).map(line =>
     `SPEAKER ${oneWord(take.mic ? "recording" : take.voice.replace(/\.[^.]*$/, "")) || "audio"} 1 ${line.start.toFixed(3)} ${(line.end - line.start).toFixed(3)} <NA> <NA> ${oneWord(line.speaker || line.text)} <NA> <NA>\n`).join(""),
-  txt: take => take.lines.map(transcriptLine).join("\n") + "\n",
+  txt: take => take.lines.map((line, i) => (i && line.para ? "\n" : "") + transcriptLine(line)).join("\n") + "\n",
   markers: take => take.lines.map(line => transcriptLine({...line, text: line.enrich_text || line.text})).join("\n") + "\n",
   srt: take => take.lines.map((line, i) => `${i + 1}\n${stamp(line.start, ",")} --> ${stamp(line.end, ",")}\n${transcriptLine(line)}\n`).join("\n"),
   vtt: take => "WEBVTT\n\n" + take.lines.map(line => `${stamp(line.start, ".")} --> ${stamp(line.end, ".")}\n${transcriptLine(line).replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n`).join("\n"),
   json: take => JSON.stringify({text: take.text, ...take.language && {language: take.language}, ...hasTimes(take) && {
-    segments: take.lines.map(({words, ...line}) => ({...line, ...words && {words: words.map(([start, end, word]) => ({start, end, word: word.trim()}))}}))}}, null, 1) + "\n",
+    segments: take.lines.map(({words, para, ...line}) => ({...line, ...words && {words: words.map(([start, end, word]) => ({start, end, word: word.trim()}))}}))}}, null, 1) + "\n",
 };
 export function saveMenu() {
   const take = current(), markers = take.lines.some(line => line.enrich_text);
