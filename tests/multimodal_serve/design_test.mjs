@@ -25,13 +25,14 @@ for (const [, traits] of STARTERS) for (const trait of traits.split(", ")) asser
 const speech = readdirSync(new URL("../../models/catalog/", import.meta.url)).map(file => catalog(file.slice(0, -5)));
 assert.deepEqual([...DESIGNERS].sort(), speech.filter(m => ["now", "partial"].includes(m.features?.voice_design) && m.params.instructions).map(m => m.id).sort());
 // Which of them are for non-commercial use only.
-assert.deepEqual(DESIGNERS.map(name => nonCommercial(catalog(name).license)), [false, true, true]);
+assert.deepEqual(DESIGNERS.map(name => nonCommercial(catalog(name).license)), [false, false, true, true]);
 assert.ok(!nonCommercial("Apache-2.0") && !nonCommercial(undefined));
 
 // The words of a result are what was spoken.
 assert.equal(spokenWords({model: "kt2n", text: "[happy] Hello <laugh> there (((friend))) [pause:2s]."}), "Hello there friend.");
 assert.equal(spokenWords({model: "breeze", text: "Hello there! (laugh) Bye (for now)."}), "Hello there! Bye (for now).");
 assert.equal(spokenWords({model: "omnivoice", text: "Anna: Hi.\n[pause:1s]\nAnna: Bye.", cast: [{voice: "Anna", text: "Hi."}, {voice: "Anna", text: "Bye."}]}), "Hi. Bye.");
+assert.equal(spokenWords({model: "voxcpm2", text: "(A calm voice) Hello there (twice)."}), "Hello there (twice).");
 
 // A word written with its sounds, as Kokoro takes it, was spoken as the word.
 assert.equal(spokenWords({model: "kokoro", text: "I met [Siobhan](/ʃɪˈvɔːn/) in [Worcester](/ˈwʊstər/) [pause:1s] today."}), "I met Siobhan in Worcester today.");
