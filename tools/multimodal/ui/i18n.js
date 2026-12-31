@@ -1106,6 +1106,10 @@ const translations = {
   "Add a picture and get it without its background.": ["Añade una imagen y obtenla sin su fondo.", "添加图片，获得去除背景的版本。", "أضف صورة واحصل عليها دون خلفيتها."],
   "Add a picture and press Generate.": ["Añade una imagen y pulsa «Generar».", "添加图片，然后点击“生成”。", "أضف صورة، ثم اضغط على «إنشاء»."],
   "Replace photo.jpg with your file.": ["Sustituye photo.jpg por tu archivo.", "将 photo.jpg 替换为你的文件。", "ضع اسم ملفك مكان photo.jpg."],
+  "Processor threads": ["Hilos del procesador", "处理器线程数", "خيوط المعالج"],
+  "{0}: {1}": ["{0}: {1}", "{0}：{1}", "{0}: {1}"],
+  "Automatic takes, by model: {0}.": ["En automático, por modelo: {0}.", "自动时各模型使用：{0}。", "في الوضع التلقائي، لكل نموذج: {0}."],
+  "The count applies to what you start in this browser. A model in memory with another count loads again.": ["El número se aplica a lo que inicies en este navegador. Un modelo en memoria con otro número se vuelve a cargar.", "该数量适用于你在此浏览器中启动的任务。内存中以其他数量加载的模型会重新加载。", "ينطبق العدد على ما تبدؤه في هذا المتصفح. ويُعاد تحميل النموذج الموجود في الذاكرة بعدد آخر."],
 };
 
 function getLanguage() {

@@ -57,8 +57,8 @@ export async function upscaleRequest(take, m, signal) {
 // The request of a result, for a terminal or a program.
 export function upscaleCommand(take, m, view) {
   if (view !== "Command") return curlJson(route(take), body(take, m, "..."));
-  const {device, offload} = sentDevice(take), {name} = take.refs.image[0];
+  const {device, offload, threads} = sentDevice(take), {name} = take.refs.image[0];
   const options = Object.entries(take.set).map(([key, v]) => m.params[key]?.flag ? `${m.params[key].flag} ${quote(String(v))}` : `--set ${key}=${quote(String(v))}`);
-  return ["multimodal run", take.key, quote(name), ...options, ...device ? [`--device ${device}`] : [], ...offload ? [`--offload ${offload}`] : [],
+  return ["multimodal run", take.key, quote(name), ...options, ...device ? [`--device ${device}`] : [], ...offload ? [`--offload ${offload}`] : [], ...threads ? [`--threads ${threads}`] : [],
     "-o", quote(`${name.replace(/\.[^.]*$/, "")}_out.${take.format}`)].join(" ");
 }

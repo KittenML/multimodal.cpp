@@ -18,6 +18,7 @@
 #include "../../server/src/speech_input.h"
 #include "../../server/src/util.h"
 #include "vc/audio.h"
+#include "vc/platform/usable_cpus.h"
 #include "vc/voice_alias.h"
 #ifndef CPPHTTPLIB_OPENSSL_SUPPORT
 #ifdef _WIN32
@@ -209,6 +210,7 @@ class RunnerPool {
     std::string id, device;  // model:precision, and the device that this copy of it is on
     fs::path weights;  // a file chosen from the server's addons directory
     std::string offload;  // what a request chose instead of the server's own
+    int threads = 0;      // and its CPU threads
     std::string config_suffix;
     std::optional<RunnerHandle> runner;
     Clock::time_point last_used;
@@ -279,7 +281,7 @@ class RunnerPool {
   }
 
   std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device, bool live,
-                               std::shared_ptr<Lease> lease, const fs::path& weights, const std::string& offload,
+                               std::shared_ptr<Lease> lease, const fs::path& weights, const std::string& offload, int threads,
                                bool alone = false) {
     if (!lease) lease = std::make_shared<Lease>(*this);
     lease->live = live;
@@ -297,10 +299,13 @@ class RunnerPool {
     // when that unloads models that would have fitted.
     auto key = id + ' ' + precision.text_encoder + ' ' + device.name + ' ' + device.visible + ' ' + offload;
     if (!weights.empty()) key += ' ' + utf8(weights.filename());
+    if (threads == options_.threads) threads = 0;  // the server's own: the copy that it has serves
+    if (threads) key += " threads " + std::to_string(threads);
     Slot& slot = slots_[key];
-    if (slot.id.empty() && (!weights.empty() || !offload.empty())) {
+    if (slot.id.empty() && (!weights.empty() || !offload.empty() || threads)) {
       slot.weights = weights;
       slot.offload = offload;
+      slot.threads = threads;
       // Concurrent loads use separate configs. Never put a client's file name in the config path.
       slot.config_suffix = "-" + std::to_string(slots_.size());
     }
@@ -391,7 +396,7 @@ class RunnerPool {
         lock.lock();
         check_open();
       }
-      // A device holds one copy of a precision: an idle one with another text encoder or offload makes way.
+      // A device holds one copy of a precision: an idle one with another text encoder, offload or thread count makes way.
       unload_idle(lock, [&](const Slot& other) { return other.id == slot.id && other.device == slot.device; });
       check_open();
       // A precision without a figure counts as the size of its files.
@@ -455,7 +460,7 @@ class RunnerPool {
         // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
         if (model.kind == "transcription" && (slot.talks || entry.contains("max_inflight")))
           entry["max_inflight"] = 16 * (slot.seats + 1) + slot.talks;
-        if (options_.threads) set_threads(entry, options_.threads);
+        if (const int threads = slot.threads ? slot.threads : options_.threads) set_threads(entry, threads);
         const auto wanted = slot.offload.empty() ? offload : offload_value(slot.offload);
         set_offload(entry, wanted, device);
         if (const auto set = load_settings_.find(model.id); set != load_settings_.end()) entry["options"].update(set->second);
@@ -603,6 +608,7 @@ class RunnerPool {
                     {"state", state}};
       if (!slot.weights.empty()) entry["weights"] = utf8(slot.weights.filename());
       if (!slot.offload.empty()) entry["offload"] = slot.offload;
+      if (slot.threads) entry["threads"] = slot.threads;
       if (const auto ram = slot.runner ? runner_ram(*slot.runner) : 0) entry["ram_gb"] = std::round(ram / 1e6) / 1e3;
       if (std::string_view(state) == "idle") {
         const auto left = keep_alive_ - Seconds(Clock::now() - slot.last_used);
@@ -1839,7 +1845,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name",
                             inputs.is_object() ? "params" : "inputs");
     if (model.kind == "image" || model.kind == "video" || model.kind == "upscale") {
-        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params", "device", "offload", "preview"};
+        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params", "device", "offload", "threads", "preview"};
         for (const auto& [key, value] : body.items()) {
             const bool no_effect = value.is_null() || key == "user" || (key == "stream" && value == false) ||
                                    (key == "n" && value == 1) || (key == "response_format" && value == "b64_json") ||
@@ -2113,6 +2119,31 @@ fs::path whisper_weights(const httplib::Request& request, const Model& model, st
     invalid_proxy_input("cannot read the requested Whisper weights", "put a regular GGUF file in the server's addons directory");
 }
 
+// The most CPU threads that a request may ask for: what the server may use, up to what every runner takes.
+int max_threads() { return static_cast<int>(std::min(vc::platform::usable_cpus(), 128u)); }
+
+// "threads" of a request, as `multimodal run --threads`: in the query (a talk names it there), a form or a JSON body.
+int thread_field(const httplib::Request& request) {
+    std::string text;
+    if (request.has_param("threads")) {
+        text = request.get_param_value("threads");
+    } else if (request.is_multipart_form_data()) {
+        if (request.has_file("threads")) text = request.get_file_value("threads").content;
+    } else {
+        const auto body = json::parse(request.body, nullptr, false);
+        const auto found = body.is_object() ? body.find("threads") : body.end();
+        if (!body.is_object() || found == body.end() || found->is_null()) return 0;
+        text = found->is_string() ? found->get<std::string>() : found->dump();
+    }
+    if (text.empty()) return 0;
+    int count = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), count);
+    if (error != std::errc() || end != text.data() + text.size() || count < 1 || count > max_threads())
+        invalid_proxy_input("threads must be a whole number from 1 to " + std::to_string(max_threads()),
+                            "leave it out for the model's own count", "threads");
+    return count;
+}
+
 // A field that chooses the runner, text_encoder or offload, in a form or a JSON body.
 std::string runner_field(const httplib::Request& request, const std::string& name) {
     if (request.is_multipart_form_data())
@@ -2183,7 +2214,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
             // speaker_turns is what this router adds after running the diarizer; a client names the diarizer instead.
-            if (key == "device" || key == "offload" || key == "diarizer" || key == "speaker_turns" || key == "weights") continue;
+            if (key == "device" || key == "offload" || key == "threads" || key == "diarizer" || key == "speaker_turns" || key == "weights") continue;
             if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
@@ -2205,6 +2236,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     body.erase("device");
     body.erase("text_encoder");  // these two chose the runner
     body.erase("offload");
+    body.erase("threads");
     if (speech) speech_params(model, backend, body);
     if (const auto voice = speech ? saved_for(request, model, body) : std::nullopt) {
         const auto copied = voice_fields(model);
@@ -4021,6 +4053,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
     }
   };
+  // A request's thread count makes another copy of a model only where its engine has one. Turbo's native runner has none.
+  const auto counts_threads = [&](const Model& model, const Precision& precision, const Device& device) {
+    return model.server_model != "chatterbox-turbo" ||
+           takes_threads(runner_config(model, precision, device.backend, files_dir, gpu_kind(device)).at("models").at(0));
+  };
   // With ?device= the models are listed as that device sees them.
   server.Get("/v1/models", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto asked = device_value(req.get_param_value("device"));
@@ -4054,6 +4091,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         if (const auto size = offloading ? "" : lowered(saving_offload(*model, precision, named), *model, precision, named); !size.empty())
           entry["offload"] = size;
         if (named.name != device.name) entry["device"] = named.name;
+        if (available && !counts_threads(*model, precision, named)) entry["threads"] = false;
 #ifdef __linux__
         // Only the NVIDIA build of the video engine for Linux can change a part of a video.
         if (available && named.backend == "cuda" && std::ranges::find(model->tasks, "retake") != model->tasks.end()) entry["changes_video"] = true;
@@ -4217,6 +4255,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       invalid_proxy_input("local Whisper weights declare " + declared + ", but you selected " + precision.tag,
                           "use whisper-turbo:" + declared + " or provide a " + precision.tag + " file");
     const bool offloads = check_offload(*model, precision, device, asked_offload, model->id, "offload");
+    // On a server that others reach, one of them could slow every model for the rest.
+    const int threads = thread_field(req);
+    if (threads && !local_only)
+      throw ServeError{403, "threads cannot be set over the network", "leave it out, or start the server with --threads",
+                       "management_disabled", "threads"};
     check_phone_precision(*model, precision, device, model->id);
     // A runner this CPU cannot run is refused with that reason, not as a model to pull.
     if (!asked.empty() || !cpu_can_run(precision.runner, device.backend) || !driver_fix(device.backend).empty())
@@ -4231,6 +4274,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
     auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights,
                                 lowered(offloads ? asked_offload : "", *model, precision, device),
+                                threads && counts_threads(*model, precision, device) ? threads : 0,
                                 forward.target.starts_with("/v1/videos/upscale"));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
@@ -4533,6 +4577,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         std::erase_if(info["devices"].get_ref<json::array_t&>(),
                       [&](const json& one) { return one["id"] != info["device"]["id"]; });
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
+      info["max_threads"] = max_threads();
+      if (args.threads) info["threads"] = args.threads;
       if (const int port = other_server) {  // the history is there only if it has a page
         httplib::Client other("127.0.0.1", port);
         other.set_connection_timeout(200ms);
@@ -4575,6 +4621,22 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       const auto selector = request_model(req, &device);
       const auto [model, precision] = managed(selector, false, device, &req);
       json_response(res, 202, pulls.cancel(pulls.job_key(*model, *precision)));
+    });
+  });
+  // The CPU threads that the model takes here when a request names none, for the page's setting.
+  server.Get(R"(/v1/models/([^/]+)/threads)", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req, "threads cannot be set", "start the server with --threads");
+      const std::string selector = req.matches[1].str();  // tag points into it
+      const auto [model, tag] = named(selector);
+      const auto device = device_for(device_value(req.get_param_value("device")), model, tag, args.text_encoder);
+      const auto& precision = precision_to_run(*model, tag, device, args.text_encoder);
+      const auto config = runner_config(*model, precision, device.backend, files_dir, gpu_kind(device));
+      json info{{"max", max_threads()}};
+      const auto& options = config.at("models").at(0).value("options", json::object());
+      if (args.threads) info["default"] = args.threads;
+      else if (options.contains("threads")) info["default"] = options.at("threads");
+      json_response(res, 200, info);
     });
   });
   server.Delete(R"(/v1/models/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {

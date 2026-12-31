@@ -144,6 +144,11 @@ const deviceField = id => S.runOn[id] ? {device: S.runOn[id]} : {};
 // Save graphics memory: a part of the model waits in main memory. The server says with which size, for models where it helps.
 const saves = (id, p) => S.values[id]?.offload === true && p.offload || "";
 const offloadField = (id, offload = saves(id, precisionOf(id))) => offload ? {offload} : {};
+// CPU threads, chosen under Settings for this browser, as `--threads`. None for a server that does not say how many it has,
+// which is one that others reach, nor for a count that it does not have. The server's own count needs no saying.
+const threadCount = () => { const n = Number(store.get("threads")), c = S.computer; return Number.isInteger(n) && n >= 1 && n <= c?.max_threads && n !== c.threads ? n : 0; };
+// A precision whose engine has no count, as Turbo's on an NVIDIA card, says so in the model list: none is named for it.
+const threadField = id => threadCount() && precisionOf(id)?.threads !== false ? {threads: threadCount()} : {};
 function deviceName(id) {
   if (id === "cpu") return t("Processor");
   const all = S.computer?.devices ?? [], d = all.find(x => x.id === id) ?? (S.computer?.device.id === id ? S.computer.device : null), same = all.filter(x => x.id !== "cpu" && x.name === d?.name); // a Mac's chip is both
@@ -239,7 +244,8 @@ const refresh = () => refreshing ??= (async () => {
     S.modelListings = listings;
     // Without a model of the user's own, a screen starts with a downloaded one, or with one that fits this computer.
     const unset = kind => S.models.get(S[kind].model)?.kind !== kind;
-    if (Object.keys(FIRST_MODEL).some(unset)) S.computer ??= await computer;
+    // A chosen thread count is sent only to a server that has that many, so it waits for that answer too.
+    if (store.get("threads") || Object.keys(FIRST_MODEL).some(unset)) S.computer ??= await computer;
     for (const [kind, first] of Object.entries(FIRST_MODEL)) {
       const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
       if (unset(kind)) {
@@ -258,7 +264,7 @@ const refresh = () => refreshing ??= (async () => {
 })();
 const changingDevice = id => !!id && S.deviceChange?.id === id;
 // A saved result can name hardware that has gone since. It is then made again on Automatic.
-const sentDevice = take => ({...S.models.get(take.model)?.devices?.includes(take.device) ? {device: take.device} : {}, ...take.offload && {offload: take.offload}});
+const sentDevice = take => ({...S.models.get(take.model)?.devices?.includes(take.device) ? {device: take.device} : {}, ...take.offload && {offload: take.offload}, ...take.threads && {threads: take.threads}});
 async function useDevice(id, device, wanted = () => true) {
   S.deviceChange?.controller.abort();
   if (device && !S.models.get(id).devices.includes(device)) device = ""; // a saved result can name hardware that has gone since
@@ -736,6 +742,7 @@ function commandOf(take, m) {
     const options = Object.entries(take.set).map(([name, v]) => name === "voice" ? `--voice ${quote(v)}` : m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
     if (take.ref) options.push(`--in ${refRole(m)}=${quote(take.ref)}`);
     if (sentDevice(take).device) options.push(`--device ${take.device}`);
+    if (take.threads) options.push(`--threads ${take.threads}`);
     return ["multimodal run", take.key, ...said(take.text, [...options, "-o", `speech${take.part ?? ""}.${take.format}`])].join(" ");
   }
   const body = {model: take.key, ...sentDevice(take), input: take.text, response_format: take.format, ...fields(m, take.set)};
@@ -977,10 +984,11 @@ function speechTake(m, key, text, lines, format) {
   };
 }
 // What a result remembers of where it was made: the hardware here, or Cloud and only the settings it takes.
+export {threadCount}; // for voices.js
 // Where a job goes is settled when the user starts it: a caller that waits for something first says it in `there`.
 export const placed = (m, set, there = inCloud(m.id)) => there
   ? {cloud: true, name: m.name + " (Cloud)", set: cloudSet(m, set)}
-  : {name: m.name, set, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id)};
+  : {name: m.name, set, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id), ...threadField(m.id)};
 async function speechInputs(m, reference, words) {
   const role = refRole(m);
   if (!reference || !role) return undefined;
@@ -1019,7 +1027,7 @@ function speak(replay) {
     take.set = withoutReference(m, take.set);
     take.values = withoutReference(m, take.values);
   }
-  const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...deviceField(m.id), params: {...params(m, true), ...options}};
+  const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...sentDevice(take), params: {...params(m, true), ...options}};
   if (!usesReference) body.params = withoutReference(m, body.params);
   const saved = savedVoices(m, lines, body.params.voice);
   const item = {id: ++speechQueueId, m, take, body, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, at.stream), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
@@ -1225,7 +1233,7 @@ const isCold = job => job.take.cloud || api("/v1/models/loaded").then(r => r.jso
   const {key, model} = job.take, m = S.models.get(model);
   if (!m) return;
   const place = sentDevice(job.take).device ?? placeOf(m, m.precisions.find(p => `${m.id}:${p.id}` === key) ?? m);
-  const held = data.find(x => x.id === key && x.device === place && x.offload === job.take.offload);
+  const held = data.find(x => x.id === key && x.device === place && x.offload === job.take.offload && x.threads === job.take.threads);
   if (!["loading", "busy"].includes(held?.state)) job.cold = held?.state !== "idle"; // else it is for another request, and nobody says when this one starts
 }, () => {});
 // The live list says when the load has ended. Until it has the model, the answer above stands.
@@ -1233,7 +1241,7 @@ function isLoading({take, cold}) {
   if (take.cloud) return false;
   const model = S.models.get(take.model);
   const device = sentDevice(take).device ?? model?.precisions?.find(p => `${take.model}:${p.id}` === take.key)?.device ?? model?.device;
-  const loaded = S.loaded?.models?.find(m => m.id === take.key && m.device === device && m.offload === take.offload);
+  const loaded = S.loaded?.models?.find(m => m.id === take.key && m.device === device && m.offload === take.offload && m.threads === take.threads);
   return loaded ? loaded.state === "loading" : cold;
 }
 const base64 = bytes => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
@@ -2273,7 +2281,7 @@ async function showHow(id, remote) {
   const commands = [`multimodal show ${quote(id)}`];
   if (p.available || other || p.missing_runner) {
     if (!installed) commands.push(`multimodal pull ${quote(key)}${encoder} --device ${quote(device)}`);
-    commands.push(`multimodal run ${quote(key)} ${example}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}`);
+    commands.push(`multimodal run ${quote(key)} ${example}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}${threadCount() && p.threads !== false ? ` --threads ${threadCount()}` : ""}`);
   }
   const missing = !other && p.missing_runner;
   const state = other ? t("Choose {0} under Run on, in Settings.", deviceName(other))
@@ -2588,6 +2596,25 @@ async function countHistory() {
   } catch { held = undefined; } // a browser that keeps nothing
   drawSetup();
 }
+// What the server's engine takes when the count is Automatic, for the model of each screen: those that are downloaded, if any.
+let automatic = [];
+async function countThreads() {
+  const chosen = [...new Set(Object.keys(FIRST_MODEL).map(kind => S[kind].model))].filter(id => S.models.has(id));
+  const here = chosen.filter(id => S.models.get(id).pulled), models = here.length ? here : chosen;
+  automatic = (await Promise.all(models.map(async id => {
+    const device = S.runOn[id] ? `?device=${encodeURIComponent(S.runOn[id])}` : "";
+    const found = await api(`/v1/models/${encodeURIComponent(`${id}:${precisionOf(id).id}`)}/threads${device}`).then(reply => reply.json()).catch(() => ({}));
+    return found.default ? t("{0}: {1}", S.models.get(id).name, found.default) : "";
+  }))).filter(Boolean);
+  drawSetup();
+}
+function threadsRow() {
+  const most = S.computer.max_threads, chosen = threadCount();
+  if (!most) return "";
+  const counts = Array.from({length: most}, (_, i) => `<option${i + 1 === chosen ? " selected" : ""}>${i + 1}</option>`).join("");
+  return `<label for="setup-threads">${t("Processor threads")}</label><select id="setup-threads" aria-describedby="threads-help"><option value="">${t("Automatic")}</option>${counts}</select>
+    <p class="dim" id="threads-help">${automatic.length ? esc(t("Automatic takes, by model: {0}.", automatic.join(", "))) + " " : ""}${t("The count applies to what you start in this browser. A model in memory with another count loads again.")}</p>`;
+}
 async function openSettings(part) {
   closeMenu();
   clearing = false;
@@ -2598,7 +2625,7 @@ async function openSettings(part) {
   const title = $(part ? `#settings-${part}` : "#setup-title");
   title?.focus({preventScroll: true});
   if (part) title?.scrollIntoView(); else $("main").scrollTo(0, 0);
-  await countHistory();
+  await Promise.all([countHistory(), countThreads()]);
 }
 // One command for another program, with the model that is chosen on Speech.
 function exampleCommand() {
@@ -2617,7 +2644,7 @@ function screenHTML() {
     : `<div class="chips">${setupButton("models", t("Manage models"))}<button type="button" class="chip" id="setup-clear" data-setup="clear"${takes ? "" : " disabled"}>${t("Clear history")}</button></div>`;
   const dark = document.documentElement.dataset.theme === "dark", source = esc(c.repository ?? ""); // the server names it: the page's own files hold no address
   return `<div class="page"><div class="head"><div><h1 id="setup-title" tabindex="-1">${t("Settings")}</h1></div></div>
-    ${settingsCard("computer", t("This computer"), `<dl>${factRows([...computerFacts(), ...memory ? [memory] : []])}</dl><div class="chips">${setupButton("open", t("Run setup again"))}</div>`)}
+    ${settingsCard("computer", t("This computer"), `<dl>${factRows([...computerFacts(), ...memory ? [memory] : []])}</dl>${threadsRow()}<div class="chips">${setupButton("open", t("Run setup again"))}</div>`)}
     ${settingsCard("storage", t("Storage"), `<dl>${factRows([disk[0], history, disk[1]])}</dl>${clear}`)}
     ${settingsCard("apps", t("Use from other apps"), `<p>${t("API address")}</p>${commandBlock(location.origin + "/v1")}${example ? `<p>${t("Example")}</p>${commandBlock(example)}` : ""}<p>${t("For coding agents, as in Claude Code:")}</p>${commandBlock("claude mcp add multimodal -- multimodal mcp")}`)}
     ${settingsCard("privacy", t("Privacy"), privacyHTML())}
@@ -3250,6 +3277,7 @@ sheet.addEventListener("keydown", event => {
 });
 addEventListener("hashchange", () => { closeSetup(); route(); });
 $("#setup").addEventListener("change", event => {
+  if (event.target.id === "setup-threads") return store.set("threads", event.target.value);
   if (event.target.id !== "setup-language") return;
   const picker = $("#ui-language");
   picker.value = event.target.value;

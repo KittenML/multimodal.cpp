@@ -71,6 +71,7 @@ Write at least two spoken lines and choose **Make editable lines** to make one r
 ### Settings
 
 - **Run on**, in Settings (under **Advanced settings** on this screen), chooses the graphics card or the processor.
+- **Processor threads**, on the **Settings** screen, sets how many CPU threads your requests take.
 - Turn off **Play while it is made**, above the text, to hear speech only once all of it is ready.
 
 ![The Speech screen with Advanced settings open, showing Precision and Run on](ui/settings.png)

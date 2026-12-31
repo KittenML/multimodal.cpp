@@ -178,7 +178,8 @@ class Router:
                  mac=False, unlisted=False,
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
-                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False):
+                 real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False,
+                 turbo=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -361,6 +362,13 @@ class Router:
                                       seed={"type": "int", "min": -1, "server": "seed"},
                                       **{name: {"type": "bool", "server": name} for name in ("retake_video", "retake_audio", "retake_keep_source")})
             manifest["precisions"]["card"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"], "default_on": ["cuda"]}
+            path.write_text(json.dumps(manifest))
+        if turbo:  # the speech model runs as Turbo does: by a ggml plugin on the processor, and natively on a GPU
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            manifest["server_model"] = "chatterbox-turbo"
+            config = manifest["precisions"]["q8_0"].setdefault("server_config", {})
+            config.update(plugin="chatterbox-turbo-ggml", **{"$backend": {"cuda": {"plugin": None}}})
             path.write_text(json.dumps(manifest))
         for model in (VOICE, "flux") if mac else (VOICE,) if virtual_mac else ():  # they run on Metal and on the processor
             path = self.catalog / f"{model}.json"
@@ -993,6 +1001,63 @@ def offload(router, own):
         assert refused["message"] == message and refused["code"] == "invalid_request" and refused["hint"], refused
     assert len(router.starts("flux")) == starts and len(router.starts(VOICE)) == 1 and not router.starts("ltx")
     print("A request chose how much of a model stays on the card")
+
+
+def threads(router, served):
+    """A request names its CPU threads, as `run --threads`: that copy of the model runs with them. `served` is the server's
+    own --threads, or None."""
+    draw = lambda **more: expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "a kite", **more}))
+    def count():  # of the runner that was set up last
+        newest = max((router.home / "runners").glob("*flux-q8_0-*.json"), key=lambda path: path.stat().st_mtime_ns)
+        return json.loads(newest.read_text())["models"][0].get("options", {}).get("threads")
+    held = lambda: [model.get("threads") for model in expect_ok(router.request("/v1/models/loaded"))["data"]]
+    system = expect_ok(router.request("/v1/system"))
+    most = system["max_threads"]
+    assert most >= 1 and system.get("threads") == served, system
+    usual = draw()
+    own = count()
+    assert own == served or served is None, own
+    told = expect_ok(router.request("/v1/models/flux/threads"))
+    assert told["max"] == most and told.get("default") == own, (told, own)
+    other = 1 if served != 1 else 2
+    reply = draw(threads=other)
+    assert "threads" not in reply["request"] and count() == other and held() == [other], (reply, count(), held())
+    assert not router.healthy(usual["port"]), "the computer holds two copies of one precision"
+    assert draw(threads=str(other))["port"] == reply["port"], "the same count loaded the model again"
+    # An upload takes the field too.
+    form = b"".join(b'--t\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % field
+                    for field in ((b"model", b"flux"), (b"prompt", b"a kite"), (b"threads", str(other).encode())))
+    form += b'--t\r\nContent-Disposition: form-data; name="image"; filename="a.png"\r\n\r\nPNG\r\n--t--\r\n'
+    edited = expect_ok(router.request(EDITS, form, "multipart/form-data; boundary=t"))
+    assert "threads" not in edited["request"] and edited["port"] == reply["port"], edited
+    expect_ok(router.request("/v1/generate", {"model": "flux", "prompt": "a kite", "threads": other}))
+    for wrong in (0, -1, most + 1, "two", 1.5):
+        refused = expect_error(router.request(IMAGES, {"model": "flux", "prompt": "a kite", "threads": wrong}), 400)
+        assert refused["message"] == f"threads must be a whole number from 1 to {most}", refused
+    # Nothing, and the server's own count, is the server's own copy.
+    port = draw()["port"]
+    assert count() == own and held() == [None], (count(), held())
+    if served:
+        assert draw(threads=served)["port"] == port and held() == [None], held()
+    print("A request chose the CPU threads of its model")
+
+
+def threads_fixed(router):
+    """Turbo's native CUDA runner has no thread count: a request that names one there loads nothing again, and the model
+    list says that there is none. Its ggml plugin, on the processor, takes one."""
+    say = lambda **more: expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi", **more}))
+    listed = lambda query="": next(p for m in expect_ok(router.request("/v1/models" + query))["data"] if m["id"] == VOICE
+                                   for p in m["precisions"] if p["id"] == "q8_0").get("threads")
+    held = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
+    assert (listed(), listed("?device=cpu")) == (False, None), (listed(), listed("?device=cpu"))
+    starts = lambda: len((router.state / "start-chatterbox-turbo").read_text().split())
+    say()
+    say(threads=1)
+    [after] = held()
+    assert starts() == 1 and "threads" not in after, (starts(), after)
+    say(threads=1, device="cpu")
+    assert starts() == 2 and sorted(model.get("threads", 0) for model in held()) == [0, 1], (starts(), held())
+    print("A thread count that the engine does not take loaded nothing again")
 
 
 def offload_unchanged(router, values, own):
@@ -3851,6 +3916,9 @@ def refused_size(router, path, size):
 
 def downloads_network(router):
     assert "25 MiB" in refused_size(router, ASR, 30_000_000)
+    # Nor does one of the others choose the threads that every model runs with.
+    for refused in (router.request(SPEECH, {"model": VOICE, "input": "hi", "threads": 1}), router.request(f"/v1/models/{VOICE}/threads")):
+        assert expect_error(refused, 403)["code"] == "management_disabled", refused
     for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
                                ("GET", "/v1/system", None), ("GET", "/v1/requests", None),
                                ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None),
@@ -6832,6 +6900,9 @@ def main():
         "exit_retry": (recover_load, [], {"pressure": "exit"}),
         "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
+        "threads": (lambda router: threads(router, None), [], {"gpus": True, "streams": True}),
+        "threads_served": (lambda router: threads(router, 1), ["--threads", "1"], {"gpus": True, "streams": True}),
+        "threads_fixed": (threads_fixed, [], {"gpus": True, "turbo": True}),
         "offload": (lambda router: offload(router, None), [], {"gpus": True, "streams": True}),
         "offload_served": (lambda router: offload(router, "auto"), ["--offload", "auto"], {"gpus": True, "streams": True}),
         "offload_limited": (offload_limited, ["--max-memory", "6GB"], {"gpus": True, "streams": True}),

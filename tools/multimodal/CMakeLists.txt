@@ -159,6 +159,8 @@ if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
         # download_retries waits out the network-retry backoff (181 s) once; list starts the CLI some hundred times.
         if(mm_check MATCHES "^(download|list)$")
           set(mm_check_timeout 300)
+        elseif(mm_check STREQUAL "runner_errors")  # 23 s under AddressSanitizer, over 60 on a busy machine
+          set(mm_check_timeout 180)
         else()
           set(mm_check_timeout 60)
         endif()
