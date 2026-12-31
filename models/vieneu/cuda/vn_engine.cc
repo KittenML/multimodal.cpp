@@ -34,6 +34,12 @@ T* halloc(size_t n) {
   std::memset(p, 0, n * sizeof(T) + 256);
   return static_cast<T*>(p);
 }
+// Carves [n elements + the 256 spare bytes of dalloc] out of a buffer, 512-byte aligned; returns the bytes so far.
+template <class T>
+void carve(T** p, char* base, size_t* off, size_t n) {
+  if (base) *p = reinterpret_cast<T*>(base + *off);
+  *off += (n * sizeof(T) + 256 + 511) / 512 * 512;
+}
 int num(const vc::json::Value* v, const char* k) {
   const vc::json::Value* x = v ? v->get(k) : nullptr;
   if (!x || !x->is_number()) throw std::runtime_error(std::string("pack header: missing number ") + k);
@@ -43,8 +49,10 @@ int num(const vc::json::Value* v, const char* k) {
 }  // namespace
 
 Engine::~Engine() {
-  for (auto& g : frame_graphs_) cudaGraphExecDestroy(g.second);
-  for (auto& g : codec_graphs_) cudaGraphExecDestroy(g.second);
+  for (auto& g : frame_graphs_)
+    if (g.second) cudaGraphExecDestroy(g.second);
+  for (auto& g : codec_graphs_)
+    if (g.second) cudaGraphExecDestroy(g.second);
   // device and pinned buffers are released with the context (the process owns one engine)
 }
 
@@ -66,6 +74,7 @@ int Engine::voice_index(const std::string& name) const {
 
 std::string Engine::load(const std::string& path, const EngineOptions& opt, int device) try {
   opt_ = opt;
+  device_ = device;
   VN_CK(cudaSetDevice(device));
   {
     cudaDeviceProp prop{};
@@ -152,8 +161,6 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
     return "cublas setup failed";
 
   const int B = opt_.bmax, ML = opt_.maxlen;
-  kc_ = dalloc<bf16>((size_t)L_ * B * 4 * ML * 64);
-  vc_ = dalloc<bf16>((size_t)L_ * B * 4 * ML * 64);
   len_ = dalloc<int>(B);
   rowframe_ = dalloc<int>(B);
   cap_ = dalloc<int>(B);
@@ -186,12 +193,8 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
   VN_CK(cudaHostAlloc(&status_h_, (size_t)B * 4 * sizeof(int), cudaHostAllocMapped));
   std::memset(status_h_, 0, (size_t)B * 4 * sizeof(int));
   VN_CK(cudaHostGetDevicePointer((void**)&status_d_, status_h_, 0));
-  px_ = dalloc<bf16>((size_t)ML * 768);
-  pxn_ = dalloc<bf16>((size_t)ML * 768);
-  pqkv_ = dalloc<bf16>((size_t)ML * 1280);
-  pattn_ = dalloc<bf16>((size_t)ML * 768);
-  pmid_ = dalloc<bf16>((size_t)ML * 3072);
-  pg_ = dalloc<bf16>((size_t)ML * 6144);
+  // a small margin: at most tens of MiB, and admit() has no way to wait for it once every slot is free
+  pscratch_base_ = dalloc<char>(prefill_scratch(ML, nullptr));  // whole: a prompt never fails for memory later
   pids_ = dalloc<int>(ML);
   ppos_ = dalloc<int>(ML);
   pslot_ = dalloc<int>(ML);
@@ -230,8 +233,6 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
       CodecStage::Layer ly{tf(q + ".n1w"), tf(q + ".n1b"), tf(q + ".n2w"), tf(q + ".n2b"), tf(q + ".qkv"),
                            tf(q + ".o"),   tf(q + ".ls1"), tf(q + ".ls2"), tf(q + ".ff1"), tf(q + ".ff2"),
                            nullptr,        nullptr};
-      ly.kring = dalloc<float>((size_t)(B + 1) * 4 * st.cap * 64);
-      ly.vring = dalloc<float>((size_t)(B + 1) * 4 * st.cap * 64);
       st.L.push_back(ly);
     }
     stages_.push_back(st);
@@ -242,27 +243,32 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
   cfirst_ = dalloc<int>((size_t)5 * B);
   cslots_h_ = halloc<int>((size_t)10 * B);
   ccodes_ = dalloc<int>((size_t)B * 4 * 16);
-  const size_t maxtok = (size_t)B * 4 * 32;
-  cz_ = dalloc<float>((size_t)B * 4 * 512);
-  cx_ = dalloc<float>(maxtok * 384 + (size_t)B * 4 * 7680);
-  cy_ = dalloc<float>(maxtok * 768);
-  cln_ = dalloc<float>(maxtok * 256);
-  cqkv_ = dalloc<float>(maxtok * 768);
-  cq_ = dalloc<float>(maxtok * 256);
-  catt_ = dalloc<float>(maxtok * 256);
-  co_ = dalloc<float>(maxtok * 256);
-  cff_ = dalloc<float>(maxtok * 1024);
-  cmono_ = dalloc<float>((size_t)B * 4 * spf_);
-  {
-    // K-split workspace: the largest codec GEMM is ffn2 (K 1024 -> 4 chunks) at maxtok x 256, or rlfq (K 512) x 768
-    const size_t ws = std::max<size_t>((size_t)4 * maxtok * 256, (size_t)2 * B * 4 * 768);
-    sgemm_set_workspace(dalloc<float>(ws), ws);
-  }
+  cmono_ = dalloc<float>((size_t)B * 4 * spf_);  // a captured copy checks its source, so this is allocated whole
   for (int k = 1; k <= 4; ++k) {
     cout_h_[k] = halloc<float>((size_t)B * k * spf_);
     VN_CK(cudaEventCreateWithFlags(&cev_[k], cudaEventDisableTiming));
   }
-  // scratch slot B pads codec buckets
+  // one block per slot, backed as slots are used; scratch slot B (which pads codec buckets) has no backbone KV
+  {
+    const size_t kvl = (size_t)4 * ML * 64 * sizeof(bf16);  // one layer's K of one slot
+    kv_bytes_ = 2 * L_ * kvl;
+    size_t off = kv_bytes_;
+    for (const auto& st : stages_) off += (size_t)st.layers * 2 * 4 * st.cap * 64 * sizeof(float);
+    slot_stride_ = off;
+    slot_base_ = reserve(&slots_, (size_t)(B + 1) * slot_stride_);
+    kc_ = reinterpret_cast<bf16*>(slot_base_);
+    vc_ = reinterpret_cast<bf16*>(slot_base_ + L_ * kvl);
+    off = kv_bytes_;
+    for (auto& st : stages_)
+      for (auto& ly : st.L) {
+        const size_t ring = (size_t)4 * st.cap * 64 * sizeof(float);
+        ly.kring = reinterpret_cast<float*>(slot_base_ + off);
+        ly.vring = reinterpret_cast<float*>(slot_base_ + off + ring);
+        off += 2 * ring;
+      }
+    cscratch_base_ = reserve(&cscratch_, codec_scratch(B, nullptr));
+    VN_CK(cudaStreamSynchronize(nullptr));  // as above, where the GPU made reserve() allocate whole
+  }
   {
     std::vector<int> pad(5 * B, B);
     VN_CK(cudaMemcpy(cslots_, pad.data(), pad.size() * sizeof(int), cudaMemcpyHostToDevice));
@@ -274,40 +280,20 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
   for (int b : {1, 2, 4, 8, 16, 32, 64})
     if (b < B) cbuckets_.push_back(b);
   cbuckets_.push_back(B);
+  if (!back(slots_, (size_t)B * slot_stride_ + kv_bytes_, slot_stride_ - kv_bytes_) || !ensure_slots(1))
+    return "out of GPU memory";
   VN_CK(cudaStreamSynchronize(s_lm_));
 
   if (opt_.graphs) {
-    // warm-up (lazy module loading) then capture one frame graph per bucket and one codec graph per (bucket, k)
+    // warm-up (lazy module loading); the graphs are captured when a bucket is first used (frame(), codec())
     enqueue_frame(B, s_lm_);
     VN_CK(cudaStreamSynchronize(s_lm_));
-    for (int b : buckets_) {
-      cudaGraph_t g;
-      VN_CK(cudaStreamBeginCapture(s_lm_, cudaStreamCaptureModeThreadLocal));
-      enqueue_frame(b, s_lm_);
-      VN_CK(cudaStreamEndCapture(s_lm_, &g));
-      cudaGraphExec_t ge;
-      VN_CK(cudaGraphInstantiate(&ge, g, 0));
-      cudaGraphDestroy(g);
-      frame_graphs_[b] = ge;
-    }
     for (int k = 1; k <= 4; ++k) {
       cur_ck_ = k;
-      enqueue_codec(cbuckets_.back(), k, s_codec_);
+      enqueue_codec(cbuckets_.front(), k, s_codec_);  // only scratch slot B and the first scratch bucket are needed
     }
     VN_CK(cudaStreamSynchronize(s_codec_));
-    for (int b : cbuckets_)
-      for (int k = 1; k <= 4; ++k) {
-        cur_ck_ = k;
-        cudaGraph_t g;
-        VN_CK(cudaStreamBeginCapture(s_codec_, cudaStreamCaptureModeThreadLocal));
-        enqueue_codec(b, k, s_codec_);
-        VN_CK(cudaStreamEndCapture(s_codec_, &g));
-        cudaGraphExec_t ge;
-        VN_CK(cudaGraphInstantiate(&ge, g, 0));
-        cudaGraphDestroy(g);
-        codec_graphs_[{b, k}] = ge;
-      }
-    // the warm-up stepped every slot: reset the state the captures touched
+    // the warm-up stepped every slot: reset the state it touched
     VN_CK(cudaMemset(fdone_, 0, (B + 1) * sizeof(int)));
     VN_CK(cudaMemset(active_, 0, B));
     VN_CK(cudaMemset(len_, 0, B * sizeof(int)));
@@ -324,6 +310,63 @@ int Engine::bucket_for(int rows) const {
   for (int b : buckets_)
     if (b >= rows) return b;
   return buckets_.back();
+}
+
+char* Engine::reserve(std::unique_ptr<kt2n::LazyRange>* range, size_t bytes) {
+  *range = kt2n::LazyRange::reserve(device_, bytes);
+  if (!*range) return dalloc<char>(bytes);
+  (*range)->keep_free(size_t(256) << 20);  // for the launches and cuBLAS; everything else is allocated already
+  return (*range)->base();
+}
+
+bool Engine::back(const std::unique_ptr<kt2n::LazyRange>& range, size_t off, size_t len) {
+  return !range || range->map(off, len);
+}
+
+bool Engine::ensure_slots(int n) {
+  if (n <= slots_ready_) return true;
+  if (!back(cscratch_, 0, codec_scratch(codec_bucket(n), nullptr)) ||
+      !back(slots_, (size_t)slots_ready_ * slot_stride_, (size_t)(n - slots_ready_) * slot_stride_))
+    return false;
+  slots_ready_ = n;
+  return true;
+}
+
+int Engine::codec_bucket(int rows) const {
+  for (int b : cbuckets_)
+    if (b >= rows) return b;
+  return cbuckets_.back();
+}
+
+size_t Engine::codec_scratch(int rows, char* base) {
+  const size_t B = rows, maxtok = B * 4 * 32;
+  // K-split workspace: the largest codec GEMM is ffn2 (K 1024 -> 4 chunks) at maxtok x 256, or rlfq (K 512) x 768
+  const size_t ws = std::max<size_t>((size_t)4 * maxtok * 256, (size_t)2 * B * 4 * 768);
+  size_t off = 0;
+  float* split = nullptr;
+  carve(&cz_, base, &off, B * 4 * 512);
+  carve(&cx_, base, &off, maxtok * 384 + B * 4 * 7680);
+  carve(&cy_, base, &off, maxtok * 768);
+  carve(&cln_, base, &off, maxtok * 256);
+  carve(&cqkv_, base, &off, maxtok * 768);
+  carve(&cq_, base, &off, maxtok * 256);
+  carve(&catt_, base, &off, maxtok * 256);
+  carve(&co_, base, &off, maxtok * 256);
+  carve(&cff_, base, &off, maxtok * 1024);
+  carve(&split, base, &off, ws);
+  if (base) sgemm_set_workspace(split, ws);
+  return off;
+}
+
+size_t Engine::prefill_scratch(int T, char* base) {
+  size_t off = 0;
+  carve(&px_, base, &off, (size_t)T * 768);
+  carve(&pxn_, base, &off, (size_t)T * 768);
+  carve(&pqkv_, base, &off, (size_t)T * 1280);
+  carve(&pattn_, base, &off, (size_t)T * 768);
+  carve(&pmid_, base, &off, (size_t)T * 3072);
+  carve(&pg_, base, &off, (size_t)T * 6144);
+  return off;
 }
 
 void Engine::enqueue_local_layers(bf16* x, int rows, int ntok, int p0, cudaStream_t s) {
@@ -397,9 +440,9 @@ void Engine::enqueue_frame(int rows, cudaStream_t s) {
       rmsnorm(x_, 768, tb(p + ".n1"), xn_, 768, rows, 768, eps_, true, s);
       gemm(xn_, 768, tb(p + ".qkv"), rows, 1280, 768, EPI_STORE, qkv_, 1280, nullptr, 0, s);
     }
-    BbAttnArgs aa{qkv_, tb(p + ".qn"), tb(p + ".kn"), kc_ + (size_t)l * opt_.bmax * 4 * opt_.maxlen * 64,
-                  vc_ + (size_t)l * opt_.bmax * 4 * opt_.maxlen * 64, nullptr, len_, active_, attn_, rows,
-                  opt_.maxlen, rope_theta_, eps_};
+    BbAttnArgs aa{qkv_, tb(p + ".qn"), tb(p + ".kn"), kc_ + (size_t)l * 4 * opt_.maxlen * 64,
+                  vc_ + (size_t)l * 4 * opt_.maxlen * 64, slot_stride_ / sizeof(bf16), nullptr, len_, active_, attn_,
+                  rows, opt_.maxlen, rope_theta_, eps_};
     bb_attn(aa, 0, s);
     gemm(attn_, 768, tb(p + ".o"), rows, 768, 768, EPI_RESID, x_, 768, x_, 768, s);
     if (opt_.fuse_norm) {
@@ -417,6 +460,8 @@ std::string Engine::admit(int slot, const std::vector<int>& ids, int voice, cons
   const Voice& v = voices_.at(voice);
   const int T = (int)ids.size() + v.ref_frames;
   if (T + p.cap + 2 > opt_.maxlen) return "prompt + frame cap exceed the KV length";
+  if (!ensure_slots(slot + 1)) return "out of GPU memory";
+  prefill_scratch(T, pscratch_base_);
   cudaStream_t s = s_lm_;
   int* hids = pids_h_ + (size_t)slot * opt_.maxlen;
   std::copy(ids.begin(), ids.end(), hids);
@@ -427,9 +472,9 @@ std::string Engine::admit(int slot, const std::vector<int>& ids, int voice, cons
     const std::string q = "bb." + std::to_string(l);
     rmsnorm(px_, 768, tb(q + ".n1"), pxn_, 768, T, 768, eps_, true, s);
     pgemm(pxn_, tb(q + ".qkv"), pqkv_, T, 1280, 768, s);
-    BbAttnArgs aa{pqkv_, tb(q + ".qn"), tb(q + ".kn"), kc_ + (size_t)l * opt_.bmax * 4 * opt_.maxlen * 64,
-                  vc_ + (size_t)l * opt_.bmax * 4 * opt_.maxlen * 64, pslot_, ppos_, nullptr, pattn_, T,
-                  opt_.maxlen, rope_theta_, eps_};
+    BbAttnArgs aa{pqkv_, tb(q + ".qn"), tb(q + ".kn"), kc_ + (size_t)l * 4 * opt_.maxlen * 64,
+                  vc_ + (size_t)l * 4 * opt_.maxlen * 64, slot_stride_ / sizeof(bf16), pslot_, ppos_, nullptr, pattn_,
+                  T, opt_.maxlen, rope_theta_, eps_};
     bb_attn(aa, 1, s);
     bb_attn(aa, 2, s);
     pgemm(pattn_, tb(q + ".o"), pg_, T, 768, 768, s);
@@ -478,11 +523,44 @@ void Engine::pgemm(const bf16* X, const bf16* W, bf16* Y, int M, int N, int K, c
 
 void Engine::release(int slot) { VN_CK(cudaMemsetAsync(active_ + slot, 0, 1, s_lm_)); }
 
+// The graph of what `enqueue` launches on `s`. nullptr: no graph could be made (say, no device memory left for it);
+// the caller launches eagerly, this time and from then on.
+template <class F>
+cudaGraphExec_t Engine::capture(cudaStream_t s, F&& enqueue) {
+  cudaGraph_t g = nullptr;
+  cudaGraphExec_t ge = nullptr;
+  cudaGetLastError();
+  cudaError_t err = cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal);
+  if (err == cudaSuccess) {
+    cudaError_t inside;
+    try {
+      enqueue();
+      inside = cudaGetLastError();  // a kernel launch reports here
+    } catch (const std::exception&) {
+      cudaGetLastError();
+      inside = cudaErrorStreamCaptureInvalidated;  // the eager launch meets the same error again and reports it
+    }
+    err = cudaStreamEndCapture(s, &g);  // ends the capture whatever it returns
+    if (err == cudaSuccess) err = inside;
+    if (err == cudaSuccess) err = cudaGraphInstantiate(&ge, g, 0);
+    if (g) cudaGraphDestroy(g);
+  }
+  if (err != cudaSuccess) {
+    cudaGetLastError();
+    std::fprintf(stderr, "[vieneu-cuda] no graph (%s): this size is launched eagerly\n", cudaGetErrorString(err));
+    return nullptr;
+  }
+  return ge;
+}
+
 void Engine::frame(int rows) {
   const int b = bucket_for(rows);
-  auto it = frame_graphs_.find(b);
-  if (it != frame_graphs_.end())
-    VN_CK(cudaGraphLaunch(it->second, s_lm_));
+  auto it = frame_graphs_.find(b);  // captured once: a size that got no graph stays eager
+  if (it == frame_graphs_.end() && opt_.graphs)
+    it = frame_graphs_.emplace(b, capture(s_lm_, [&] { enqueue_frame(b, s_lm_); })).first;
+  cudaGraphExec_t ge = it == frame_graphs_.end() ? nullptr : it->second;
+  if (ge)
+    VN_CK(cudaGraphLaunch(ge, s_lm_));
   else
     enqueue_frame(b, s_lm_);
 }
@@ -496,6 +574,7 @@ void Engine::enqueue_codec(int nb, int k, cudaStream_t s) {
   const int B = opt_.bmax;
   int* slots = cslots_ + (size_t)k * B;
   int* first = cfirst_ + (size_t)k * B;
+  codec_scratch(nb, cscratch_base_);  // one call at a time on s_codec_, so buckets share the scratch buffer
   gather_codes(codes_ring_, opt_.codes_ring, slots, first, nb, k, ccodes_, s);
   int ntok = nb * k;
   rlfq_sum(ccodes_, ntok, 16, rlfq_table_, cz_, s);
@@ -519,7 +598,8 @@ void Engine::enqueue_codec(int nb, int k, cudaStream_t s) {
       auto& ly = st.L[l];
       layernorm(xres, ly.n1w, ly.n1b, cln_, M, 256, 1e-5f, s);
       sgemm(cln_, ly.qkv, cqkv_, M, 768, 256, s);
-      CodecAttnArgs ca{cqkv_, ly.kring, ly.vring, slots, fdone_, catt_, nb, T, st.tpf, st.cap, st.ctx, st.max_period};
+      CodecAttnArgs ca{cqkv_, ly.kring, ly.vring, slot_stride_ / sizeof(float), slots, fdone_, catt_,
+                       nb,    T,        st.tpf,   st.cap, st.ctx, st.max_period};
       codec_rope_write(ca, cq_, s);
       codec_attn(ca, cq_, s);
       sgemm(catt_, ly.o, cln_, M, 256, 256, s);
@@ -542,23 +622,21 @@ void Engine::enqueue_codec(int nb, int k, cudaStream_t s) {
 
 cudaEvent_t Engine::codec(const std::vector<int>& slots, const std::vector<int>& first, int k, cudaEvent_t after) {
   const int B = opt_.bmax, n = (int)slots.size();
-  int nb = cbuckets_.back();
-  for (int b : cbuckets_)
-    if (b >= n) {
-      nb = b;
-      break;
-    }
+  const int nb = codec_bucket(n);
   int* hs = cslots_h_ + (size_t)2 * k * B;
   for (int i = 0; i < nb; ++i) {
     hs[i] = i < n ? slots[i] : B;
     hs[B + i] = i < n ? first[i] : 0;
   }
+  auto it = codec_graphs_.find({nb, k});
+  if (it == codec_graphs_.end() && opt_.graphs)
+    it = codec_graphs_.emplace(std::make_pair(nb, k), capture(s_codec_, [&] { enqueue_codec(nb, k, s_codec_); })).first;
+  cudaGraphExec_t ge = it == codec_graphs_.end() ? nullptr : it->second;
   if (after) VN_CK(cudaStreamWaitEvent(s_codec_, after, 0));
   VN_CK(cudaMemcpyAsync(cslots_ + (size_t)k * B, hs, nb * sizeof(int), cudaMemcpyHostToDevice, s_codec_));
   VN_CK(cudaMemcpyAsync(cfirst_ + (size_t)k * B, hs + B, nb * sizeof(int), cudaMemcpyHostToDevice, s_codec_));
-  auto it = codec_graphs_.find({nb, k});
-  if (it != codec_graphs_.end())
-    VN_CK(cudaGraphLaunch(it->second, s_codec_));
+  if (ge)
+    VN_CK(cudaGraphLaunch(ge, s_codec_));
   else
     enqueue_codec(nb, k, s_codec_);
   VN_CK(cudaEventRecord(cev_[k], s_codec_));
@@ -610,6 +688,7 @@ void Engine::codec_decode_codes(int slot, const std::vector<int>& codes_k16, int
   std::vector<int16_t> c(codes_k16.begin(), codes_k16.end());
   static int next_first = 0;
   (void)next_first;
+  if (!ensure_slots(slot + 1)) throw std::runtime_error("out of GPU memory");
   // place frames at ring positions 0..k-1 (the caller decodes successive blocks with fresh ring positions)
   VN_CK(cudaMemcpy(codes_ring_ + (size_t)slot * opt_.codes_ring * 16, c.data(), c.size() * 2, cudaMemcpyHostToDevice));
   cudaEvent_t ev = codec({slot}, {0}, k, nullptr);

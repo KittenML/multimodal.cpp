@@ -59,11 +59,12 @@ hipError_t rmsnorm(hipStream_t s, const bf16_t* x, int ldx, const bf16_t* w, bf1
                    float eps, int mode, const int* in_map, const int* out_map);
 
 // Backbone attention for one layer. qkv [m][kQKV] (q | k | v). slot_of[m], pos_of[m]: KV slot and absolute position.
-// kc/vc: [slot][kL][kNKV][max_pos][kHD] bf16. out: [m][kH]. mode 0 = fused (one token per slot: q/k norm, RoPE,
+// history[slot] starts with bf16 [2][kL][kNKV][max_pos][kHD] (K, V). out: [m][kH].
+// mode 0 = fused (one token per slot: q/k norm, RoPE,
 // cache write, attend 0..pos), 1 = write only (prefill pass 1, q rotated in place), 2 = attend only (prefill pass 2).
 // cs: [max_pos][64] float: cos (32) then sin (32) of each position, the vendor rotary values (bf16-exact).
 hipError_t attn_backbone(hipStream_t s, bf16_t* qkv, int m, const int* slot_of, const int* pos_of, int layer,
-                         const bf16_t* qn, const bf16_t* kn, bf16_t* kc, bf16_t* vc, int max_pos, bf16_t* out,
+                         const bf16_t* qn, const bf16_t* kn, uint8_t* const* history, int max_pos, bf16_t* out,
                          const float* cs, int mode, float eps);
 
 // Local acoustic decoder attention for step s (s == 0: 2 tokens per row at positions 0, 1; else 1 token at s + 1).

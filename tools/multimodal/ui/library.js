@@ -91,11 +91,11 @@ async function saveChosen() { // oldest first; transcripts as text, and as subti
       if (reply) add(take, name, reply, "json"); else if (take.numbers?.embedding) lost++;
     }
     else if (take.lineEdit && !take.cast.length) empty++;
-    else { const sound = await soundOf(take).catch(() => null); if (sound) add(take, take.text.slice(0, 40), sound, take.format); else lost++; }
+    else { const sound = await soundOf(take).catch(() => null); if (sound) add(take, (take.kind === "upscale" ? take.text.replace(/\.[^.]*$/, "") : take.text).slice(0, 40), sound, take.format); else lost++; }
   }
   // shortcut: a plain ZIP file ends at 4 GB, ZIP64 when somebody keeps more than that.
   if (files.reduce((sum, [, blob]) => sum + blob.size, 0) > 4e9) note(t("These are more than 4 GB together. Save fewer at once."));
-  else if (files.length) download(await zip(files), `${{speech: "speech", transcription: "transcripts", image: "pictures", video: "videos"}[kind]} ${takes.length - lost - empty}`, "zip");
+  else if (files.length) download(await zip(files), `${{speech: "speech", transcription: "transcripts", image: "pictures", video: "videos", upscale: "upscaled"}[kind]} ${takes.length - lost - empty}`, "zip");
   if (lost) note(lost === 1 ? t("1 of them is no longer in the browser.") : t("{0} of them are no longer in the browser.", lost));
   else if (empty) note(empty === 1 ? t("1 recording has no speech lines to save.") : t("{0} recordings have no speech lines to save.", empty));
   look.saving = false;
