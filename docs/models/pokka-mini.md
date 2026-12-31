@@ -2,16 +2,7 @@
 
 [Pokka Mini 1.1](https://huggingface.co/bgub/pokka/tree/1d01f1defb43f71f35869675f0dd00be3a366ed1) turns English text into 24 kHz speech with preset voices. It runs on Linux x86-64, on the CPU or an NVIDIA GPU.
 
-## Prepare the model
-
-Convert the publisher's checkpoint in a checkout of this repository.
-
-```sh
-pip install huggingface_hub numpy
-python3 tools/convert_pokka_mini_gguf.py --precision f32
-```
-
-It prints `FOLDER:` and a path. Copy that file to the folder named by:
+## Download the model
 
 ```sh
 multimodal pull pokka-mini
@@ -74,7 +65,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions
 
-`f32` is the default. `f16` and `q8_0` use less memory; convert with `--precision f16` or `--precision q8_0` and name the model `pokka-mini:f16` or `pokka-mini:q8_0`.
+`f32` is the default. `f16` and `q8_0` use less memory; name the model `pokka-mini:f16` or `pokka-mini:q8_0`.
 
 ## Not supported yet
 

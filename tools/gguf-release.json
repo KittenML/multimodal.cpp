@@ -122,6 +122,9 @@
     "Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f16.gguf": "276dc3b8022ca62db976a43d52a39fe8e7c1d7fb",
     "Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f32.gguf": "5ab3143d34b248d6ea40c5539b22f177af53c25e",
     "Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-q8_0.gguf": "276dc3b8022ca62db976a43d52a39fe8e7c1d7fb",
+    "Pokka-Mini-GGUF/pokka-mini-f16.gguf": "687625831e4bf615fa84b28344afe17fb8e40e23",
+    "Pokka-Mini-GGUF/pokka-mini-f32.gguf": "687625831e4bf615fa84b28344afe17fb8e40e23",
+    "Pokka-Mini-GGUF/pokka-mini-q8_0.gguf": "687625831e4bf615fa84b28344afe17fb8e40e23",
     "Qwen-Image-2.1-GGUF/shared/qwen-image-2.1-files.gguf": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
     "Qwen-Image-2.1-Turbo-GGUF/LICENSE": "1e712367a2e4f7246270b78be289702233397455",
     "Qwen-Image-2.1-Turbo-GGUF/NOTICE": "1e712367a2e4f7246270b78be289702233397455",
@@ -570,7 +573,10 @@
     "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": "8353c5d0ef562496613ff97b08ef9537da8eb5f5c4ce3c83dfde17514cf2c2b1",
     "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "ee96ceada081b3670e974fc68b503cec79e371bd39d4bae7e3b32a2dd2b8d646",
     "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "c7500054cf84f3d6902cfabfba6070a54a6ef5a078e1befb8749048c73c491b3",
-    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b"
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b",
+    "Pokka-Mini-GGUF/pokka-mini-f32.gguf": "f1c7a35e0aef81854214939d44dd45cce37d0380e9e20e67c1058f206b2b813b",
+    "Pokka-Mini-GGUF/pokka-mini-f16.gguf": "93a7ec52bda9154941bf0632d27a92fdcec8ac455fa603e2377ebcfd305fe8b3",
+    "Pokka-Mini-GGUF/pokka-mini-q8_0.gguf": "e2a026840b8f8402846a10fac9ae737109f6a8854c39504762b6d442fa47eaca"
   },
   "sizes": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
@@ -938,7 +944,10 @@
     "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": 3544971200,
     "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": 662858176,
     "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": 1029532096,
-    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": 44993760
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": 44993760,
+    "Pokka-Mini-GGUF/pokka-mini-f32.gguf": 489201760,
+    "Pokka-Mini-GGUF/pokka-mini-f16.gguf": 252825952,
+    "Pokka-Mini-GGUF/pokka-mini-q8_0.gguf": 176010592
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",
