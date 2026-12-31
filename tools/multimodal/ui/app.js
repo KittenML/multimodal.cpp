@@ -2218,6 +2218,7 @@ function howExample(m) {
     const extra = clone ? " --in ref_audio=voice.wav" + (transcript ? " --in ref_text=voice.txt" : "") : design ? ` --instructions ${quote("A calm, warm voice.")}` : "";
     return [tip, `${quote(words)}${extra} -o speech.wav`, transcript ? t("Use your recording for voice.wav and its exact transcript for voice.txt.") : clone ? t("Replace voice.wav with the reference recording.") : ""];
   }
+  if (m.kind === "music") return ["", `${quote("A calm piano ballad")} --duration 30 -o song.wav`];
   const video = m.kind === "video", edit = m.tasks.includes("i2i"), animate = m.tasks.includes("i2v");
   const tip = video ? t("Describe a scene and how it moves, then press Generate.") + (animate ? " " + t("Add an image to animate it.") : "")
     : t("Describe the picture you want and press Generate.") + (edit ? " " + t("To edit a picture, add it with your prompt.") : "");
@@ -2255,7 +2256,7 @@ async function showHow(id, remote) {
   const facts = [!other && p.id, deviceName(device), !other && p.memory_gb && t("about {0} GB of memory", gbFigure(p.memory_gb))].filter(Boolean);
   const license = /^https:\/\//.test(m.license_url) ? `<a href="${esc(m.license_url)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
   const canUse = (remote ? cloud.opened && cloud.models.has(id) : installed)
-    && !(m.kind === "transcription" && S.files.length);
+    && !(m.kind === "transcription" && S.files.length) && m.kind in FIRST_MODEL;
   const screen = m.kind in PICTURES ? PAGES[pageOf(m.kind)][0] : t("Playground");
   body.innerHTML = (remote ? `<p><b>KittenML Cloud</b> · ${t("Your input goes to Cloud when you run the model.")} ${cloudReady() ? t("Usage may be billed to your account.") : t("Connect your account and deploy before running.")}</p>` : "")
     + (!remote && !installed ? `<p class="how-state">${esc(state)}</p>` : "")
@@ -2264,7 +2265,7 @@ async function showHow(id, remote) {
         <li>${t("Install a package for your device that includes this engine. Restart the server and reopen the app.")}</li>
         <li>${prepare ? t("Run the pull command below for conversion instructions.") : esc(t("Choose {0} in Models. If the files are missing, choose {1}.", m.name, load(p)))}</li>
         </ol></details>` : "")
-    + `<p>${remote || installed ? "" : `<strong>${t("Once it’s ready")}</strong> · `}${esc(tip)}</p><small>${t("License")} · ${license}</small>`
+    + `${tip ? `<p>${remote || installed ? "" : `<strong>${t("Once it’s ready")}</strong> · `}${esc(tip)}</p>` : ""}<small>${t("License")} · ${license}</small>`
     + `<h3>${t("Local commands")}</h3><small>${esc(facts.join(" · "))}</small>`
     + (remote || installed ? `<p>${esc(state)}</p>` : "")
     + ((p.available || other || p.missing_runner) && fileHint ? `<p>${esc(fileHint)}</p>` : "")

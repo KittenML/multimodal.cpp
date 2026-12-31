@@ -1,9 +1,22 @@
 # ACE-Step 1.5 music generation
 
-Text and lyrics to music with [ACE-Music/Ace-Step1.5](https://huggingface.co/ACE-Music/Ace-Step1.5) (MIT), turbo
-variant: 48 kHz stereo WAV. Its language model writes the song's plan (tempo, key, length and audio codes), and a
-diffusion transformer turns the plan into audio. Verified on an NVIDIA GPU and an
-x86-64 CPU, both on Linux; other platforms are not yet run.
+ACE-Step 1.5 turns a description and lyrics into a song, as a 48 kHz stereo WAV. A language model writes the song's plan
+(tempo, key, length and audio codes), and a diffusion transformer turns the plan into audio.
+
+It is [ACE-Music/Ace-Step1.5](https://huggingface.co/ACE-Music/Ace-Step1.5) (MIT), turbo variant.
+
+## Models
+
+| Model | Precisions |
+| --- | --- |
+| `ace-step` | `bf16`, `f16`, `f32`, `q8_0` |
+
+| Feature | Verified or checked on |
+| --- | --- |
+| Text to music | NVIDIA GPUs with 24 GB and an x86-64 CPU, both on Linux |
+
+The release packages include it for x86-64 Linux (CPU or NVIDIA). The publisher's editing modes (cover, repaint,
+extend, track extraction), reference audio and LoRA are not supported yet.
 
 ## Run it
 
@@ -64,11 +77,3 @@ The same seed does not give the same music as the publisher's PyTorch code: the 
 `bf16` is the publisher's precision and the default. `f16` keeps the language model, text encoder and audio decoder in
 `bf16`: the language model's values are too large for FP16. `q8_0` changes the plan the language model writes, so its
 music differs from `bf16`'s with the same seed.
-
-## Limits
-
-- Text to music only. The publisher's cover, repaint, extend, track extraction, reference audio, LoRA and flow editing
-  modes are not supported.
-- One song per request; batches and the other DiT variants (base, sft) are not supported.
-- Only the Haar wavelet of the publisher's correction.
-- The server makes one song at a time.

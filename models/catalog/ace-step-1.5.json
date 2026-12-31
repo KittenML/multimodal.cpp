@@ -253,15 +253,11 @@
     "bf16": {
       "backends": [
         "cpu",
-        "cuda",
-        "rocm",
-        "metal"
+        "cuda"
       ],
       "default_on": [
         "cpu",
-        "cuda",
-        "rocm",
-        "metal"
+        "cuda"
       ],
       "files": [
         "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-bf16.gguf",
@@ -298,33 +294,29 @@
           }
         },
         "$backend": {
-          "metal": {
-            "options": {
-              "device": "MTL0"
-            }
-          },
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
             }
-          },
-          "rocm": {
-            "options": {
-              "device": "ROCm0"
-            }
           }
         }
       },
-      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      }
     },
     "f32": {
       "backends": [
         "cpu",
-        "cuda",
-        "rocm",
-        "metal"
+        "cuda"
       ],
       "default_on": [],
       "files": [
@@ -362,44 +354,29 @@
           }
         },
         "$backend": {
-          "metal": {
-            "options": {
-              "device": "MTL0"
-            }
-          },
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
             }
-          },
-          "rocm": {
-            "options": {
-              "device": "ROCm0"
-            }
           }
         }
       },
       "backend_platforms": {
-        "metal": [
-          "darwin-arm64"
+        "cuda": [
+          "linux-x86_64"
         ]
       },
       "cpu_platforms": [
-        "linux-x86_64",
-        "linux-arm64",
-        "darwin-arm64",
-        "windows"
+        "linux-x86_64"
       ],
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
     },
     "f16": {
       "backends": [
         "cpu",
-        "cuda",
-        "rocm",
-        "metal"
+        "cuda"
       ],
       "default_on": [],
       "files": [
@@ -437,33 +414,29 @@
           }
         },
         "$backend": {
-          "metal": {
-            "options": {
-              "device": "MTL0"
-            }
-          },
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
             }
-          },
-          "rocm": {
-            "options": {
-              "device": "ROCm0"
-            }
           }
         }
       },
-      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      }
     },
     "q8_0": {
       "backends": [
         "cpu",
-        "cuda",
-        "rocm",
-        "metal"
+        "cuda"
       ],
       "default_on": [],
       "files": [
@@ -501,26 +474,24 @@
           }
         },
         "$backend": {
-          "metal": {
-            "options": {
-              "device": "MTL0"
-            }
-          },
           "cpu": {
             "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
             }
-          },
-          "rocm": {
-            "options": {
-              "device": "ROCm0"
-            }
           }
         }
       },
-      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      }
     }
   },
   "features": {}
