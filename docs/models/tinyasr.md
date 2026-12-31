@@ -174,12 +174,12 @@ multimodal run tinyasr:q8_0 speech.wav
 
 | Tag | Download | Server memory, CPU | GPU memory, NVIDIA | Word errors, 30 LibriSpeech sentences on CPU |
 | --- | --- | --- | --- | --- |
-| `int4` | 51 MiB | 170 MiB | 630 MiB | 5.1% |
-| `f32` | 247 MiB | 500 MiB | 800 MiB | 5.5% |
-| `f16` | 128 MiB | 270 MiB | 720 MiB | 5.5% |
-| `bf16` | 128 MiB | 280 MiB | 710 MiB | 5.5% |
-| `q8_0` | 74 MiB | 230 MiB | 670 MiB | 5.6% |
-| `q4_k` | 56 MiB | 210 MiB | 660 MiB | 5.6% |
+| `int4` | 46 MiB | 170 MiB | 630 MiB | 5.1% |
+| `f32` | 243 MiB | 500 MiB | 800 MiB | 5.5% |
+| `f16` | 124 MiB | 270 MiB | 720 MiB | 5.5% |
+| `bf16` | 124 MiB | 280 MiB | 710 MiB | 5.5% |
+| `q8_0` | 69 MiB | 230 MiB | 670 MiB | 5.6% |
+| `q4_k` | 52 MiB | 210 MiB | 660 MiB | 5.6% |
 
 - Memory is for one request at a time; it grows with the number of requests served at once.
 - The publisher's own runtime made 5.1% word errors on the same sentences with its INT4 pack.
