@@ -602,16 +602,16 @@ void cuda_conv2d_fp32_nhwc(
 // im2col: expand [T, C_in] → [T_out, K] where K = kernel_size * C_in
 static __global__ void k_im2col_fp32_1d(
     const float* __restrict__ input,  // [T, C_in]
-    float* __restrict__ col,          // [T_out, K]
-    int T, int C_in, int T_out, int K,
+    float* __restrict__ col,          // [rows, K]: output rows row0 ..
+    int T, int C_in, int rows, int row0, int K,
     int kernel_size, int stride, int padding, int dilation)
 {
     int t_out = blockIdx.x * blockDim.x + threadIdx.x;
     int kidx  = blockIdx.y * blockDim.y + threadIdx.y;
-    if (t_out >= T_out || kidx >= K) return;
+    if (t_out >= rows || kidx >= K) return;
     int k  = kidx / C_in;
     int ci = kidx % C_in;
-    int t_in = t_out * stride + k * dilation - padding;
+    int t_in = (row0 + t_out) * stride + k * dilation - padding;
     col[(size_t)t_out * K + kidx] =
         (t_in >= 0 && t_in < T) ? input[(size_t)t_in * C_in + ci] : 0.f;
 }
@@ -631,93 +631,107 @@ void cuda_conv1d_int8_nhwc(
     const int K_pad = (K + 3) / 4 * 4;
     const int N_pad = (C_out + 3) / 4 * 4;
 
-    auto mark = g_scratch.save();
-
-    // 1. GPU im2col: [T, C_in] → [T_out, K]
-    float* d_col = (float*)g_scratch.alloc((size_t)T_out * K * sizeof(float));
-    {
-        dim3 block(16, 16);
-        dim3 grid((T_out + 15) / 16, (K + 15) / 16);
-        k_im2col_fp32_1d<<<grid, block>>>(
-            input, d_col, T, C_in, T_out, K,
-            kernel_size, stride, padding, dilation);
-        CUDA_CHECK(cudaGetLastError());
-    }
-
-    // 2. Per-row max-abs of [T_out, K] → [T_out]
-    float* d_row_max = (float*)g_scratch.alloc((size_t)T_out * sizeof(float));
-    {
-        int bsz = 256;
-        k_row_max_abs<<<T_out, bsz, bsz * sizeof(float)>>>(d_col, d_row_max, T_out, K);
-        CUDA_CHECK(cudaGetLastError());
-    }
-
-    // 3. Per-row INT8 quantization: [T_out, K] → [T_out, K] INT8
-    int8_t* d_int8 = (int8_t*)g_scratch.alloc((size_t)T_out * K);
-    {
-        int total = T_out * K;
-        k_quantize_per_row<<<(total + 255) / 256, 256>>>(d_col, d_int8, d_row_max, T_out, K);
-        CUDA_CHECK(cudaGetLastError());
-    }
-
-    // 4. INT8 GEMM: [T_out, K] × [C_out, K_pad]^T → INT32 [T_out, C_out]
     float* d_w_scales = g_const_cache.get(w_scales, C_out);
-    if (cublas_int8_tc_supported(C_out, T_out, K)) {
-        int32_t* d_C_i32 = (int32_t*)g_scratch.alloc((size_t)T_out * N_pad * sizeof(int32_t));
-        int32_t alpha_i = 1, beta_i = 0;
-        CUBLAS_CHECK(cublasGemmEx(
-            get_cublas(),
-            CUBLAS_OP_T, CUBLAS_OP_N,
-            C_out, T_out, K,
-            &alpha_i,
-            w_packed, CUDA_R_8I, K_pad,
-            d_int8,   CUDA_R_8I, K,
-            &beta_i,
-            d_C_i32,  CUDA_R_32I, N_pad,
-            CUBLAS_COMPUTE_32I,
-            CUBLAS_GEMM_DEFAULT_TENSOR_OP));
-        CUDA_CHECK(cudaGetLastError());
+    float* d_bias = bias ? g_const_cache.get(bias, C_out) : nullptr;
+    const bool use_int8_tc = cublas_int8_tc_supported(C_out, T_out, K);  // decided on the whole layer
+    // Blocks of output rows, so the im2col scratch does not grow with the length. Every step works row by row, so the
+    // values do not depend on the block size. A block is a multiple of 4 rows; the last one never holds one row.
+    // one row: im2col, its int8 copy and its max, then the int32 sums or (FP32 fallback) the int8 copy as FP32 again
+    const size_t row_bytes = (size_t)K * (sizeof(float) + 1) + sizeof(float) +
+                             (use_int8_tc ? (size_t)N_pad * sizeof(int32_t) : (size_t)K * sizeof(float));
+    const int block_rows = (int)std::max<size_t>(8, (kCudaInt8BlockBytes / row_bytes) & ~size_t(3));
+    float* const out_base = output;
 
-        // Dequantize with per-row input scale + per-channel weight scale
-        dim3 block(16, 16);
-        dim3 grid((C_out + 15) / 16, (T_out + 15) / 16);
-        k_dequant_int32_perrow<<<grid, block>>>(d_C_i32, d_row_max, d_w_scales, output, T_out, C_out, N_pad);
-        CUDA_CHECK(cudaGetLastError());
-    } else {
-        // FP32 fallback for cuBLAS INT8 Tensor Core unsupported shapes.
-        float* d_W_fp = int8_to_fp32_gpu(w_packed, (size_t)N_pad * K_pad);
-        float* d_A_fp = int8_to_fp32_gpu(d_int8,   (size_t)T_out * K);
-        float alpha = 1.f, beta = 0.f;
-        CUBLAS_CHECK(cublasGemmEx(
-            get_cublas(),
-            CUBLAS_OP_T, CUBLAS_OP_N,
-            C_out, T_out, K,
-            &alpha,
-            d_W_fp, CUDA_R_32F, K_pad,
-            d_A_fp, CUDA_R_32F, K,
-            &beta,
-            output, CUDA_R_32F, C_out,
-            CUBLAS_COMPUTE_32F,
-            CUBLAS_GEMM_DEFAULT_TENSOR_OP));
-        CUDA_CHECK(cudaGetLastError());
+    for (int row0 = 0, rows = 0; row0 < T_out; row0 += rows) {
+        rows = std::min(block_rows, T_out - row0);
+        if (T_out - row0 - rows == 1) rows -= 4;
+        float* output = out_base + (size_t)row0 * C_out;
+        auto mark = g_scratch.save();
 
-        // Apply per-row input scale + per-channel weight scale in-place
-        dim3 block(16, 16);
-        dim3 grid((C_out + 15) / 16, (T_out + 15) / 16);
-        k_dequant_fp32_perrow<<<grid, block>>>(output, d_row_max, d_w_scales, T_out, C_out);
-        CUDA_CHECK(cudaGetLastError());
+        // 1. GPU im2col: [T, C_in] → [rows, K]
+        float* d_col = (float*)g_scratch.alloc((size_t)rows * K * sizeof(float));
+        {
+            dim3 block(16, 16);
+            dim3 grid((rows + 15) / 16, (K + 15) / 16);
+            k_im2col_fp32_1d<<<grid, block>>>(
+                input, d_col, T, C_in, rows, row0, K,
+                kernel_size, stride, padding, dilation);
+            CUDA_CHECK(cudaGetLastError());
+        }
+
+        // 2. Per-row max-abs of [rows, K] → [rows]
+        float* d_row_max = (float*)g_scratch.alloc((size_t)rows * sizeof(float));
+        {
+            int bsz = 256;
+            k_row_max_abs<<<rows, bsz, bsz * sizeof(float)>>>(d_col, d_row_max, rows, K);
+            CUDA_CHECK(cudaGetLastError());
+        }
+
+        // 3. Per-row INT8 quantization: [rows, K] → [rows, K] INT8
+        int8_t* d_int8 = (int8_t*)g_scratch.alloc((size_t)rows * K);
+        {
+            int total = rows * K;
+            k_quantize_per_row<<<(total + 255) / 256, 256>>>(d_col, d_int8, d_row_max, rows, K);
+            CUDA_CHECK(cudaGetLastError());
+        }
+
+        // 4. INT8 GEMM: [rows, K] × [C_out, K_pad]^T → INT32 [rows, C_out]
+        if (use_int8_tc) {
+            int32_t* d_C_i32 = (int32_t*)g_scratch.alloc((size_t)rows * N_pad * sizeof(int32_t));
+            int32_t alpha_i = 1, beta_i = 0;
+            CUBLAS_CHECK(cublasGemmEx(
+                get_cublas(),
+                CUBLAS_OP_T, CUBLAS_OP_N,
+                C_out, rows, K,
+                &alpha_i,
+                w_packed, CUDA_R_8I, K_pad,
+                d_int8,   CUDA_R_8I, K,
+                &beta_i,
+                d_C_i32,  CUDA_R_32I, N_pad,
+                CUBLAS_COMPUTE_32I,
+                CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+            CUDA_CHECK(cudaGetLastError());
+
+            // Dequantize with per-row input scale + per-channel weight scale
+            dim3 block(16, 16);
+            dim3 grid((C_out + 15) / 16, (rows + 15) / 16);
+            k_dequant_int32_perrow<<<grid, block>>>(d_C_i32, d_row_max, d_w_scales, output, rows, C_out, N_pad);
+            CUDA_CHECK(cudaGetLastError());
+        } else {
+            // FP32 fallback for cuBLAS INT8 Tensor Core unsupported shapes.
+            float* d_W_fp = int8_to_fp32_gpu(w_packed, (size_t)N_pad * K_pad);
+            float* d_A_fp = int8_to_fp32_gpu(d_int8,   (size_t)rows * K);
+            float alpha = 1.f, beta = 0.f;
+            CUBLAS_CHECK(cublasGemmEx(
+                get_cublas(),
+                CUBLAS_OP_T, CUBLAS_OP_N,
+                C_out, rows, K,
+                &alpha,
+                d_W_fp, CUDA_R_32F, K_pad,
+                d_A_fp, CUDA_R_32F, K,
+                &beta,
+                output, CUDA_R_32F, C_out,
+                CUBLAS_COMPUTE_32F,
+                CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+            CUDA_CHECK(cudaGetLastError());
+
+            // Apply per-row input scale + per-channel weight scale in-place
+            dim3 block(16, 16);
+            dim3 grid((C_out + 15) / 16, (rows + 15) / 16);
+            k_dequant_fp32_perrow<<<grid, block>>>(output, d_row_max, d_w_scales, rows, C_out);
+            CUDA_CHECK(cudaGetLastError());
+        }
+
+        // 5. Add bias
+        if (bias) {
+            dim3 block(32, 8);
+            dim3 grid((C_out + block.x - 1) / block.x, (rows + block.y - 1) / block.y);
+            k_bias_add_rows<<<grid, block>>>(output, d_bias, rows, C_out);
+            CUDA_CHECK(cudaGetLastError());
+        }
+
+        g_scratch.restore(mark);
     }
-
-    // 5. Add bias
-    if (bias) {
-        float* d_bias = g_const_cache.get(bias, C_out);
-        dim3 block(32, 8);
-        dim3 grid((C_out + block.x - 1) / block.x, (T_out + block.y - 1) / block.y);
-        k_bias_add_rows<<<grid, block>>>(output, d_bias, T_out, C_out);
-        CUDA_CHECK(cudaGetLastError());
-    }
-
-    g_scratch.restore(mark);
 }
 
 void cuda_conv2d_winograd_nhwc_fp32(
@@ -790,19 +804,19 @@ void cuda_conv2d_winograd_nhwc_fp32(
 //   depthwise (groups == C_in == C_out): weight [C, K]; one thread per output value, k in order, bias last.
 // ─────────────────────────────────────────────────────────────────
 static __global__ void k_conv_transpose_gather(const float* __restrict__ S, const float* __restrict__ bias,
-                                               float* __restrict__ out, int T, int T_out, int C_out, int K,
-                                               int stride, int padding)
+                                               float* __restrict__ out, int T, int t0, int n, int to0, int to1,
+                                               int C_out, int K, int stride, int padding)
 {
     const int co = blockIdx.y * blockDim.x + threadIdx.x;   // output rows on grid x: T_out can pass 65535
-    const int to = blockIdx.x;
-    if (co >= C_out || to >= T_out) return;
+    const int to = to0 + blockIdx.x;                        // S holds input rows t0 .. t0 + n - 1
+    if (co >= C_out || to >= to1) return;
     float acc = 0.f;
     for (int k = 0; k < K; ++k) {
         const int num = to + padding - k;           // t * stride + k - padding == to
         if (num < 0 || num % stride) continue;
         const int t = num / stride;
         if (t >= T) continue;
-        acc += S[((size_t)k * T + t) * C_out + co];
+        acc += S[((size_t)k * n + (t - t0)) * C_out + co];
     }
     out[(size_t)to * C_out + co] = bias ? acc + bias[co] : acc;
 }
@@ -836,17 +850,33 @@ void cuda_conv_transpose1d_fp32_nhwc(
     dim3 block(64), grid(T_out, (C_out + 63) / 64);
     if (groups == 1) {
         float* d_w = g_const_cache.get(weight, (size_t)K * C_out * C_in);
-        auto mark = g_scratch.save();
-        float* S = (float*)g_scratch.alloc((size_t)K * T * C_out * sizeof(float));
         const float alpha = 1.f, beta = 0.f;
-        // column-major view: S_k^T (C_out x T) = W_k^T (C_out x C_in) * X^T (C_in x T)
-        CUBLAS_CHECK(cublasSgemmStridedBatched(get_cublas(), CUBLAS_OP_T, CUBLAS_OP_N, C_out, T, C_in,
-                                               &alpha, d_w, C_in, (long long)C_out * C_in,
-                                               input, C_in, 0LL,
-                                               &beta, S, C_out, (long long)T * C_out, K));
-        k_conv_transpose_gather<<<grid, block>>>(S, d_bias, output, T, T_out, C_out, K, stride, padding);
-        CUDA_CHECK(cudaGetLastError());
-        g_scratch.restore(mark);
+        // Output rows in blocks whose input rows fit one scratch block. An output value adds the same S_k rows in the
+        // same k order whatever the blocks are, and each S row is the same GEMM sum, so the values do not change.
+        const int fit = (int)(kCudaUpsampleBlockBytes / ((size_t)K * C_out * sizeof(float)));
+        const int reach = K / stride + 8;   // input rows a block needs beyond rows/stride
+        const int step = T <= fit ? T_out : std::max(1, fit - reach) * stride;
+        for (int to0 = 0; to0 < T_out; to0 += step) {
+            const int to1 = std::min(T_out, to0 + step);
+            int t0 = 0, t1 = T;
+            if (step < T_out) {
+                t0 = std::max(0, (to0 + padding - (K - 1)) / stride) & ~3;   // multiple of 4: keeps the GEMM path
+                t1 = std::min(T, (to1 - 1 + padding) / stride + 1);
+                t0 = std::max(0, std::min(t0, t1 - 4));
+            }
+            const int n = t1 - t0;
+            auto mark = g_scratch.save();
+            float* S = (float*)g_scratch.alloc((size_t)K * std::max(n, 1) * C_out * sizeof(float));
+            if (n > 0)   // column-major view: S_k^T (C_out x n) = W_k^T (C_out x C_in) * X^T (C_in x n)
+                CUBLAS_CHECK(cublasSgemmStridedBatched(get_cublas(), CUBLAS_OP_T, CUBLAS_OP_N, C_out, n, C_in,
+                                                       &alpha, d_w, C_in, (long long)C_out * C_in,
+                                                       input + (size_t)t0 * C_in, C_in, 0LL,
+                                                       &beta, S, C_out, (long long)n * C_out, K));
+            k_conv_transpose_gather<<<dim3(to1 - to0, (C_out + 63) / 64), block>>>(
+                S, d_bias, output, T, t0, std::max(n, 0), to0, to1, C_out, K, stride, padding);
+            CUDA_CHECK(cudaGetLastError());
+            g_scratch.restore(mark);
+        }
     } else {   // depthwise
         float* d_w = g_const_cache.get(weight, (size_t)C_out * K);
         k_conv_transpose_dw<<<grid, block>>>(input, d_w, d_bias, output, T, T_out, C_out, K, stride, padding);
