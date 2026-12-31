@@ -2,7 +2,7 @@
 //   24 kHz -> soxr HQ -> 32 kHz -> STFT(2048, hop 320, hann, center/reflect) -> dB magnitude (normalised) and phase
 //   -> sub-band encoder (Conv1d k1, 5 x k7, k1; leaky ReLU) * energy mask added to the low 2 kHz band
 //   -> magnitude/phase back to a spectrum -> iSTFT -> soxr HQ -> 24 kHz.
-// GPU (cuFFT + cuDNN FMA math) for the spectral part, libsoxr (LGPL, shared library) for the two resamplers.
+// GPU (cuFFT + the vck convolutions) for the spectral part, libsoxr (LGPL, shared library) for the two resamplers.
 #pragma once
 #include <memory>
 #include <string>

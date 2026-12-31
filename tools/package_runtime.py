@@ -262,10 +262,8 @@ def gpu_runtime(stage, common, backend, run, env, log, cuda_extras=True):
             directory = Path(env.get("CUDA_PATH", "/usr/local/cuda")) / "lib64"
             directories = [directory]
             required = ["libcudart.so.*", "libcublas.so.*", "libcublasLt.so.*"]
-            # Only what an engine loads. cuDNN is for Chatterbox Turbo's convolutions, so its attention and RNN library
-            # stays out; nothing loads cuRAND (the engines use its headers), NVRTC or nvJitLink.
-            optional = [str(directory / "libcufft.so.*"),
-                        "/usr/lib/x86_64-linux-gnu/libcudnn*.so.9"] if cuda_extras else []
+            # Only what an engine loads: nothing loads cuRAND (the engines use its headers), NVRTC or nvJitLink.
+            optional = [str(directory / "libcufft.so.*")] if cuda_extras else []
         for pattern in required:
             matches = [p for directory in directories for p in directory.glob(pattern) if p.is_file()]
             if not matches:
@@ -274,18 +272,11 @@ def gpu_runtime(stage, common, backend, run, env, log, cuda_extras=True):
                 copy_library(library, common)
         for pattern in optional:
             for library in Path(pattern).parent.glob(Path(pattern).name):
-                if not library.name.startswith("libcudnn_adv."):
-                    copy_library(library, common)
+                copy_library(library, common)
         licences = stage / "share" / "licenses" / "nvidia"
         licences.mkdir(parents=True, exist_ok=True)
         run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
              f"https://docs.nvidia.com/cuda/archive/{cuda}/eula/index.html", "-o", licences / "CUDA-EULA.html"], env, log)
-        if any(common.glob("libcudnn*")):
-            for doc in sorted(Path("/usr/share/doc").glob("libcudnn*/copyright")):
-                shutil.copy2(doc, licences / f"{doc.parent.name}-copyright")
-            run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
-                 "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/LICENSE.txt",
-                 "-o", licences / "cuDNN-LICENSE.txt"], env, log)
         cuda_files = sorted(set(common.iterdir()) - bundled)
     if backend == "rocm":
         rocm = Path(env.get("ROCM_PATH", "/opt/rocm"))
