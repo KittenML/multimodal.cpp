@@ -145,7 +145,6 @@ class Instance final : public vc::ModelInstance {
 
   Status tts_submit(const vc::RequestHandle& h, const mm_tts_params& p) override {
     try {
-      if (p.output != MM_OUTPUT_COMPLETE && p.output != MM_OUTPUT_STREAM) return Status::Error(MM_ERR_INVALID_STREAM_FORMAT, "Pokka Mini streams PCM audio", "stream_format");
       if (p.format != MM_FORMAT_PCM)
         return Status::Error(MM_ERR_INVALID_RESPONSE_FORMAT, "Pokka emits PCM", "response_format");
       if (!p.text || std::string_view(p.text, p.text_len).find_first_not_of(" \t\r\n") == std::string_view::npos)
@@ -179,7 +178,7 @@ class Instance final : public vc::ModelInstance {
       job->voice = voices_[voice - 1].tensor;
       job->options = defaults_;
       job->deadline = p.deadline_ns;
-      job->stream = p.output == MM_OUTPUT_STREAM;
+      job->stream = p.output != MM_OUTPUT_COMPLETE;  // a file built from the stream arrives in pieces too
       if (p.flags & MM_REQ_SEED) job->options.seed = p.seed;
       if (p.sampler.present & MM_SAMPLER_HAS_TEMPERATURE) {
         const float temperature = static_cast<float>(p.sampler.temperature);
@@ -190,7 +189,9 @@ class Instance final : public vc::ModelInstance {
       {
         std::lock_guard lock(mutex_);
         if (stopping_) return Status::Error(MM_ERR_NOT_READY, "Pokka is unloading");
-        if (pending_ || active_) return Status::Error(MM_ERR_OVERLOADED, "Pokka is busy");
+        // A cancelled request may still be finishing its step: the next one waits for it instead of being refused.
+        if (pending_ || (active_ && cancellation(*active_) == MM_OK))
+          return Status::Error(MM_ERR_OVERLOADED, "Pokka is busy");
         pending_ = std::move(job);
       }
       ready_.notify_one();
