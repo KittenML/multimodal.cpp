@@ -5820,6 +5820,8 @@ def limits(router):
         main = {"prompt": "Hello."} if manifest["kind"] != "transcription" else {"inputs": {"audio": sound}}
         if manifest["tasks"] == ["clone"]:
             main["inputs"] = {"ref_audio": sound, **({"ref_text": "SGku"} if "ref_text" in manifest["inputs"] else {})}
+        if manifest["tasks"] == ["i2i"]:  # it only edits: a prompt alone is not a request
+            main["inputs"] = {"image": base64.b64encode(b"\x89PNG one").decode()}
 
         def answer(field, value, more={}):
             status, reply = router.request("/v1/generate", {"model": name, **main, "params": {**more, field: value}})

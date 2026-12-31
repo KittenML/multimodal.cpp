@@ -206,6 +206,16 @@ GAPS = {
     ("ios-arm64", "z-image-turbo", "f16"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
+
+    ("android-arm64", "qwen-image-edit-2511", "bf16"),  # a 41 GB transformer: no phone holds it
+    ("android-arm64", "qwen-image-edit-2511", "f16"),  # a 41 GB transformer: no phone holds it
+    ("android-arm64", "qwen-image-edit-2511", "q8_0"),  # a 22 GB transformer: no phone holds it
+    ("android-arm64", "qwen-image-edit-2511", "q4_k"),  # a 15 GB transformer file: no phone holds it
+
+    ("ios-arm64", "qwen-image-edit-2511", "bf16"),  # a 41 GB transformer: no phone holds it
+    ("ios-arm64", "qwen-image-edit-2511", "f16"),  # a 41 GB transformer: no phone holds it
+    ("ios-arm64", "qwen-image-edit-2511", "q8_0"),  # a 22 GB transformer: no phone holds it
+    ("ios-arm64", "qwen-image-edit-2511", "q4_k"),  # a 15 GB file, above the app's 7.3 GB map limit
 }
 
 

@@ -167,6 +167,7 @@ std::unique_ptr<Backend> make_edge_wan_backend(const std::string& name, const js
 #endif
 #ifdef MM_QWEN_IMAGE_21
 std::unique_ptr<Backend> make_qwen_image_21_backend(const std::string& name, const json& cfg, std::string* err);
+std::unique_ptr<Backend> make_qwen_image_edit_backend(const std::string& name, const json& cfg, std::string* err);
 #endif
 #ifdef MM_FLUX_IMAGE_3
 std::unique_ptr<Backend> make_flux_image_3_backend(const std::string& name, const json& cfg, std::string* err);

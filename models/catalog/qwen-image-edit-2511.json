@@ -1,0 +1,453 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "qwen-image-edit-2511",
+  "aliases": [
+    "qwen-image-edit"
+  ],
+  "name": "Qwen Image Edit 2511",
+  "kind": "image",
+  "runner": "image",
+  "server_model": "qwen-image-edit-2511",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Qwen/Qwen-Image-Edit-2511/blob/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/README.md",
+  "gated": false,
+  "tasks": [
+    "i2i"
+  ],
+  "inputs": {
+    "prompt": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "prompt"
+    },
+    "image": {
+      "types": [
+        "png",
+        "jpg",
+        "jpeg"
+      ],
+      "tasks": [
+        "i2i"
+      ],
+      "required": true,
+      "server": "image",
+      "max_items": 10
+    }
+  },
+  "params": {
+    "width": {
+      "type": "int",
+      "server": "width",
+      "min": 64,
+      "max": 4096,
+      "step": 16
+    },
+    "height": {
+      "type": "int",
+      "server": "height",
+      "min": 64,
+      "max": 4096,
+      "step": 16
+    },
+    "size": {
+      "type": "size",
+      "server": "size",
+      "min": 64,
+      "max": 4096,
+      "step": 16,
+      "values": [
+        "auto"
+      ],
+      "flag": "--size"
+    },
+    "steps": {
+      "type": "int",
+      "server": "steps",
+      "default": 40,
+      "min": 1,
+      "max": 100,
+      "flag": "--steps"
+    },
+    "seed": {
+      "type": "int",
+      "server": "seed",
+      "default": 42,
+      "min": -1,
+      "max": 9223372036854775807,
+      "flag": "--seed"
+    },
+    "guidance_scale": {
+      "type": "float",
+      "server": "guidance_scale",
+      "default": 4.0,
+      "min": 0,
+      "max": 20
+    },
+    "negative_prompt": {
+      "type": "string",
+      "server": "negative_prompt",
+      "default": " "
+    },
+    "sigmas": {
+      "type": "array",
+      "server": "sigmas"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "png"
+    ],
+    "default": "png",
+    "stream": false
+  },
+  "route": "/v1/images/generations",
+  "precisions": {
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "files": [
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-bf16.gguf",
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-bf16.gguf",
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf"
+      ],
+      "memory_gb": 43,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 43,
+          "memory_gb_source": "measured",
+          "minimum_gb": 34,
+          "memory_gb_scope": "the whole model and a 1024x1024 edit"
+        },
+        "rocm": {
+          "memory_gb": 43,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 34,
+          "memory_gb_scope": "the whole model and a 1024x1024 edit"
+        },
+        "cpu": {
+          "memory_gb": 41,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "a 512x512 edit"
+        }
+      },
+      "server_config": {
+        "name": "qwen-image-edit-2511",
+        "backend": "qwen-image-edit",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9",
+          "dtype": "bf16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-bf16.gguf",
+          "text": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-bf16.gguf",
+          "tokenizer": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-bf16.gguf",
+          "vae": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf"
+        },
+        "options": {
+          "threads": 4
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU"
+            }
+          },
+          "cuda": {
+            "options": {
+              "device": "CUDA0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "files": [
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-f16.gguf",
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-f16.gguf",
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf"
+      ],
+      "memory_gb": 43,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 43,
+          "memory_gb_source": "measured",
+          "minimum_gb": 34,
+          "memory_gb_scope": "the whole model and a 1024x1024 edit"
+        },
+        "rocm": {
+          "memory_gb": 43,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 34,
+          "memory_gb_scope": "the whole model and a 1024x1024 edit"
+        },
+        "cpu": {
+          "memory_gb": 53,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "a 512x512 edit"
+        }
+      },
+      "server_config": {
+        "name": "qwen-image-edit-2511",
+        "backend": "qwen-image-edit",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9",
+          "dtype": "fp16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-f16.gguf",
+          "text": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-f16.gguf",
+          "tokenizer": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-f16.gguf",
+          "vae": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf"
+        },
+        "options": {
+          "threads": 4
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU"
+            }
+          },
+          "cuda": {
+            "options": {
+              "device": "CUDA0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q8_0.gguf",
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q8_0.gguf",
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf"
+      ],
+      "memory_gb": 25,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 25,
+          "memory_gb_source": "measured",
+          "minimum_gb": 22,
+          "memory_gb_scope": "the whole model and a 1024x1024 edit"
+        },
+        "rocm": {
+          "memory_gb": 25,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 22,
+          "memory_gb_scope": "the whole model and a 1024x1024 edit"
+        },
+        "cpu": {
+          "memory_gb": 30,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "a 512x512 edit"
+        },
+        "metal": {
+          "memory_gb": 28,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 17,
+          "memory_gb_scope": "every part of the model; the text encoder leaves the GPU before the transformer comes"
+        }
+      },
+      "server_config": {
+        "name": "qwen-image-edit-2511",
+        "backend": "qwen-image-edit",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9",
+          "dtype": "q8_0",
+          "quant": "q8_0"
+        },
+        "assets": {
+          "diffusion": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q8_0.gguf",
+          "text": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q8_0.gguf",
+          "tokenizer": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q8_0.gguf",
+          "vae": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf"
+        },
+        "options": {
+          "threads": 4
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU"
+            }
+          },
+          "cuda": {
+            "options": {
+              "device": "CUDA0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      }
+    },
+    "q4_k": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "metal"
+      ],
+      "files": [
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q4_k.gguf",
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q4_k.gguf",
+        "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf"
+      ],
+      "memory_gb": 16,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 16,
+          "memory_gb_source": "measured",
+          "minimum_gb": 15,
+          "memory_gb_scope": "the whole model and a 1024x1024 edit"
+        },
+        "rocm": {
+          "memory_gb": 16,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 15,
+          "memory_gb_scope": "the whole model and a 1024x1024 edit"
+        },
+        "cpu": {
+          "memory_gb": 21,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "a 512x512 edit"
+        },
+        "metal": {
+          "memory_gb": 20,
+          "memory_gb_source": "estimate",
+          "minimum_gb": 10.5,
+          "memory_gb_scope": "every part of the model; the text encoder leaves the GPU before the transformer comes"
+        }
+      },
+      "server_config": {
+        "name": "qwen-image-edit-2511",
+        "backend": "qwen-image-edit",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9",
+          "dtype": "q4_k",
+          "quant": "q4_k"
+        },
+        "assets": {
+          "diffusion": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q4_k.gguf",
+          "text": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q4_k.gguf",
+          "tokenizer": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q4_k.gguf",
+          "vae": "$file:Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf"
+        },
+        "options": {
+          "threads": 4
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU"
+            }
+          },
+          "cuda": {
+            "options": {
+              "device": "CUDA0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "image_edit": "now"
+  }
+}

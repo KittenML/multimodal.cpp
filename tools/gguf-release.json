@@ -202,7 +202,16 @@
     "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
     "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
     "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
-    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf"
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-bf16.gguf": "9f02f0f4dd864ec77de0bbc6d2453d89db2f0c97",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-f16.gguf": "9f02f0f4dd864ec77de0bbc6d2453d89db2f0c97",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q4_k.gguf": "9f02f0f4dd864ec77de0bbc6d2453d89db2f0c97",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q8_0.gguf": "9f02f0f4dd864ec77de0bbc6d2453d89db2f0c97",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-bf16.gguf": "9f02f0f4dd864ec77de0bbc6d2453d89db2f0c97",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-f16.gguf": "9f02f0f4dd864ec77de0bbc6d2453d89db2f0c97",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q4_k.gguf": "9f02f0f4dd864ec77de0bbc6d2453d89db2f0c97",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q8_0.gguf": "9f02f0f4dd864ec77de0bbc6d2453d89db2f0c97",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf": "9f02f0f4dd864ec77de0bbc6d2453d89db2f0c97"
   },
   "sha256": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": "e964eeed3f8830082eb447afb4353a17969d3463da6c6cb8fad8737551957597",
@@ -570,7 +579,16 @@
     "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": "8353c5d0ef562496613ff97b08ef9537da8eb5f5c4ce3c83dfde17514cf2c2b1",
     "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "ee96ceada081b3670e974fc68b503cec79e371bd39d4bae7e3b32a2dd2b8d646",
     "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "c7500054cf84f3d6902cfabfba6070a54a6ef5a078e1befb8749048c73c491b3",
-    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b"
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-bf16.gguf": "67656459af0c16d641e5881517ff9c22563e226e38f78c271304237614dc75be",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-f16.gguf": "fb4edc20e46dcd929b17d7740322506f387f03aad075a676f5e1d58c4f41515c",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q4_k.gguf": "9271f180be0ccb436b3bf8393d56e9cff991de4b5305b3abbe7f6b2d3c35ee19",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q8_0.gguf": "e0eb972da012d295606805dd0b7a713c83749e9ebfe15b5be24ccbeb093fe52e",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-bf16.gguf": "06d25e448b89e3a14a90cdca5ceaac08da09eb5979e82921934913c2ace2b35f",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-f16.gguf": "09c257a1a5d57efd2714c477ef1c7d2ce488ced3b8e27252e791c1e8e34069c8",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q4_k.gguf": "54cca84ad63adee042c9ba41d9db40726ca9dd467bbcb0fb4d280cd263fe4e56",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q8_0.gguf": "7036a24b434875a274495d1956509df23299aeb4d1742318f7b35a455de8a5d8",
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf": "22e84cc8eed2503943b7ea97cac53d614ec7b57cdc462c4245292b6567c376e0"
   },
   "sizes": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
@@ -938,7 +956,16 @@
     "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": 3544971200,
     "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": 662858176,
     "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": 1029532096,
-    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": 44993760
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": 44993760,
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-bf16.gguf": 40872114720,
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-f16.gguf": 40872114720,
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q4_k.gguf": 14967044768,
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-q8_0.gguf": 21723847264,
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-bf16.gguf": 15507511104,
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-f16.gguf": 15507511104,
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q4_k.gguf": 6127409056,
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-text-encoder-q8_0.gguf": 8879118208,
+    "Qwen-Image-Edit-2511-GGUF/qwen-image-edit-2511-vae-f32.gguf": 178413120
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",
