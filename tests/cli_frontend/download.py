@@ -308,7 +308,7 @@ def main(executable, retries):
                 since = len(seen)
                 run("pull", "fixture-extra", "--set", setting)
                 assert (files / third).read_bytes() == extra_payload and not (files / extra).exists(), setting
-                assert asked(since) == ([asset, "LICENSE"] if setting == "pack=fr" else []), seen[since:]
+                assert asked(since) == (sorted([asset, "LICENSE"]) if setting == "pack=fr" else []), seen[since:]
             run("rm", "fixture-extra")
             assert not (files / third).exists()
             # Ahead of time, two at once: each file is downloaded once.
