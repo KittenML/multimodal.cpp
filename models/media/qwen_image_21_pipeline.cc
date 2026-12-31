@@ -1829,6 +1829,12 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   if (negative_tokens) negative = condition(*negative_tokens, prepared.negative, inputs.negative);
   phase("text");
   if (model_->held_vae && model_->memory) model_->memory->release();  // the text encoder's buffers give their place to the VAE
+  // The encoders leave memory that stays through the denoiser and that the decode takes back. A picture that skips them
+  // holds as much: else another program that fills the card during the denoiser takes it, and the decode finds no room.
+  if (repeated && model_->memory) {
+    if (reuse) model_->memory->hold(inputs.phase_bytes);
+    else inputs.phase_bytes = model_->memory->kept_bytes();
+  }
   const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas, shift_sigmas);
   if (step_done) step_done(0);
   auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule,
@@ -1840,6 +1846,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   std::fprintf(stderr, "qwen-image phases ms:%s\n", phases.c_str());
   model_->text.lock_text();
   if (repeated) {
+    repeated->phase_bytes = inputs.phase_bytes;
     repeated->positive = std::move(positive.embeddings);
     if (negative) repeated->negative = std::move(negative->embeddings);
     if (!references.empty()) {

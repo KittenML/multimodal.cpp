@@ -75,6 +75,7 @@ struct QwenImage21Prompt {
 // Host inputs shared by the pictures of one request. The prompt rows exclude the reference slots.
 struct QwenImage21RepeatedInputs {
   std::vector<float> positive, negative, reference_latents;
+  size_t phase_bytes = 0;  // of the accelerator's phase memory, held while the encoding picture denoised
 };
 
 class QwenImage21Pipeline {
