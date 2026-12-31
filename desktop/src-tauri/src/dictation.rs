@@ -767,7 +767,8 @@ pub async fn dictation_set(app: AppHandle, on: bool, key: String) {
     drop(one);
     if on {
         may_type(true);
-        let _ = Microphone::open(); // macOS asks for the microphone now, not during the first sentence
+        // macOS asks for the microphone now, not during the first sentence. A slow one does not hold up the next click.
+        std::thread::spawn(|| drop(Microphone::open()));
     }
 }
 
