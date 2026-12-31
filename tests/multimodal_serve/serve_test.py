@@ -264,10 +264,11 @@ class Router:
                 video.update(id=model, name=model, server_model=model, aliases=[])
                 (self.catalog / f"{model}.json").write_text(json.dumps(video), encoding="utf-8")
         if shipped_media:  # the media models with their own places and settings, on the fake runners
-            for model in (*PREVIEW_MODELS, "ideogram-4.6-dev", *PREVIEW_VIDEOS):
+            for model in (*PREVIEW_MODELS, "ideogram-4.6-dev", "minimax-h3-image", *PREVIEW_VIDEOS):
                 shipped = json.loads((Path(__file__).parents[2] / f"models/catalog/{model}.json").read_text(encoding="utf-8"))
                 manifest = json.loads((self.catalog / ("ltx.json" if shipped["kind"] == "video" else "flux.json")).read_text())
-                manifest["precisions"]["q8_0"]["aliases"] = []
+                manifest["precisions"]["q8_0"].update(aliases=[], files=[Mirror.asset])  # small enough to be there whole, for the terminal
+                (self.files / Mirror.asset).write_bytes(Mirror.payload)
                 manifest.update({key: shipped[key] for key in ("id", "name", "tasks", "inputs", "params")}, server_model=model, aliases=[])
                 (self.catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
         if text_encoder:
@@ -3650,7 +3651,65 @@ def in_browser(browser, url):
                         assert time.monotonic() < end, (expression, result, until("document.body.innerText"))
                         time.sleep(0.1)
 
+                def press(text):  # keys, as a person types them, also "\b" and "\t"
+                    for key in text:
+                        name = {"\b": "Backspace", "\t": "Tab"}.get(key)
+                        stroke = {"key": name, "windowsVirtualKeyCode": ord(key)} if name else {"key": key, "text": key}
+                        for kind in ("keyDown", "keyUp"):
+                            send("Input.dispatchKeyEvent", {"type": kind, **stroke})
+
                 until.send = send  # for what a script cannot do, such as a finger on the screen
+                until.press = press
+                yield until
+        finally:
+            tab.kill()
+            tab.wait()
+
+
+@contextmanager
+def in_firefox(browser, url):
+    """The same as in_browser(), as far as waiting and typing go (WebDriver BiDi)."""
+    with tempfile.TemporaryDirectory(prefix="mm-page-", ignore_cleanup_errors=True) as profile:
+        log = Path(profile) / "firefox.log"
+        with log.open("w") as out:
+            tab = subprocess.Popen([browser, "--headless", "--no-remote", "--profile", profile, "--remote-debugging-port=0", url],
+                                   stdout=out, stderr=out, env={**os.environ, "HOME": profile})
+        try:
+            deadline = time.monotonic() + 60
+            while not (ready := re.search(r"BiDi listening on ws://127\.0\.0\.1:(\d+)", log.read_text(errors="replace"))):
+                assert time.monotonic() < deadline and tab.poll() is None, log.read_text(errors="replace")
+                time.sleep(0.1)
+            with ws_connect(SimpleNamespace(port=int(ready[1])), "/session") as (conn, stream):
+                conn.settimeout(60)  # it answers once its window is there
+                ids = itertools.count(1)
+
+                def send(method, params):
+                    ws_send(conn, 1, json.dumps({"id": next(ids), "method": method, "params": params}).encode())
+                    return json.loads(ws_frame(stream)[1])
+
+                send("session.new", {"capabilities": {}})
+                pages = []
+                while not pages:
+                    assert time.monotonic() < deadline, "the browser did not open the page"
+                    time.sleep(0.1)
+                    pages = [p["context"] for p in send("browsingContext.getTree", {})["result"]["contexts"] if p["url"] == url]
+
+                def until(expression):
+                    end = time.monotonic() + 30
+                    while True:
+                        reply = send("script.evaluate", {"expression": f"JSON.stringify({expression})", "target": {"context": pages[0]}, "awaitPromise": False})
+                        value = json.loads(reply.get("result", {}).get("result", {}).get("value") or "null")
+                        if value:
+                            return value
+                        assert time.monotonic() < end, (expression, reply, until("document.body.innerText"))
+                        time.sleep(0.1)
+
+                def press(text):
+                    keys = [{"type": kind, "value": {"\b": "\ue003", "\t": "\ue004"}.get(key, key)} for key in text for kind in ("keyDown", "keyUp")]
+                    reply = send("input.performActions", {"context": pages[0], "actions": [{"type": "key", "id": "keys", "actions": keys}]})
+                    assert reply["type"] == "success", reply
+
+                until.press = press
                 yield until
         finally:
             tab.kill()
@@ -3935,7 +3994,7 @@ def page_media_settings(router):
 
         def waits(**reasons):  # greyed out with these words; "" is a setting that can act
             for name, reason in reasons.items():
-                until(f"""(el => el && el.disabled === {json.dumps(bool(reason))} &&
+                until(f"""(el => el && el.disabled === {json.dumps(bool(reason))} && Number(getComputedStyle(el.closest("label")).opacity) {"<" if reason else "==="} 1 &&
                           (document.querySelector("#needs-{name}")?.textContent ?? "") === {json.dumps(reason)} &&
                           el.getAttribute("aria-describedby") === {json.dumps(f"needs-{name}" if reason else None)})(document.querySelector("#f-{name}"))""")
 
@@ -3944,8 +4003,8 @@ def page_media_settings(router):
                       document.querySelector("#go[data-act=create]").click(), true))(document.querySelector("#text"))""")
             return json.loads(until("window.sent"))["params"]
 
-        def add(count):
-            made = base64.b64encode(saved_picture(model="z-image-turbo", prompt="a teapot", settings={"seed": 7, "steps": 5})).decode()
+        def add(count, model="z-image-turbo", **settings):
+            made = base64.b64encode(saved_picture(model=model, prompt="a teapot", settings={"seed": 7, "steps": 5, **settings})).decode()
             until(f"""((input, bytes) => input && (Array.from({{length: {count}}}, (_, i) => bytes.items.add(new File([Uint8Array.from(atob("{made}"), c => c.charCodeAt(0))], i + ".png", {{type: "image/png"}}))),
                       input.files = bytes.files, input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(document.querySelector("#refs [data-ref=image]"), new DataTransfer())""")
 
@@ -3964,9 +4023,40 @@ def page_media_settings(router):
         params = ask()
         assert (params["negative_prompt"], params["guidance_scale"]) == ("text", 4), params
         width = until("document.querySelector('#f-width').value")
-        fill("width", "")  # then this setting is the size
-        waits(output_resolution="")
-        fill("width", width)
+        fill("width", "")
+        until(f"document.querySelector('#f-width').value === '{width}'")
+        waits(output_resolution="Needs a picture.")  # it is no second way to choose the size
+        assert until("['width', 'height', 'output_resolution'].map(name => document.querySelector('#f-' + name).max)") == ["1024"] * 3  # on this processor
+        until("(button => button && (button.click(), true))(document.querySelector('#s-Wide'))")
+        until("document.querySelector('#s-Wide').ariaPressed === 'true'")
+        assert until("Math.max(...[...document.querySelectorAll('#size option')].flatMap(size => size.value.split(' x ').map(Number)))") == 1024
+
+        def sides(shown):  # the fields show this size, and it is the one that is sent
+            until(f"['width', 'height'].map(name => document.querySelector('#f-' + name).value).join(' x ') === '{shown}'")
+            params = ask()
+            assert f"{params['width']} x {params['height']}" == shown, (params, shown)
+
+        def larger():  # the settings of a picture that an NVIDIA card made: the size waits for such a card
+            add(1, "qwen-image-2.1-turbo", width=1536, height=1536)
+            until("(button => button && (button.click(), true))(document.querySelector('#use-settings-0'))")
+            until("!document.querySelector('#refs img, #refs .chip') && document.querySelector('#f-steps')?.value === '5'")
+            sides(f"{width} x {width}")
+
+        larger()
+        fill("width", "768")  # one side typed: the other is the one that its field shows
+        sides(f"768 x {width}")
+        fill("height", "640")
+        sides("768 x 640")
+        larger()
+        fill("height", "640")
+        sides(f"{width} x 640")
+        until("(square => (square.focus(), square.click(), true))(document.querySelector('#s-Square'))")  # and a shape afterwards sets both
+        until("document.querySelector('#s-Square').ariaPressed === 'true'")
+        size = until("['width', 'height'].map(name => document.querySelector('#f-' + name).value).join(' x ')")
+        assert len(set(size.split(" x "))) == 1, size
+        sides(size)
+        fill("width", "1536")  # above the limit here: the nearest that fits
+        sides(f"1024 x {size.split(' x ')[1]}")
         pick("z-image-turbo")
         waits(strength="Needs a picture.", **dict.fromkeys(("negative_prompt", "cfg_normalization", "cfg_truncation"), "Needs Guidance above 0."))
         fill("guidance_scale", "2")
@@ -3975,6 +4065,9 @@ def page_media_settings(router):
         waits(strength="Needs a mask.")
         add(12)
         until("document.querySelectorAll('#refs img').length === 10 && document.body.innerText.includes('This model takes up to 10 pictures.')")
+        until("(document.querySelector('#use-settings-1').click(), true)")  # the picture beside the button leaves
+        until("(names => names.length === 9 && names[0] === '0.png' && names[1] === '2.png')([...document.querySelectorAll('#refs img')].map(image => image.alt))")
+        pick("flux-2-klein-4b")
         until("(button => !button || void button.click())(document.querySelector('#refs [data-unref]'))")
         until("(box => (box.value = '', box.dispatchEvent(new Event('input', {bubbles: true}))))(document.querySelector('#text'))")
         add(1)  # a picture that was made here is one to work from, also with an empty box
@@ -4058,12 +4151,189 @@ def page_boxes(router):
         until("document.querySelectorAll('.place').length === 2 && document.querySelector('#box-0').value === 'red kite'")
         generate()  # Right is where Left is
         until("document.activeElement.id === 'box-0-3' && document.body.innerText.includes('Red kite needs a width and a height.')")
+        until("document.querySelector('.place:has(#box-0-3) + .beside')?.textContent.includes('needs a width and a height.')")
         side("Right", "40")
+        until("!document.querySelector('.beside')")
         generate()  # and one has no words
         until("document.activeElement.id === 'box-1' && document.body.innerText.includes('One thing in the list has no words.') && !window.sent")
         until("""(button => (button.click(), true))(document.querySelector('[data-act="box-delete"][data-row="1"]'))""")
         generate()
         assert json.loads(until("window.sent"))["params"]["boxes"] == [{"bbox": [.2, .1, .5, .4], "desc": "red kite"}]
+
+
+def page_steps(router):
+    """What a picture waits for: the load, then the prompt, then each step from its start, with a clock that runs."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+
+    def says(words):  # and again a second later, with another time
+        shown = until(f"""(text => /^{words}, \\d+:\\d\\d$/.test(text) && text)(document.querySelector("#stage [role=status]")?.textContent ?? "")""")
+        until(f"""(text => /^{words}, \\d+:\\d\\d$/.test(text) && text !== {json.dumps(shown)})(document.querySelector("#stage [role=status]").textContent)""")
+
+    def event(**fields):  # a whole line at once
+        with (router.state / "events").open("a") as events:
+            events.write(json.dumps(fields) + "\n")
+
+    made = base64.b64encode(saved_picture(model="z-image-turbo", prompt="follow", settings={"seed": 7})).decode()
+    (router.state / "hold-start").touch()
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        until("!!document.querySelector('#f-seed') && (button => button && (button.click(), true))(document.querySelector('#c-model'))")
+        until("""(button => button && (button.click(), true))(document.querySelector('#menu [data-pick="z-image-turbo"]'))""")
+        for load in (True, False):
+            until("""(box => !!document.querySelector("#go[data-act=create]") && (box.value = "follow", box.dispatchEvent(new Event("input", {bubbles: true})),
+                      document.querySelector("#go[data-act=create]").click(), true))(document.querySelector("#text"))""")
+            if load:
+                says("Loading the model")
+                (router.state / "hold-start").unlink()
+            says("Reading the prompt")
+            for step in range(3):
+                event(step=step, steps=2)
+                says(("Step 1 of 2", "Step 2 of 2", "Finishing")[step])
+            event(b64_json=made)
+            until("!!document.querySelector('#stage img')")
+            (router.state / "events").unlink()
+
+
+def page_same_request(router):
+    """The page and the command that it shows send the same request, for every picture and video model: as it opens, with
+    every number emptied, with a square picture and defaults of other hardware, and with every setting changed and every file."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    square = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", 64, 64, 8, 2, 0, 0, 0))
+              + chunk(b"IDAT", zlib.compress((b"\0" + b"\x40\x80\xc0" * 64) * 64)) + chunk(b"IEND", b""))
+    folder = router.state / "commands"
+    folder.mkdir()
+    for name in ("image-1.png", "end_image-1.png", "mask-1.png"):
+        (folder / name).write_bytes(square)
+    (folder / "sound.wav").write_bytes(short_sound())
+    (router.state / "events").write_text(json.dumps({"b64_json": base64.b64encode(square).decode()}) + "\n")
+    bodies = lambda: [json.loads(line) for line in (router.state / "bodies").read_text().splitlines()] if (router.state / "bodies").exists() else []
+
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+        click = lambda selector: until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def put(name, value=None):  # a setting; without a value it becomes another one than it is
+            until(f"""(el => !el || el.disabled || ((value => {{
+                      if (el.type === "checkbox") return el.click();
+                      if (el.tagName === "SELECT") el.selectedIndex = (el.selectedIndex + 1) % el.length;
+                      else if (el.type === "text") el.value = el.id === "f-sigmas" ? "1, 0.5" : "text";
+                      else el.value = value ?? Number(el.min || 0) + 2 * (Number(el.step) || 1);
+                      ["input", "change"].forEach(type => el.dispatchEvent(new Event(type, {{bubbles: true}})));
+                  }})({json.dumps(value)}), true))(document.querySelector("#{name if name == "frames" else f"f-{name}"}"))""")
+
+        def add(role):
+            data, name, kind = (short_sound(), "sound.wav", "audio/wav") if role == "audio" else (square, "kite.png", "image/png")
+            until(f"""((input, files) => input && !input.disabled && (files.items.add(new File([Uint8Array.from(atob("{base64.b64encode(data).decode()}"), c => c.charCodeAt(0))], "{name}", {{type: "{kind}"}})),
+                      input.files = files.files, input.dispatchEvent(new Event("change", {{bubbles: true}})), true))(document.querySelector("#refs [data-ref={role}]"), new DataTransfer())""")
+            until(f"!!document.querySelector('#refs [data-unref^={role}]')")
+
+        until("!!document.querySelector('#f-seed') && (document.querySelector('#settings').open = true)")
+        for model in (*PREVIEW_MODELS, "ideogram-4.6-dev", "minimax-h3-image", *PREVIEW_VIDEOS):
+            manifest = json.loads((router.catalog / f"{model}.json").read_text(encoding="utf-8"))
+            params = manifest["params"]
+            if model == PREVIEW_VIDEOS[0]:
+                until("(location.hash = 'video', !!document.querySelector('#f-frames, #frames'))")
+            until("(button => !button || void button.click())(document.querySelector('#refs [data-unref]'))")
+            click("#c-model")
+            click(f'#menu [data-pick="{model}"]')
+            until(f"JSON.stringify(localStorage).includes('{model}') && !!document.querySelector('#f-seed')")
+
+            def meant(body):  # without how the answer comes, and without what the engine does anyway
+                files = {input.get("server", role) for role, input in manifest["inputs"].items() if role != "prompt"}
+                out = {key: value if key not in files else len(value) if isinstance(value, list) else 1
+                       for key, value in body.items() if key not in ("stream", "response_format")}
+                for param in params.values():
+                    usual = {**param, **param.get("$backend", {}).get("cpu", {})}.get("default")
+                    if param["server"] not in ("width", "height") and out.get(param["server"]) == usual:
+                        out.pop(param["server"], None)
+                return out
+
+            for step in ("as it opens", "emptied", "a picture", "changed"):
+                if step == "a picture":
+                    add("image")
+                for role in ("end_image", "mask", "audio") if step == "changed" else ():
+                    if role in manifest["inputs"]:
+                        add(role)
+                for name, param in params.items():
+                    number = param["type"] in ("int", "float")
+                    if step == "changed" and name == "boxes":
+                        click("#box-add")
+                        until("""(el => el && (el.value = 'a “red” kite', el.dispatchEvent(new Event("input", {bubbles: true})), true))(document.querySelector("#box-0"))""")
+                    elif step == "changed":
+                        put(name)
+                    elif step == "emptied" and number and name != "frames":
+                        put(name, "")
+                    elif step == "a picture" and any("default" in own for own in param.get("$backend", {}).values()):
+                        put(name, param["default"])
+                    elif step == "a picture" and name == "output_resolution":
+                        put(name, 512)
+                before = len(bodies())
+                until("""(box => (box.value = "follow", box.dispatchEvent(new Event("input", {bubbles: true})), document.querySelector("#go[data-act=create]:enabled")?.click(), true))(document.querySelector("#text"))""")
+                deadline = time.monotonic() + 20
+                while len(bodies()) == before and time.monotonic() < deadline:
+                    time.sleep(.02)
+                assert len(bodies()) == before + 1, (model, step, until("document.body.innerText"))
+                click('#stage [data-tool="code"], [data-tool="code"]')
+                command = until("document.querySelector('#menu .cmd pre')?.textContent")
+                click('[data-tool="code"]')
+                if step == "changed" and "boxes" in params:  # another thing now is none of the picture that is made
+                    click("#box-add")
+                    click('[data-tool="code"]')
+                    assert until("document.querySelector('#menu .cmd pre')?.textContent") == command
+                    click('[data-tool="code"]')
+                    until("document.querySelectorAll('.place').length === 2")
+                    click('[data-tool="edit"]')
+                    until("document.querySelectorAll('.place').length === 1")
+                done = subprocess.run(["bash", "-c", 'multimodal() { "$CLI" "$@"; }\n' + command], cwd=folder, capture_output=True, text=True,
+                                      timeout=30, env={**router.start["env"], "CLI": str(router.cli)})
+                assert len(bodies()) == before + 2, (model, step, command, done.stderr)
+                page, terminal = map(meant, bodies()[-2:])
+                assert page == terminal, (model, step, command, {key: (page.get(key), terminal.get(key)) for key in {**page, **terminal} if page.get(key) != terminal.get(key)})
+                print(model, step, command)
+
+
+def page_typing(router):
+    """A picture that gets ready while a person types leaves the field alone: its text, its cursor and its selection."""
+    made = base64.b64encode(saved_picture(model="flux-3-image-klein", prompt="follow", settings={"seed": 7})).decode()
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    for name, opened, browser in (("Chromium", in_browser, chrome), ("Firefox", in_firefox, shutil.which("firefox"))):
+        if not browser:
+            print(f"no browser here: the page was not opened in {name}")
+            continue
+        with opened(browser, f"http://127.0.0.1:{router.port}/#images") as until:
+            def meanwhile(typed, then, wanted, field, select=None):  # a picture gets ready between the two
+                until("""(box => (box.value = "follow", box.dispatchEvent(new Event("input", {bubbles: true})),
+                          document.querySelector("#go[data-act=create]").click(), true))(document.querySelector("#text"))""")
+                until("!!document.querySelector('#stage [role=status]')")
+                until(f"(el => (el.focus(), el.select(), document.activeElement === el))(document.querySelector('{field}'))")
+                until.press(typed)
+                if select:
+                    until(f"(document.activeElement.setSelectionRange({select[0]}, {select[1]}), true)")
+                with (router.state / "events").open("a") as events:
+                    events.write(json.dumps({"b64_json": made}) + "\n")
+                until("!document.querySelector('#stage [role=status]') && !!document.querySelector('#stage img')")
+                (router.state / "events").unlink()
+                until.press(then)
+                assert (value := until(f"document.querySelector('{field}').value")) == wanted, (name, field, value)
+
+            until("!!document.querySelector('#f-seed') && (button => button && (button.click(), true))(document.querySelector('#c-model'))")
+            until("""(button => button && (button.click(), true))(document.querySelector('#menu [data-pick="flux-3-image-klein"]'))""")
+            until("document.querySelector('#settings').open = true")
+            until("(button => button && (button.click(), true))(document.querySelector('#box-add'))")
+            until("document.activeElement.id === 'box-0'")
+            until.press("a tree")
+            meanwhile("half a na", "me", "half a name", "#box-0")
+            meanwhile("half a name", "whole", "whole a name", "#box-0", select=(0, 4))
+            meanwhile("1", "2", "12", "#f-steps")
+            meanwhile("50", "0\t", "100", "#f-steps")  # on leaving it moves to the most that the model takes
+            meanwhile("5", "12\t", "512", "#f-width")  # 5 alone would move to the least that it takes
+            meanwhile("3", "5\t", "35", "#box-0-1")
+            meanwhile("140", "\t", "100", "#box-0-3")
+            meanwhile("\b", "30\t", "30", "#box-0-1")  # an emptied field stays empty until something is typed
 
 
 def page_prepared(router):
@@ -5187,6 +5457,9 @@ def main():
         "page_video_change": (page_video_change, [], {"gpus": True, "sized": True}),
         "page_media_settings": (page_media_settings, [], {"shipped_media": True}),
         "page_boxes": (page_boxes, [], {"shipped_media": True}),
+        "page_steps": (page_steps, [], {"shipped_media": True}),
+        "page_typing": (page_typing, [], {"shipped_media": True}),
+        "page_same_request": (page_same_request, [], {"shipped_media": True}),
         "page_unavailable_pack": (page_unavailable_pack, ["--device", "cpu"],
                                   {"converted_voice": ["cuda"], "without_runners": {RUNNERS[VOICE]}}),
         "page_quiet_cloud": (page_quiet, [], {}),

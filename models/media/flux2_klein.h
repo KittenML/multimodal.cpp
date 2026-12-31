@@ -46,7 +46,7 @@ struct Flux2KleinRequest {
   // (255: repaint), the size of the first reference (repaint_marks).
   const QwenImage21Reference* mask = nullptr;
   double strength = 0.8;  // of the schedule, with a mask
-  std::function<void(int, int)> step_done;  // completed steps and total, excluding steps skipped for inpainting
+  std::function<void(int, int)> step_done;  // completed steps (0: the first one starts) and total, excluding steps skipped for inpainting
   // Text to image only. The unpacked latent and its dimensions, before step_done.
   std::function<void(std::span<const float>, QwenImage21Extent)> preview;
 };

@@ -2513,7 +2513,7 @@ bool explain_memory(json& answer) {
     if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
     // Neither the size asked for nor the length changes what resized pictures need.
     error["hint"] = memory_hint(request_log.resizes_pictures
-        ? "Use fewer pictures, or set output_resolution (Side of an edited picture) to 768 or less."
+        ? "Use fewer pictures, or set output_resolution (Side of an added picture) to 768 or less."
         : kMemoryHint, true);
     return true;
 }

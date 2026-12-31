@@ -968,6 +968,7 @@ struct Flux2Klein::Model {
       factors[p] = float(std::pow(kGgmlRopeBase, -p / 64.0) / std::pow(kRopeTheta, -(p % 16) / 16.0));
     set(in.positions.factors, factors.data());
     if (in.rope) set(in.rope, rope_table(positions).data());
+    if (request.step_done) request.step_done(0, int(sigmas.size() - 1 - first));
     for (size_t step = first; step + 1 < sigmas.size(); ++step) {
       if (check_cancel) check_cancel();
       const auto embedding = time_embedding(sigmas[step]);

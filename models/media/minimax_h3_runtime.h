@@ -56,7 +56,7 @@ class MiniMaxH3ImageRuntime {
   // and more cannot be packed, which may first show while an image is made.
   bool can_pack() const noexcept;
   void pack_weights(std::optional<bool> choice);
-  void on_step(std::function<void(int done, int steps)> report);  // called after every denoising step
+  void on_step(std::function<void(int done, int steps)> report);  // called before the first denoising step and after each
   void request_cancel() noexcept;
   void clear_cancel() noexcept;
   // Whether another process has a model on the same device, or loads one: then no text layers stay there. From any thread.

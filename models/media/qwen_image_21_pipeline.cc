@@ -1854,6 +1854,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   phase("text");
   if (model_->held_vae && model_->memory) model_->memory->release();  // the text encoder's buffers give their place to the VAE
   const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas, shift_sigmas);
+  if (step_done) step_done(0);
   auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule,
                                  check_cancel, step_done, preview);
   phase("denoise");
