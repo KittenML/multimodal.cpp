@@ -503,6 +503,14 @@ fi
 # Tells reading the prompt from the first step.
 git -C "$source_dir" apply "$tools/edge_first_step.patch"
 
+# A cancelled video ends inside a step where the backend can stop (CPU), else before the next graph or weight load.
+git -C "$source_dir" apply "$tools/edge_cancel.patch"
+# Its prompt is then not read to the end. The Linux and Windows CUDA and the ROCm patches above expect that already. The LTX line's
+# neighbours differ from build to build.
+if grep -q 'GGML_ASSERT(!hidden.empty())' "$source_dir/src/dit_models/components/text_encoders/conditioner.hpp"; then
+    git -C "$source_dir" apply --unidiff-zero "$tools/edge_cancel_text.patch"
+fi
+
 build="$source_dir/build"
 if [[ $gpu == ios ]]; then
     cmake -S "$source_dir" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${gpu_flags[@]}" \

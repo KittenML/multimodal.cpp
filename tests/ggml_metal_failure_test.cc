@@ -151,16 +151,15 @@ int main() {
   sum.set(3);
   expect(compute(sum) && sum.right(3), "and the one after them runs");
 
-  // A graph in several command buffers, where the first, one in the middle, the last, or several fail. ggml splits a graph in
-  // two ways: chunks of 256 nodes, and one part per encoding thread, which older versions always do and this one does when
-  // there is an abort callback.
+  // A graph in several command buffers, where the first, one in the middle, the last, or several fail. ggml sends a graph in
+  // chunks of 256 nodes, or of 64 when there is an abort callback, which it asks between them (tools/ggml_metal_abort.patch).
   const auto set_abort = reinterpret_cast<void (*)(ggml_backend_t, ggml_abort_callback, void*)>(
       metal_function(ggml_backend_dev_backend_reg(device), "ggml_backend_metal_set_abort_callback"));
   expect(set_abort, "ggml_backend_metal_set_abort_callback is there");
   for (const bool parts : {false, true}) {
     if (parts && !set_abort) break;
     if (parts) set_abort(metal.get(), [](void*) { return false; }, nullptr);
-    std::printf("-- %s\n", parts ? "one command buffer per encoding thread" : "chunks of 256 nodes");
+    std::printf("-- %s\n", parts ? "chunks of 64 nodes, with an abort callback" : "chunks of 256 nodes");
     Sum large(metal.get(), 700);
     large.set(1);
     asked = 0;

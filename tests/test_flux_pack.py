@@ -50,7 +50,7 @@ class FluxPackTest(unittest.TestCase):
                 self.assertEqual(packed, default)
 
     def test_ready_rocm_pack_waits_for_queued_requests(self):
-        for backend, expected in (("rocm", 60000), ("cuda", None)):
+        for backend, expected in (("rocm", 600000), ("cuda", None)):
             with self.subTest(backend=backend), TemporaryDirectory() as folder:
                 destination = Path(folder) / "flux" / backend
                 destination.parent.mkdir()

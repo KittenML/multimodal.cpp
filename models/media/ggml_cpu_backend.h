@@ -26,11 +26,4 @@ inline void set_cpu_threads(ggml_backend_t backend, int threads) {
   set_threads(backend, threads);
 }
 
-inline ggml_backend_set_abort_callback_t cpu_abort_callback(ggml_backend_t backend) {
-  const auto set_abort = reinterpret_cast<ggml_backend_set_abort_callback_t>(
-      ggml_backend_reg_get_proc_address(cpu_registry(backend), "ggml_backend_set_abort_callback"));
-  if (!set_abort) throw std::runtime_error("ggml CPU backend does not expose an abort callback");
-  return set_abort;
-}
-
 }  // namespace vc::media

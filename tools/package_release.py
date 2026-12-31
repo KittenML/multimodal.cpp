@@ -131,6 +131,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_encoder_a19.patch")
         # A norm with a second reader is not fused away from it (a diffusion transformer's modulation).
         patches.append(ROOT / "tools" / "ggml_metal_norm_fusion.patch")
+        # A cancelled picture stops inside its denoising step, which takes up to minutes on a small Mac.
+        patches.append(ROOT / "tools" / "ggml_metal_abort.patch")
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")

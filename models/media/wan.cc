@@ -5,6 +5,7 @@
 #include "dit_ops.h"
 #include "fast_f16_sums.h"
 #include "ggml_cpu_backend.h"
+#include "graph_cancellation.h"
 #include "wan_parts.h"
 
 #include "../../tools/edge_wan_unipc.hpp"
@@ -370,6 +371,7 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
   const auto check = [&] {
     if (cancel) cancel();
   };
+  const GraphCancellation cancel_graphs({impl.backend}, cancel);
 
   const bool guided = request.guidance_scale > 1;
   std::vector<std::vector<float>> contexts;
@@ -484,6 +486,7 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
     impl_->dit.weights.unload();
     impl_->vae.unload();
   }
+  if (cancel) cancel();  // a graph stopped by the cancellation reports the cancellation, not a compute fault
   throw;
 }
 
