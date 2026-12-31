@@ -568,11 +568,12 @@ std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool americ
 
 }  // namespace
 
-std::string normalize_english_numbers(std::string_view text, bool american) {
+std::string normalize_english_numbers(std::string_view text, bool american, std::vector<TextSpan>* expansions) {
   std::string result;
   result.reserve(text.size());
   for (std::size_t i = 0; i < text.size();) {
     if (auto changed = rewrite(text, i, american)) {
+      if (expansions) expansions->push_back({result.size(), result.size() + changed->words.size()});
       result.append(changed->words);
       i = changed->finish;
     } else {

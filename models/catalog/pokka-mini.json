@@ -111,8 +111,7 @@
         "revision": "1d01f1defb43f71f35869675f0dd00be3a366ed1",
         "dtype": "fp32",
         "quant": "none",
-        "default_voice": "en-us-f",
-        "max_chunk_chars": 240
+        "default_voice": "en-us-f"
       },
       "source": "convert",
       "convert_command": "python3 tools/convert_pokka_mini_gguf.py --precision f32"
@@ -141,8 +140,7 @@
         "revision": "1d01f1defb43f71f35869675f0dd00be3a366ed1",
         "dtype": "fp16",
         "quant": "none",
-        "default_voice": "en-us-f",
-        "max_chunk_chars": 240
+        "default_voice": "en-us-f"
       },
       "source": "convert",
       "convert_command": "python3 tools/convert_pokka_mini_gguf.py --precision f16"
@@ -171,8 +169,7 @@
         "revision": "1d01f1defb43f71f35869675f0dd00be3a366ed1",
         "dtype": "q8_0",
         "quant": "q8_0",
-        "default_voice": "en-us-f",
-        "max_chunk_chars": 240
+        "default_voice": "en-us-f"
       },
       "source": "convert",
       "convert_command": "python3 tools/convert_pokka_mini_gguf.py --precision q8_0"

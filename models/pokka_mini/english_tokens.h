@@ -19,6 +19,9 @@ std::vector<EnglishPart> split_normalized_english(std::string_view normalized);
 // Whether the part has something to say: a Latin letter or a digit.
 bool speakable_english(const EnglishPart& part);
 
+// Whether the part has a letter of any script or a digit. A piece of a longer text with one is spoken, not dropped.
+bool has_letter_or_digit(const EnglishPart& part);
+
 // Encodes normalized English parts, with any available Penn Treebank tags.
 // The caller supplies the normalized sequence and the decompressed dictionaries.
 class EnglishTokens {

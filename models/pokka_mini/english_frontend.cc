@@ -71,25 +71,22 @@ EnglishFrontend::EnglishFrontend(const gguf_context* metadata) : data_(std::make
 std::vector<std::vector<int32_t>> EnglishFrontend::encode(std::string_view text, std::string_view variety,
                                                          std::size_t max_tokens) const {
   const bool american = variety.empty() || variety == "en" || variety == "en-US" || variety == "en-CA" || variety == "en-PH";
-  const auto normalized = normalize_english_numbers(clean_english_text(text), american);
+  std::vector<TextSpan> expansions;
+  const auto normalized = normalize_english_numbers(clean_english_text(text), american, &expansions);
   auto parts = split_normalized_english(normalized);
   if (data_->tokenizer.requires_pos(parts, variety)) data_->pos.tag(parts);
-  if (!std::any_of(parts.begin(), parts.end(), [](const EnglishPart& part) { return speakable_english(part); }))
-    return {};
-  const std::span<const EnglishPart> all(parts);
-  const auto encoded = [&](std::size_t begin, std::size_t end) {
-    return data_->tokenizer.encode(all.subspan(begin, end - begin), variety);
+  if (!std::any_of(parts.begin(), parts.end(), speakable_english)) return {};
+  const auto count = [&](std::span<const EnglishPart> piece) {
+    const char* from = piece.empty() ? nullptr : piece.front().text.data();
+    const auto text = from ? std::string_view(from, piece.back().text.data() + piece.back().text.size() - from)
+                           : std::string_view{};
+    return piece_size(data_->tokenizer.encode(piece, variety).size(), text);
   };
-  std::vector<std::string_view> texts;
-  for (const auto& part : parts) texts.push_back(part.text);
   std::vector<std::vector<int32_t>> result;
-  std::size_t begin = 0;
-  for (const auto end : split_points(texts, max_tokens, [&](auto from, auto to) { return encoded(from, to).size(); })) {
-    if (std::any_of(parts.begin() + begin, parts.begin() + end,
-                    [](const EnglishPart& part) { return speakable_english(part); }))
-      result.push_back(encoded(begin, end));
-    begin = end;
-  }
+  for (const auto& piece : split_pieces(normalized, parts, expansions, max_tokens, count))
+    // Only a piece of marks alone is left out: another script is spoken as it is in a short text, not dropped.
+    if (std::any_of(piece.begin(), piece.end(), has_letter_or_digit))
+      result.push_back(data_->tokenizer.encode(piece, variety));
   return result;
 }
 
