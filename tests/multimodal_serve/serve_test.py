@@ -495,24 +495,36 @@ class Router:
         if visible:  # a list of cards, and those that CUDA then counts
             env["CUDA_VISIBLE_DEVICES"], env["MULTIMODAL_TEST_CUDA_ORDER"] = visible
         if driver or short_card:
-            env.update(MULTIMODAL_TEST_PLATFORM="linux-x86_64", MULTIMODAL_TEST_DRIVER_WAIT_MS="1000")
+            env["MULTIMODAL_TEST_PLATFORM"] = "linux-x86_64"
+        if driver:  # one that fails or does not answer; HELD_SMI answers, however long a busy computer takes to start it
+            env["MULTIMODAL_TEST_DRIVER_WAIT_MS"] = "1000"
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
-        self.port = port_for_later()
         self.log = self.state / "serve.log"
         self.start = {"env": env, "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0}
+        self.args = args
+        self.serve()
+
+    def serve(self):
+        self.port = port_for_later()
         with self.log.open("wb") as log:
             self.process = subprocess.Popen(
-                [str(cli), "serve", "--host", "127.0.0.1", "--port", str(self.port), *args],
+                [str(self.cli), "serve", "--host", "127.0.0.1", "--port", str(self.port), *self.args],
                 stdout=log, stderr=subprocess.STDOUT, **self.start,
             )
 
     def __enter__(self):
         try:
             deadline = time.monotonic() + 30  # a busy Windows runner; a server that exits ends the wait at once
-            while time.monotonic() < deadline and self.process.poll() is None:
-                if self.healthy(self.port):
+            while time.monotonic() < deadline:
+                said = self.log.read_bytes()
+                if self.process.poll() is not None:
+                    if b"could not listen" not in said:
+                        break
+                    self.serve()  # a test beside this one took the port
+                # Another test's server can answer at this port: this one has to say that it holds it.
+                elif b"serving  " in said and self.healthy(self.port):
                     return self
                 time.sleep(0.02)
             raise AssertionError("router did not become ready")
