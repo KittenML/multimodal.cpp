@@ -34,6 +34,20 @@ export function placeEmotion(text, cursor, emotion, emotions, voices) {
   return {from: start + from, to: start + from + there.length, words: `${from ? " " : ""}${emotion} `};
 }
 
+// The names at the start of a line that no voice has. Only in a dialogue: every line starts with a name, one of them is a
+// voice, or such a name comes back.
+export function strangers(text, voices) {
+  const names = [];
+  let known = false, other = 0;
+  for (const line of text.split("\n")) {
+    const [, words] = around(line), [head, name] = words.match(/^(\p{L}[\p{L}\p{M}\p{N}.'’_-]*(?: [\p{L}\p{M}\p{N}.'’_-]+){0,2}) ?[:：](?!\/\/)/u) ?? [];
+    if (voicePrefix(words, voices).voice) known = true;
+    else if (head) names.push(name);
+    else if (words.trim()) other++;
+  }
+  return known || names.length > 1 && !other || new Set(names).size < names.length ? [...new Set(names)] : [];
+}
+
 export function cast(text, voices) {
   const parts = [];
   let named = 0;

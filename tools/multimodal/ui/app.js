@@ -3,7 +3,7 @@ import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
 import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
-import {assembleLines, builtIn, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, wavHeader} from "./cast.js";
+import {assembleLines, builtIn, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, strangers, wavHeader} from "./cast.js";
 import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
 import {leavesOutSilence} from "./transcribe.js";
 import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deploy, forgetKey, openCloud, saveKey} from "./cloud.js";
@@ -1541,8 +1541,10 @@ function drawTags(m) {
     }).join("");
   }
   const unknown = tags.length ? unknownTags(tags, box.value) : [];
-  note.hidden = !unknown.length;
-  note.textContent = unknown.length ? t("{0} has no tag {1} and may read it aloud.", m.name, unknown.join(", ")) : "";
+  const known = m && names(m), nobody = known?.size > 1 ? strangers(box.value, known) : [], some = nobody.slice(0, 3).join(", ") + (nobody.length > 3 ? ", …" : "");
+  note.textContent = [unknown.length && t("{0} has no tag {1} and may read it aloud.", m.name, unknown.join(", ")),
+    nobody.length && t("{0} has no voice named {1}. The name is read aloud.", m.name, some)].filter(Boolean).join(" ");
+  note.hidden = !note.textContent;
 }
 $("#script-clear").addEventListener("click", () => {
   if (S.kind !== "speech") return;
@@ -1859,7 +1861,7 @@ function drawCast() { // who will read the text
   // A saved voice can take precedence over a built-in voice's short name.
   const example = known.get(plain(name)) === id ? name : id;
   el.textContent = lines.length ? t("{0} will read this.", readers(m, lines))
-    : t("Start each line with a name, like “{0}: Hello.”", example) + " "
+    : t("For a dialogue, start each line with a voice, like “{0}: Hello.”", example) + " "
       + (matchMedia("(pointer:fine)").matches ? t("Shift+Enter starts a new line.") + " " : "") + t("[pause:2s] adds a pause.");
 }
 function drawLineMode(m) {
