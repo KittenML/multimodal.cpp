@@ -330,8 +330,8 @@ if(Python3_Interpreter_FOUND)
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>")
       # About 75 s under ThreadSanitizer on a CI runner: every case starts its runners again.
       set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 120)
-      if(MM_SANITIZE STREQUAL "thread")
-        set_tests_properties(multimodal_listen PROPERTIES RUN_SERIAL TRUE COST 250)
+      if(MM_SANITIZE STREQUAL "thread")  # and more beside other tests on a slow runner
+        set_tests_properties(multimodal_listen PROPERTIES RUN_SERIAL TRUE COST 250 TIMEOUT 180)
       endif()
     endif()
   endif()
@@ -341,8 +341,9 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 120)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
-    # About 110 s under ThreadSanitizer. Run it alone and first under ctest -j.
-    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 RUN_SERIAL TRUE COST 300)
+    # About 110 s under ThreadSanitizer. Start it first and give it four of ctest's -j slots: beside tests that mostly wait,
+    # it keeps enough of the computer for its ten-second deadlines.
+    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 PROCESSORS 4 COST 300)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_speech_slow_reader PROPERTIES LABELS cpu TIMEOUT 60)

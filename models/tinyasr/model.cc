@@ -15,6 +15,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <set>
 #include <stdexcept>
 
 namespace tinyasr {
@@ -884,6 +885,13 @@ struct Graph {
 // ------------------------------------------------------------------------------------------------ weights
 
 Weights::Weights(const std::string& path, ggml_backend_t backend) {
+  // A constructor that throws (a truncated or bad file) runs no destructor: free what it had allocated by then.
+  struct Release {
+    Weights* weights;
+    ~Release() {
+      if (weights) weights->release();
+    }
+  } on_failure{this};
   Gguf f;
   const gguf_init_params params{true, &f.meta};
   f.g = gguf_init_from_file(path.c_str(), params);
@@ -954,30 +962,31 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
   const ggml_backend_buffer_type_t repack = cpu_repack_type(backend);
   const bool on_cpu = ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU;
   if (repack) repack_ctx_ = ggml_init({ggml_tensor_overhead() * static_cast<size_t>(n + 8), nullptr, true});
-  std::map<std::string, std::vector<uint8_t>> raw;
-  for (int64_t i = 0; i < n; ++i) {
-    const std::string name = gguf_get_tensor_name(f.g, i);
-    const ggml_tensor* t = ggml_get_tensor(f.meta, name.c_str());
-    auto& bytes = raw[name];
-    bytes.resize(ggml_nbytes(t));
+  std::set<std::string> names;
+  for (int64_t i = 0; i < n; ++i) names.insert(gguf_get_tensor_name(f.g, i));
+  // One tensor at a time: holding every tensor's bytes until the end made loading the peak of memory use.
+  const auto read = [&](const std::string& name) {
+    std::vector<uint8_t> bytes(ggml_nbytes(ggml_get_tensor(f.meta, name.c_str())));
+    const int64_t i = gguf_find_tensor(f.g, name.c_str());
     seek(file.get(), gguf_get_data_offset(f.g) + gguf_get_tensor_offset(f.g, i));
     if (std::fread(bytes.data(), 1, bytes.size(), file.get()) != bytes.size()) fail("model file is truncated");
-  }
-  std::vector<std::pair<ggml_tensor*, std::pair<const void*, size_t>>> uploads;
-  std::vector<std::vector<float>> converted;
-  converted.reserve(static_cast<size_t>(n));
-  for (const auto& [name, bytes] : raw) {
+    return bytes;
+  };
+  const auto row_scales = [&](const std::string& name) {
+    std::vector<float> scales;
+    if (ggml_get_tensor(f.meta, name.c_str())->type != GGML_TYPE_I8) return scales;
+    if (!names.count(name + ".scale")) fail("int8 weight without row scales");
+    const std::vector<uint8_t> bytes = read(name + ".scale");
+    scales.resize(bytes.size() / sizeof(float));
+    std::memcpy(scales.data(), bytes.data(), scales.size() * sizeof(float));
+    return scales;
+  };
+  std::vector<std::pair<std::string, ggml_tensor*>> uploads;  // backend tensors, filled once their buffers exist
+  for (const std::string& name : names) {
     const ggml_tensor* t = ggml_get_tensor(f.meta, name.c_str());
-    if (name.size() > 6 && name.ends_with(".scale") && raw.count(name.substr(0, name.size() - 6))) {
+    if (name.size() > 6 && name.ends_with(".scale") && names.count(name.substr(0, name.size() - 6))) {
       const ggml_tensor* owner = ggml_get_tensor(f.meta, name.substr(0, name.size() - 6).c_str());
       if (owner->type == GGML_TYPE_I8) continue;  // read with its weight
-    }
-    std::vector<float> scales;
-    if (t->type == GGML_TYPE_I8) {
-      const auto it = raw.find(name + ".scale");
-      if (it == raw.end()) fail("int8 weight without row scales");
-      scales.resize(it->second.size() / sizeof(float));
-      std::memcpy(scales.data(), it->second.data(), scales.size() * sizeof(float));
     }
     shapes_[name] = {t->ne[0], t->ne[1], t->ne[2], t->ne[3]};
     const bool host_side = host_only(name);
@@ -985,17 +994,20 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
     if (t->type == GGML_TYPE_I8 && ggml_n_dims(t) == 2 && host_side &&
         (name == "dec.emb" || name.starts_with("dec.lstm.") || name.starts_with("join."))) {
       Int8Matrix& m = int8_[name];
+      const std::vector<uint8_t> bytes = read(name);
       m.q.assign(reinterpret_cast<const int8_t*>(bytes.data()), reinterpret_cast<const int8_t*>(bytes.data()) + bytes.size());
-      m.scale = std::move(scales);
+      m.scale = row_scales(name);
       if (m.scale.size() != static_cast<size_t>(t->ne[1])) fail("bad row scales of " + name);
       continue;
     }
     if (host_side || ggml_n_dims(t) == 1 || (name.ends_with(".scale") && t->type == GGML_TYPE_F32)) {
-      host_[name] = to_f32(t, bytes, &scales);
+      const std::vector<float> scales = row_scales(name);
+      host_[name] = to_f32(t, read(name), &scales);
     }
     if (host_side) continue;
     if (on_cpu && ggml_n_dims(t) == 4 && name.starts_with("embed.conv")) {  // [3, 3, in, out] for conv_op
-      const std::vector<float> f = to_f32(t, bytes, &scales);
+      const std::vector<float> scales = row_scales(name);
+      const std::vector<float> f = to_f32(t, read(name), &scales);
       Panels& k = panels_[name];
       k.in = static_cast<int>(t->ne[2]);
       k.out = static_cast<int>(t->ne[3]);
@@ -1012,29 +1024,28 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
     }
     // the encoder's float output layers are only ever linear layers: ours to multiply
     if (t->type == GGML_TYPE_F32 && on_cpu && ggml_n_dims(t) == 2 && name.ends_with(".out.w")) {
-      const std::vector<float> f = to_f32(t, bytes, &scales);
+      const std::vector<float> scales;
+      const std::vector<float> f = to_f32(t, read(name), &scales);
       const size_t in = static_cast<size_t>(t->ne[0]), out = static_cast<size_t>(t->ne[1]);
       panels_[name] = {panel_pack(f.data(), out, in), static_cast<int>(in), static_cast<int>(out)};
       continue;
     }
     if (t->type == GGML_TYPE_I8 && on_cpu && ggml_n_dims(t) == 2 && Wide8::usable(static_cast<size_t>(t->ne[0]))) {
-      wide_[name] = Wide8::pack(reinterpret_cast<const int8_t*>(bytes.data()), scales.data(), static_cast<size_t>(t->ne[1]),
-                                static_cast<size_t>(t->ne[0]));
+      const std::vector<uint8_t> bytes = read(name);
+      wide_[name] = Wide8::pack(reinterpret_cast<const int8_t*>(bytes.data()), row_scales(name).data(),
+                                static_cast<size_t>(t->ne[1]), static_cast<size_t>(t->ne[0]));
       continue;
     }
+    ggml_tensor* d = nullptr;
     if (t->type == GGML_TYPE_I8) {  // the front end's matrices (embed.pw1, pw2, out): f32 on the backend
-      ggml_tensor* d = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, t->ne[0], t->ne[1]);
-      converted.push_back(to_f32(t, bytes, &scales));
-      ggml_set_name(d, name.c_str());
-      tensors_[name] = d;
-      uploads.push_back({d, {converted.back().data(), converted.back().size() * sizeof(float)}});
+      d = ggml_new_tensor_2d(ctx_, GGML_TYPE_F32, t->ne[0], t->ne[1]);
     } else {
       const bool packed = repack && t->type == GGML_TYPE_Q4_0 && ggml_n_dims(t) == 2 && t->ne[1] % 8 == 0;
-      ggml_tensor* d = ggml_new_tensor(packed ? repack_ctx_ : ctx_, t->type, ggml_n_dims(t), t->ne);
-      ggml_set_name(d, name.c_str());
-      tensors_[name] = d;
-      uploads.push_back({d, {bytes.data(), bytes.size()}});
+      d = ggml_new_tensor(packed ? repack_ctx_ : ctx_, t->type, ggml_n_dims(t), t->ne);
     }
+    ggml_set_name(d, name.c_str());
+    tensors_[name] = d;
+    uploads.push_back({name, d});
   }
   buffer_ = ggml_backend_alloc_ctx_tensors(ctx_, backend);
   if (!buffer_) fail("out of memory for the weights");
@@ -1044,7 +1055,17 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
     if (!repack_buffer_) fail("out of memory for the weights");
     ggml_backend_buffer_set_usage(repack_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   }
-  for (const auto& [t, data] : uploads) ggml_backend_tensor_set(t, data.first, 0, data.second);
+  for (const auto& [name, d] : uploads) {
+    const ggml_tensor* t = ggml_get_tensor(f.meta, name.c_str());
+    if (t->type == GGML_TYPE_I8) {
+      const std::vector<float> scales = row_scales(name);
+      const std::vector<float> wide = to_f32(t, read(name), &scales);
+      ggml_backend_tensor_set(d, wide.data(), 0, wide.size() * sizeof(float));
+    } else {
+      const std::vector<uint8_t> bytes = read(name);
+      ggml_backend_tensor_set(d, bytes.data(), 0, bytes.size());
+    }
+  }
 
   const auto need = [&](const std::string& name, size_t size) -> const std::vector<float>& {
     const auto& v = host(name);
@@ -1063,9 +1084,12 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
   vad.bias = need("vad.bias", 512);
   vad.out_w = need("vad.out.w", 128);
   vad.out_b = need("vad.out.b", 1)[0];
+  on_failure.weights = nullptr;
 }
 
-Weights::~Weights() {
+Weights::~Weights() { release(); }
+
+void Weights::release() {
   if (repack_buffer_) ggml_backend_buffer_free(repack_buffer_);
   if (repack_ctx_) ggml_free(repack_ctx_);
   if (buffer_) ggml_backend_buffer_free(buffer_);
@@ -1184,7 +1208,10 @@ Encoded Encoder::run(const float* feats, int t, int lang, EncoderState* st, bool
   g.output(enc, &out.enc);
   g.output(ep, &out.ep);
   if (!ggml_gallocr_alloc_graph(alloc_, graph)) fail("out of memory for the encoder graph");
-  for (const auto& [tensor, data] : g.in) ggml_backend_tensor_set(tensor, data.data(), 0, data.size() * sizeof(float));
+  for (auto& [tensor, data] : g.in) {
+    ggml_backend_tensor_set(tensor, data.data(), 0, data.size() * sizeof(float));
+    std::vector<float>().swap(data);  // the graph has its own copy now
+  }
   if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) fail("the encoder graph failed");
   for (const auto& [tensor, dst] : g.out) {
     dst->resize(static_cast<size_t>(ggml_nelements(tensor)));

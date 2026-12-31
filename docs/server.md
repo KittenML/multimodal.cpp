@@ -238,13 +238,16 @@ Each entry in `precisions` has:
 | `devices` | All that a request can name |
 | `virtual_gpu` | There in a macOS virtual machine whose GPU cannot run the models. They run on the CPU, and `metal` is refused. |
 | `gpu_note` | There when a GPU here is not used, with the reason |
+| `version` | The server's version |
+| `repository` | The address of its source and documentation |
+| `max_memory_gb` | What loaded models may take together (`--max-memory`). One that needs more runs alone. |
 | `memory_gb` | There for graphics cards with their own memory, and for the GPU of a Mac, which can use that much of the main memory |
 | `offload` | There when the server was started with `--offload` |
 | `cloud` | The address set in `MULTIMODAL_CLOUD_URL` |
 | `waitlist` | The address that the page's [Cloud invite form](ui.md#kittenml-cloud) sends to. `MULTIMODAL_CLOUD_WAITLIST=0` turns the form off. |
 
 ```json
-{"device":{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},"devices":[{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},{"id":"cpu","name":"AMD Ryzen 9 7950X 16-Core Processor"}],"disk_free_gb":812.4,"models_gb":41.02,"ram_gb":67.19}
+{"device":{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},"devices":[{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},{"id":"cpu","name":"AMD Ryzen 9 7950X 16-Core Processor"}],"disk_free_gb":812.4,"max_memory_gb":24.0,"models_gb":41.02,"ram_gb":67.19,"repository":"https://github.com/KittenML/multimodal.cpp","version":"0.1.7"}
 ```
 
 ### Recent requests

@@ -32,7 +32,7 @@
 </select></label>
 <div class="foot">
 <button type="button" class="item" id="memory" data-menu="memory" aria-haspopup="dialog" aria-expanded="false" title="Memory the loaded models use"><i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg></i><span><b>0 MB</b><small data-i18n>Memory</small></span></button>
-<button type="button" id="privacy" data-act="privacy" aria-haspopup="dialog" aria-label="Privacy" title="Privacy: what stays on this computer"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/></svg></button>
+<button type="button" id="privacy" data-act="privacy" aria-label="Privacy" title="Privacy: what stays on this computer"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/></svg></button>
 <button type="button" id="theme" data-act="theme"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a8 8 0 1 0 0 16z" fill="currentColor"/><circle cx="12" cy="12" r="8"/></svg></button>
 </div>
 </nav>
@@ -103,10 +103,6 @@
 <dialog id="how-model" aria-labelledby="how-heading">
   <div class="how-head"><h2 id="how-heading"></h2><button type="button" class="chip" data-how-close autofocus data-i18n>Close</button></div>
   <div id="how-body"></div>
-</dialog>
-<dialog id="privacy-view" aria-labelledby="privacy-title">
-  <div class="how-head"><h2 id="privacy-title" data-i18n>Privacy</h2><button type="button" class="chip" data-privacy-close autofocus data-i18n>Close</button></div>
-  <div id="privacy-body"></div>
 </dialog>
 <dialog id="speech-line-editor" aria-labelledby="speech-line-editor-title">
 <form method="dialog" class="fields words"><h2 id="speech-line-editor-title" data-i18n>Edit line</h2><label><span data-i18n>Line text</span><textarea id="speech-line-text" rows="4" required autofocus></textarea></label><div class="chips"><button type="submit" class="chip" data-i18n>Redo with this text</button><button type="button" class="chip" id="speech-line-cancel" data-i18n>Cancel</button></div></form>
