@@ -27,6 +27,7 @@
 
 #include "../cohere_asr/cpu_backend.h"
 #include "../nemotron_asr/host.h"
+#include "limit.h"
 #include "model.h"
 #include "vc/audio.h"
 #include "../../core/src/registry/json_lite.h"
@@ -142,7 +143,8 @@ struct Stream {
   std::vector<float> held;     // audio of a buffered request
   int prompt_length = 0, text_tokens = 0, max_patches = 0, patches = 0, attempt = 0, chunks = 0;
   int64_t sent = 0, first_audio_ns = 0;
-  bool finished = false;
+  int room = 0;  // positions the context had left for speech
+  bool finished = false, ended = false;  // ended: the model ended its speech
 };
 
 // The CPU threads a request uses when none are asked for: fast cores only, as ggml's threads meet at a barrier after
@@ -413,6 +415,7 @@ class Instance final : public vc::ModelInstance {
     for (const Segment& segment : prompt) s->prompt_length += segment.length();
     const int room = model_->context() - s->prompt_length;
     if (room < 1) throw std::invalid_argument("the input and reference are longer than the model context");
+    s->room = room;
     const auto wanted = static_cast<int64_t>(target * job->ratio + 10);
     s->max_patches = static_cast<int>(std::min<int64_t>({wanted, job->max_len, room}));
     if (!model_->prefill(slot, prompt, s->prompt_length + s->max_patches, s->first,
@@ -423,11 +426,15 @@ class Instance final : public vc::ModelInstance {
     return s;
   }
 
+  // Why a finished stream is not all of its speech. Empty when it may be returned.
+  static std::string cut(const Stream& s) { return cut_error(s.ended, s.patches, s.job->max_len, s.room); }
+
   void emit(Stream& s, const float* pcm, size_t count, bool last) {
+    const bool cut_short = last && !cut(s).empty();  // ends in an error: no final chunk, no buffered audio
     std::vector<float> samples;
     if (!s.job->streaming) {
       s.held.insert(s.held.end(), pcm, pcm + count);
-      if (!last) return;
+      if (!last || cut_short) return;
       samples.swap(s.held);
     } else {
       samples.assign(pcm, pcm + count);
@@ -440,7 +447,7 @@ class Instance final : public vc::ModelInstance {
     ev.sample_begin = s.sent;
     ev.samples = static_cast<int32_t>(samples.size());
     ev.chunk_index = s.chunks++;
-    ev.is_final = last;
+    ev.is_final = last && !cut_short;
     if (s.job->format == MM_FORMAT_F32) {
       ev.data.resize(samples.size() * 4);
       std::memcpy(ev.data.data(), samples.data(), ev.data.size());
@@ -463,7 +470,8 @@ class Instance final : public vc::ModelInstance {
   void advance(Stream& s, int slot, const float* audio) {
     const Job& job = *s.job;
     const int index = s.patches++;  // this patch's index, from 0
-    s.finished = (index > job.min_len && s.step.stop) || s.patches >= s.max_patches;
+    s.ended = index > job.min_len && s.step.stop;
+    s.finished = s.ended || s.patches >= s.max_patches;
     // A runaway: more audio than the text can be. A buffered request starts over with the next seed.
     if (s.finished && !job.streaming && job.retry && s.patches >= s.text_tokens * job.ratio &&
         s.attempt + 1 < job.max_retries) {
@@ -493,7 +501,11 @@ class Instance final : public vc::ModelInstance {
                       std::to_string((now - s.job->submitted_ns) / 1e6) + "}";
       sink_->publish(s.job->id, std::move(m));
     }
-    done(*s.job, Status::Ok());
+    // Not a server error: the same request would stop at the same place again.
+    if (const std::string error = cut(s); !error.empty())
+      done(*s.job, Status::Error(MM_ERR_INVALID_INPUT, error, "max_new_tokens"));
+    else
+      done(*s.job, Status::Ok());
   }
 
   // Removes stream i, moving the last stream into its slot.
