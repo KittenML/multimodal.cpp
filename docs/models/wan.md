@@ -1,6 +1,6 @@
 # Wan2.2 TI2V-5B video generation
 
-Wan2.2 TI2V-5B makes a video clip from a text prompt, or from a first frame.
+Wan2.2 TI2V-5B makes a video clip from a text prompt, optionally guided by a first frame.
 
 It generates a buffered MP4 through [edge-dit.cpp](https://github.com/THU-MIG/edge-dit.cpp).
 

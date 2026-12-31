@@ -131,7 +131,7 @@ With the `q4_k` transformer:
 
 | | `bf16` encoder | `q4_k` encoder |
 | --- | --- | --- |
-| Peak GPU memory, RTX 3070 (8 GB) | 11.7 GiB | about 7 GiB |
+| Peak GPU memory, 1024x1024 | 11.7 GiB (NVIDIA, above) | about 7 GiB (RTX 3070, 8 GB) |
 | Memory, x86-64 CPU | 13 GiB | about 8 GiB |
 | Download | 11.7 GB | 6.5 GB |
 

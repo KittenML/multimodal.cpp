@@ -44,6 +44,8 @@ On Debian 12 with a GPU the installer says so and takes the CPU download. On old
 
 ### GPU without a working driver
 
+When an NVIDIA or AMD GPU is there without a working driver:
+
 - The installer and `multimodal` say so and print the command that fixes it.
 - `--backend cuda` then stops before downloading.
 - `multimodal run` refuses a GPU model; `multimodal pull` still downloads it.

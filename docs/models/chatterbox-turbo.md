@@ -208,9 +208,9 @@ The CPU clone offers `f32`, `bf16`, `f16`, `q8_0` and `q4_k`. Its encoders stay 
 
 | CPU clone on | Default |
 | --- | --- |
-| Most CPUs | `f32` |
 | Linux ARM64 | `q8_0`, the highest precision that leaves a 4 GB machine room for the system |
 | Android | `q4_k` |
+| Other CPUs | `f32` |
 
 On the Apple M6 Mac the clone takes 0.7 to 1.0 s per second of speech, and 3.0 s with `bf16`.
 

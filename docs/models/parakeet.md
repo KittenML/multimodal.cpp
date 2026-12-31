@@ -100,7 +100,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-Use `q8_0`: `bf16` is slower with no fewer word errors.
+On a CPU, use `q8_0`: `bf16` is slower there with no fewer word errors.
 
 | CPU | `bf16` time against `q8_0` |
 | --- | --- |

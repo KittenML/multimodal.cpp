@@ -1,6 +1,6 @@
 # FLUX.3 Image Klein image generation
 
-FLUX.3 Image Klein makes and edits pictures from text, and can place things with layout boxes.
+FLUX.3 Image Klein makes and edits pictures from text. Its CUDA build can also place things with layout boxes.
 
 ## Models
 

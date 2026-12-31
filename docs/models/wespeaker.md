@@ -111,7 +111,7 @@ With `diarization`, the answer is who speaks when.
 - There is one segment for each speaker turn. Speakers are numbered in the order they are first heard.
 - Only one speaker is named at a time.
 - `multimodal run` prints subtitles with the speaker as the caption.
-- It is verified on Linux and Windows on the CPU and with CUDA.
+- Diarization is verified on Linux and Windows on the CPU and with CUDA.
 
 CLI:
 

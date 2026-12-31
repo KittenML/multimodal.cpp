@@ -26,6 +26,10 @@ Open that address in a browser to use the [local page](ui.md).
 
 - It downloads and deletes models, and makes speech, pictures and videos.
 - It turns recordings, videos or your microphone into text.
+- It works offline, and shows the command and API request behind each result.
+- It keeps the last 500 results in that browser, and favourites until you delete them.
+- A text becomes one recording with several voices when two or more lines start with the name of a voice, like `Bella: Hello.`
+- Where the model can, speech plays while it is made and a transcript shows its words as they come. You can turn either off on the page.
 - It is served only on a loopback address. Turn it off with `--no-ui`.
 
 On the same computer, [`multimodal run`](cli.md#manage-models) uses a running server instead of loading the model again.
@@ -314,7 +318,7 @@ These four routes follow the same access rule as downloads. With a network `--ho
 
 ## POST /v1/generate
 
-One endpoint for every task.
+This endpoint takes these fields.
 
 | Field | Contents |
 | --- | --- |
@@ -476,7 +480,7 @@ data: {"b64_json":"...","created_at":1797940000,"format":"png","type":"image_gen
 
 - The names start with `image_edit` for edits and `video_generation` for clips.
 - A request that fails before its first step gets an HTTP error. One that fails later ends with an `error` event.
-- On NVIDIA cards under WSL2 `step` can start again at 0. Then the first run got stuck beside another program, and [the clip is made again](models/ltx.md).
+- On NVIDIA cards under WSL2 `step` can start again at 0. That means the first run got stuck beside another program, and [the clip is made again](models/ltx.md).
 - Closing the connection stops the work.
 
 ### POST /v1/images/generations
@@ -677,7 +681,7 @@ HTTP errors have an `error` object with a human-readable `message`, a `hint` for
 | 400 | Invalid requests |
 | 404 | Unknown model IDs |
 | 408 | An upload stands still for 60 seconds. Code `upload_timeout`. |
-| 409 | Deleting a model that is loaded or downloading |
+| 409 | A conflict, such as deleting a model that is loaded or downloading, or saving a voice under a name that exists |
 | 429 | 512 requests are already waiting |
 | 503 | A model needs to be pulled or cannot load, or `memory_busy` |
 

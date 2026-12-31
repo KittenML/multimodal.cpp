@@ -187,7 +187,7 @@ GPU memory at 1024x1024:
 | `q4_k`, everything on the card | about 8 GB | about 13 GB |
 
 - On AMD GPUs, a 16 GB card is enough for BF16.
-- When the whole model does not fit, the transformer stays in system memory (about 16 GB of it). Then 1024x1024 generation needs about 5 GB of GPU memory and editing one image about 9 GB.
+- In BF16, when the whole model does not fit, the transformer stays in system memory (about 16 GB of it). Then 1024x1024 generation needs about 5 GB of GPU memory and editing one image about 9 GB.
 - With less free memory, down to about 8 GB on NVIDIA GPUs and 9 GB on AMD GPUs, `q8_0` and `q4_k` stream a part of the transformer from system memory (about 10 GB of it with Q8_0 and 6 GB with Q4_K).
 
 On Apple silicon:

@@ -208,7 +208,7 @@ Editing runs there too. A 512x512 edit with `q8_0` peaks at 10 GiB:
 
 Every precision changes the image transformer only. The VAE stays BF16, and so does the text encoder unless `--text-encoder` asks for a smaller one (below).
 
-`bf16`, the publisher's precision, is the default, except on an ARM64 Linux CPU (`q8_0`, above). Choose another with the model name, for example `multimodal run flux2:fp8 'A red fox' -o fox.png`, or `"model": "flux2:fp8"` over HTTP.
+`bf16`, the publisher's precision, is the default, except on an ARM64 Linux CPU and on Android (`q8_0`, above). Choose another with the model name, for example `multimodal run flux2:fp8 'A red fox' -o fox.png`, or `"model": "flux2:fp8"` over HTTP.
 
 | Precision | On an NVIDIA L4 |
 | --- | --- |

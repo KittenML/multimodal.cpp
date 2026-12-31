@@ -66,7 +66,7 @@ Output and limits:
 
 - In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`. `text` repeats the speaker.
 - For the RTTM file that diarization tools read, use `-o meeting.rttm` or `response_format=rttm`. Every line has the recording's name.
-- An upload can be up to four hours long and [256 MiB](../server.md#post-v1audiotranscriptions) large. The limit is 25 MiB when the server listens on a network address.
+- An upload can be up to four hours long and [256 MiB](../server.md#post-v1audiotranscriptions) large. The size limit is 25 MiB when the server listens on a network address.
 - Audio that is still being recorded goes over the [WebSocket route](#live-audio).
 
 ### Turns as they are found

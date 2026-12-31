@@ -246,7 +246,7 @@ Install these tools:
 2. Put LLVM first on `PATH` and add the 7-Zip folder to it.
 3. Check that `clang --version` and `7z` run.
 
-The release recipe downloads LLVM's OpenMP library for these.
+The release recipe downloads LLVM's OpenMP library for the packages that need LLVM.
 
 ```powershell
 ./tools/release_windows_deps.ps1 -RuntimeFiles

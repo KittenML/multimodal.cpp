@@ -112,8 +112,8 @@ GPUs that `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES` hides do not count. Wi
 | Value | Meaning |
 | --- | --- |
 | A size such as `8GB` | Sets a limit. What does not fit waits in system memory, which is slower. |
-| `auto` | Does this only when the free GPU memory is too small |
-| `none` | Never does this |
+| `auto` | Offloads only when the free GPU memory is too small |
+| `none` | Never offloads |
 | No flag | Each model uses its own default |
 
 ### Image and video settings
@@ -345,9 +345,9 @@ hint: valid --set keys: audio, audio_start_time, flow_shift, fps, frames, guidan
 
 ## Memory warnings
 
-| Where | `run` warns and continues when |
+| Where | `run` warns when |
 | --- | --- |
-| CUDA or ROCm | The model's memory estimate exceeds free GPU memory |
+| CUDA or ROCm | The model's memory estimate exceeds free GPU memory (`run` then continues) |
 | CPU or Mac | The estimate exceeds the computer's memory |
 
 `pull` warns too, against the computer's or the GPU's whole memory. The CPU, Mac and `pull` warnings are left out for a model that by default streams its weights, or reads them from the file, on that hardware, unless a measured CPU figure says what it needs.

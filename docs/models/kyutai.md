@@ -107,7 +107,7 @@ The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depe
 
 - Phones with less than 12 GB have not been run. It has not been run on a Raspberry Pi.
 - On the ARM64 server, a one-sentence `multimodal run` that has to read the weights from disk takes two to three times as long.
-- Under a 3600 MiB memory limit without swap it still runs, because the weights are read from disk as needed. The long text then takes about 1.5 times as long to generate as to play.
+- On that server, under a 3600 MiB memory limit without swap it still runs, because the weights are read from disk as needed. The long text then takes about 1.5 times as long to generate as to play.
 - The [benchmarks](../benchmarks.md) use `multimodal serve --device cpu --threads 8` on a CPU.
 - Kyutai sets its own CPU threads, so `--threads` does not change its speed there.
 - On an x86-64 CPU, one seed gives the same audio with `--threads 2` and `--threads 8`.

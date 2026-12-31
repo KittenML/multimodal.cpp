@@ -90,7 +90,7 @@ Drama3 can fall silent or stop at the end of a sentence or at a tag, and skip wh
 | --- | --- | --- |
 | `text_chunk_mode` | `sentence` (`tag_aware` with a cloned voice) | See below |
 | `max_pause_frames` | `10`, about half a second | After this many known silent frames in a row, the next frame cannot be another one. `0` removes the limit |
-| `long_take_retries` | `2` | Makes a generation again when it is mostly silence. `0` turns this off |
+| `long_take_retries` | `2` | Makes an overlong generation again. `0` turns this off |
 
 `text_chunk_mode`:
 
