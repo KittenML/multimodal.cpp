@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, placed, play, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, onCard, params, path, placed, play, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -450,8 +450,9 @@ export async function record() {
     return useFiles([new File([sound], `recording-${waiting().length + 1}.wav`)]);
   }
   try {
-    // Speakers are told apart in the whole recording, so with labels the words so far were a draft.
-    if (take.set.diarizer) { session?.close(); await post(take, sound, "sound.wav"); }
+    // Speakers are told apart best in the whole recording, so what was shown so far is a draft. The processor needs
+    // too long to hear it all again for the turns alone.
+    if (take.set.diarizer || saysMore(m) && onCard(m.id)) { session?.close(); await post(take, sound, "sound.wav"); }
     else if (!(await session?.finish(job.stop.signal))) { take.text = ""; await post(take, sound, "sound.wav"); }
     await end(take, sound);
   } catch (error) { await end(take, sound, error); } // a recording is never thrown away

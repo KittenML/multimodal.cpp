@@ -4888,7 +4888,12 @@ def page_speech(router):
         # One voice alone is chosen again; the result still has its two.
         click('#blend-on')
         until("document.querySelector('#c-voice span:not([class])').innerText.startsWith('Heart') && !document.querySelector('#c-voice').innerText.includes('+')")
+        # The settings of a result come back with it. They are not the saved ones, so the button of those goes out.
+        until("(name => (name.value = 'Mine', true))(document.querySelector('#preset'))")
+        click('[data-act="preset-keep"]')
+        until("document.querySelector('[data-preset=Mine]').ariaPressed === 'true'")
         click('#player [data-tool="again"]')
+        until("document.querySelector('[data-preset=Mine]').ariaPressed === 'false'")
         until("asked.length === 2 && document.querySelectorAll('#takes li').length === 2")
         assert until("asked.join()") == "af_heart+af_bella,af_heart+af_bella"
 
