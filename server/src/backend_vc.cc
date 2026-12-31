@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <span>
 #include <unordered_map>
@@ -376,6 +377,8 @@ class VcBackend final : public Backend {
                         {"content_type", content_type_for(p.response_format, p.stream_format == "sse")}};
     if (req->pieces.empty()) return submit_text(req, p, p.input, handle);
     req->speech = p;
+    // Without a seed Qwen3-TTS draws one for each call; the parts of one text are spoken with the same one.
+    if (!p.seed && plugin_.starts_with("qwen3-tts-") && plugin_.ends_with("-native")) req->speech.seed = std::random_device{}();
     return submit_piece(req, handle);
   }
 
