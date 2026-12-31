@@ -2979,7 +2979,9 @@ document.addEventListener("visibilitychange", () => {
 // The server of a model run ends five minutes after its last connection: a hidden tab still says every minute that it is open.
 setInterval(() => { if (document.hidden) fetch("/health").catch(() => {}); }, 60_000);
 
-setupLanguage();
+// What a change of the language would lose. The history stays, and a text comes back by itself.
+setupLanguage(() => S.speech.job || speechQueue.length || S.transcription.job || S.transcription.opening || picturesBusy() || S.ref || S.files.length || unsaved.size
+  || Object.keys(PICTURES).some(kind => Object.values(S[kind].refs).some(list => list.length)));
 if (/^(Mac|iP)/.test(navigator.platform)) { // Cmd+K works everywhere the key is there, and is written so on a Mac
   const go = document.getElementById("search");
   go.title = go.title.replace("Ctrl+K", "⌘K");

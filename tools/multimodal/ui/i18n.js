@@ -1006,7 +1006,7 @@ export function t(key, ...values) {
   return values.length ? text.replace(/\{(\d+)\}/g, (_, i) => values[i]) : text;
 }
 
-export function setupLanguage() {
+export function setupLanguage(unsaved = () => true) { // what a reload would lose
   document.documentElement.lang = language;
   document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
   const picker = document.getElementById("ui-language");
@@ -1014,6 +1014,7 @@ export function setupLanguage() {
   picker.value = language;
   picker.addEventListener("change", () => {
     if (picker.value === language) return;
+    if (!unsaved()) return change();
     ask.returnValue = "";
     ask.showModal();
   });
@@ -1024,6 +1025,9 @@ export function setupLanguage() {
       picker.value = language;
       return;
     }
+    change();
+  });
+  function change() {
     const url = new URL(location.href);
     url.searchParams.set("lang", picker.value);
     try {
@@ -1032,7 +1036,7 @@ export function setupLanguage() {
     } catch { /* Carry the selection in the URL instead. */ }
     if (url.href === location.href) location.reload();
     else location.assign(url);
-  });
+  }
   // Only the original, static controls are marked. Dynamic views call t when rendering.
   for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.textContent);
   for (const attr of ["aria-label", "title", "data-empty", "data-advanced", "placeholder"]) {

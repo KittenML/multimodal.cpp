@@ -87,7 +87,7 @@ console.log("PASS a result from a device that is gone is made again without it")
 
 // A hidden tab gives its event stream back, but the server of a model run must not end while the page is open.
 {
-  const code = source.slice(source.indexOf("setInterval(() => { if (document.hidden)"), source.indexOf("setupLanguage();\n"));
+  const code = source.slice(source.indexOf("setInterval(() => { if (document.hidden)"), source.indexOf("// What a change of the language"));
   const asked = [], document = {hidden: false};
   let tick, wait;
   new Function("setInterval", "document", "fetch", code)((run, ms) => { tick = run; wait = ms; }, document, async path => { asked.push(path); throw Error("no server"); });
