@@ -78,6 +78,6 @@ Send requests at the same time: recordings that wait are aligned together, up to
 | `f32` | 1.9 GB | 3.9 GB | 1.7 GB |
 | `q8_0` | 1.0 GB | 1.7 GB | 1.0 GB |
 
-The publisher's weights are `bf16`. It runs on a CPU under 64-bit Linux (x86-64 or ARM64), and on an NVIDIA card (CUDA) or an AMD card (ROCm) under Linux x86-64. The weights are [Apache-2.0](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B). [Licences](../licences.md)
+The publisher's weights are `bf16`. It runs on a CPU under Linux, macOS, Windows, Android and iOS, on the GPU of a Mac or an iPhone (Metal), and on an NVIDIA card (CUDA) or an AMD card (ROCm) under Linux x86-64. On an iPhone use the GPU: it is many times faster than the CPU there. The weights are [Apache-2.0](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B). [Licences](../licences.md)
 
 [Build from source](../build.md)

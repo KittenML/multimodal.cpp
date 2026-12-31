@@ -57,6 +57,7 @@ These models run on the CPU:
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and IndicConformer Hindi (NeMo), Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, TinyASR |
 | Speaker analysis | Nemotron 3 Diarization, WeSpeaker |
 | Audio classification | AST |
+| Word timestamps | Qwen3-ForcedAligner 0.6B |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.1 T2V 1.3B](../models/wan21.md), [Wan2.2 TI2V-5B](../models/wan.md) |
 
 ## Benchmarks
