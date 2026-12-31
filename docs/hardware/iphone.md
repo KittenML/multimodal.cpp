@@ -162,7 +162,7 @@ The runner app includes these frameworks. Use the benchmark route to build a sta
 | `qwen-tts` | Qwen3-TTS Base and CustomVoice | `qwen-native`, `ggml-tts` |
 | `cohere-asr` | Cohere Transcribe 2.0 and Nano, Nemotron 3.5 ASR, AST AudioSet, Moonshine Streaming, Nemotron 3 Diarization, WeSpeaker ResNet34-LM | — |
 | `gguf-asr` | Qwen3-ASR and Parakeet TDT | `speech` |
-| `whisper` | Whisper large-v3-turbo | `whisper` |
+| `whisper` | Whisper base, small, large-v3 and large-v3-turbo | `whisper` |
 | `indic` | IndicConformer 600M | `indic` |
 | `kitten-asr` | KittenASR Tiny, Small Enhanced and Medium Enhanced | `kitten-asr` |
 | `kitten2` | KittenTTS 2 GGUF (`ternary`) | — |

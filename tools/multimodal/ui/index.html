@@ -74,6 +74,8 @@
 <div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div class="chips" id="held" data-for="transcription" hidden></div><div id="refs" data-for="image video upscale" hidden></div><textarea id="text" data-for="speech image video music" rows="3" autocomplete="off"></textarea></div>
 <label class="lyrics" data-for="music" hidden><span data-i18n>Lyrics</span><textarea id="lyrics" rows="10" dir="auto" autocomplete="off" aria-describedby="lyrics-help"></textarea></label>
 <p class="words" id="lyrics-help" data-for="music" hidden data-i18n>Use [verse] and [chorus] to mark the parts, or [Instrumental] for music without singing.</p>
+<label class="chip upscaling" id="upscale-add" hidden><span data-i18n>Upscale a file</span><input type="file" id="upscale-files" accept="image/*,video/*,.mkv,.ts,.flv,.avi,.m4v,.tif,.tiff" multiple></label>
+<a class="chip upscaling" id="upscale-back" href="#images" hidden data-i18n>Back to the prompt</a>
 <p class="words" id="cast" hidden></p>
 <details class="words" id="tags" hidden><summary data-i18n>Emotions and sounds</summary><div class="chips"></div></details>
 <p class="words" id="unknown-tags" role="status" hidden></p>
