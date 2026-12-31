@@ -776,7 +776,8 @@ def test(executable, root):
         print("PASS a given weights file is not announced as a download")
 
 
-def test_proxy_routes(executable, root):
+def test_split_upload(executable, root):
+    """An upload is read whole however it is split, the first read ending inside its first boundary line included."""
     release = json.loads((Path(__file__).resolve().parents[2] / "tools" / "gguf-release.json").read_text())
     marker = "layout-version.txt"  # a pinned file: serve only loads a model whose files are here
     home, catalog = root / "split" / "cache", root / "split" / "catalog"
@@ -1121,6 +1122,6 @@ if __name__ == "__main__":
             executable = str(Path(sys.argv[1]).resolve())
             root = Path(temp).resolve()  # macOS's temporary folder is a link
             test(executable, root)
-            test_proxy_routes(executable, root)
+            test_split_upload(executable, root)
             test_mcp(executable, root)
             test_installed(executable, root, *sys.argv[2:])
