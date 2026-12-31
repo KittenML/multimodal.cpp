@@ -311,6 +311,7 @@ function follow() {
   events.onopen = async () => {
     const {model} = S;
     S.pulls = {}; // the server sends its downloads next, and a restarted one has none
+    for (const kind in FIRST_MODEL) if (S[kind].problem?.message === t("The server is not answering.")) S[kind].problem = null; // it answers again
     if (lost) S.after = null;
     lost = false;
     await refresh();
@@ -365,6 +366,7 @@ function progress(pull) {
   }
 }
 async function pull(key, cancel) {
+  S.refused = null;
   const [model, text_encoder] = key.split("+"), [id] = model.split(":");
   if (!cancel && changingDevice(id)) return;
   try {
@@ -383,6 +385,7 @@ async function unload(key, device) {
   if (busy.length) throw {message: t("This model is still working."), hint: t("Stop it or wait, then try again.")};
 }
 async function remove(key) {
+  S.refused = null;
   const path = "/v1/models/" + encodeURIComponent(key);
   try {
     await api(path, {method: "DELETE"}).catch(async error => {
@@ -392,7 +395,7 @@ async function remove(key) {
     });
     for (const job in S.pulls) if (job.split("+")[0] === key) delete S.pulls[job];
     note(t("Deleted {0}.", key));
-  } catch (error) { S.pulls[key] = {model: key, state: "failed", error}; }
+  } catch (error) { S.refused = {key, error}; } // shown in the row of the model until that page is left
   S.asking = null;
   await refresh();
   drawPulls();
@@ -2251,6 +2254,7 @@ function encoders(m) {
 }
 function modelRow(m) {
   const tag = tagOf(m.id), key = keyOf(m.id), p = precisionOf(m.id), get = jobOf(m.id), job = S.pulls[get], k = esc(key);
+  const failed = S.refused?.key === key ? S.refused.error : job?.state === "failed" ? pullProblem(job) : null;
   const other = otherDevice(m), deviceHint = esc(other ? t("Choose {0} under Run on", deviceName(other)) : setupLabel(p));
   const part = !active(job) && !has(m.id, tag) && p.partial_bytes; // left by a download that stopped
   const held = part || m.pulled_precisions?.includes(tag) || Object.values(p.text_encoders ?? {}).some(encoder => encoder.pulled); // with another text encoder
@@ -2264,7 +2268,7 @@ function modelRow(m) {
   const warn = usable(m).length ? advice(m) : "", elsewhere = !blocked(p) && placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu";
   const loaded = placesOf(m), there = cloud.models.has(m.id), tags = !cloud.opened ? "" : (ready(m.id, false) ? ` <em class="tag">${t("Runs here")}</em>` : "") + (there ? ` <em class="tag">${t("Cloud")}</em>` : "");
   const remote = there && m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}" data-cloud="on">${t("Use in cloud")}</button>` : "";
-  return `<li id="model-row-${esc(m.id)}" tabindex="-1"><i>${icon(m.kind)}</i><div><b>${esc(m.name)}${tags}</b><span>${esc(elsewhere ? t("{0}, runs on the processor", about) : about)}</span>${part ? `<span>${t("Downloaded in part: {0}", size(part))}</span>` : ""}${loaded ? `<span>${esc(t("Loaded: {0}", loaded))}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, true)}</div><div class="acts">${acts}${remote}<button type="button" class="quiet" data-how-model="${esc(m.id)}" aria-haspopup="dialog">${t("How to run")}</button></div>${job?.state === "failed" ? problem(pullProblem(job)) : ""}</li>`;
+  return `<li id="model-row-${esc(m.id)}" tabindex="-1"><i>${icon(m.kind)}</i><div><b>${esc(m.name)}${tags}</b><span>${esc(elsewhere ? t("{0}, runs on the processor", about) : about)}</span>${part ? `<span>${t("Downloaded in part: {0}", size(part))}</span>` : ""}${loaded ? `<span>${esc(t("Loaded: {0}", loaded))}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, true)}</div><div class="acts">${acts}${remote}<button type="button" class="quiet" data-how-model="${esc(m.id)}" aria-haspopup="dialog">${t("How to run")}</button></div>${failed ? problem(failed) : ""}</li>`;
 }
 function browseModels(kind, id = "", query = id) {
   S.find = query;
@@ -2447,8 +2451,9 @@ function show(kind) { // every kind shares one layout
 function route() {
   S.deviceChange?.controller.abort();
   asking = false;
-  const page = location.hash.slice(1);
+  const page = location.hash.slice(1), left = S.page;
   S.page = page in PAGES && offered(PAGES[page][1]) ? page : pages()[0][0];
+  if (left !== S.page) { S.refused = null; if (left !== "models") S.problem = null; } // what went wrong there was seen there
   S.asking = null;
   closeMenu();
   if (lineEditor.open) lineEditor.close();

@@ -4814,6 +4814,42 @@ def earlier_pack(router):
     assert not pack.exists() and pulled == [] and taken == ("f32", "f32") and entry["missing_bytes"] == entry["download_bytes"], entry
 
 
+def page_errors(router):
+    """What went wrong is said where it happened, until that page is left or the server answers again."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        until("!!document.querySelector('#models [data-ask]')")
+        until("""(ask => (window.fetch = async (url, options) => {
+            if (options?.method === "DELETE") return new Response(JSON.stringify({error: {code: "busy", message: "It still speaks.", hint: ""}}), {status: 409});
+            if (options?.method === "POST" && /generate|speech/.test(url)) throw new TypeError("Failed to fetch");
+            return ask(url, options);
+          }, true))(window.fetch)""")
+        click('#models [data-ask^="kokoro:"]')
+        click('#models [data-delete^="kokoro:"]')
+        until("document.querySelector('#model-row-kokoro .problem')?.textContent === 'It still speaks.'")
+        until("location.hash = 'create'")
+        until("document.querySelector('#go[data-act=speak]') && document.querySelector('#c-model').innerText.includes('Kokoro')")
+        assert until("String(document.querySelector('#alert').textContent) + '.'") == ".", "a refusal of the Models page is on Speech"
+        until("location.hash = 'models'")
+        until("document.querySelector('#model-row-kokoro') && !document.querySelector('#models .problem')")
+
+        until("location.hash = 'create'")
+        speak = lambda: (until("(box => (box.value = 'Hello.', box.dispatchEvent(new Event('input', {bubbles: true})), true))(document.querySelector('#text'))"),
+                         click("#go[data-act=speak]"), until("document.querySelector('#alert').textContent.includes('The server is not answering.')"))
+        speak()
+        until("document.dispatchEvent(new Event('visibilitychange'))")  # the page listens to the server anew
+        until("!document.querySelector('#alert').textContent")
+        speak()
+        until("location.hash = 'images'")
+        until("location.hash = 'create'")
+        until("document.querySelector('#go[data-act=speak]') && !document.querySelector('#alert').textContent")
+
+
 def page_offline(router):
     """Without internet the page says so while a download is tried again, and the download goes on by itself."""
     browser = shutil.which("google-chrome") or shutil.which("chromium")
@@ -5971,6 +6007,7 @@ def main():
         "page_engine_stops": (page_engine_stops, [], {"sized": True, "mac": True}),
         "page_off": (page_off, ["--no-ui"], {}),
         "page_offline": (page_offline, [], {"missing": {"whisper"}, "mirror": True}),
+        "page_errors": (page_errors, [], {"sized": True, "real": ("kokoro",)}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
         "earlier_pack": (earlier_pack, [], {"earlier_voice": True, "missing": {VOICE}}),
