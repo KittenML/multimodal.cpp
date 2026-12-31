@@ -178,6 +178,7 @@ multimodal run kokoro "Hello" -o hello.wav
 | `mithi` | Mithi |
 | `qwen-tts` | Qwen3-TTS |
 | `sano` | Sano |
+| `tinyasr` | TinyASR (Linux x86-64 and ARM64 CPU, Windows, macOS, Android and iPhone; CUDA on Linux and Windows; ROCm on Linux) |
 | `turbo` | Chatterbox Turbo; Chatterbox Turbo voice cloning (`chatterbox-turbo-clone`; Linux, macOS, Windows and Android packages on the CPU, the Linux x86-64 and Windows CUDA packages also on NVIDIA, and the iPhone framework with Metal) |
 | `video` | Wan2.2 TI2V-5B, LTX-2.5 |
 | `vieneu` | VieNeu |
@@ -239,7 +240,7 @@ Install these tools:
 |---|---|
 | Visual Studio 2022 Build Tools with **Desktop development with C++** | Every build |
 | Ninja, [Rust](https://rustup.rs/) and PowerShell 7 | Every build |
-| LLVM 22.1.8 and 7-Zip | CPU and CUDA packages with Cohere, Whisper, the image or video models or IndicConformer |
+| LLVM 22.1.8 and 7-Zip | CPU and CUDA packages with Cohere, Whisper, TinyASR, the image or video models or IndicConformer |
 | The bash of [Git for Windows](https://gitforwindows.org/) | The video runner |
 
 1. Start PowerShell 7 from an x64 Visual Studio developer prompt.

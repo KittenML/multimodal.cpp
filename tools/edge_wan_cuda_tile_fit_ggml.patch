@@ -1,0 +1,67 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 4cec765..1fbfc72 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -1485,7 +1485,9 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+                 CU_CHECK(cuMemUnmap(mapping.first, mapping.second));
+             }
+ #else
+-            CU_CHECK(cuMemUnmap(pool_addr, pool_size));
++            if (pool_size != 0) {
++                CU_CHECK(cuMemUnmap(pool_addr, pool_size));
++            }
+ #endif
+             CU_CHECK(cuMemAddressFree(pool_addr, CUDA_POOL_VMM_MAX_SIZE));
+         }
+@@ -1512,7 +1514,7 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+                 std::lock_guard<std::mutex> lock(g_cuda_memory_budget_mutex);
+                 if (!ggml_cuda_memory_budget_allows_unlocked(device, reserve_size) ||
+                     cuMemCreate(&handle, reserve_size, &prop, 0) != CUDA_SUCCESS) {
+-                    GGML_LOG_ERROR("%s: no room for %.2f MiB of scratch memory on device %d\n", __func__, reserve_size / 1024.0 / 1024.0, device);
++                    GGML_LOG_ERROR("%s: out of memory: no room for %.2f MiB of scratch memory on device %d\n", __func__, reserve_size / 1024.0 / 1024.0, device);
+                     return false;
+                 }
+             }
+@@ -1524,20 +1526,32 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+ 
+             // map at the end of the pool
+             CUdeviceptr start_ptr = (CUdeviceptr)((char *)(pool_addr) + pool_size);
+-            CU_CHECK(cuMemMap(start_ptr, reserve_size, 0, handle, 0));
+-#if defined(GGML_USE_HIP)
+-            mappings.push_back({start_ptr, reserve_size});
+-#endif
++            CUresult result = cuMemMap(start_ptr, reserve_size, 0, handle, 0);
++            const bool mapped = result == CUDA_SUCCESS;
+ 
+             // the memory allocation handle is no longer needed after mapping
+             CU_CHECK(cuMemRelease(handle));
+ 
+-            // set access
+-            CUmemAccessDesc access = {};
+-            access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+-            access.location.id = device;
+-            access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+-            CU_CHECK(cuMemSetAccess((CUdeviceptr)((char *)(pool_addr) + pool_size), reserve_size, &access, 1));
++            if (mapped) {
++                // set access
++                CUmemAccessDesc access = {};
++                access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
++                access.location.id = device;
++                access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
++                result = cuMemSetAccess(start_ptr, reserve_size, &access, 1);
++            }
++            if (result != CUDA_SUCCESS) {
++                // Windows hands out memory that a full card does not have: only using it fails. The pool stays as it was.
++                if (mapped) {
++                    CU_CHECK(cuMemUnmap(start_ptr, reserve_size));
++                }
++                GGML_LOG_ERROR("%s: out of memory: no %.2f MiB of scratch memory on device %d (%s)\n", __func__,
++                               reserve_size / 1024.0 / 1024.0, device, cu_get_error_str(result));
++                return false;
++            }
++#if defined(GGML_USE_HIP)
++            mappings.push_back({start_ptr, reserve_size});
++#endif
+ 
+             // add to the pool
+             pool_size += reserve_size;

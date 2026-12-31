@@ -1,5 +1,5 @@
 // Matrix products of the shared ggml's CPU backend with interleaved weights (tools/ggml_cpu_repack.patch) against the
-// plain ones: Q2_0 and F32 weights, for full and partial groups of rows, and for overlapping activation windows. Then a
+// plain ones: Q2_0, Q4_0 (tools/ggml_cpu_q4_0_vnni.patch) and F32 weights, for full and partial groups of rows, and for overlapping activation windows. Then a
 // convolution as KittenTTS 2 computes it, with every weight type.
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -66,6 +66,10 @@ int main() {
   // Widths below, at and above what a kernel takes in one pass.
   for (const int64_t columns : {64, 2048, 4096, 6144})
     for (const int64_t count : {1, 3, 4, 11}) shapes.push_back({GGML_TYPE_Q2_0, columns, 96, count, columns});
+  // Q4_0 groups of 16 rows, with and without 8 left over, and more blocks than the VNNI kernel takes in one pass.
+  for (const int64_t columns : {64, 2048, 4096})
+    for (const int64_t rows : {16, 24, 96})
+      for (const int64_t count : {1, 3, 4, 11}) shapes.push_back({GGML_TYPE_Q4_0, columns, rows, count, columns});
   for (const int64_t columns : {1, 100, 102, 512, 1408})
     for (const int64_t rows : {32, 80, 307})
       for (const int64_t count : {1, 13, 150}) shapes.push_back({GGML_TYPE_F32, columns, rows, count, columns});
@@ -80,8 +84,11 @@ int main() {
       for (size_t block = 0; block < weights.size(); block += 18) {
         const ggml_fp16_t scale = ggml_fp32_to_fp16(0.01f + 0.001f * float(random() % 100));
         std::copy_n(reinterpret_cast<const uint8_t*>(&scale), 2, &weights[block]);
-        for (int i = 0; i < 16; ++i)
-          for (int k = 0; k < 4; ++k) weights[block + 2 + size_t(i)] |= uint8_t(random() % 3) << (2 * k);
+        for (int i = 0; i < 16; ++i) {
+          if (s.type == GGML_TYPE_Q4_0) weights[block + 2 + size_t(i)] = uint8_t(random());
+          else
+            for (int k = 0; k < 4; ++k) weights[block + 2 + size_t(i)] |= uint8_t(random() % 3) << (2 * k);
+        }
       }
     }
     std::vector<float> activations(size_t(s.stride * (s.count - 1) + s.columns));

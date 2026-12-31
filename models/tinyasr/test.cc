@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+// Self-check without a model file: the SIMD helpers against plain formulas, and the re-decode's audio compression.
+#include "host.h"
+#include "pieces.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+using namespace tinyasr;
+
+namespace {
+
+void check(bool ok, const char* what) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s\n", what);
+    std::exit(1);
+  }
+}
+void near(float a, float b, const std::string& what, float tol = 2e-4f) {
+  check(std::fabs(a - b) <= tol * (1 + std::fabs(b)), (what + ": " + std::to_string(a) + " != " + std::to_string(b)).c_str());
+}
+std::vector<float> random(size_t n, float scale, unsigned seed) {
+  std::vector<float> x(n);
+  for (float& v : x) {
+    seed = seed * 1103515245u + 12345u;
+    v = (static_cast<float>((seed >> 8) & 0xffff) / 32768.f - 1.f) * scale;
+  }
+  return x;
+}
+double sig(double x) { return 1 / (1 + std::exp(-x)); }
+
+}  // namespace
+
+int main() {
+  constexpr size_t n = 203;  // past every vector width, with a tail
+  const std::vector<float> a = random(n, 12.f, 1), b = random(n, 12.f, 2);
+  std::vector<float> out(n);
+  for (const Swoosh f : {kSwooshL, kSwooshR, kSwash}) {
+    swoosh(a.data(), out.data(), n, f);
+    for (size_t i = 0; i < n; ++i) near(out[i], swoosh_one(a[i], f), "swoosh");
+  }
+  for (const float* bias : {static_cast<const float*>(nullptr), b.data()}) {
+    double want = 0;
+    for (size_t i = 0; i < n; ++i) want += std::pow(a[i] - (bias ? bias[i] : 0.f), 2);
+    near(sq_sum(a.data(), bias, n), static_cast<float>(want), "sum of squares", 1e-5f);
+  }
+  for (const bool tanh : {false, true}) {
+    mul_gate(a.data(), b.data(), out.data(), n, tanh);
+    for (size_t i = 0; i < n; ++i) near(out[i], static_cast<float>(a[i] * (tanh ? std::tanh(b[i]) : sig(b[i]))), "gate");
+  }
+  tanh_add(a.data(), b.data(), out.data(), n);
+  for (size_t i = 0; i < n; ++i) near(out[i], std::tanh(a[i] + b[i]), "tanh_add");
+  {
+    float sum = 0;
+    for (const float v : a) sum += std::exp(v - 12.f);
+    near(exp_sum(a.data(), n, 12.f), sum, "exp_sum");
+  }
+  {  // the decoder's panel matrices, float and int8, 1-4 rows of x, past a panel block's edge
+    const size_t rows = 9 * kPanel - 3, k = 37, pad = panel_rows(rows);
+    const std::vector<float> w = random(rows * k, 1.f, 3), x = random(4 * k, 1.f, 4);
+    const std::vector<float> wp = panel_pack(w.data(), rows, k);
+    std::vector<int8_t> qp(pad * k, 0);
+    for (size_t r = 0; r < rows; ++r) {
+      for (size_t c = 0; c < k; ++c) qp[r / kPanel * kPanel * k + c * kPanel + r % kPanel] = static_cast<int8_t>(std::lround(w[r * k + c] * 127));
+    }
+    for (int m = 1; m <= 4; ++m) {
+      const float* in[4];
+      std::vector<float> y(4 * pad), yq(4 * pad);
+      float *out_[4], *outq[4];
+      for (int j = 0; j < m; ++j) in[j] = x.data() + j * k, out_[j] = y.data() + j * pad, outq[j] = yq.data() + j * pad;
+      panel_mm(wp.data(), pad / kPanel, k, in, m, out_);
+      panel_mm(qp.data(), pad / kPanel, k, in, m, outq);
+      for (int j = 0; j < m; ++j) {
+        for (size_t r = 0; r < rows; ++r) {
+          double want = 0, qwant = 0;
+          for (size_t c = 0; c < k; ++c) {
+            want += static_cast<double>(w[r * k + c]) * in[j][c];
+            qwant += static_cast<double>(std::lround(w[r * k + c] * 127)) * in[j][c];
+          }
+          near(out_[j][r], static_cast<float>(want), "panel");
+          near(outq[j][r], static_cast<float>(qwant), "panel int8");
+        }
+      }
+    }
+    near(dot(w.data(), x.data(), k), static_cast<float>(std::inner_product(w.begin(), w.begin() + k, x.begin(), 0.0)), "dot");
+  }
+  {  // softmax, past every vector width
+    std::vector<float> x = a;
+    softmax(x.data(), n);
+    double sum = 0;
+    for (size_t i = 0; i < n; ++i) sum += std::exp(static_cast<double>(a[i]));
+    for (size_t i = 0; i < n; ++i) near(x[i], static_cast<float>(std::exp(static_cast<double>(a[i])) / sum), "softmax");
+  }
+  {  // the attention values' matrix: the transpose of rows that are `stride` apart, past a panel's edge
+    const size_t n = 21, k = 7, stride = 30;
+    const std::vector<float> v = random(k * stride, 1.f, 5), x = random(k, 1.f, 6);
+    std::vector<float> columns, y(panel_rows(n));
+    panel_pack_columns(v.data(), stride, n, k, columns);
+    const float* in = x.data();
+    float* out_ = y.data();
+    panel_mm(columns.data(), panel_rows(n) / kPanel, k, &in, 1, &out_);
+    for (size_t i = 0; i < n; ++i) {
+      double want = 0;
+      for (size_t c = 0; c < k; ++c) want += static_cast<double>(v[c * stride + i]) * x[c];
+      near(y[i], static_cast<float>(want), "values panel");
+    }
+  }
+  if (Wide8::usable(40)) {  // i8mm: int8 rows times 16-bit activations, a subset of the rows, 1-4 rows of x
+    const size_t rows = 21, k = 40;
+    const std::vector<float> w = random(rows * k, 1.f, 11), x = random(4 * k, 3.f, 12), sc = random(rows, 1.f, 13);
+    std::vector<int8_t> q(rows * k);
+    for (size_t i = 0; i < q.size(); ++i) q[i] = static_cast<int8_t>(std::lround(w[i] * 127));
+    const std::vector<uint32_t> ids = {20, 3, 4, 5, 0, 1, 2, 19, 7, 8, 9};
+    const Wide8 wm = Wide8::pack(q.data(), sc.data(), ids.size(), k, ids.data());
+    for (int m = 1; m <= 4; ++m) {
+      const float* in[4];
+      std::vector<float> y(4 * rows);
+      float* out_[4];
+      for (int j = 0; j < m; ++j) in[j] = x.data() + j * k, out_[j] = y.data() + j * rows;
+      wm.mm(in, m, out_);
+      for (int j = 0; j < m; ++j) {
+        for (size_t i = 0; i < ids.size(); ++i) {
+          double want = 0, big = 0;
+          for (size_t c = 0; c < k; ++c) {
+            const double v = static_cast<double>(q[ids[i] * k + c]) * in[j][c];
+            want += v;
+            big = std::max(big, std::fabs(v));
+          }
+          check(std::fabs(out_[j][i] - want * sc[ids[i]]) <= 1e-3 * big * std::fabs(sc[ids[i]]) + 1e-6, "wide int8");
+        }
+      }
+    }
+  }
+  {  // mix: out[j] = sum_d c[d] rows[d][j], then added a second time
+    const std::vector<float> c = random(5, 1.f, 5), rows = random(5 * n, 1.f, 6);
+    mix(c.data(), rows.data(), n, 5, out.data(), n, false);
+    mix(c.data(), rows.data(), n, 5, out.data(), n, true);
+    for (size_t j = 0; j < n; ++j) {
+      double want = 0;
+      for (size_t d = 0; d < 5; ++d) want += static_cast<double>(c[d]) * rows[d * n + j];
+      near(out[j], static_cast<float>(2 * want), "mix");
+    }
+  }
+  {
+    const std::vector<float> w = random(5 * n, 1.f, 9), x = random(5 * n, 1.f, 10);
+    const float* wp[5];
+    const float* xp[5];
+    for (size_t i = 0; i < 5; ++i) wp[i] = w.data() + i * n, xp[i] = x.data() + i * n;
+    taps_sum(wp, xp, 5, n, out.data());
+    for (size_t c = 0; c < n; ++c) {
+      float want = 0;
+      for (size_t i = 0; i < 5; ++i) want += wp[i][c] * xp[i][c];
+      near(out[c], want, "taps_sum");
+    }
+  }
+  {  // one LSTM cell
+    const std::vector<float> g = random(4 * n, 4.f, 7), c0 = random(n, 2.f, 8);
+    std::vector<float> c = c0, h(n);
+    lstm_cell(g.data(), c.data(), h.data(), n);
+    for (size_t j = 0; j < n; ++j) {
+      const double cell = sig(g[n + j]) * c0[j] + sig(g[j]) * std::tanh(g[2 * n + j]);
+      near(c[j], static_cast<float>(cell), "lstm c");
+      near(h[j], static_cast<float>(sig(g[3 * n + j]) * std::tanh(cell)), "lstm h");
+    }
+  }
+  {  // 2 s of silence, 1 s of speech, 3 s of silence, 1 s of speech: 1 s lead, 0.8 + 0.8 s of the pause, the map follows
+    std::vector<bool> v(175, false);
+    for (size_t i = 50; i < 75; ++i) v[i] = true;
+    for (size_t i = 150; i < 175; ++i) v[i] = true;
+    const std::vector<float> fr(175 * kFrame, 0.f);
+    const Compressed c = compress(fr.data(), 175, v, 1000);
+    check(c.map.size() == 25 + 25 + 40 + 25, "compress keeps 1 s before speech and 1.6 s of a long pause");
+    check(c.map.front() == 1000 + 25 && c.map.back() == 1000 + 174, "compress maps kept frames to their places");
+    check(c.audio.size() == c.map.size() * kFrame + kTail, "compress pads 0.8 s");
+  }
+  std::puts("tinyasr self-check OK");
+  return 0;
+}

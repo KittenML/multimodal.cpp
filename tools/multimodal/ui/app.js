@@ -113,6 +113,8 @@ const encoderField = id => {
 const has = (id, tag, encoder) => (encoder = encoderOf(id, tag, encoder)) ? precisionAt(id, tag).text_encoders[encoder].pulled : S.models.get(id).pulled_precisions?.includes(tag) ?? false;
 const needsSetup = (id, p) => !p.available || (p.needs_conversion && !has(id, p.id));
 const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion);
+// The Precision list has those that must be converted in a terminal too: the page says how.
+const offerable = m => m.precisions.filter(p => p.available);
 // The device that runs a model which the server's own choice of hardware cannot: the processor beside an old card, say.
 const otherDevice = m => m.precisions.some(p => p.available) ? undefined : m.devices[0];
 const copyTags = m => m.inputs?.[refRole(m)]?.precisions; // the precisions that copy a voice, where not every one does
@@ -156,6 +158,8 @@ const precisionOf = id => withEncoder(id, precisionAt(id, tagOf(id)));
 // The name that the server gives a download
 const jobOf = (id, p = precisionOf(id)) => `${id}:${p.id}${p.encoder ? "+" + p.encoder : ""}`;
 const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes && Math.max(1, Math.round(bytes / 1e6))) + " MB";
+// One figure for a memory size in GB, the same wherever it is shown: one decimal below 10 GB, else whole.
+const gbFigure = n => n.toFixed(n < 10 ? 1 : 0);
 const listedSize = p => p.download_bytes ? size(p.download_bytes) : ""; // the server leaves it out when it cannot tell
 // Where the server runs this precision by itself: a precision that only the processor can run has its own device.
 const placeOf = (m, p) => p.device ?? m.device;
@@ -165,11 +169,11 @@ const onCard = id => /^(cuda|rocm)/.test(placeOf(S.models.get(id), precisionOf(i
 function short(m, p, memoryOnly = false) {
   const c = S.computer, key = jobOf(m.id, p);
   if (!c) return "";
-  const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => n.toFixed(n < 10 ? 1 : 0) + " GB";
+  const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => gbFigure(n) + " GB";
   const at = placeOf(m, p), card = (c.devices?.find(d => d.id === at) ?? (at === c.device.id ? c.device : null))?.memory_gb, have = card || c.ram_gb, all = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9, need = card && saves(m.id, p) ? Math.min(all, parseFloat(p.offload)) : all;
   if (have && need > have * 1.05 && !(card && at !== "metal" && c.offload)) return at === "metal" ? t("Needs about {0} of memory, and the GPU of this Mac can use {1}.", gb(need), gb(have)) : card
     ? t("Needs about {0} of memory, and this graphics card has {1}.", gb(need), gb(have))
-    : t("Needs about {0} of memory, and this computer has {1}.", gb(need), gb(have));
+    : t("Needs about {0} of memory, and Multimodal.cpp can use {1} here.", gb(need), gb(have));
   return !memoryOnly && bytes > c.disk_free_gb * 1e9 ? t("The download needs {0} of disk space, and {1} are free.", gb(bytes / 1e9), gb(c.disk_free_gb)) : "";
 }
 // Offer a known-fit alternative only before the person has chosen a model in this category.
@@ -1750,6 +1754,7 @@ function drawDock() {
   }
   const failed = S.problem ?? (remote ? null : job?.state === "failed" ? pullProblem(job)
     : p.missing_runner ? {message: setupLabel(p), hint: elsewhere ? hint : t("Install a package that includes the engine for this model.")}
+    : p.available && p.needs_conversion && !has(m.id, p.id) ? {message: t("Model conversion required."), hint: t("For instructions, run {0}", prepareCommand(model, p))}
     : needsSetup(m.id, p) ? {message: t("This model cannot be downloaded here."), hint}
     : p.prepared === false ? {message: t("Set up {0} for {1}.", model.name, placeOf(model, p) === "cpu" ? t("the processor") : deviceName(placeOf(model, p))),
       hint: t("For instructions, run {0}", prepareCommand(model, p))} : null);
@@ -2234,7 +2239,7 @@ async function showHow(id, remote) {
     : !p.available ? setupLabel(p)
     : installed ? t("Ready") : prepare ? t("Follow the setup instructions from pull before running.")
     : t("{0} before running.", load(p));
-  const facts = [!other && p.id, deviceName(device), !other && p.memory_gb && t("about {0} GB of memory", p.memory_gb)].filter(Boolean);
+  const facts = [!other && p.id, deviceName(device), !other && p.memory_gb && t("about {0} GB of memory", gbFigure(p.memory_gb))].filter(Boolean);
   const license = /^https:\/\//.test(m.license_url) ? `<a href="${esc(m.license_url)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
   const canUse = (remote ? cloud.opened && cloud.models.has(id) : installed)
     && !(m.kind === "transcription" && S.files.length);
@@ -2264,7 +2269,12 @@ const loadedOn = () => (S.loaded?.models ?? []).map(x => `${x.id} ${x.device}`).
 const placesOf = m => (S.loaded?.models ?? []).filter(x => x.id.split(":")[0] === m.id).map(x => t("{0} on {1}", x.id.split(":")[1], deviceName(x.device))).join(", ");
 // Whether a precision fits here, by the same figures as the warning. Nothing where they are not known.
 const fitMark = (m, p) => short(m, p) ? t("too large") : S.computer?.ram_gb && (p.memory_gb || p.download_bytes) ? t("fits") : "";
-const precisions = (m, at = "p-" + m.id) => usable(m).length ? `<select id="${esc(at)}" data-precision="${esc(m.id)}" aria-label="${esc(t("Precision of {0}", m.name))}">${usable(m).map(p => withEncoder(m.id, p)).map(p => `<option value="${esc(p.id)}" ${p.id === tagOf(m.id) ? "selected" : copying(m.id)?.includes(p.id) === false ? "disabled" : ""}>${esc([p.id, p.download_bytes && size(p.download_bytes), fitMark(m, p)].filter(Boolean).join(", "))}</option>`).join("")}</select>` : "<span></span>";
+const precisions = (m, at = "p-" + m.id) => {
+  const options = offerable(m).map(p => withEncoder(m.id, p)), text = p => esc([p.id, p.download_bytes && size(p.download_bytes), fitMark(m, p), p.needs_conversion && !has(m.id, p.id) && t("needs conversion")].filter(Boolean).join(", "));
+  // The only precision is shown as text: a drop-down with one choice looks as if choices are missing.
+  if (options.length === 1) return `<span id="${esc(at)}">${text(options[0])}</span>`;
+  return options.length ? `<select id="${esc(at)}" data-precision="${esc(m.id)}" aria-label="${esc(t("Precision of {0}", m.name))}">${options.map(p => `<option value="${esc(p.id)}" ${p.id === tagOf(m.id) ? "selected" : copying(m.id)?.includes(p.id) === false ? "disabled" : ""}>${text(p)}</option>`).join("")}</select>` : "";
+};
 function encoders(m) {
   const tag = tagOf(m.id), {text_encoder: own, text_encoders: all} = precisionAt(m.id, tag), now = encoderOf(m.id, tag) || own;
   return all ? `<label>${t("Text encoder")}<select id="e-${esc(m.id)}" data-encoder="${esc(m.id)}" aria-describedby="encoder-help">${Object.entries(all).map(([name, {file_bytes}]) => `<option value="${esc(name)}" ${name === now ? "selected" : ""}>${esc(name)}${file_bytes ? ", " + size(file_bytes) : ""}</option>`).join("")}</select></label><p class="dim" id="encoder-help">${t("It reads your prompt. A smaller one needs less memory.")}</p>` : "";
@@ -2282,9 +2292,9 @@ function modelRow(m) {
     : S.asking === key ? `${esc(t("Delete {0}?", part ? size(part) : p.download_bytes ? size(p.download_bytes) : tag))} <button type="button" id="b-${k}" class="danger" data-delete="${k}">${t("Delete")}</button><button type="button" data-act="keep">${t("Keep")}</button>`
     : has(m.id, tag) ? `<button type="button" class="quiet" id="b-${k}" data-ask="${k}">${t("Delete")}</button>${blocked(p) ? !p.available ? `<span>${deviceHint}</span>` : `<span>${t("For instructions, run {0}", `<code>${esc(prepareCommand(m, p))}</code>`)}</span>` : m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}">${t("Use")}</button>` : ""}`
     : (held ? `<button type="button" class="quiet" id="x-${k}" data-ask="${k}">${t("Delete")}</button>` : "") + (p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${esc(get)}"${changingDevice(m.id) ? " disabled" : ""}>${part ? t("Resume") : t("Download")}</button>`
-    : `<span>${!p.available ? deviceHint : usable(m).length || !p.needs_conversion ? t("Not for this device") : `${t("In a terminal:")} <code>multimodal pull ${esc(m.id)}</code>`}</span>`);
+    : `<span>${!p.available ? deviceHint : t("For instructions, run {0}", `<code>${esc(prepareCommand(m, p))}</code>`)}</span>`);
   const sound = videoSoundKey(m);
-  const about = [sound !== "Video only" && KIND[m.kind], t(sound), m.license, p.memory_gb && (p.minimum_memory_gb ? t("about {0} to {1} GB of memory", p.minimum_memory_gb.toFixed(1), p.memory_gb.toFixed(1)) : t("about {0} GB of memory", p.memory_gb.toFixed(1))), m.gated && t("needs approval on Hugging Face")].filter(Boolean).join(", ");
+  const about = [sound !== "Video only" && KIND[m.kind], t(sound), m.license, p.memory_gb && (p.minimum_memory_gb ? t("about {0} to {1} GB of memory", gbFigure(p.minimum_memory_gb), gbFigure(p.memory_gb)) : t("about {0} GB of memory", gbFigure(p.memory_gb))), m.gated && t("needs approval on Hugging Face")].filter(Boolean).join(", ");
   const warn = usable(m).length ? advice(m) : "", elsewhere = !blocked(p) && placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu";
   const loaded = placesOf(m), there = cloud.models.has(m.id), tags = !cloud.opened ? "" : (ready(m.id, false) ? ` <em class="tag">${t("Runs here")}</em>` : "") + (there ? ` <em class="tag">${t("Cloud")}</em>` : "");
   const remote = there && m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}" data-cloud="on">${t("Use in cloud")}</button>` : "";

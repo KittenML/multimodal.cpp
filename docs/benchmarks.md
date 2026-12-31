@@ -56,6 +56,7 @@ Open a model for its chart and exact numbers on every device.
 | [KittenASR Tiny](benchmarks/kittenasr-tiny.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 5950X | M6 Mac CPU, M6 Mac GPU | Galaxy S25 |
 | [KittenASR Small Enhanced](benchmarks/kittenasr-small-enhanced.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 5950X | M6 Mac CPU, M6 Mac GPU | – |
 | [KittenASR Medium Enhanced](benchmarks/kittenasr-medium-enhanced.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 5950X | M6 Mac CPU, M6 Mac GPU | – |
+| [TinyASR](benchmarks/tinyasr.md) | RTX 4090, RTX 3060 | RX 7900 XTX | EPYC 9474F, GB10 ARM | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 
 ### Sound classification
 

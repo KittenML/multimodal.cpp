@@ -115,6 +115,39 @@ namespace {
   throw CliError(1, std::move(message), std::move(hint));
 }
 
+// How many letters to add, remove or change to turn one name into the other.
+std::size_t edits(std::string_view a, std::string_view b) {
+  std::vector<std::size_t> row(b.size() + 1);
+  for (std::size_t j = 0; j <= b.size(); ++j) row[j] = j;
+  for (std::size_t i = 1; i <= a.size(); ++i) {
+    std::size_t diagonal = row[0];
+    row[0] = i;
+    for (std::size_t j = 1; j <= b.size(); ++j) {
+      const auto above = row[j];
+      row[j] = std::min({above + 1, row[j - 1] + 1, diagonal + (a[i - 1] != b[j - 1])});
+      diagonal = above;
+    }
+  }
+  return row.back();
+}
+
+// The commands one slip away from what was typed: a letter more, less or other, or two letters swapped.
+std::string command_hint(std::string typed) {
+  std::string found;
+  if (typed.size() >= 3 && typed.size() <= 8) {
+    for (const std::string_view name : {"run", "listen", "pull", "list", "show", "rm", "serve", "ps", "stop", "mcp", "ui"}) {
+      bool close = edits(typed, name) == 1;
+      for (std::size_t i = 1; !close && i < typed.size(); ++i) {
+        auto swapped = typed;
+        std::swap(swapped[i - 1], swapped[i]);
+        close = swapped == name;
+      }
+      if (close) found += (found.empty() ? "did you mean multimodal " : " or multimodal ") + std::string(name);
+    }
+  }
+  return found.empty() ? "see: multimodal --help" : found + "? See: multimodal --help";
+}
+
 int number(std::string_view value, const std::string& flag, int low, int high) {
   int n = 0;
   auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), n);
@@ -825,7 +858,8 @@ CliOptions parse_cli(int argc, char** argv) {
   const bool router = stop || options.command == "ps";  // talks to a running serve
   const bool model_command = run || listen || options.command == "pull" || options.command == "rm" ||
                              options.command == "show";
-  if (!model_command && !serve && !list && !router && options.command != "mcp") usage("unknown command '" + options.command + "'");
+  if (!model_command && !serve && !list && !router && options.command != "mcp")
+    usage("unknown command '" + options.command + "'", command_hint(options.command));
   bool literal = false;
   for (int i = 2; i < argc; ++i) {
     std::string arg = argv[i];
@@ -1869,22 +1903,6 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
             << (free_memory ? " free" : "");
   if (!alternatives.empty()) std::cerr << " (try " << joined(alternatives, " or ") << ")";
   std::cerr << '\n';
-}
-
-// How many letters to add, remove or change to turn one name into the other.
-static std::size_t edits(std::string_view a, std::string_view b) {
-  std::vector<std::size_t> row(b.size() + 1);
-  for (std::size_t j = 0; j <= b.size(); ++j) row[j] = j;
-  for (std::size_t i = 1; i <= a.size(); ++i) {
-    std::size_t diagonal = row[0];
-    row[0] = i;
-    for (std::size_t j = 1; j <= b.size(); ++j) {
-      const auto above = row[j];
-      row[j] = std::min({above + 1, row[j - 1] + 1, diagonal + (a[i - 1] != b[j - 1])});
-      diagonal = above;
-    }
-  }
-  return row.back();
 }
 
 std::string first_model(const Catalog& catalog, std::string_view kind) {

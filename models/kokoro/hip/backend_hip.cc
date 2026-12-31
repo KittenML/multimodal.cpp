@@ -15,7 +15,7 @@
 //   "default_voice": "af_heart", "max_batch": 64, "microbatch": 8, "arena_mb": 64 (the activation arena at
 //   start; it grows to what the batches need), "warmup": 1 (runs before the first request: one sentence alone, then
 //   batches of 8, which make every idle server hold a batch's arena from the start),
-//   "verify_sha256": true, "max_input_chars": 100000,
+//   "verify_sha256": true (false: the file is read ahead), "max_input_chars": 100000,
 //   "coalesce_ms": 0    engine waits up to this long for requests already in the G2P stage to join a batch (0 = off)
 #include <hip/hip_runtime_api.h>
 
@@ -38,6 +38,7 @@
 #include "../prosody_only.h"
 #include "../backend.h"
 #include "kokoro_hip.h"
+#include "vc/read_ahead.h"
 
 namespace mm_kokoro {
 
@@ -612,8 +613,11 @@ Status make_hip_instance(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelIn
   if (!vc::json::parse(ctx.options_json, &opt, &perr)) return Status::Error(MM_ERR_INVALID_ARGUMENT, "options_json: " + perr, "options_json");
   const std::string dir = ctx.desc->pack;
   const bool gguf = dir.size() > 5 && dir.compare(dir.size() - 5, 5, ".gguf") == 0;  // the GGUF pack (gguf_pack.h)
+  const bool verify = opt.bool_or("verify_sha256", true);
+  vc::ReadAhead ahead;  // the check reads the whole file into memory; without it, this does while the engine starts
+  if (gguf && !verify) ahead.start({{std::filesystem::u8path(dir)}});
   Pack pack;
-  Status s = load_pack(dir, opt.bool_or("verify_sha256", true), opt.string_or("default_voice", "af_heart"), &pack);
+  Status s = load_pack(dir, verify, opt.string_or("default_voice", "af_heart"), &pack);
   if (!s.ok()) return s;
   if (ctx.desc->revision && *ctx.desc->revision && pack.revision != ctx.desc->revision)
     return Status::Error(MM_ERR_INTEGRITY, "kokoro pack revision " + pack.revision + " != requested " + ctx.desc->revision, "revision");

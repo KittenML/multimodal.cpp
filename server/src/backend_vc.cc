@@ -440,9 +440,9 @@ class VcBackend final : public Backend {
 
   Error submit_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle, bool stream) {
     if (stopping_) return unavailable_error("model is shutting down");
-    // Whisper and Cohere Transcribe decode with a beam.
+    // Whisper, Cohere Transcribe and TinyASR decode with a beam.
     const bool cohere = plugin_.starts_with("cohere-transcribe-");
-    const bool beam = plugin_ == "whisper-turbo" || cohere;
+    const bool beam = plugin_ == "whisper-turbo" || plugin_ == "tinyasr" || cohere;
     if (!beam && p.beam_size != 0)
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", "beam_size");

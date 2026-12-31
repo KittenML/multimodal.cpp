@@ -17,7 +17,7 @@
 // Options (mm_model_desc.options_json), all optional:
 //   "instances": K executors (default = threads budget), "threads": OpenMP budget (default = CPUs in the process
 //   affinity mask), "adaptive": true, "g2p_instances": 2, "g2p_langs": "a", "g2p_cmd": [...],
-//   "default_voice": "af_heart", "warmup": 0, "verify_sha256": true, "max_input_chars": 100000
+//   "default_voice": "af_heart", "warmup": 0, "verify_sha256": true (false: the file is read ahead), "max_input_chars": 100000
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -47,6 +47,7 @@
 #include "../backend.h"
 #include "../prosody_only.h"
 #include "engine/mm_kokoro.h"
+#include "vc/read_ahead.h"
 
 namespace mm_kokoro {
 
@@ -594,8 +595,11 @@ Status make_cpu_instance(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelIn
   if (!vc::json::parse(ctx.options_json, &opt, &perr)) return Status::Error(MM_ERR_INVALID_ARGUMENT, "options_json: " + perr, "options_json");
   const std::string dir = ctx.desc->pack;
   const bool gguf = dir.size() > 5 && dir.compare(dir.size() - 5, 5, ".gguf") == 0;  // the GGUF pack (gguf_pack.h)
+  const bool verify = opt.bool_or("verify_sha256", true);
+  vc::ReadAhead ahead;  // the check reads the whole file into memory; without it, this does while the engine starts
+  if (gguf && !verify) ahead.start({{std::filesystem::u8path(dir)}});
   Pack pack;
-  Status s = load_pack(dir, opt.bool_or("verify_sha256", true), opt.string_or("default_voice", "af_heart"), &pack);
+  Status s = load_pack(dir, verify, opt.string_or("default_voice", "af_heart"), &pack);
   if (!s.ok()) return s;
   if (ctx.desc->revision && *ctx.desc->revision && pack.revision != ctx.desc->revision)
     return Status::Error(MM_ERR_INTEGRITY, "kokoro pack revision " + pack.revision + " != requested " + ctx.desc->revision, "revision");

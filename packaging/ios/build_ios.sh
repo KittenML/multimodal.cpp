@@ -17,7 +17,7 @@
 #   kokoro, turbo, ggml-tts -> ggml-tts; qwen-tts -> qwen-native; gguf-asr -> speech; whisper; indic; kitten-asr;
 #   cohere-asr (Cohere Transcribe 2.0 and Nano, Nemotron 3.5 ASR, AST AudioSet, Moonshine Streaming, WeSpeaker and
 #   Nemotron 3 Diarization; runner on ggml 4b32604);
-#   kitten2 (KittenTTS 2 ternary; runner on ggml 4b32604)
+#   kitten2 (KittenTTS 2 ternary; runner on ggml 4b32604); tinyasr (TinyASR; runner on ggml 4b32604)
 # Needs: cmake >= 3.28, ninja, git, an iPhoneOS SDK (IOS_SDK), clang (Linux: LLVM 19 + lld; macOS: Xcode), rcodesign or codesign.
 # The runner frameworks also need header-only Boost >= 1.74 and nlohmann/json in their own prefixes (IOS_BOOST_INCLUDE,
 # IOS_JSON_INCLUDE): never point an iPhone build at the host's /usr/include.
@@ -57,7 +57,7 @@ if [[ $route == framework ]]; then
     kokoro|turbo|ggml-tts) route=ggml-tts ;;
     qwen-tts) route=qwen-native ;;
     gguf-asr) route=speech ;;
-    whisper|indic|kitten-asr|kitten-tts|kitten2|sano|vieneu|mithi|image|cohere-asr) route=$framework ;;
+    whisper|indic|kitten-asr|kitten-tts|kitten2|sano|vieneu|mithi|image|cohere-asr|tinyasr) route=$framework ;;
     video) route=video ;;
     *) echo "no iPhone route for runner $framework" >&2; exit 2 ;;
   esac
@@ -345,18 +345,18 @@ sano|vieneu|mithi)
       args=(-DMM_MITHI_PHONE=ON -DMM_MITHI_NO_CPU=ON -DMFE_BUILD_GPL_HELPER=OFF -DENABLE_OPENMP=OFF -DENABLE_NATIVE_ARCH=OFF)
       [ -d "$repo/models/mithi/phone/third_party/sources" ] || bash "$repo/models/mithi/phone/third_party/fetch.sh" ;;
   esac ;;
-cohere-asr|kitten2)
-  # Cohere Transcribe 2.0 and Nano, and KittenTTS 2 ternary: the shared ggml revision as static iOS libraries with
+cohere-asr|kitten2|tinyasr)
+  # Cohere Transcribe 2.0 and Nano, KittenTTS 2 ternary and TinyASR: the shared ggml revision as static iOS libraries with
   # Metal, the Arm CPU backend and Accelerate. The plugins link them through find_package(ggml).
   [[ -n $framework ]] || { echo "$route is a runner framework: use $0 app OUT $route" >&2; exit 2; }
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
   # The patches stack (the Metal encoder ones change lines that the earlier ones add), so a checkout takes the set once.
   # Its stamp names the set: a checkout with another set, or part of one, is refused rather than built.
-  set_id=$(cat "$repo/tools"/ggml_{arm_f16_f32,arm_bf16,cpu_repack,cpu_attention_tiles,alloc_topology,metal_on_demand,metal_report_failure,metal_cpy,metal_fa_sg,metal_mul_mat_tail,metal_encoder_a19}.patch | git hash-object --stdin)
+  set_id=$(cat "$repo/tools"/ggml_{arm_f16_f32,arm_bf16,cpu_repack,cpu_q4_0_vnni,cpu_attention_tiles,alloc_topology,metal_on_demand,metal_report_failure,metal_cpy,metal_fa_sg,metal_mul_mat_tail,metal_encoder_a19}.patch | git hash-object --stdin)
   if [[ "$(cat "$S/cohere-ggml/.mm-patches" 2>/dev/null)" != "$set_id" ]]; then
     ! grep -q GGML_TENSOR_FLAG_METAL_ENCODER "$S/cohere-ggml/include/ggml.h" ||
       { echo "$S/cohere-ggml has another set of patches: delete it and run again" >&2; exit 1; }
-    for patch in ggml_arm_f16_f32 ggml_arm_bf16 ggml_cpu_repack ggml_cpu_attention_tiles ggml_alloc_topology; do
+    for patch in ggml_arm_f16_f32 ggml_arm_bf16 ggml_cpu_repack ggml_cpu_q4_0_vnni ggml_cpu_attention_tiles ggml_alloc_topology; do
       git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
         git -C "$S/cohere-ggml" apply "$repo/tools/$patch.patch"
     done
@@ -373,6 +373,7 @@ cohere-asr|kitten2)
     -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/cohere-ggml"
   cmake --build "$out/b-cohere-ggml" --target install --parallel "$J"
   models='stub;cohere_asr;moonshine_asr;nemotron_asr;ast_audioset;wespeaker;nemotron_diar'; args=("-DCMAKE_PREFIX_PATH=$out/sdk/cohere-ggml"); libs=()
+  if [[ $route == tinyasr ]]; then models='stub;tinyasr'; fi
   if [[ $route == kitten2 ]]; then
     cmake -S "$repo/models/kitten_tts/kt2n/text_deps" -B "$out/b-kt2n-text" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release \
       "-DCMAKE_INSTALL_PREFIX=$out/sdk/kt2n-text"
@@ -447,7 +448,7 @@ video)
 *) echo "unknown route $route"; exit 2 ;;
 esac
 if [[ $route != kitten-asr && $route != kitten-tts && $route != sano && $route != vieneu && $route != mithi &&
-      $route != cohere-asr && $route != kitten2 ]]; then
+      $route != cohere-asr && $route != kitten2 && $route != tinyasr ]]; then
   libs+=("$L/libggml.a" "$L/libggml-metal.a" "$L/libggml-blas.a" "$L/libggml-cpu.a" "$L/libggml-base.a")
 fi
 if [[ -n $framework ]]; then

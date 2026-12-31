@@ -13,6 +13,7 @@
 #include "vc/platform.h"
 #include "vc/platform/cpu_features.h"
 #include "vc/registry.h"
+#include "vc/split_audio.h"
 
 #include <algorithm>
 #include <chrono>
@@ -43,7 +44,6 @@ constexpr size_t kMaxSamples = 4ull * 3600 * kSampleRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * kSampleRate;   // live audio that may wait to be transcribed
 constexpr size_t kMinSamples = kSampleRate / 40;           // 25 ms
 constexpr int kGather = 4, kPatience = 4;
-constexpr double kPause = 0.02;  // the speaker has paused where the power is below this much of the speech before it
 
 constexpr size_t kContext = 2 * kSampleRate;  // each side of a possible repeated word
 
@@ -57,7 +57,7 @@ struct Job {
   size_t pieces[4] = {};  // a part that gave no text, in reverse order so the next piece is last
   int retry = 0;
   size_t scanned = 0;      // samples already searched for a pause
-  double heard = 0;        // mean power of the last part that went to the model
+  double quiet = 0;        // less power than this is a pause next to the last part
   int32_t cancellation = MM_OK;
   // The worker's own.
   int slot = -1;
@@ -83,11 +83,11 @@ double power(const float* pcm, size_t n) {
 
 // Whether no 200 ms of what is left of a stream rises out of the pause that its last part ended in: nothing to write.
 // The model writes a filler word for such a rest. Before the first part there is nothing to compare with.
-bool all_pause(const std::vector<float>& pcm, double heard) {
+bool all_pause(const std::vector<float>& pcm, double quiet) {
   constexpr size_t kWindow = kSampleRate / 5, kStep = kSampleRate / 50;
   for (size_t i = 0;; i += kStep) {
     const size_t n = std::min(kWindow, pcm.size() - i);
-    if (power(pcm.data() + i, n) >= kPause * heard) return false;
+    if (power(pcm.data() + i, n) >= quiet) return false;
     if (i + n == pcm.size()) return true;
   }
 }
@@ -118,8 +118,8 @@ size_t pause_in(const Job& job, size_t begin, size_t end) {
   const size_t from = begin + quarter / mm_moonshine::kFrame * mm_moonshine::kFrame;
   float ratio;
   const size_t at = quietest(job.pcm, from, end - quarter, &ratio);
-  if (ratio >= kPause || power(job.pcm.data() + begin, at - begin) < kPause * job.heard ||
-      power(job.pcm.data() + at, end - at) < kPause * job.heard) return 0;
+  if (ratio >= 0.02f || power(job.pcm.data() + begin, at - begin) < job.quiet ||
+      power(job.pcm.data() + at, end - at) < job.quiet) return 0;
   return at;
 }
 
@@ -140,31 +140,32 @@ bool retry_at_pause(Job& job) {
   return true;
 }
 
-// Whether the last 600 ms are quiet against all that came before them: the speaker has paused.
-bool ends_quiet(const std::vector<float>& pcm) {
-  const size_t tail = pcm.size() - kSampleRate * 3 / 5;
-  double head = 0, end = 0;
-  for (size_t i = 0; i < pcm.size(); ++i) (i < tail ? head : end) += pcm[i] * pcm[i];
-  return end * static_cast<double>(tail) < kPause * head * static_cast<double>(pcm.size() - tail);
-}
-
-// How many samples of the job's audio to transcribe now; 0 = wait. A live stream is written part by part: when the
-// speaker pauses, or at its quietest point once 20 s have arrived without a pause.
+// How many samples of the job's audio to transcribe now; 0 = wait. A live stream is written part by part. A part ends in
+// a pause, so that no word is cut: at first the pause has to last 0.4 s, and the longer the part gets, the shorter.
 size_t ready_part(Job& job) {
   if (job.retry) return job.pieces[job.retry - 1];
   const size_t n = job.pcm.size(), longest = static_cast<size_t>(job.max_part_s) * kSampleRate;
-  float ratio = 1.f;
-  if (job.closed) {
-    if (n < kMinSamples) return 0;
-    return n <= longest ? n : quietest(job.pcm, longest / 2, longest, &ratio);
-  }
-  if (!job.stream || n < kSampleRate || n < job.scanned + kSampleRate / 5) return 0;
+  if (job.closed ? n < kMinSamples : !job.stream || n < kSampleRate || n < job.scanned + kSampleRate / 5) return 0;
   job.scanned = n;
-  const size_t cut = std::min<size_t>(20u * kSampleRate, longest);  // where a phrase without a pause is cut
-  if (n < cut && ends_quiet(job.pcm)) return n;  // a phrase of any length, then a pause
-  if (n < std::min<size_t>(4u * kSampleRate, cut)) return 0;
-  const size_t at = quietest(job.pcm, std::min<size_t>(3u * kSampleRate, cut / 2), std::min(n, cut), &ratio);
-  return ratio < 0.02f || n >= cut ? at : 0;
+  const size_t limit = job.closed ? longest : std::min<size_t>(20u * kSampleRate, longest), heard = std::min(n, limit);
+  const vc::Pauses pauses({job.pcm.data(), heard});
+  size_t at = 0;
+  if (!job.closed) {
+    // After a long silence the model can miss the words, so a second or more of it is a part of its own.
+    const size_t silence = pauses.before_sound();
+    const double pause = 0.4 - 0.34 * static_cast<double>(heard) / static_cast<double>(limit);
+    at = silence >= kSampleRate ? silence - kSampleRate / 2
+                                : pauses.longest(0, heard, static_cast<size_t>(pause * kSampleRate));
+    if (!at && n < limit) return 0;
+  } else if (n <= limit) {
+    at = n;
+  }
+  // It has to end now: in the longest pause of its second half, else where that is quietest.
+  float ratio;
+  if (!at) at = pauses.longest(limit / 2, limit, 0);
+  if (!at) at = quietest(job.pcm, limit / 2, limit, &ratio);
+  job.quiet = pauses.quiet();
+  return at;
 }
 
 // Whether a job that no worker holds may have a part to transcribe (ready_part decides).
@@ -512,7 +513,7 @@ class Instance final : public vc::ModelInstance {
           job.cancellation = MM_ERR_DEADLINE_EXCEEDED;
         }
         const bool over = job.closed && job.slot < 0 && !job.retry &&
-                          (job.pcm.size() < kMinSamples || all_pause(job.pcm, job.heard));
+                          (job.pcm.size() < kMinSamples || all_pause(job.pcm, job.quiet));
         if (job.cancellation != MM_OK || over) {
           if (job.slot >= 0) {
             used[job.slot] = false;
@@ -563,7 +564,6 @@ class Instance final : public vc::ModelInstance {
         if (job->max_tokens) job->limit = std::min(job->limit, job->max_tokens);
         used[free] = true;
         copies.emplace_back(job->pcm.begin(), job->pcm.begin() + part);
-        if (!job->retry) job->heard = power(job->pcm.data(), part);  // compare a trailing pause to the whole part
         admitted.push_back(job);
       }
       busy_[lane] = !active.empty() || !admitted.empty();

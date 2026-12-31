@@ -20,6 +20,9 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   (https://mozilla.org/MPL/2.0/). That file is under MPL-2.0; its source is at
   https://github.com/KittenML/multimodal.cpp.
 - The optional Sano distribution is GPL-3.0.
+- TinyASR (models/tinyasr) is a C++ port of the TinyASR runtime
+  (https://github.com/dkaraush/tinyasr), Copyright the tinyasr authors,
+  Apache-2.0; see models/tinyasr/NOTICE.
 - The page of multimodal serve uses the Figtree typeface
   (https://github.com/erikdkennedy/figtree), Copyright 2022 The Figtree Project
   Authors, SIL Open Font License 1.1. See tools/multimodal/ui/OFL.txt, or
