@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Pack the pinned Pokka Mini 1.1 checkpoint for English preset synthesis.
 
-Input is a local bgub/pokka snapshot with the original repository layout.
-The converter reads parameter bytes in their source precision and layout.
+Without arguments it downloads the pinned files from bgub/pokka and writes pokka-mini-<precision>.gguf into
+build/pokka-mini/<precision>/. A local snapshot with the original repository layout can be given instead.
+F32 keeps the parameter bytes in their source precision and layout; F16 and Q8_0 change matrix storage.
 """
 
 import argparse
@@ -252,16 +253,30 @@ def retype_matrices(selected, staging, precision):
     return result
 
 
+def download_snapshot():
+    from huggingface_hub import snapshot_download
+
+    return Path(snapshot_download("bgub/pokka", revision=MODEL_REVISION, allow_patterns=[
+        MODEL_FILE, "pokka-vocos/*", "pokka-mini-q8/config.json", f"{VOICES_DIR}/voices.json",
+        f"{VOICES_DIR}/ATTRIBUTION.md", *(f"{VOICES_DIR}/presets/{voice}.safetensors" for voice in VOICE_SHA256),
+        "frontend/frontend-pin.json", "frontend/tokenizer-v5.json", "frontend/assets/*", "LICENSE"]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("snapshot", type=Path, help="local bgub/pokka snapshot")
-    parser.add_argument("output", type=Path, help="output GGUF file")
+    parser.add_argument("snapshot", type=Path, nargs="?", help="local bgub/pokka snapshot; downloaded without one")
+    parser.add_argument("output", type=Path, nargs="?", help="output GGUF file")
     parser.add_argument("--precision", choices=tuple(STORAGE_TYPES), default="f32")
     args = parser.parse_args()
+    if args.output is None:
+        folder = Path(__file__).resolve().parents[1] / "build" / "pokka-mini" / args.precision
+        folder.mkdir(parents=True, exist_ok=True)
+        args.output = folder / f"pokka-mini-{args.precision}.gguf"
     if args.output.suffix != ".gguf":
         parser.error("output must use the .gguf extension")
 
     try:
+        args.snapshot = args.snapshot or download_snapshot()
         selected = pack_model(args.snapshot)
         voices, registry = pack_voices(args.snapshot)
         kv, arch, vocos = pack_metadata(args.snapshot, registry, args.precision)
@@ -275,6 +290,7 @@ def main():
                 write_gguf(args.output, sorted(staged), kv, types={**TYPES, "Q8_0": 8})
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
+    print(f"FOLDER: {args.output.parent.resolve()}")
 
 
 if __name__ == "__main__":

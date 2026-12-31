@@ -37,6 +37,9 @@ mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audi
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_zonos3_irfft_test SOURCES zonos3_irfft_test.cc LABELS cpu)
 mm_add_test(mm_zonos3_limit_test SOURCES zonos3_limit_test.cc LABELS cpu)
+mm_add_test(mm_pokka_numbers_test SOURCES pokka_numbers_test.cc ../models/pokka_mini/english_numbers.cc
+    ../models/kitten_tts/kt2n/src/textplan/unicode.cc LABELS cpu)
+target_include_directories(mm_pokka_numbers_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src/core)
 # the HIP pool is Linux code: it starts its helpers with pipes and poll
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   mm_add_test(mm_mithi_fe_pool_timeout_test SOURCES mithi_fe_pool_timeout_test.cc ../models/mithi/hip/fe_pool.cc LIBS mm_core_iface LABELS cpu)

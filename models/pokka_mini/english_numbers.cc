@@ -193,6 +193,21 @@ struct Rewrite {
   std::size_t finish;
 };
 
+std::optional<Rewrite> doctor_title_at(std::string_view text, std::size_t i) {
+  if (!text.substr(i).starts_with("Dr.") || (i && text[i - 1] == '_')) return std::nullopt;
+  const auto end = i + 3;
+  const auto next = skip_space(text, end);
+  if (next == end || next == text.size() || text[next] < 'A' || text[next] > 'Z') return std::nullopt;
+
+  if (i && static_cast<unsigned char>(text[i - 1]) >= 0x80) {
+    auto previous = i - 1;
+    while (previous && (static_cast<unsigned char>(text[previous]) & 0xc0) == 0x80) --previous;
+    const auto points = kt2n::textplan::from_utf8(text.substr(previous, i - previous));
+    if (kt2n::textplan::py_isalpha(points.back())) return std::nullopt;
+  }
+  return Rewrite{"Doctor", end};
+}
+
 std::optional<Rewrite> phone_at(std::string_view text, std::size_t i) {
   if (text.size() - i < 12 || text[i + 3] != '-' || text[i + 7] != '-' || !bound(text, i + 12)) return std::nullopt;
   const auto area = text.substr(i, 3);
@@ -201,6 +216,33 @@ std::optional<Rewrite> phone_at(std::string_view text, std::size_t i) {
   if (!std::all_of(area.begin(), area.end(), digit) || !std::all_of(prefix.begin(), prefix.end(), digit)
       || !std::all_of(line.begin(), line.end(), digit)) return std::nullopt;
   return Rewrite{digits(area) + ", " + digits(prefix) + ", " + digits(line), i + 12};
+}
+
+bool duration_delimiter(char ch) {
+  return static_cast<unsigned char>(ch) < 0x80 && !letter(ch) && !digit(ch) && ch != '_';
+}
+
+std::optional<Rewrite> duration_at(std::string_view text, std::size_t start, const Number& hours) {
+  if (hours.sign || !hours.fraction.empty() || hours.whole.size() > 2 ||
+      (start && !duration_delimiter(text[start - 1])) ||
+      (start > 1 && text[start - 1] == '.' && digit(text[start - 2]))) return std::nullopt;
+  const auto h = skip_space(text, hours.finish);
+  if (h == text.size() || text[h] != 'h') return std::nullopt;
+  const auto minute_start = skip_space(text, h + 1);
+  if (text.size() - minute_start < 2 || text[minute_start] < '0' || text[minute_start] > '5' ||
+      !digit(text[minute_start + 1])) return std::nullopt;
+  auto end = minute_start + 2;
+  const auto boundary = [&](std::size_t at) { return at == text.size() || duration_delimiter(text[at]); };
+  const auto suffix = skip_space(text, end);
+  if (text.substr(suffix).starts_with("min") && boundary(suffix + 3)) end = suffix + 3;
+  else if (text.substr(suffix).starts_with('m') && boundary(suffix + 1)) end = suffix + 1;
+  if (!boundary(end)) return std::nullopt;
+
+  const auto h_value = integer(hours.whole);
+  const auto m_value = integer(text.substr(minute_start, 2));
+  auto words = hundreds(h_value) + (h_value == 1 ? " hour" : " hours");
+  if (m_value) add(words, hundreds(m_value));
+  return Rewrite{std::move(words), end};
 }
 
 std::optional<Rewrite> fraction_at(std::string_view text, const Number& n) {
@@ -385,6 +427,7 @@ std::optional<Rewrite> calendar_at(std::string_view text, std::size_t i) {
 
 std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool american) {
   if (i && (letter(text[i - 1]) || digit(text[i - 1]) || text[i - 1] == '/')) return std::nullopt;
+  if (auto title = doctor_title_at(text, i)) return title;
   if (auto currency = currency_at(text, i, american)) return currency;
   if (auto calendar = calendar_at(text, i)) return calendar;
   if (auto date = numeric_date(text, i, american)) return date;
@@ -392,6 +435,7 @@ std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool americ
   if (auto time = time_at(text, i)) return time;
   const auto n = number_at(text, i);
   if (!n) return std::nullopt;
+  if (auto duration = duration_at(text, i, *n)) return duration;
   const auto tail = text.substr(n->finish);
   const auto after_space = skip_space(text, n->finish);
   if (after_space < text.size() && text[after_space] == '%') {

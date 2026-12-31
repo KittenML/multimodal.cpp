@@ -118,7 +118,7 @@ SynthesisRunner::~SynthesisRunner() = default;
 SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml_tensor* voice,
                                            const SynthesisOptions& options, const AudioSink& on_audio,
                                            const CancelCheck& cancelled, std::span<const float> noise,
-                                           const FrameTrace& trace) {
+                                           const FrameTrace& trace, const AudioSink& on_final_audio) {
   const auto length = check_request(tokens, voice, options, noise);
   if (!on_audio) throw std::invalid_argument("Pokka Mini needs an audio callback");
   std::lock_guard lock(data_->mutex);
@@ -156,12 +156,13 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
   std::array<float, kWidth> last;
   std::vector<float> pending;
   bool speech = false;
-  const auto emit = [&](const std::vector<float>& wave) {
+  const auto emit = [&](const std::vector<float>& wave, bool final = false) {
     if (wave.empty()) return;
     if (stats.samples == 0) stats.ttfa_ms = elapsed_ms(started);
     stats.samples += static_cast<int64_t>(wave.size());
     if (!speech && (stats.frames >= kMaxOnsetStep || speech_energy(wave))) speech = true;
-    if (!on_audio(wave)) stats.cancelled = true;
+    const auto& sink = final && on_final_audio ? on_final_audio : on_audio;
+    if (!sink(wave)) stats.cancelled = true;
   };
 
   for (int32_t frame = 0; frame < options.max_frames && !stats.cancelled; ++frame) {
@@ -206,7 +207,7 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
   }
   if (cancelled && cancelled()) stats.cancelled = true;
   if (!stats.cancelled && !pending.empty()) emit(decoder.push(pending));
-  if (!stats.cancelled) emit(decoder.finish());
+  if (!stats.cancelled) emit(decoder.finish(), true);
   stats.total_ms = elapsed_ms(started);
   return stats;
 }

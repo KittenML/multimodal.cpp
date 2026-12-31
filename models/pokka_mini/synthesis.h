@@ -44,9 +44,11 @@ class SynthesisRunner {
 
   // Emits mono PCM in order. A false sink return or a true cancellation check
   // stops before the next decode step. An optional noise fixture overrides RNG.
+  // When supplied, on_final_audio receives the decoder flush instead of on_audio.
   SynthesisStats synthesize(std::span<const int32_t> tokens, ggml_tensor* voice, const SynthesisOptions& options,
                              const AudioSink& on_audio, const CancelCheck& cancelled = {},
-                             std::span<const float> noise = {}, const FrameTrace& trace = {});
+                             std::span<const float> noise = {}, const FrameTrace& trace = {},
+                             const AudioSink& on_final_audio = {});
 
  private:
   struct Data;
