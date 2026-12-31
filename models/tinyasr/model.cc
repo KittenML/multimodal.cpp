@@ -184,6 +184,33 @@ void attention_op(ggml_tensor* dst, int ith, int nth, void*) {
   }
 }
 
+// The convolution module's two parts added, y = causal + chunk * (1 + edge weights), where the model scales the first
+// and last `k` frames per channel. As ggml ops the factor is a [d, t] input per module, held by the model code and
+// again by the graph.
+struct Edges {
+  const float* scale;  // left then right edge, each k x d
+  int64_t k;
+};
+void edge_op(ggml_tensor* dst, const ggml_tensor* causal, const ggml_tensor* chunk, int ith, int nth, void* params) {
+  const Edges& e = *static_cast<const Edges*>(params);
+  const int64_t d = dst->ne[0], t = dst->ne[1], k = e.k;
+  for (int64_t i = t * ith / nth; i < t * (ith + 1) / nth; ++i) {
+    const float *a = row(causal, i), *b = row(chunk, i);
+    float* out = row(dst, i);
+    const int64_t l = (t < k || i < k) ? i : -1, r = t < k ? k - t + i : (i >= t - k ? i - (t - k) : -1);
+    if (l < 0 && r < 0) {
+      for (int64_t j = 0; j < d; ++j) out[j] = a[j] + b[j];
+      continue;
+    }
+    for (int64_t j = 0; j < d; ++j) {
+      float factor = 1.f;
+      if (l >= 0) factor += e.scale[l * d + j];
+      if (r >= 0) factor += e.scale[(k + r) * d + j];
+      out[j] = a[j] + b[j] * factor;
+    }
+  }
+}
+
 // y = x W^T for int8 W with 16-bit activations (Wide8), split over the rows of x.
 void wide_op(ggml_tensor* dst, int ith, int nth, void* weights) {
   const Wide8& w = *static_cast<const Wide8*>(weights);
@@ -363,6 +390,7 @@ struct Graph {
   std::vector<std::pair<ggml_tensor*, std::vector<float>*>> out;
   std::array<ConvOp, 3> conv_ops{};  // read while the graph runs, like norms
   std::deque<Norm> norms{};
+  std::deque<Edges> edges{};
 
   ggml_tensor* input(std::vector<float> v, int64_t a, int64_t b = 1, int64_t d = 1) {
     ggml_tensor* t = ggml_new_tensor_3d(c, GGML_TYPE_F32, a, b, d);
@@ -453,7 +481,7 @@ struct Graph {
 #ifdef TA_NEON
       return a;
 #else
-      return ggml_soft_max(c, a);
+      return ggml_soft_max_inplace(c, a);  // the scores are not read again: one [tk, t, heads] less
 #endif
     }
     ggml_tensor* m = ggml_mul_mat(c, proj, p);  // [np, t, heads]
@@ -608,6 +636,10 @@ struct Graph {
     // chunkwise part: centred kernel inside this chunk, zero outside, edge scaled
     ggml_tensor* chunk = ggml_add(c, depthwise(gated, weight(name + ".chunk.w"), static_cast<int>(lp)), weight(name + ".chunk.b"));
     const std::vector<float>& scale = w.host(name + ".scale");  // left then right edge, each k x d
+    if (cpu) {
+      ggml_tensor* sum = ggml_map_custom2(c, causal, chunk, edge_op, GGML_N_TASKS_MAX, &edges.emplace_back(Edges{scale.data(), k}));
+      return linear(swoosh(sum, kSwooshR), name + ".out");
+    }
     std::vector<float> factor(static_cast<size_t>(d * t), 1.f);
     for (int64_t i = 0; i < t; ++i) {
       const int64_t l = (t < k || i < k) ? i : -1, r = t < k ? k - t + i : (i >= t - k ? i - (t - k) : -1);
@@ -666,7 +698,8 @@ struct Graph {
         ggml_tensor* z = linear(x, name + ".nonlin.in");
         ggml_tensor* xs = mul_tanh(channels(z, hid, hid), channels(z, 0, hid));
         xs = with_cache(xs, st ? &st->nonlin : nullptr, left);
-        ggml_tensor* head0 = ggml_cont(c, ggml_view_2d(c, aw, tk, t, aw->nb[1], 0));
+        ggml_tensor* head0 = ggml_view_2d(c, aw, tk, t, aw->nb[1], 0);
+        if (!cpu) head0 = ggml_cont(c, head0);  // the CPU kernel reads rows through the view
         ggml_tensor* o = weighted(head0, xs, hid, 1);
         o = ggml_mul(c, o, channels(z, 2 * hid, hid));
         x = ggml_add(c, x, linear(o, name + ".nonlin.out"));
