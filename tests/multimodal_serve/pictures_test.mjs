@@ -321,7 +321,8 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
   Object.assign(globalThis, {inCloud: () => false, sentDevice: () => ({device: "cuda:0"}), params: m => S.values[m.id]?.mask_only ? {mask_only: true} : {}, placed: (m, set) => ({name: m.name, set}), keyOf: id => id,
     quote: text => /^[\w.:-]+$/.test(text) ? text : `'${text}'`, curl: () => "curl", location: {origin: "http://127.0.0.1:8080"}, tool: name => name + " ",
     $: query => query === "#stage canvas" || query === "img" ? null : element, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name]?.default ?? "", createImageBitmap: async () => ({width: 300, height: 200}), manifest: async () => cut, keep: async () => {}, select() {},
-    api: async (path, {body}) => { sent.push([path, body]); return {}; }, eventsOf: async function* () { yield {b64_json: "AA=="}; }});
+    api: async (path, {body}) => { sent.push([path, body]); return {}; }, eventsOf: async function* () { yield {b64_json: "AA=="}; },
+    OffscreenCanvas: class { getContext() { return {drawImage() {}}; } async convertToBlob({type}) { return new Blob(["redrawn"], {type}); } }});
   S.manifests[cut.id] = cut;
   S.models.set(cut.id, cut);
   Object.assign(S, {kind: "image", takes: [], values: {}, before: {}, runOn: {}, image: {model: cut.id, refs: {}, on: null}});
@@ -349,7 +350,14 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
   assert.equal(pictureCommand(mask, cut, "API"), "curl http://127.0.0.1:8080/v1/images/edits -F model=birefnet-lite -F device=cuda:0 -F mask_only=true -F 'image=@cat.png'");
   assert.deepEqual([pictureTools(whole), pictureTools(mask)], ["edit video save ", "edit save "]);
   assert.doesNotMatch(pictureFacts(whole), /seed/);
-  Object.assign(globalThis, Object.fromEntries(["value", "params", "sentDevice", "placed", "keyOf", "quote", "tool", "select", "api", "eventsOf", "inCloud"].map(name => [name, before[name]])));
+  // The route reads PNG and JPEG only: what else the browser can read is sent as a PNG.
+  Object.assign(S, {takes: [], values: {}, image: {model: cut.id, refs: {}, on: null}});
+  await addRefs([new File(["webp"], "sign.webp", {type: "image/webp"})]);
+  await create();
+  await new Promise(done => setTimeout(done, 20));
+  const redrawn = sent.at(-1)[1].get("image");
+  assert.deepEqual([redrawn.name, redrawn.type, await redrawn.text()], ["sign.webp", "image/png", "redrawn"]);
+  Object.assign(globalThis, Object.fromEntries(["value", "params", "sentDevice", "placed", "keyOf", "quote", "tool", "select", "api", "eventsOf", "inCloud", "OffscreenCanvas"].map(name => [name, before[name]])));
 }
 
 globalThis.$ = query => query === "#stage canvas" || query === "img" ? null : element;

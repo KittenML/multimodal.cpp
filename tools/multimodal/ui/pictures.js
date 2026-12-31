@@ -454,11 +454,17 @@ function cutOut(m) {
   for (const ref of pictures)
     add({kind: "image", cutout: true, text: ref.name, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...set}, there), values: {...S.values[m.id]}, refs: {image: [ref]}, format: "png", width: ref.width, height: ref.height});
 }
-// The route of the model takes the file itself: it goes unchanged, and may be as large as the server's 25 MB.
-function upload(take) {
+// The route of the model takes the file itself: a PNG or a JPEG goes unchanged, and may be as large as curl may send.
+// It reads no other kind, so what else the browser reads goes as a PNG of the same size.
+async function upload(take) {
   const form = new FormData(), [{blob, name}] = take.refs.image;
   for (const [field, v] of Object.entries({model: take.key, ...sentDevice(take), ...take.set, stream: true})) form.append(field, v);
-  form.append("image", blob, name);
+  let picture = blob;
+  if (!/^image\/(png|jpeg)$/.test(blob.type)) {
+    const image = await drawn(blob);
+    picture = await cut(image, image.width, image.height, image.width, image.height).convertToBlob({type: "image/png"});
+  }
+  form.append("image", picture, name);
   return form;
 }
 export async function create() {
@@ -557,7 +563,7 @@ async function work() {
     if (take.cloud) {
       const [path, body] = cloudRequest(m, {prompt: take.cutout ? undefined : take.text, params: {...take.set, stream: true}, inputs});
       response = await cloudFetch(path, {body, signal: job.stop.signal, take});
-    } else if (own) await asked, response = await api("/v1/images/edits", {body: upload(take), signal: job.stop.signal});
+    } else if (own) await asked, response = await api("/v1/images/edits", {body: await upload(take), signal: job.stop.signal});
     else await asked, response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
     for await (const event of eventsOf(response)) {
       if (event.error) {
