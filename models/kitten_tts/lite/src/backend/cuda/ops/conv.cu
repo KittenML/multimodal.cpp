@@ -636,7 +636,9 @@ void cuda_conv1d_int8_nhwc(
     const bool use_int8_tc = cublas_int8_tc_supported(C_out, T_out, K);  // decided on the whole layer
     // Blocks of output rows, so the im2col scratch does not grow with the length. Every step works row by row, so the
     // values do not depend on the block size. A block is a multiple of 4 rows; the last one never holds one row.
-    const size_t row_bytes = (size_t)K * (sizeof(float) + 1) + sizeof(float) + (size_t)N_pad * sizeof(int32_t);
+    // one row: im2col, its int8 copy and its max, then the int32 sums or (FP32 fallback) the int8 copy as FP32 again
+    const size_t row_bytes = (size_t)K * (sizeof(float) + 1) + sizeof(float) +
+                             (use_int8_tc ? (size_t)N_pad * sizeof(int32_t) : (size_t)K * sizeof(float));
     const int block_rows = (int)std::max<size_t>(8, (kCudaInt8BlockBytes / row_bytes) & ~size_t(3));
     float* const out_base = output;
 
