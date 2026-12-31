@@ -88,7 +88,7 @@ After that, `multimodal list` shows the model as pulled and `run` works as usual
 
 ## Models
 
-Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2.5-distilled`). `multimodal` refuses it before it downloads anything.
+Every catalog model runs on the phone's CPU except ACE-Step and the distilled LTX-2.5 (`ltx-2.5-distilled`). `multimodal` refuses the distilled LTX-2.5 before it downloads anything.
 
 | Kind | Models |
 |---|---|
