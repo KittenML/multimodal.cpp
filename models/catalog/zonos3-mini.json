@@ -79,7 +79,7 @@
     },
     "temperature": {"type": "float", "min": 0, "max": 100, "server": "temperature"},
     "top_k": {"type": "int", "min": 0, "max": 4096, "server": "top_k"},
-    "top_p": {"type": "float", "min": 0, "max": 1, "server": "top_p"},
+    "top_p": {"type": "float", "min": 0, "max": 1, "engine": {"above": 0}, "server": "top_p"},
     "min_p": {"type": "float", "min": 0, "max": 1, "server": "min_p"},
     "repetition_penalty": {"type": "float", "min": 1, "max": 100, "server": "repetition_penalty"},
     "max_new_tokens": {"type": "int", "min": 1, "max": 32768, "server": "max_new_tokens"}
@@ -106,6 +106,11 @@
         "rocm",
         "metal"
       ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "default_on": [
         "cpu",
         "cuda",
@@ -170,6 +175,11 @@
         "rocm",
         "metal"
       ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "default_on": [],
       "files": [
         "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf",
@@ -229,6 +239,11 @@
         "rocm",
         "metal"
       ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "default_on": [],
       "files": [
         "ZONOS3-Mini-GGUF/zonos3-mini-f16.gguf",
@@ -288,6 +303,11 @@
         "rocm",
         "metal"
       ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "default_on": [],
       "files": [
         "ZONOS3-Mini-GGUF/zonos3-mini-bf16.gguf",
@@ -343,6 +363,11 @@
         "rocm",
         "metal"
       ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "default_on": [],
       "files": [
         "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf",

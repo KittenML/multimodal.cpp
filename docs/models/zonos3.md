@@ -90,7 +90,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 `q4_0` is the default: the publisher's mix of 4-bit and 8-bit weights. `q8_0`, `f16`, `bf16` and `f32` are also offered. The default uses about 1.1 GB of host memory on CPU, or 1.5 GB of GPU memory for one request.
 
-On an NVIDIA or AMD GPU, `multimodal serve` speaks up to 64 requests at once. NVIDIA GPUs older than compute capability 7.5 (GeForce RTX 20 series, T4) use the CPU.
+On an NVIDIA or AMD GPU, `multimodal serve` speaks up to 64 requests at once. On Linux, NVIDIA GPUs older than compute capability 7.5 (GeForce RTX 20 series, T4) use the CPU.
 
 ## Not supported yet
 
@@ -99,6 +99,6 @@ Support is partial.
 - No text normalization, cloning from the raw recording (`reference` speaker mode), speech editing, accents, pause markers or steering.
 - Long texts can stop early. Split them into a few sentences per request.
 - Only English has been checked.
-- Windows has not been run. Android and iPhone have only run `q4_0`.
+- Windows has not been run, and NVIDIA GPUs are not offered there yet. Android and iPhone have only run `q4_0`.
 
 [Build from source](../build.md#development-builds).
