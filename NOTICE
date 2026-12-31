@@ -39,6 +39,13 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   merging of clusters and of windows into turns follows WeSpeaker
   (https://github.com/wenet-e2e/wespeaker), Copyright (c) 2022-2023 Xu Xiang,
   Apache-2.0.
+- The pyannote Community-1 pipeline (models/pyannote) is a C++ translation of
+  parts of pyannote.audio (https://github.com/pyannote/pyannote-audio),
+  Copyright (c) 2020 CNRS, MIT. Its VBx clustering follows VBx
+  (https://github.com/BUTSpeechFIT/VBx) by Brno University of Technology,
+  Apache-2.0. The model's weights are CC BY 4.0, by the pyannote authors; its
+  PLDA model was trained by BUT Speech@FIT. See packaging/licenses/pyannote.txt,
+  or share/licenses/pyannote in binary archives.
 - The Metal flash attention for long attentions (tools/ggml_metal_fa_sg.patch) is
   adapted from PyTorch's MPS kernel (https://github.com/pytorch/pytorch), BSD-3-Clause,
   which adapts MLX (https://github.com/ml-explore/mlx), Copyright (c) 2023 Apple Inc.,

@@ -129,6 +129,10 @@ if(TARGET mm_model_wespeaker)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
 endif()
 
+if(TARGET mm_model_pyannote)
+  mm_add_test(mm_pyannote_test SOURCES pyannote_test.cc ../models/pyannote/cluster.cc LIBS mm_platform LABELS cpu)
+endif()
+
 if(TARGET mm_model_moonshine_asr AND (NOT GGML_BACKEND_DL OR TARGET mm_model_cohere_asr))  # which brings the CPU modules
   # The plugin's part cutting, with a stand-in for its model.
   find_package(ggml 1.2 CONFIG REQUIRED)

@@ -174,6 +174,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`whisper-base`, `-small`, `-large-v3`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux, Windows), ROCm, Metal |
 | Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA (Linux x86-64, Windows), ROCm (Linux x86-64), Metal |
+| Diarization | [`pyannote-community-1`](docs/models/pyannote.md) | f32, f16, bf16 | CPU, CUDA (Linux, Windows), ROCm (Linux), Metal |
 | Diarization | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md#diarization) | f32, f16, bf16 | CPU, CUDA (Linux, Windows) |
 | Speaker embedding | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md) | f32, f16, bf16 | CPU, CUDA (Linux, Windows), ROCm (Linux), Metal |
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |

@@ -122,6 +122,11 @@
     "Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f16.gguf": "276dc3b8022ca62db976a43d52a39fe8e7c1d7fb",
     "Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f32.gguf": "5ab3143d34b248d6ea40c5539b22f177af53c25e",
     "Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-q8_0.gguf": "276dc3b8022ca62db976a43d52a39fe8e7c1d7fb",
+    "Pyannote-Community-1-GGUF/LICENSE": "8ac16701316226b5198ef706e9ba2f82ffcbe3dc",
+    "Pyannote-Community-1-GGUF/NOTICE": "8ac16701316226b5198ef706e9ba2f82ffcbe3dc",
+    "Pyannote-Community-1-GGUF/pyannote-community-1-bf16.gguf": "8ac16701316226b5198ef706e9ba2f82ffcbe3dc",
+    "Pyannote-Community-1-GGUF/pyannote-community-1-f16.gguf": "8ac16701316226b5198ef706e9ba2f82ffcbe3dc",
+    "Pyannote-Community-1-GGUF/pyannote-community-1-f32.gguf": "8ac16701316226b5198ef706e9ba2f82ffcbe3dc",
     "Qwen-Image-2.1-GGUF/shared/qwen-image-2.1-files.gguf": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
     "Qwen-Image-2.1-Turbo-GGUF/LICENSE": "1e712367a2e4f7246270b78be289702233397455",
     "Qwen-Image-2.1-Turbo-GGUF/NOTICE": "1e712367a2e4f7246270b78be289702233397455",
@@ -642,7 +647,12 @@
     "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": "8353c5d0ef562496613ff97b08ef9537da8eb5f5c4ce3c83dfde17514cf2c2b1",
     "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "ee96ceada081b3670e974fc68b503cec79e371bd39d4bae7e3b32a2dd2b8d646",
     "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "c7500054cf84f3d6902cfabfba6070a54a6ef5a078e1befb8749048c73c491b3",
-    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b"
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b",
+    "Pyannote-Community-1-GGUF/LICENSE": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+    "Pyannote-Community-1-GGUF/NOTICE": "950f1a18faf575a4732757d920647a98bb02d94379bed089641536865bd085bf",
+    "Pyannote-Community-1-GGUF/pyannote-community-1-bf16.gguf": "2ebd98516e470fd1ef67598679026e55ae370bc81ea1043955cc3093c9ca2f68",
+    "Pyannote-Community-1-GGUF/pyannote-community-1-f16.gguf": "1775a9662f2601f7380db10d6f220a4de6b8af06c89ed1eb86bec1887c7c44dc",
+    "Pyannote-Community-1-GGUF/pyannote-community-1-f32.gguf": "b7f46baabcb3548849b3b35c14d0f1be0d7af01ecca011031976b42f5eb7d2d4"
   },
   "sizes": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
@@ -1046,7 +1056,12 @@
     "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": 3544971200,
     "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": 662858176,
     "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": 1029532096,
-    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": 44993760
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": 44993760,
+    "Pyannote-Community-1-GGUF/LICENSE": 18657,
+    "Pyannote-Community-1-GGUF/NOTICE": 626,
+    "Pyannote-Community-1-GGUF/pyannote-community-1-bf16.gguf": 19706720,
+    "Pyannote-Community-1-GGUF/pyannote-community-1-f16.gguf": 19706720,
+    "Pyannote-Community-1-GGUF/pyannote-community-1-f32.gguf": 32957856
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",
