@@ -140,8 +140,10 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   const auto pull = "the user can download it with: multimodal pull " + name;
   const auto found = std::find_if(ready.begin(), ready.end(), [&](const auto& entry) {
     if (!name.empty()) return entry.first == chosen_model;
-    // A sound classifier and a speaker embedding write down no words.
-    if (entry.first->features.contains("audio_classification") || entry.first->features.contains("speaker_embedding")) return false;
+    // A sound classifier, a speaker embedding and a model that only times a given text write down no words.
+    const auto& does = entry.first->features;
+    if (does.contains("audio_classification") || does.contains("speaker_embedding")) return false;
+    if (does.contains("alignment") && !does.contains("transcription")) return false;
     // Some speech models only copy a recorded voice, and an assistant that names no model has none to give.
     const auto& tasks = entry.first->tasks;
     return std::string_view(tool.kind) != "speech" || std::find(tasks.begin(), tasks.end(), "tts") != tasks.end();
