@@ -116,6 +116,8 @@ class Conductor {
   std::mutex mu_;
   std::condition_variable cv_;
   bool stop_ = false;
+  std::string dead_;    // why the conductor thread ended early (under mu_)
+  bool waited_ = false;  // the wait for slot memory was logged
   std::vector<uint64_t> cancels_;
   std::vector<CodecJob> inflight_;  // launched codec calls not yet delivered
   cudaEvent_t ev_frame_ = nullptr;

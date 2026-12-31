@@ -65,6 +65,9 @@ def main(server):
                     finally:
                         ready.touch()
                     slow.result()
+            # Up to 16 passes the request parser; a model without a beam then refuses it as it does any beam.
+            assert "unsupported_parameter" in post(port, wav, status=400, beam_size="16")
+            assert "invalid_beam_size" in post(port, wav, status=400, beam_size="17")
             assert json.loads(post(port, wav, prompt="chinese"))["text"] == chinese
             raw = post(port, wav, prompt="chinese", stream="true")
             events = [json.loads(line[5:]) for line in raw.splitlines() if line.startswith("data:")]
