@@ -78,28 +78,6 @@ llama-swap --config config.yaml --listen 127.0.0.1:9292
 
 Apps then use `http://127.0.0.1:9292/v1`.
 
-## LocalAI
-
-File transcription through [LocalAI's `localai-proxy` backend](https://github.com/mudler/LocalAI/tree/v5.3.1/backend/go/localai-proxy) passed on Debian 12 x86-64 with LocalAI 5.3.1 and a transparent loopback relay. To connect the backend directly on the same machine, start Multimodal.cpp:
-
-```sh
-multimodal pull whisper-turbo:f16 --device cpu
-multimodal serve --host 127.0.0.1 --port 8000 --device cpu --models whisper-turbo --no-ui
-```
-
-Add `whisper-turbo-local.yaml` to LocalAI's models directory and use `whisper-turbo-local` on LocalAI's `/v1/audio/transcriptions` endpoint.
-
-```yaml
-name: whisper-turbo-local
-backend: localai-proxy
-known_usecases: [transcript]
-proxy:
-  upstream_url: http://127.0.0.1:8000
-  upstream_model: whisper-turbo:f16
-```
-
-For speech generation, call Multimodal.cpp's `/v1/audio/speech` directly. LocalAI 5.3.1's proxy sends speech requests to `/tts`, which returns 404 on Multimodal.cpp.
-
 ## Web pages
 
 A page from another address has to be named when the server starts: see [`--allow-origin`](server.md).
