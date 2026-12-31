@@ -82,6 +82,8 @@ See LICENSE. Third-party code carries its own copyright and license notices.
 - Binary archives bundle FFmpeg (LGPL-2.1-or-later build, --disable-gpl), LAME
   (LGPL-2.0-or-later), Opus (BSD-3-Clause) and OpenH264 (BSD-2-Clause) as shared
   libraries. Their licences and source references are in share/licenses.
+- The desktop app contains Rust libraries. Help > Licences in the app lists them
+  with their licences (desktop/prepare.py).
 
 Binary archives carry runner notices under libexec/multimodal and shared
 runtime notices under share/licenses. Model weights have separate licenses.

@@ -48,7 +48,7 @@ The [local page](ui.md) is at the same address. OpenAI clients use `http://127.0
 | `--port PORT` | Port, 1 to 65535 | `8000` |
 | `--models A,B` | Serve only these models | all |
 | `--device DEVICE` | Run everything on `cpu`, `cuda:N`, `rocm:N`, `metal` or `iphone` | chosen for each model |
-| `--offload auto\|none\|SIZE` | GPU memory for a model: `none` keeps all of it on the GPU, `auto` moves parts to main memory when needed, and a size such as `12GB` is a budget | depends on the model |
+| `--offload auto\|none\|SIZE` | GPU memory for a model: `none` keeps all of it on the GPU, `auto` moves parts to main memory only when free GPU memory is too small, and a size such as `8GB` is a limit | depends on the model |
 | `--text-encoder NAME` | Another text encoder, for models that list some in `multimodal show` | the model's own |
 | `--threads N` | CPU threads | chosen for each model |
 | `--keep-alive TIME` | How long an idle model stays loaded, such as `30s`, `5m` or `1h`. `0` unloads at once | `5m` |
@@ -169,7 +169,7 @@ data: {"models":[{"id":"kokoro:f32","memory_gb":1.8,"object":"model","ram_gb":0.
 data: {"attempt":1,"done":116391936,"model":"kokoro:f32","state":"downloading","total":365758240,"type":"pull"}
 ```
 
-The `state` of a download is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`. `done` and `total` are bytes. A failed one has an `error`.
+The `state` of a download is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`. `done` and `total` are bytes. A failed one has an `error`. `retrying` is `true` while there is no connection.
 
 A server that `multimodal run` left open for its page first sends `{"type":"temporary"}`. It ends five minutes after the page is closed.
 
@@ -310,14 +310,14 @@ All three routes take these fields as JSON. See the model guides for size and fe
 
 `effective` in the answer has the settings that were used, with the seed.
 
-With `"stream":true`, the answer is a list of events, and the last one has the result. Closing the connection stops the work.
+With `"stream":true`, the answer is a list of events: one with `step` 0 when the first step starts, one after each step, and the last with the result. Closing the connection stops the work.
 
 ```text
 data: {"step":3,"steps":16,"type":"image_generation.progress"}
 data: {"b64_json":"...","created_at":1797940000,"format":"png","type":"image_generation.completed"}
 ```
 
-The names start with `image_edit` for edits and `video_generation` for video. An `error` event reports a failure. On NVIDIA cards under WSL2, a video can start again from step 1.
+The names start with `image_edit` for edits and `video_generation` for video. An `error` event reports a failure. On NVIDIA cards under WSL2, a video can start again at step 0.
 
 ### POST /v1/images/generations
 
@@ -498,11 +498,13 @@ For a microphone, leave out `turn_detection`. The server then ends each turn at 
 | `conversation.item.input_audio_transcription.completed` | The whole text of the turn |
 | `conversation.item.input_audio_transcription.failed`, `error` | What went wrong |
 
+A delta cannot take a word back, so the text in `completed` is the final one.
+
 `noise_reduction`, `prefix_padding_ms` and `include` are accepted, without effect. Other events, such as `response.create`, get an `unsupported_event` error.
 
 ## Errors
 
-HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`.
+HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`. `runner_unavailable` and `runner_out_of_memory` mean that the model has stopped, and the next request loads it again.
 
 ```json
 {"error":{"code":"model_not_found","hint":"did you mean kokoro? See: multimodal list --all","message":"no model named 'kokorro'"}}

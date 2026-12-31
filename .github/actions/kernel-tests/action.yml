@@ -10,7 +10,7 @@ runs:
         skip='^$'  # no test has this name
         # HEAD is the pull request merged into its base branch, which is HEAD^1. If git fails, the tests run.
         if [[ $GITHUB_EVENT_NAME == pull_request ]] && git diff --quiet HEAD^1 HEAD -- \
-             .github CMakeLists.txt CMakePresets.json cmake core/numerics core/platform kernels tests/cpu; then
+             .github/actions CMakeLists.txt CMakePresets.json cmake core/numerics core/platform kernels tests/cpu; then
           skip='^mm_cpu_tests_'
         fi
         echo "SKIP_TESTS=$skip" | tee -a "$GITHUB_ENV"

@@ -96,7 +96,7 @@ Set these with `--set name=value`, or under the HTTP name in the request.
 
 | Setting | HTTP name | Values | Default |
 | --- | --- | --- | --- |
-| `size` | `size` | Multiples of 32, or of 64 for `ltx-2.5-distilled` | 768x448 |
+| `size` | `size` | Multiples of 32, or of 64 for `ltx-2.5-distilled`, up to 4096x2304, 3072x3072 or 2304x4096 | 768x448 |
 | `frames` | `num_frames` | One plus a multiple of 8. Up to 625, or 465 at 768x448 and 73 at 1080p | 49 |
 | `fps` | `fps` | 1 to 120 | 24 |
 | `seed` | `seed` | 0 or more; -1 picks one | 84037 |
@@ -120,9 +120,9 @@ The default is `q8_0`, or `q4_k` on Apple silicon. Choose another with a suffix,
 | `ltx-2.5-distilled`, NVIDIA | 23 GB | 39 GB |
 | `ltx-2.5-distilled`, CPU | 29 GB | 52 GB |
 
-- With less memory it still runs, but slower. If a model does not fit, add `--offload auto` to `run` or `serve`.
+- With less memory it still runs, but slower. If a model does not fit, add `--offload 8GB` to `run` or `serve`.
 - On a 12 or 16 GB card, or a 16 GB Mac, use `ltx-2.5:q4_k`.
-- For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster than `auto`.
+- For `bf16` on a 24 GB NVIDIA card under Linux, `--offload 20GB` is faster.
 
 Set these in the server's environment if you need them:
 

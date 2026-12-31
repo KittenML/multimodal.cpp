@@ -25,6 +25,32 @@ std::string rewrite(const std::string& text, const std::regex& pattern, Say say)
 
 inline bool alnum(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; }
 
+// rewrite() for amounts of money, which tries the pattern only at a currency sign and at a minus before it. MSVC's
+// std::regex_search reads the rest of the text again and again for a pattern that starts with an optional minus, so a
+// long paragraph took minutes' worth of the helper's time.
+template <class Say>
+std::string rewrite_money(const std::string& text, const std::regex& pattern, Say say) {
+  std::string out;
+  size_t rest = 0;
+  for (size_t sign = 0; sign < text.size(); ++sign) {
+    if (sign < rest || (text[sign] != '$' && text.compare(sign, 2, "\xc2\xa3") && text.compare(sign, 3, "\xe2\x82\xac")))
+      continue;
+    size_t at = sign;
+    if (at > rest && text[at - 1] == '-')
+      at -= 1;
+    else if (at >= rest + 3 && !text.compare(at - 3, 3, "\xe2\x88\x92"))
+      at -= 3;
+    std::smatch match;
+    if (!std::regex_search(text.begin() + std::ptrdiff_t(at), text.end(), match, pattern, std::regex_constants::match_continuous))
+      continue;
+    const size_t end = at + size_t(match.length());
+    out.append(text, rest, at - rest);
+    out += say(match, at, end);
+    rest = end;
+  }
+  return out.append(text, rest, std::string::npos);
+}
+
 }  // namespace spoken
 
 inline std::string spoken_english(const std::string& text) {
@@ -41,7 +67,7 @@ inline std::string spoken_english(const std::string& text) {
       {"k", "thousand"}, {"m", "million"},  {"mn", "million"},       {"b", "billion"},  {"bn", "billion"},
       {"tn", "trillion"}, {"thousand", "thousand"}, {"million", "million"}, {"billion", "billion"}, {"trillion", "trillion"}};
 
-  std::string out = spoken::rewrite(text, money, [&](const std::smatch& m, size_t at, size_t end) {
+  std::string out = spoken::rewrite_money(text, money, [&](const std::smatch& m, size_t at, size_t end) {
     // Part of something longer, as in "$1st" or "$100USD".
     if (end < text.size() && spoken::alnum(text[end])) return m.str(0);
     const bool pound = m.str(2) == "\xc2\xa3";

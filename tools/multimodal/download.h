@@ -16,9 +16,10 @@ struct Model;
 struct Precision;
 
 struct DownloadError : std::runtime_error {
-  DownloadError(std::string message, std::string hint, bool interrupted = false);
+  DownloadError(std::string message, std::string hint, bool interrupted = false, bool offline = false);
   std::string hint;
   bool interrupted;
+  bool offline;  // no connection, also after every retry
 };
 
 struct DownloadOptions {
@@ -32,6 +33,7 @@ struct DownloadOptions {
   bool offline = false;  // a missing or damaged file is an error
   std::function<bool()> interrupted;
   std::function<void(std::uint64_t)> on_bytes;  // bytes of this pull present so far, over all its files
+  std::function<void()> on_retry;  // the connection was lost and is tried again after a wait
 };
 
 // Native Kokoro checks the sidecar itself. Check here for the GGML runner, once per local pack load.

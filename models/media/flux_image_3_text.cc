@@ -108,7 +108,7 @@ bool gguf(const std::filesystem::path& checkpoint) { return checkpoint.extension
 struct FluxImage3Text::Model {
   Model(const std::filesystem::path& checkpoint, ggml_backend* device, bool float32, ggml_backend* stream_device,
         bool float32_compute, bool pin_weights, bool q8, bool upsampler, FluxImage3TextShape text_shape)
-      : shape(std::move(text_shape)), tokenizer(gguf(checkpoint) ? checkpoint : checkpoint / "tokenizer.json"),
+      : shape(std::move(text_shape)), tokenizer(shape.tokenizer ? shape.tokenizer : read_tokenizer(checkpoint)),
         // release_pages: after each layer is copied into its own buffer, drop the mapped file pages so they are
         // not counted twice in host memory (they re-fault from the file if read again).
         weights(gguf(checkpoint) ? checkpoint : checkpoint / "model.safetensors.index.json", true),
@@ -274,7 +274,7 @@ struct FluxImage3Text::Model {
     request.append(prompt);
     request.append("<|im_end|>\n");
     if (generation_prompt) request.append(shape.generation_prompt);
-    auto ids = tokenizer.tokenize(request);
+    auto ids = tokenizer->tokenize(request);
     const auto limit = max_tokens ? max_tokens : shape.max_tokens;
     const auto multiple = max_tokens ? max_tokens : shape.pad_multiple;
     const auto real = std::min(ids.size(), limit);
@@ -477,7 +477,7 @@ struct FluxImage3Text::Model {
   }
 
   FluxImage3TextShape shape;
-  QwenImageTokenizer tokenizer;
+  std::shared_ptr<const QwenImageTokenizer> tokenizer;
   MiniMaxH3Weights weights;
   const MiniMaxH3Weight& embedding;
   const int64_t width = embedding.shape[0];
@@ -520,7 +520,7 @@ struct FluxImage3Text::Model {
     } release{*this};
     std::string request = "<|im_start|>system\n";
     request.append(system).append("<|im_end|>\n<|im_start|>user\n").append(user).append("<|im_end|>\n<|im_start|>assistant\n");
-    const auto prompt = tokenizer.tokenize(request);
+    const auto prompt = tokenizer->tokenize(request);
     constexpr int32_t kEnd = 151645, kText = 151643;  // <|im_end|>, <|endoftext|>
     const int64_t capacity = int64_t(prompt.size()) + max_new_tokens, head = 128, kv_heads = 8, heads = 32;
     auto cache_meta = context(1 << 16);
@@ -626,7 +626,7 @@ struct FluxImage3Text::Model {
       generated.push_back(next);
       step = {next};
     }
-    return tokenizer.decode(generated);
+    return tokenizer->decode(generated);
   }
 };
 
@@ -637,6 +637,10 @@ FluxImage3Text::FluxImage3Text(const std::filesystem::path& checkpoint, ggml_bac
                                      std::move(shape))) {}
 
 FluxImage3Text::~FluxImage3Text() = default;
+
+std::shared_ptr<const QwenImageTokenizer> FluxImage3Text::read_tokenizer(const std::filesystem::path& checkpoint) {
+  return std::make_shared<QwenImageTokenizer>(gguf(checkpoint) ? checkpoint : checkpoint / "tokenizer.json");
+}
 
 std::string FluxImage3Text::upsample(std::string_view system, std::string_view user, int max_new_tokens,
                                      float presence_penalty, const std::function<void()>& check_cancel) const {

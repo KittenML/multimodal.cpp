@@ -134,7 +134,7 @@ Choose a precision with a suffix, such as `breeze:q4_k`.
 | `f32` | 14.7 GB | 13.6 GB |
 | `f16` | 9.4 GB | 8.9 GB |
 | `bf16` | 7.3 GB | 8.2 GB. A GPU takes 6.4 to 6.8 GB |
-| `q8_0` (default) | 5.1 GB | 5.8 GB |
-| `q4_k` | 4.5 GB | 5.3 GB |
+| `q8_0` (default) | 5.1 GB | 6.2 GB |
+| `q4_k` | 4.5 GB | 5.7 GB |
 
 To stream on a Linux x86-64 CPU, [build from source](../build.md#development-builds) with `MM_GGML_TTS_STREAMING=ON` and set `"streaming":true` in the model options.

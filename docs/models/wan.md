@@ -54,7 +54,7 @@ multimodal run wan2.2-ti2v-5b 'A red paper kite sways in a deep blue sky above a
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `size`, or `width` and `height` | 32 to 4096, multiples of 32. Below 768x448, plain areas can show dark blocks | 768x448 |
+| `size`, or `width` and `height` | 32 to 4096, multiples of 32, up to 4096x2304, 3072x3072 or 2304x4096. Below 768x448, plain areas can show dark blocks | 768x448 |
 | `num_frames` | One plus a multiple of 4, up to 625. Use at least 25: shorter clips are often noise | 49; 25 on CPUs and Apple silicon |
 | `fps` | 1 to 120 | 24 |
 | `steps` | 1 to 250 | 20 |

@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, note, params, placed, precisionOf, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, loadPictures, manifest, moveToCloud, missing, note, onDevice, params, placed, precisionOf, problem, quote, said, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -9,11 +9,13 @@ export const PICTURES = {image: t("Describe a picture and see it"), video: t("De
 const SHAPES = [["Square", 1, t("Square")], ["Landscape", 4 / 3, t("Landscape")], ["Portrait", 3 / 4, t("Portrait")], ["Wide", 16 / 9, t("Wide")], ["Tall", 9 / 16, t("Tall")]];
 const STEP = 32; // the page's sides are multiples of 32, or of a model's larger step
 const PIXELS = 160e6; // the most a video may have in all its frames
+const PICTURE = 36864 * 256; // and in one of them, or it cannot be saved as H.264
 const queue = [];
 // Keep only request settings and references to the already prepared Blobs in this tab.
 const failed = new WeakMap(), retrying = new WeakMap(), revealRetry = new WeakSet();
 let now = null; // the one the model is working on
 export const picturesBusy = () => !!now || queue.length > 0;
+export const picturesAsked = () => [...now ? [now.take] : [], ...queue];
 const previewTakes = new WeakSet(); // opt-in is per request and never stored with a result
 const previews = {image: {enabled: false, generation: 0}, video: {enabled: false, generation: 0}};
 // The queue lives in this page only, so the browser asks before a reload or a closed tab loses it.
@@ -46,12 +48,11 @@ export function needs(m, name) {
     case "strength": return m.kind === "video" ? files("image", "end_image") ? "" : t("Needs a first or last frame.")
       : m.id === "flux-2-klein-4b" ? files("mask") ? "" : t("Needs a mask.") : files("image") ? "" : t("Needs a picture.");
     case "audio_start_time": return files("audio") ? "" : t("Needs a sound.");
-    case "snapback": return files("image") ? "" : t("Needs a picture.");
-    case "output_resolution": return files("image") || !value(m, "width") || !value(m, "height") ? "" : t("Needs a picture."); // it also sizes a picture that has no size
+    case "snapback": case "output_resolution": return files("image") ? "" : t("Needs a picture.");
     case "guidance_scale": return qwen && !value(m, "negative_prompt") ? t("Needs text under Leave out.") : "";
     case "negative": case "negative_prompt": case "cfg_normalization": case "cfg_truncation": {
       if (qwen && !value(m, "negative_prompt")) return ""; // Guidance waits for it
-      const guidance = "guidance" in m.params ? "guidance" : "guidance_scale", set = value(m, guidance), now = Number(set === "" ? m.params[guidance].default : set);
+      const now = Number(value(m, "guidance" in m.params ? "guidance" : "guidance_scale"));
       const off = m.id === "z-image-turbo" ? 0 : 1; // a clip follows any other guidance, also a smaller one
       return (m.kind === "video" ? now !== off : now > off) ? "" : t("Needs Guidance above {0}.", off);
     }
@@ -64,11 +65,16 @@ const MOST = 18 * 2 ** 20; // bytes of files in one request
 // A very wide or tall picture is clamped to the longest side, which loses area. While its size stands, the area is the one before.
 const sizedBy = m => S.before[m.id]?.now === `${value(m, "width")}x${value(m, "height")}` ? S.before[m.id].was : null;
 const areaOf = (m, was = sizedBy(m)) => ["width", "height"].reduce((area, side) => area * (was ? was[side] ?? m.params[side].default : value(m, side)), 1);
+const sidesOf = m => ["width", "height"].map(side => onDevice(m, m.params[side]));
 function sizeFor(m, ratio, area = areaOf(m) || 1024 * 1024) { // no area: a model with no size of its own
-  const {width, height} = m.params, w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
+  const [width, height] = sidesOf(m), w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
   const side = (v, p) => { const step = Math.max(STEP, p.step ?? STEP); return Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / step) * step)); };
-  return [side(w, width), side(h, height)];
+  const wide = side(w, width);
+  return [wide, Math.min(side(h, height), tallest(m, wide))];
 }
+// Beside a wide picture it is the height that gives way.
+const tallest = (m, w) => { const {max, step = 1} = onDevice(m, m.params.height); return m.kind === "video" ? Math.min(max, Math.floor(PICTURE / Math.min(w, m.params.width.max) / step) * step) : max; };
+export const heightLimit = m => { const most = m.kind === "video" ? tallest(m, value(m, "width")) : Infinity; return most < onDevice(m, m.params.height).max ? t("An H.264 video of this width can be up to {0} high.", most) : ""; };
 // A clip is one frame plus a multiple of the model's step.
 const longest = (m, w, h) => { const {max, step = 1} = m.params.frames; return Math.min(max, step * Math.floor((PIXELS / (w * h) - 1) / step) + 1); };
 export const lengthOf = (m, frames) => t("{0} seconds", (frames / (value(m, "fps") || m.params.fps.default)).toFixed(1));
@@ -100,7 +106,8 @@ export function drawShapes(m) {
     return `<h2>${t("Video to change")}</h2><div class="pair">${[t("From second"), t("To second")].map((name, i) => `<label>${name}<input type="number" id="f-${PART[i]}" data-param="${PART[i]}" step="any" min="0" max="${film.seconds ?? m.params[PART[i]].max}" value="${now[i]}"${i ? ` placeholder="${t("End")}"` : ""}></label>`).join("")}</div>
       <p class="dim">${t("Only this part changes. Describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.")}</p>`;
   }
-  const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), now = frames && Math.min(Math.max(value(m, "frames"), 1 + (frames.step ?? 1)), longest(m, w, h));
+  if (value(m, "height") > tallest(m, value(m, "width"))) set(m, {width: value(m, "width"), height: tallest(m, value(m, "width"))});
+  const {frames} = m.params, [width, height] = sidesOf(m), w = value(m, "width"), h = value(m, "height"), now = frames && Math.min(Math.max(value(m, "frames"), 1 + (frames.step ?? 1)), longest(m, w, h));
   if (frames && now !== Number(value(m, "frames"))) set(m, {frames: now});
   const areas = [1, 2.25, 4].map(k => k * width.default * height.default).filter(area => area <= width.max * height.max);
   const sizes = [...new Set([[w, h], ...areas.map(area => sizeFor(m, w / h, area))].map(size => size.join(" x ")))].sort((a, b) => a.split(" x ")[0] - b.split(" x ")[0]);
@@ -164,25 +171,82 @@ export function drawRefs(m) {
 // Things with a place of their own. The engine takes a box as [top, left, bottom, right] from 0 to 1; the page shows percent.
 const SIDES = [[1, t("Left")], [0, t("Top")], [3, t("Right")], [2, t("Bottom")]];
 const percent = side => String(+(side * 100).toFixed(1)); // the engine rounds to a tenth too
+const mark = ({desc}, i) => `<div data-mark="${i}"><span dir="auto">${esc(desc || i + 1)}</span><i></i></div>`;
+// The browser takes no style from the markup here. A smaller thing lies on top of a larger one.
+function lay(i, [top, left, bottom, right]) {
+  const el = $(`#draw [data-mark="${i}"]`);
+  if (el) el.style.cssText = `inset:${[top, 1 - right, 1 - bottom, left].map(side => side * 100 + "%").join(" ")};z-index:${1 + Math.round(999 * (1 - (right - left) * (bottom - top)))}`;
+  return el;
+}
+export function layBoxes(m) {
+  const ratio = value(m, "width") / value(m, "height"), area = $("#draw");
+  if (!area) return;
+  area.style.cssText = `aspect-ratio:${ratio};width:min(100%,${Math.round(340 * ratio)}px)`;
+  (value(m, "boxes") || []).forEach(({bbox}, i) => lay(i, bbox));
+}
 export function boxList(m) {
   const row = ({desc, bbox}, i) => `<div class="place" role="group" aria-label="${esc(desc || i + 1)}"><input type="text" id="box-${i}" data-box="${i}" aria-label="${t("What to draw there")}" placeholder="${t("What to draw there")}" value="${esc(desc)}"><button type="button" class="icon" data-act="box-delete" data-row="${i}" aria-label="${esc(t("Remove {0}", desc || i + 1))}" title="${t("Remove")}">${icon("close")}</button>${SIDES.map(([side, name]) =>
     `<label>${name}<input type="number" id="box-${i}-${side}" data-box="${i} ${side}" min="0" max="100" step="any" value="${percent(bbox[side])}"></label>`).join("")}</div>`;
-  const rows = value(m, "boxes") || [];
-  return `<div class="places" role="group" aria-labelledby="boxes"><h2 id="boxes">${t("Things and their places")}</h2>${rows.length ? `<p class="dim">${t("In percent of the picture, from its top left corner.")}</p>` : ""}${rows.map(row).join("")}${rows.length < 64 ? `<button type="button" class="chip" id="box-add" data-act="box-add">${t("Add a thing")}</button>` : ""}</div>`; // the engine takes 64
+  const rows = value(m, "boxes") || [], under = S[m.kind].refs.image?.[0]?.url;
+  return `<div class="places" role="group" aria-labelledby="boxes"><h2 id="boxes">${t("Things and their places")}</h2>${rows.length ? `<p class="dim">${t("Drag across the picture to place a thing, then say what it is.")}</p>
+    <div id="draw" aria-hidden="true">${under ? `<img src="${under}" alt="">` : ""}${rows.map(mark).join("")}</div><p class="dim">${t("In percent of the picture, from its top left corner.")}</p>` : ""}${rows.map(row).join("")}${rows.length < 64 ? `<button type="button" class="chip" id="box-add" data-act="box-add">${t("Add a thing")}</button>` : ""}</div>`; // the engine takes 64
 }
 // Every change makes a new list: a finished picture keeps the one it was made with. A field without a number moves nothing.
 export function setBox(m, i, side, v) {
   if (side !== undefined && (!v.trim() || !Number.isFinite(Number(v)))) return;
   const at = Math.round(Math.min(100, Math.max(0, v)) * 10) / 1000;
-  set(m, {boxes: value(m, "boxes").map((box, row) => row !== i ? box : side === undefined ? {...box, desc: v} : {...box, bbox: box.bbox.map((old, edge) => edge === side ? at : old)})});
+  changeBox(m, i, box => side === undefined ? {...box, desc: v} : {...box, bbox: box.bbox.map((old, edge) => edge === side ? at : old)});
+}
+function changeBox(m, i, change) {
+  const boxes = value(m, "boxes").map((box, row) => row === i ? change(box) : box);
+  set(m, {boxes});
+  const el = lay(i, boxes[i].bbox);
+  if (el) el.firstChild.textContent = boxes[i].desc || i + 1;
 }
 // On leaving, the field shows the side that is sent: the nearest one that fits, or the one before if it holds no number.
 export function leaveBox(m, i, side, el) {
   setBox(m, i, side, el.value || el.defaultValue);
   el.value = el.defaultValue = percent(value(m, "boxes")[i].bbox[side]);
 }
-export function addBox(m) { set(m, {boxes: [...value(m, "boxes") || [], {bbox: [.25, .25, .75, .75], desc: ""}]}); }
+export function addBox(m, bbox = [.25, .25, .75, .75]) { set(m, {boxes: [...value(m, "boxes") || [], {bbox, desc: ""}]}); }
 export function removeBox(m, i) { set(m, {boxes: value(m, "boxes").filter((_, at) => at !== i)}); }
+// A drag on the picture makes a thing. On a thing it moves it, and on its corner it changes its size; the fields below follow.
+// Beside the things a finger that goes up or down scrolls the page, as anywhere else.
+let drag = null;
+const spot = event => { const {top, left, width, height} = $("#draw").getBoundingClientRect(); return [(event.clientY - top) / height, (event.clientX - left) / width]; };
+export function startDrag(event) {
+  if (event.button || !event.isPrimary || !event.target.closest("#draw")) return;
+  const m = S.manifests[S.model], boxes = value(m, "boxes") || [], on = event.target.closest("[data-mark]"), i = on ? Number(on.dataset.mark) : boxes.length, [y, x] = spot(event);
+  if (i < 64) drag = {m, i, id: event.pointerId, y, x, fresh: !on, sizes: !on || event.target.matches("i"), from: on ? boxes[i].bbox : [y, x, y, x]};
+}
+export function moveDrag(event) {
+  if (!drag || event.pointerId !== drag.id) return;
+  if (!$("#draw")) { drag = null; return; } // another page was opened
+  const {m, i, fresh, sizes, from: [top, left, bottom, right]} = drag, [y, x] = spot(event).map((at, axis) => at - (axis ? drag.x : drag.y));
+  const area = $("#draw"), fit = (low, high, by) => Math.min(high, Math.max(low, by));
+  if (!drag.box && Math.hypot(y * area.clientHeight, x * area.clientWidth) < 4) return; // so far it is a click
+  const [down, across] = [fit(-top, 1 - bottom, y), fit(-left, 1 - right, x)], [low, far] = [fit(0, 1, bottom + y), fit(0, 1, right + x)];
+  drag.box = (sizes ? [Math.min(top, low), Math.min(left, far), Math.max(top, low), Math.max(left, far)] : [top + down, left + across, bottom + down, right + across]).map(side => Math.round(side * 1000) / 1000);
+  if (!fresh) moveBox(m, i, drag.box);
+  else if (!lay(i, drag.box)) { area.insertAdjacentHTML("beforeend", mark({}, i)); lay(i, drag.box); }
+}
+function moveBox(m, i, bbox) {
+  changeBox(m, i, box => ({...box, bbox}));
+  bbox.forEach((side, edge) => { const el = $(`#box-${i}-${edge}`); if (el) el.value = el.defaultValue = percent(side); });
+}
+// Gives the number of the thing whose words come next: a new one, or one that was only clicked.
+export function endDrag(event) {
+  if (!drag || event.pointerId !== drag.id) return;
+  const {m, i, fresh, from, box} = drag, cancelled = event.type === "pointercancel";
+  drag = null;
+  if (!fresh) {
+    if (cancelled && box) moveBox(m, i, from);
+    return box || cancelled ? undefined : i;
+  }
+  if (!box || cancelled || box[2] - box[0] < .01 || box[3] - box[1] < .01) return void $(`#draw [data-mark="${i}"]`)?.remove();
+  addBox(m, box);
+  return i;
+}
 export const sentBoxes = boxes => boxes.map(({bbox, desc}) => ({bbox, desc: desc.trim()}));
 // What stops Generate in these settings: the field, what is wrong there and what helps
 function unusable({sigmas = [], boxes = []}) {
@@ -265,7 +329,8 @@ export async function addRefs(files, role) {
       // One new file may replace the one that is there. The rest of a drop may not.
       if (list.length >= most && (most > 1 || file !== files[0])) {
         const all = role ? most : fits.reduce((sum, [name, input]) => sum + (name === "mask" ? 0 : input.max_items ?? 1), 0);
-        throw {message: all > 1 ? t("This model takes up to {0} pictures.", all) : t("This model takes one file of this kind."), hint: t("The others were not added.")};
+        if (!stale()) at.problem = {message: all > 1 ? t("This model takes up to {0} pictures.", all) : t("This model takes one file of this kind."), hint: t("The others were not added.")};
+        continue; // a file of another kind may still have its place
       }
       if (most === 1 && latest.get(list) > order) continue;
       if (most === 1) latest.set(list, order);
@@ -394,7 +459,10 @@ export async function create() {
     at.problem = {message, hint};
     drawBox();
     $("#settings").open = true;
-    return $("#" + field).focus();
+    const el = $("#" + field);
+    el.focus();
+    // On a phone the message beside Generate is out of sight from here.
+    return (el.closest(".place") ?? el.parentNode).insertAdjacentHTML("afterend", `<div class="beside" aria-hidden="true">${problem(at.problem)}</div>`);
   }
   const preview = previews[kind], requestedPreview = preview.enabled && canPreview(m, there);
   const requestedPreviewGeneration = preview.generation;
@@ -431,7 +499,7 @@ function add(what) {
 async function work() {
   if (now || !queue.length) return;
   const take = queue.shift(), job = now = {take, stop: new AbortController(), began: performance.now(), step: 0}, watch = setInterval(tell, 500);
-  isCold(job);
+  const asked = isCold(job);
   redraw(take);
   const replay = retrying.get(take);
   retrying.delete(take);
@@ -451,7 +519,7 @@ async function work() {
     if (take.cloud) {
       const [path, body] = cloudRequest(m, {prompt: take.text, params: {...take.set, stream: true}, inputs});
       response = await cloudFetch(path, {body, signal: job.stop.signal, take});
-    } else response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
+    } else await asked, response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
     for await (const event of eventsOf(response)) {
       if (event.error) {
         if (event.type === "error") terminal = event.error;
@@ -486,14 +554,14 @@ async function work() {
     });
   } catch (error) {
     const cancelled = error.name === "AbortError" || job.stop.signal.aborted;
-    const offer = snapshot && !cancelled && !replay && !last?.b64_json && terminal?.code === "media_generation_failed";
+    const offer = snapshot && !cancelled && !replay && !last?.b64_json && ["media_generation_failed", "runner_out_of_memory"].includes(terminal?.code);
     if (offer) failed.set(take, {snapshot, message: terminal.message || (take.kind === "video" ? t("Video generation failed.") : t("Picture generation failed."))});
     else {
       if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
       drop(take);
     }
     giveBack(take.kind, take.text);
-    if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json
+    if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json && !["runner_unavailable", "runner_out_of_memory"].includes(error.code)
       ? {message: t("The picture outcome is unknown."), hint: t("The connection ended without a result or a confirmed generation error.")}
       : take.refs.video && /too large|longer than/.test(error.message) ? tooLong() // the engine names settings that a video to change hides
       : error.message ? error : {message: String(error), hint: ""};
@@ -563,16 +631,17 @@ async function lastFrame(file) {
 // Results
 function state(take) {
   if (now?.take !== take) return now && now.take.kind !== take.kind ? now.take.kind === "image" ? t("Waiting for the picture to finish") : t("Waiting for the video to finish") : t("Waiting");
-  if (!now.step) {
-    const elapsed = clock((performance.now() - now.began) / 1000);
+  const elapsed = clock((performance.now() - now.began) / 1000);
+  if (!now.steps) {
     if (take.cloud) return cloud.status?.state === "starting" ? t("Cloud is starting, {0}", elapsed) : t("Waiting for a free GPU, {0}", elapsed);
-    return now.cold ? t("Loading the model, {0}", elapsed) : t("Starting, {0}", elapsed);
+    if (isLoading(now)) return t("Loading the model, {0}", elapsed);
+    if (now.cold === undefined) return t("Starting, {0}", elapsed);
+    return Object.keys(take.refs).length ? t("Reading the prompt and your files, {0}", elapsed) : t("Reading the prompt, {0}", elapsed);
   }
-  const step = now.step === now.steps ? t("Finishing") : t("Step {0} of {1}", now.step, now.steps);
+  const step = now.step === now.steps ? t("Finishing") : t("Step {0} of {1}", now.step + 1, now.steps); // the one being computed
   const status = now.preview ? t("Rough preview, {0}", step) : step;
-  if (now.step === now.steps) return status;
   const left = now.step > now.first ? ((now.at - now.since) / (now.step - now.first) * (now.steps - now.step) - (performance.now() - now.at)) / 1000 : 0;
-  return left >= 90 ? t("{0}, {1} min left", status, Math.round(left / 60)) : left >= 1 ? t("{0}, {1} s left", status, Math.round(left)) : status;
+  return left >= 90 ? t("{0}, {1} min left", status, Math.round(left / 60)) : left >= 1 ? t("{0}, {1} s left", status, Math.round(left)) : t("{0}, {1}", status, elapsed);
 }
 function tell() {
   if (!now) return;
@@ -601,7 +670,7 @@ export function cancelCloud(kind) {
 export const drawTiles = () => { drawQueue(); $("#tiles").replaceChildren(...listed(S.kind).map(tile)); };
 // One press for the whole queue of the screen on show, once there is more than one.
 function drawQueue() {
-  const n = [...now ? [now.take] : [], ...queue].filter(take => take.kind === S.kind).length, button = $("#cancel-all");
+  const n = picturesAsked().filter(take => take.kind === S.kind).length, button = $("#cancel-all");
   button.hidden = n < 2;
   button.textContent = t("Cancel all {0}", n);
 }
@@ -832,7 +901,7 @@ export async function drawStage(fresh) {
     const file = await soundOf(take).catch(() => null);
     const data = file && take.kind === "video" && await videoData(file);
     if (current() !== take) { revealRetry.delete(take); return; }
-    if (!file) { revealRetry.delete(take); el.innerHTML = `<p>${t("This one is no longer in the browser.")}</p>`; }
+    if (!file) { revealRetry.delete(take); el.innerHTML = `<p>${t("This one is no longer in the browser.")}</p>`; missing(take, t("This one is no longer in the browser.")); }
     else {
       shown = data ? "" : URL.createObjectURL(file);
       el.innerHTML = take.kind === "video" ? `<video controls loop playsinline></video>` : `<button type="button" data-tool="large" title="${t("Full screen")}"><img src="${shown}" alt="${esc(take.text)}"></button>`;
@@ -897,7 +966,7 @@ export function usePicture(take, name) {
     if (name === "save") download(file, take.text.slice(0, 40), take.format);
     else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
     else await start(name, file, "picture.png");
-  }).catch(() => note(t("This one is no longer in the browser.")));
+  }).catch(() => missing(take, t("This one is no longer in the browser.")));
   else return;
   return true;
 }
@@ -923,7 +992,10 @@ async function edit(take) {
   $("#text").focus();
 }
 export function pictureCommand(take, m, view) {
-  const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => name === "seed" || v !== m.params[name].default)), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isFilm(m.inputs[role]) ? quote(ref.name) : isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
+  // The terminal fills in what is left out: some defaults go by its hardware, and with output_resolution it leaves out the size.
+  const usual = (name, v = take.set[name]) => name !== "seed" && v === m.params[name].default && !Object.values(m.params[name].$backend ?? {}).some(own => "default" in own);
+  const sized = "output_resolution" in take.set && !usual("output_resolution");
+  const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => !usual(name, v) || sized && ["width", "height"].includes(name))), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isFilm(m.inputs[role]) ? quote(ref.name) : isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
   if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.text_encoder ? [`--text-encoder ${take.text_encoder}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(Array.isArray(v) ? jsonText(v) : String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
   const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
   const body = {model: take.key, ...sentDevice(take), ...sentEncoder(take), prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out

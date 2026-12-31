@@ -42,7 +42,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Speed
 
-The compact models accept a speed multiplier.
+The compact models accept a speed multiplier on Linux CPUs.
 
 ```sh
 multimodal run kitten-tts-nano-0.8 'Hello from KittenTTS.' --set speed=0.9 -o nano.wav
@@ -91,7 +91,8 @@ Add the precision after the model name to choose it, such as `kitten-tts-nano-0.
 | | `ternary`, a 2.0 GB download | 3.3 GB | 6.5 GB on NVIDIA, 13 GB on AMD, or 4.3 GB where less is free |
 
 - `ternary` is the default of `kitten-tts-2-gguf` on supported NVIDIA and AMD GPUs, except the newest ones on Windows. On a CPU it is several times faster than `q8_0`.
-- `int8` is the faster precision of the 0.8 models on Arm computers and on CPUs with AVX-512 VNNI, and `f32` elsewhere.
+- `int8` is the faster precision of the 0.8 models on newer Arm computers and on CPUs with AVX-512 VNNI, and `f32` elsewhere, such as on a Raspberry Pi 4.
+- For KittenTTS 2 Mini, Nano and Pico, `int8` and `int4` only make the download smaller. `int4` sounds further from `f32` than `int8` does.
 - On NVIDIA GPUs, `ternary` speaks up to 4 requests at the same time.
 - `--threads` sets the number of CPU threads.
 

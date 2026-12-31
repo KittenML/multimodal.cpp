@@ -26,7 +26,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 \
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libasound2-dev patchelf libfuse2 xvfb \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
@@ -34,9 +34,11 @@ jobs:
       - name: Icons
         working-directory: desktop/src-tauri
         run: npx --yes @tauri-apps/cli@2.13.1 icon ../ui/icon.svg
+      - name: Licences and typeface
+        run: python3 prepare.py || python prepare.py
       - name: Tests
         working-directory: desktop/src-tauri
-        run: cargo test --locked
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a cargo test --locked -- --include-ignored' || 'cargo test --locked' }}
       # Signed when the repository has the secrets, and not in a pull request. Else as the configuration says: ad hoc on
       # macOS, not at all on Windows.
       - name: Installers
@@ -142,7 +144,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb openbox wmctrl xdotool imagemagick pulseaudio pulseaudio-utils dbus-x11
+          sudo apt-get install -y xvfb openbox wmctrl xdotool xterm imagemagick pulseaudio pulseaudio-utils dbus-x11
           sudo apt-get install -y ./out/*.deb
           cat > session.sh <<'EOF'
           set -e

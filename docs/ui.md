@@ -34,7 +34,7 @@ The **GPU** or **CPU** button at the top chooses where the model runs.
 
 ![A saved voice on the Speech screen and a recording made with it](ui/voice.png)
 
-**Advanced settings** has the precision and **Run on**, which chooses the graphics card or the processor.
+Choose the **precision** beside the model. **Advanced settings** has **Run on**, which chooses the graphics card or the processor.
 
 ![The Speech screen with Advanced settings open, showing Precision and Run on](ui/settings.png)
 
@@ -67,7 +67,7 @@ Drop sound or video files of up to 250 MB each, or press the microphone and spea
 | Share a picture without its prompt | Turn off **Keep these settings in the picture** before you make it |
 | Turn a picture into a video | Press **Make a video from it** |
 | Make a longer video | Press **Continue from the last frame**, then describe the next clip |
-| Put things in their places | With FLUX.3 Klein, use **Things and their places** in the settings |
+| Put things in their places | With FLUX.3 Klein, use **Things and their places** in the settings: press **Add a thing**, then move the box and pull its corner |
 | Need less memory | Choose a smaller **Precision** in the settings. Some image models also have a smaller **Text encoder** |
 | Change a part of a video | On an NVIDIA card under Linux, drop the video with LTX-2.5, set **From second** and **To second**, and describe the scene and what happens |
 

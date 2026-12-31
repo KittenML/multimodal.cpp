@@ -65,7 +65,7 @@ class ZImage {
   ZImage(const ZImage&) = delete;
   ZImage& operator=(const ZImage&) = delete;
 
-  // cancel() throws to stop between steps; progress(step) follows each denoising step.
+  // cancel() throws to stop between steps; progress(0) comes before the first denoising step, progress(step) after each.
   ZImageOutput generate(const ZImageRequest& request, const std::function<void()>& cancel = {},
                         const std::function<void(int)>& progress = {});
 

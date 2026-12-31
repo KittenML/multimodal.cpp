@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "android.h"
+#include "vc/h264.h"
 #include "vc/voice_alias.h"
 
 #include <algorithm>
@@ -135,12 +136,11 @@ void add_text_encoders(Model& model, const json& encoders) {
           copy->memory_gb_source = "estimate";
         }
         for (auto& [backend, peak] : copy->memory_by_backend) {
-          // Metal's measured process footprint uses mapped text weights; subtracting their file size can make it negative.
+          // On a Mac the minimum is of a model that reads its text encoder from the file: another size does not move it.
+          const double gb = peak.gb + more;
+          const double least = peak.minimum_gb <= 0 ? 0 : backend == "metal" ? std::min(peak.minimum_gb, gb) : peak.minimum_gb + more;
           // Retain the baseline when a file-size delta cannot estimate both the peak and any minimum.
-          if (backend != "metal" && peak.gb + more > 0 && (peak.minimum_gb <= 0 || peak.minimum_gb + more > 0)) {
-            peak.gb += more;
-            if (peak.minimum_gb > 0) peak.minimum_gb += more;
-          }
+          if (gb > 0 && (peak.minimum_gb <= 0 || least > 0)) peak.gb = gb, peak.minimum_gb = least;
           peak.source = "estimate";
         }
         others.emplace(name, std::move(copy));
@@ -189,6 +189,7 @@ Model load_model(const std::filesystem::path& path) {
   model.inputs = doc.at("inputs");
   model.outputs = doc.at("outputs");
   model.features = doc.at("features");
+  model.text_tags = doc.value("text_tags", std::vector<std::string>{});
   if (!model.inputs.is_object() || !model.outputs.is_object() || !model.features.is_object() ||
       !doc.at("params").is_object() || !doc.at("precisions").is_object())
     throw std::runtime_error("inputs, outputs, features, params and precisions must be objects");
@@ -204,7 +205,7 @@ Model load_model(const std::filesystem::path& path) {
     const auto by_backend = entry.value("$backend", json::object());
     for (const auto& [backend, patch] : by_backend.items()) {
       if (patch.contains("default")) param.backend_def[backend] = patch.at("default");
-      if (patch.contains("min") || patch.contains("max") || patch.contains("above") || patch.contains("status"))
+      if (patch.contains("min") || patch.contains("max") || patch.contains("above") || patch.contains("status") || patch.contains("values"))
         param.backend_limits[backend] = patch;
     }
     param.engine_limits = entry.value("engine", json::object());
@@ -886,6 +887,27 @@ std::uint64_t cgroup_ram(std::uint64_t bytes, const std::filesystem::path& syste
   return bytes;
 }
 
+std::string unknown_tags(const Model& model, std::string_view text) {
+  std::vector<std::string> unknown;
+  if (model.text_tags.empty()) return {};
+  const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+  const auto lower = [](std::string value) {
+    for (auto& c : value) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return value;
+  };
+  for (std::size_t at = text.find_first_of("[<"); at != text.npos; at = text.find_first_of("[<", at + 1)) {
+    const bool square = text[at] == '[';
+    auto end = at + 1;
+    // A tag starts with a letter: not "[3]", "[pause:2s]" or "a < b".
+    while (end < text.size() && (letter(text[end]) || (square && end > at + 1 && (text[end] == ' ' || text[end] == '-')))) ++end;
+    if (end == at + 1 || end == text.size() || text[end] != (square ? ']' : '>')) continue;
+    const std::string tag(text.substr(at, end + 1 - at));
+    if (!contains(model.text_tags, lower(tag)) && !contains(unknown, tag)) unknown.push_back(tag);
+  }
+  if (unknown.empty()) return {};
+  return model.name + " has no tag " + join(unknown) + " and may read it aloud. Its tags: " + join(model.text_tags, " ");
+}
+
 std::string default_precision(const Model& model, std::string_view backend) {
   std::string general;
   for (const auto& [tag, precision] : model.precisions) {
@@ -915,6 +937,11 @@ double default_max_memory_gib(std::uint64_t ram, double cards_gib) {
   const double most = 24 / gib_in_gb;
   const double have = std::max(static_cast<double>(ram) / (std::uint64_t{1} << 30), cards_gib);
   return ram > 0 ? std::min(most, have) : most;
+}
+
+std::uint64_t metal_memory(std::uint64_t ram, std::uint64_t limit_mb) {
+  if (limit_mb > 0) return std::min(ram, limit_mb << 20);
+  return ram > (std::uint64_t{32} << 30) ? ram / 4 * 3 : ram / 3 * 2;
 }
 
 std::string format_memory_gb(double gib) {
@@ -1079,6 +1106,7 @@ Param param_on(const Param& param, std::string_view backend) {
     if (own.contains("max")) result.max = std::min(own.at("max").get<double>(), result.max.value_or(INFINITY));
     if (own.contains("above")) result.above = own.at("above").get<double>();
     result.status = own.value("status", result.status);
+    result.values = own.value("values", result.values);
   };
   narrow(param.engine_limits);
   if (const auto own = param.backend_limits.find(backend); own != param.backend_limits.end()) narrow(own->second);
@@ -1165,6 +1193,26 @@ void use_listed_voice(const Model& model, json& params, const Precision* precisi
   if (found != voices.end()) *voice = *found;
 }
 
+std::string video_size_error(const Model& model, const json& params, std::string_view backend) {
+  if (model.kind != "video" || !model.params.contains("width") || !model.params.contains("height")) return {};
+  const auto side = [&](const char* name) -> std::int64_t {
+    const auto& param = model.params.at(name);
+    const auto given = params.find(name);
+    const auto value = given == params.end() || given->is_null() ? param_default(param, backend) : *given;
+    return value.is_number_integer() ? value.get<std::int64_t>() : 0;
+  };
+  auto width = side("width"), height = side("height");
+  if (const auto size = params.find("size"); size != params.end() && size->is_string()) {
+    const auto& text = size->get_ref<const std::string&>();
+    const auto separator = std::min(text.find('x'), text.size() - 1);
+    width = dimension(std::string_view(text).substr(0, separator)).value_or(0);
+    height = dimension(std::string_view(text).substr(separator + 1)).value_or(0);
+  }
+  const auto& [most_across, most_down] = std::pair(model.params.at("width").max, model.params.at("height").max);
+  if (width > most_across.value_or(width) || height > most_down.value_or(height)) return {};  // refused for its range
+  return vc::h264_size_error(width, height, static_cast<std::int64_t>(model.params.at("height").step.value_or(16)));
+}
+
 std::string validate_request(const Model& model, const json& params, const json& inputs,
                              std::string_view task, const Precision* precision, std::string_view backend) {
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
@@ -1183,6 +1231,7 @@ std::string validate_request(const Model& model, const json& params, const json&
     }
     if (auto error = refused(model, found->second, value, precision, backend); !error.empty()) return error;
   }
+  if (auto error = params.is_object() ? video_size_error(model, params, backend) : std::string(); !error.empty()) return error;
   for (const auto& [role, value] : inputs.items()) {
     const auto accepted = model.inputs.find(role);
     if (accepted == model.inputs.end())
@@ -1312,7 +1361,7 @@ std::string render_show(const Model& model) {
       const auto peak = precision.memory_by_backend.find(backend);
       if (peak != precision.memory_by_backend.end() && peak->second.gb > 0) {
         auto scope = peak->second.scope;
-        if (scope.empty()) scope = backend == "cpu" ? "host RSS" : backend == "metal" ? "process footprint" : "device";
+        if (scope.empty()) scope = backend == "cpu" ? "host RSS" : backend == "metal" ? "whole model" : "device";
         memory.push_back({tag, backend, format_memory_gb(peak->second.gb), scope, peak->second.source});
       }
     }
@@ -1363,9 +1412,12 @@ std::string render_show(const Model& model) {
       auto label = role;
       if (definition.value("main", false)) label += " (main)";
       if (!status.empty()) label += " (" + status + ")";
-      inputs.push_back({std::move(label),
-                        join(definition.value("types", std::vector<std::string>{})),
-                        join(definition.value("tasks", model.tasks))});
+      auto types = join(definition.value("types", std::vector<std::string>{}));
+      if (definition.contains("max_seconds"))
+        types += ", " + definition.value("min_seconds", json(0)).dump() + " to " + definition.at("max_seconds").dump() + " s";
+      if (definition.contains("precisions"))
+        types += ", " + join(definition.at("precisions").get<std::vector<std::string>>()) + " only";
+      inputs.push_back({std::move(label), std::move(types), join(definition.value("tasks", model.tasks))});
     }
     table(out, inputs);
   }
@@ -1381,6 +1433,7 @@ std::string render_show(const Model& model) {
   if (model.features.value("annotations", "") == "now")
     out << "Details  emotion, pauses, emphasis and accent: multimodal run " << model.id
         << " speech.wav -o speech.verbose_json\n";
+  if (!model.text_tags.empty()) out << "Tags     " << join(model.text_tags, " ") << '\n';
   const auto sample_rate = model.outputs.find("sample_rate");
   if (sample_rate != model.outputs.end() && sample_rate->is_number_integer() && *sample_rate > 0)
     out << "PCM      " << sample_rate->get<double>() / 1000 << " kHz, mono s16le\n";
@@ -1391,6 +1444,7 @@ std::string render_show(const Model& model) {
       auto values = join(param.values);
       const auto range = [](const Param& here) {
         if (here.status == "unsupported") return here.status;
+        if (!here.min && !here.max && !here.above) return join(here.values);
         if (here.min && here.max && *here.min == *here.max) return number(*here.min);
         const bool above = here.above && *here.above >= here.min.value_or(*here.above);
         return (above ? "above " + number(*here.above) : here.min ? number(*here.min) : "-") + " to " +

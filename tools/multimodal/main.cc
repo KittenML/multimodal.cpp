@@ -633,6 +633,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     else std::cout << render_show(*model);
     return 0;
   }
+  // Only one precision of a model may copy a voice: a run with a recording, and no precision, takes that one.
+  const auto voiced = options.command == "run" ? with_saved_voice(*model, request_options) : request_options;
+  const auto copied = voice_fields(*model);
+  const auto recording = std::ranges::find(voiced.inputs, copied.audio, &Assignment::name);
+  const bool copies = !copied.audio.empty() && recording != voiced.inputs.end();
+  if (copies && tag.empty()) tag = copying_precision(*model);
   auto device = select_device(options.device, model, tag, options.text_encoder, false, options.command == "run" || listening);
   // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
   // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
@@ -660,6 +666,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
                             : select_precision(*model, tag, device, id, &picked);
   const auto& chosen = select_text_encoder(*model, listed, options.command == "rm" ? "" : options.text_encoder);
   const auto& precision = options.command == "rm" ? chosen : installed_form(home, *model, chosen, device.backend);
+  if (!check_offload(*model, precision, device, options.offload, id) && options.offload == "auto" && !options.json && !options.quiet)
+    std::cerr << "note     " << id << " does not support --offload\n";
   const auto label = model->id + ":" + precision.tag;
   const auto key = model->id + "--" + precision.tag;
   const bool show_stages = !options.json && !options.quiet;
@@ -731,7 +739,6 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   std::string prompt, task, output = options.output;
   bool live = false;  // --play of piped text
   if (options.command == "run") {
-    const auto voiced = with_saved_voice(*model, request_options);
     params = parse_params(*model, voiced.params);
     use_listed_voice(*model, params, &precision);
     prompt = prepare_inputs(*model, voiced, inputs, &live);
@@ -799,6 +806,17 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         static_cast<void>(json(prompt).dump());
       } catch (const json::exception&) {
         throw CliError(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
+      }
+      if (copies && inputs.contains(copied.audio)) {
+        std::string wav, words = params.value(copied.words, "");
+        try {
+          wav = read_input_file(inputs.at(copied.audio).get<std::string>());
+          if (inputs.contains(copied.words_input)) words = read_input_file(inputs.at(copied.words_input).get<std::string>());
+        } catch (const std::exception& error) {
+          throw CliError(1, error.what(), "see its inputs with: multimodal show " + model->id);
+        }
+        if (const auto problem = recording_problem(*model, precision, wav, words.find_first_not_of(" \t\r\n") != words.npos))
+          throw CliError(1, problem->error, problem->hint);
       }
     }
     if (options.json && options.output == "-" && model->kind != "transcription") {
@@ -905,7 +923,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
 
   if (show_stages && !started_before && !picked.empty()) std::cerr << "note     " << picked << '\n';
-  if (show_stages && (device.backend == "cuda" || (options.device.empty() && device.backend == "cpu"))) {
+  if (model->kind == "speech" && show_stages) {
+    if (const auto note = unknown_tags(*model, prompt); !note.empty()) std::cerr << "note     " << note << '\n';
+  }
+  // No note about an NVIDIA GPU that has told its kind: nvidia-smi works, and is not started again to see that.
+  if (show_stages &&
+      (device.backend == "cuda" ? gpu_kind(device).empty() : options.device.empty() && device.backend == "cpu")) {
     if (const auto note = gpu_note(); !note.empty())
       std::cerr << "note     " << note << (device.backend == "cpu" ? " (--device cpu hides this)" : "") << '\n';
   }
@@ -1004,11 +1027,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     return named.empty() ? named : "; " + named;
   };
   // Starts this command's own model runner, unless one is kept from the recording before.
-  // --offload auto is worth naming in an out-of-memory hint only when the command did not set --offload and auto would
-  // add offload to this run.
+  // --offload 8GB is worth naming in an out-of-memory hint only when the command did not set --offload.
   const auto offload_untried = [&] {
     return options.offload.empty() &&
-           offload_auto_applies(runner_config(*model, precision, device.backend, model_files), device);
+           offload_size_helps(runner_config(*model, precision, device.backend, model_files), device);
   };
   RunOptions run;
   fs::path path;
@@ -1287,9 +1309,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         if (message.find("memory") == std::string::npos) message += ": out of memory";
         const bool offload = offload_untried();
         hint = model->params.contains("output_resolution") && inputs.contains("image")
-                 ? offload ? "use fewer pictures, add --set output_resolution=768, or add --offload auto"
+                 ? offload ? "use fewer pictures, add --set output_resolution=768, or add --offload 8GB"
                            : "use fewer pictures, or add --set output_resolution=768"
-                 : offload ? "free memory, choose a smaller precision, size or length, or add --offload auto"
+                 : offload ? "free memory, choose a smaller precision, size or length, or add --offload 8GB"
                            : "free memory, or choose a smaller precision, size or length";
         hint += smaller_precision();
       }

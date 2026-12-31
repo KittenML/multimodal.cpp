@@ -25,6 +25,7 @@ const translations = {
   "Allow microphone access for this page, then try again.": ["Permite que esta página use el micrófono y vuelve a intentarlo.", "请允许此页面使用麦克风，然后重试。", "اسمح لهذه الصفحة باستخدام الميكروفون، ثم حاول مرة أخرى."],
   "Alpha": ["Alfa", "Alpha", "ألفا"],
   "American": ["Inglés de EE. UU.", "美式英语", "الإنجليزية الأمريكية"],
+  "An H.264 video of this width can be up to {0} high.": ["Un vídeo H.264 con este ancho puede tener hasta {0} de alto.", "此宽度的 H.264 视频，高度最多为 {0}。", "يمكن أن يصل ارتفاع فيديو H.264 بهذا العرض إلى {0}."],
   "Apple cpu sgemm": ["SGEMM en CPU de Apple", "Apple CPU SGEMM", "SGEMM على معالج Apple"],
   "At this size it can last {0} seconds. Make it shorter or smaller, then add it again.": ["Con este tamaño puede durar {0} segundos. Hazlo más corto o más pequeño y vuelve a añadirlo.", "此尺寸的视频最长 {0} 秒。请缩短或缩小视频，然后重新添加。", "بهذا الحجم يمكن أن تبلغ مدته {0} ثانية. اجعله أقصر أو أصغر، ثم أضِفه مرة أخرى."],
   "Attention": ["Atención", "注意力机制", "آلية الانتباه"],
@@ -80,6 +81,7 @@ const translations = {
   "Copy": ["Copiar", "复制", "نسخ"],
   "Copy it again, with no spaces.": ["Vuelve a copiarla sin espacios.", "请重新复制，去掉空格。", "انسخه مجددًا من دون مسافات."],
   "Copy the text": ["Copiar el texto", "复制文本", "نسخ النص"],
+  "Copying a voice uses the {0} precision.": ["Para imitar una voz se usa la precisión {0}.", "模仿声音时使用 {0} 精度。", "تستخدم محاكاة الصوت الدقة {0}."],
   "Correct the text": ["Corregir el texto", "校正文本", "تصحيح النص"],
   "Could not read the whole recording.": ["No se pudo leer la grabación completa.", "无法读取完整录音。", "تعذّرت قراءة التسجيل بالكامل."],
   "Cpu expert layers": ["Capas de expertos en CPU", "在 CPU 上运行的专家层数", "طبقات الخبراء على المعالج"],
@@ -122,6 +124,7 @@ const translations = {
   "Download {0} from Models first.": ["Descarga primero {0} en Modelos.", "请先在“模型”中下载 {0}。", "نزّل {0} أولًا من النماذج."],
   "Downloaded in part: {0}": ["Descarga parcial: {0}", "已下载部分内容：{0}", "تم تنزيل جزء بحجم {0}"],
   "Downloading": ["Descargando", "下载中", "جارٍ التنزيل"],
+  "Drag across the picture to place a thing, then say what it is.": ["Arrastra sobre la imagen para situar un elemento y escribe qué es.", "在图片上拖动以放置物体，然后写明它是什么。", "اسحب على الصورة لتحديد موضع عنصر، ثم اكتب ما هو."],
   "Drop a recording and read it": ["Suelta una grabación y lee el texto", "拖入录音，查看转写文本", "أفلت تسجيلًا واقرأ نصّه"],
   "Drop a recording or an exported voice here, or choose a file. 5 to 30 seconds of one person works best.": ["Suelta aquí una grabación o una voz exportada, o elige un archivo. Para obtener mejores resultados, usa de 5 a 30 segundos de una sola persona hablando.", "将录音或已导出的声音拖到这里，也可以选择文件。使用 5 至 30 秒的单人讲话录音效果最佳。", "أفلِت تسجيلًا أو صوتًا مُصدّرًا هنا، أو اختر ملفًا. لأفضل نتيجة، استخدم تسجيلًا لشخص واحد يتحدث لمدة 5 إلى 30 ثانية."],
   "Drop sound or video files here, or choose them.": ["Arrastra aquí archivos de audio o vídeo, o selecciónalos.", "将音频或视频文件拖到这里，或点击选择文件。", "أفلت ملفات الصوت أو الفيديو هنا أو اخترها."],
@@ -153,6 +156,7 @@ const translations = {
   "Flash attention": ["Flash Attention", "Flash Attention", "Flash Attention"],
   "Flow shift": ["Desplazamiento del flujo", "流偏移", "إزاحة التدفق"],
   "For example {0}. Their count replaces Steps.": ["Por ejemplo, {0}. Su número sustituye a Pasos.", "例如 {0}。数值的个数将取代“步数”。", "مثلًا {0}. عددها يحل محل «الخطوات»."],
+  "For a dialogue, start each line with a voice, like “{0}: Hello.”": ["Para un diálogo, empieza cada línea con una voz, por ejemplo «{0}: Hola.»", "要制作对话，请让每行以声音名称开头，例如“{0}: 你好。”", "لكتابة حوار، ابدأ كل سطر باسم صوت، مثل «{0}: مرحبًا»."],
   "For several voices, start lines with a name, like “{0}: Hello.” [pause:2s] makes a pause.": ["Para usar varias voces, empieza cada línea con un nombre, por ejemplo «{0}: Hola.». Usa [pause:2s] para insertar una pausa.", "要使用多种声音，请在每行开头写上名字，例如“{0}: 你好。”。用 [pause:2s] 插入停顿。", "لاستخدام عدة أصوات، ابدأ كل سطر باسم، مثل «{0}: مرحبًا». أضف [pause:2s] لإدراج وقفة."],
   "Frame embeddings": ["Vectores por fotograma", "逐帧嵌入向量", "متجهات التضمين لكل إطار"],
   "Frame ms": ["Duración del fotograma (ms)", "帧长（毫秒）", "مدة الإطار (مللي ثانية)"],
@@ -257,12 +261,15 @@ const translations = {
   "Needs a picture.": ["Necesita una imagen.", "需要图片。", "يحتاج إلى صورة."],
   "Needs a sound.": ["Necesita un sonido.", "需要音频。", "يحتاج إلى صوت."],
   "Needs about {0} of memory, and this computer has {1}.": ["Se necesitan unos {0} de memoria y este equipo tiene {1}.", "需要约 {0} 内存，这台电脑有 {1}。", "يتطلب التشغيل نحو {0} من الذاكرة، وهذا الكمبيوتر به {1}."],
+  "Needs about {0} of memory, and the GPU of this Mac can use {1}.": ["Se necesitan unos {0} de memoria y la GPU de este Mac puede usar {1}.", "需要约 {0} 内存，这台 Mac 的 GPU 可以使用 {1}。", "يتطلب التشغيل نحو {0} من الذاكرة، ويمكن لمعالج الرسومات في جهاز Mac هذا استخدام {1}."],
   "Needs about {0} of memory, and this graphics card has {1}.": ["Se necesitan unos {0} de memoria y esta tarjeta gráfica tiene {1}.", "需要约 {0} 显存，这张显卡有 {1}。", "يتطلب التشغيل نحو {0} من الذاكرة، وبطاقة الرسومات هذه بها {1}."],
   "Needs Guidance above {0}.": ["Necesita una Intensidad de guía mayor que {0}.", "“引导强度”需大于 {0}。", "يحتاج إلى «قوة التوجيه» أعلى من {0}."],
   "Needs text under Leave out.": ["Necesita texto en Excluir.", "需要先填写“排除内容”。", "يحتاج إلى نص في «استبعاد»."],
   "New name for {0}": ["Nuevo nombre para {0}", "“{0}”的新名称", "الاسم الجديد لـ {0}"],
   "Next": ["Siguiente", "下一个", "التالي"],
   "Next match": ["Siguiente coincidencia", "下一个匹配项", "النتيجة التالية"],
+  "No connection to the download server.": ["No hay conexión con el servidor de descargas.", "无法连接到下载服务器。", "لا يوجد اتصال بخادم التنزيل."],
+  "No connection, trying again": ["Sin conexión, reintentando", "无网络连接，正在重试", "لا يوجد اتصال، جارٍ إعادة المحاولة"],
   "No key yet? Get one at platform.kittenml.com. It is kept in this browser.": ["¿Aún no tienes clave? Consigue una en platform.kittenml.com. Se guarda en este navegador.", "还没有密钥？请到 platform.kittenml.com 获取。密钥将保存在此浏览器中。", "ليس لديك مفتاح؟ احصل عليه من platform.kittenml.com. سيُحفظ في هذا المتصفح."],
   "No lines in this recording.": ["Esta grabación no tiene líneas.", "此录音中没有台词。", "لا توجد أسطر في هذا التسجيل."],
   "No matches": ["Sin coincidencias", "无匹配结果", "لا توجد نتائج"],
@@ -395,7 +402,7 @@ const translations = {
   "Show rough preview frame while generating": ["Mostrar un fotograma preliminar durante la generación", "生成时显示单帧预览", "عرض إطار أولي أثناء الإنشاء"],
   "Show rough preview while generating": ["Mostrar una vista previa durante la generación", "生成时显示初步预览", "عرض معاينة أولية أثناء الإنشاء"],
   "Show words as they come": ["Mostrar palabras a medida que aparecen", "实时显示文字", "عرض الكلمات فور ورودها"],
-  "Side of an edited picture": ["Lado de la imagen editada", "编辑后图像的边长", "طول ضلع الصورة المعدلة"],
+  "Side of an added picture": ["Lado de una imagen añadida", "所添加图像的边长", "طول ضلع الصورة المضافة"],
   "Similarity": ["Similitud", "相似度", "التشابه"],
   "Size": ["Tamaño", "尺寸", "الحجم"],
   "Snapback": ["Restaurar zonas sin cambios", "恢复未修改区域", "استعادة المناطق غير المعدلة"],
@@ -467,6 +474,8 @@ const translations = {
   "The picture outcome is unknown.": ["No se sabe si se generó la imagen.", "无法确定图像是否已生成。", "لا يُعرف ما إذا كانت الصورة قد أُنشئت."],
   "The request was cancelled.": ["Se canceló la solicitud.", "请求已取消。", "أُلغي الطلب."],
   "The selected microphone is unavailable. Using the system default.": ["El micrófono elegido no está disponible. Se usará el predeterminado del sistema.", "所选麦克风不可用。正在使用系统默认麦克风。", "الميكروفون المحدد غير متاح. يُستخدم الآن الميكروفون الافتراضي للنظام."],
+  "The engine ran out of memory. The next request starts it again.": ["El motor se quedó sin memoria. La próxima solicitud lo volverá a iniciar.", "引擎内存不足。下次请求时会重新启动。", "نفدت ذاكرة المحرّك. سيُعاد تشغيله عند الطلب التالي."],
+  "The engine stopped while it worked. The next request starts it again.": ["El motor se detuvo mientras trabajaba. La próxima solicitud lo volverá a iniciar.", "引擎在工作时停止了。下次请求时会重新启动。", "توقف المحرّك أثناء العمل. سيُعاد تشغيله عند الطلب التالي."],
   "The server answered HTTP {0}.": ["El servidor respondió con el código HTTP {0}.", "服务器返回 HTTP {0}。", "ردّ الخادم برمز HTTP {0}."],
   "The server is not answering.": ["El servidor no responde.", "服务器没有响应。", "الخادم لا يستجيب."],
   "The server is not answering. Start it again with": ["El servidor no responde. Reinícialo con", "服务器无响应。请运行以下命令重启服务器", "الخادم لا يستجيب. أعد تشغيله باستخدام"],
@@ -498,6 +507,7 @@ const translations = {
   "The accent heard in the recording.": ["El acento que se oye en la grabación.", "录音中听到的口音。", "اللهجة المسموعة في التسجيل."],
   "This file is too large.": ["El archivo es demasiado grande.", "文件太大。", "هذا الملف كبير جدًا."],
   "This line's audio is missing from the recording.": ["Falta el audio de esta línea en la grabación.", "录音中缺少这一行的音频。", "صوت هذا السطر مفقود من التسجيل."],
+  "This is not an audio or video file.": ["No es un archivo de audio ni de vídeo.", "这不是音频或视频文件。", "هذا ليس ملف صوت أو فيديو."],
   "This model cannot be downloaded here.": ["No se puede descargar este modelo aquí.", "无法在此设备上下载该模型。", "لا يمكن تنزيل هذا النموذج هنا."],
   "This model cannot use that file.": ["Este modelo no puede usar ese archivo.", "此模型无法使用该文件。", "لا يمكن لهذا النموذج استخدام هذا الملف."],
   "This model copies a voice.": ["Este modelo imita una voz.", "此模型会模仿声音。", "يحاكي هذا النموذج صوتًا مرجعيًا."],
@@ -569,6 +579,7 @@ const translations = {
   "Write at least two spoken lines.": ["Escribe al menos dos líneas de diálogo.", "请至少输入两行台词。", "اكتب سطرين من الحوار على الأقل."],
   "Writer temp": ["Temperatura del escritor", "写入器温度", "درجة حرارة الكاتب"],
   "Yesterday": ["Ayer", "昨天", "أمس"],
+  "You can record when the model is downloaded.": ["Podrás grabar cuando se descargue el modelo.", "模型下载完成后即可录音。", "يمكنك التسجيل بعد تنزيل النموذج."],
   "Your KittenML API key": ["Tu clave de API de KittenML", "你的 KittenML API 密钥", "مفتاح KittenML API الخاص بك"],
   "Your clip appears here": ["Tu clip aparecerá aquí", "视频将显示在这里", "سيظهر مقطعك هنا"],
   "Your picture appears here": ["Tu imagen aparecerá aquí", "图片将显示在这里", "ستظهر صورتك هنا"],
@@ -644,10 +655,14 @@ const translations = {
   "{0} transcripts": ["{0} transcripciones", "{0} 份转写文本", "النصوص المنسوخة: {0}"],
   "{0} voices": ["Voces: {0}", "{0} 种声音", "الأصوات: {0}"],
   "{0} will read this.": ["Voces que leerán el texto: {0}.", "将使用以下声音朗读：{0}。", "ستُستخدم هذه الأصوات للقراءة: {0}."],
+  "fits": ["cabe", "装得下", "مناسب"],
+  "too large": ["no cabe", "装不下", "كبير جدًا"],
+  "Use {0}": ["Usar {0}", "使用 {0}", "استخدام {0}"],
   "{0} {1} should fit.": ["{0} Debería haber espacio para {1}.", "{0} 预计可以容纳 {1}。", "{0} يُفترض أن تكفي المساحة المتاحة لـ {1}."],
   "{0}, failed": ["{0}, error", "{0}，生成失败", "{0}، فشل الإنشاء"],
   "{0}, loaded the model first": ["{0}, se cargó el modelo primero", "{0}，已先加载模型", "{0}، حُمّل النموذج أولًا"],
   "{0}, runs on the processor": ["{0}, se ejecuta en el procesador", "{0}，在处理器上运行", "{0}، يعمل على المعالج"],
+  "{0}, {1}": ["{0}, {1}", "{0}，{1}", "{0}، {1}"],
   "{0}, {1} min left": ["{0}, tiempo restante: {1} min", "{0}，还需 {1} 分钟", "{0}، المتبقي {1} د"],
   "{0}, {1} s": ["{0}, {1} s", "{0}，{1} 秒", "{0}، {1} ث"],
   "{0}, {1} s left": ["{0}, tiempo restante: {1} s", "{0}，还需 {1} 秒", "{0}، المتبقي {1} ث"],
@@ -680,7 +695,6 @@ const translations = {
   "Sending…": ["Enviando…", "正在发送…", "جارٍ الإرسال…"],
   "Set up {0} for {1}.": ["Configura {0} para {1}.", "请为 {1} 配置 {0}。", "أعِدّ {0} للعمل على {1}."],
   "Shift+Enter starts a new line.": ["Pulsa Mayús+Intro para empezar otra línea.", "按 Shift+Enter 换行。", "اضغط على Shift+Enter لبدء سطر جديد."],
-  "Start each line with a name, like “{0}: Hello.”": ["Empieza cada línea con un nombre, por ejemplo «{0}: Hola.»", "每行以名字开头，例如“{0}: 你好。”", "ابدأ كل سطر باسم، مثل «{0}: مرحبًا»."],
   "Undo clear": ["Deshacer borrado", "撤销清空", "التراجع عن المسح"],
   "Video preview": ["Vista previa del vídeo", "视频预览", "معاينة الفيديو"],
   "You’re offline. Connect to the internet and try again.": ["No tienes conexión a internet. Conéctate e inténtalo de nuevo.", "你已离线。请连接互联网后重试。", "أنت غير متصل بالإنترنت. اتصل بالإنترنت وحاول مرة أخرى."],
@@ -697,6 +711,7 @@ const translations = {
   "Anger": ["Ira", "愤怒", "غضب"],
   "Angry": ["Enfado", "生气", "غاضب"],
   "Annoyed": ["Molestia", "恼怒", "منزعج"],
+  "Another multimodal server runs on port {0}. Your history is there.": ["Otro servidor de multimodal usa el puerto {0}. Tu historial está allí.", "另一个 multimodal 服务器正在使用端口 {0}。你的历史记录在那里。", "يعمل خادم multimodal آخر على المنفذ {0}. ستجد السجل هناك."],
   "Anxiety": ["Ansiedad", "焦虑", "قلق"],
   "Speaker embedding": ["Representación del hablante", "说话人嵌入向量", "التمثيل المتجهي للمتحدث"],
   "The voice as {0} numbers. The more alike two voices are, the closer their numbers.": ["La voz en {0} números. Cuanto más se parecen dos voces, más se acercan sus números.", "用 {0} 个数字表示的声音。两种声音越相似，数字越接近。", "الصوت ممثّلًا بـ {0} رقمًا. كلما تشابه صوتان، تقاربت أرقامهما."],
@@ -826,6 +841,8 @@ const translations = {
   "Open a task to choose hardware for its model.": ["Abre una tarea para elegir el dispositivo en el que se ejecutará su modelo.", "打开任务以选择运行该模型的硬件。", "افتح مهمة لاختيار الجهاز الذي سيشغّل نموذجها."],
   "Open the installation guide in KittenML/multimodal.cpp on GitHub under {0}.": ["Abre la guía de instalación en {0} del repositorio KittenML/multimodal.cpp en GitHub.", "请在 GitHub 的 KittenML/multimodal.cpp 仓库中打开安装指南 {0}。", "افتح دليل التثبيت في {0} ضمن مستودع KittenML/multimodal.cpp على GitHub."],
   "Other models": ["Otros modelos", "其他模型", "نماذج أخرى"],
+  "Reading the prompt and your files, {0}": ["Leyendo la descripción y tus archivos, {0}", "正在读取提示词和文件，{0}", "جارٍ قراءة الوصف والملفات، {0}"],
+  "Reading the prompt, {0}": ["Leyendo la descripción, {0}", "正在读取提示词，{0}", "جارٍ قراءة الوصف، {0}"],
   "Ready": ["Listo", "已就绪", "جاهز"],
   "Replace recording.wav with your file.": ["Sustituye recording.wav por tu archivo.", "将 recording.wav 替换为你的文件。", "ضع اسم ملفك مكان recording.wav."],
   "Replace voice.wav with the reference recording.": ["Sustituye voice.wav por la grabación de referencia.", "将 voice.wav 替换为参考录音。", "ضع اسم التسجيل المرجعي مكان voice.wav."],
@@ -889,6 +906,34 @@ const translations = {
   "{0} / {1} s": ["{0} / {1} s", "{0} / {1} 秒", "{0} / {1} ث"],
   "Add pause of 1 second": ["Añadir una pausa de 1 segundo", "添加 1 秒停顿", "إضافة وقفة لمدة ثانية واحدة"],
   "Add pause": ["Añadir pausa", "添加停顿", "إضافة وقفة"],
+  "Emotions and sounds": ["Emociones y sonidos", "情绪和声音", "المشاعر والأصوات"],
+  "{0} has no tag {1} and may read it aloud.": ["{0} no tiene la etiqueta {1} y puede leerla en voz alta.", "{0} 没有标签 {1}，可能会把它读出来。", "لا يعرف {0} الوسم {1} وقد ينطقه."],
+  "{0} has no voice named {1}. The name is read aloud.": ["{0} no tiene ninguna voz llamada {1}. El nombre se lee en voz alta.", "{0} 没有名为 {1} 的声音，会把名字读出来。", "لا يوجد في {0} صوت باسم {1}، وسيُقرأ الاسم بصوت عالٍ."],
+  "angry": ["enfado", "愤怒", "غاضب"],
+  "contemplative": ["reflexión", "沉思", "متأمّل"],
+  "excited": ["entusiasmo", "兴奋", "متحمّس"],
+  "joyful": ["alegría", "喜悦", "مبتهج"],
+  "mundane": ["tono neutro", "平淡", "عادي"],
+  "nervous": ["nerviosismo", "紧张", "متوتّر"],
+  "sad": ["tristeza", "悲伤", "حزين"],
+  "stern": ["severidad", "严厉", "صارم"],
+  "surprised": ["sorpresa", "惊讶", "متفاجئ"],
+  "tender": ["ternura", "温柔", "حنون"],
+  "gasp": ["grito ahogado", "倒吸一口气", "شهقة"],
+  "giggle": ["risita", "咯咯笑", "ضحكة خافتة"],
+  "growl": ["gruñido", "低吼", "زمجرة"],
+  "gulp": ["tragar saliva", "咽口水", "ابتلاع الريق"],
+  "laugh": ["risa", "大笑", "ضحكة"],
+  "pause": ["pausa", "停顿", "وقفة"],
+  "scoff": ["resoplido", "嗤笑", "استهزاء"],
+  "sigh": ["suspiro", "叹气", "تنهيدة"],
+  "sob": ["sollozo", "啜泣", "نشيج"],
+  "um": ["eh", "嗯", "تردّد"],
+  "emphasis": ["énfasis", "强调", "تشديد"],
+  "Preset": ["Estilo", "预设", "النمط"],
+  "stable": ["estable", "稳定", "ثابت"],
+  "expressive": ["expresivo", "富有表现力", "معبّر"],
+  "Min p": ["Min p", "Min p", "Min p"],
   "Clear": ["Borrar", "清空", "مسح"],
   "Generation settings": ["Ajustes de generación", "生成设置", "إعدادات التوليد"],
   "Settings": ["Ajustes", "设置", "الإعدادات"],
@@ -899,7 +944,7 @@ const translations = {
   "you@example.com": ["tu@example.com", "you@example.com", "you@example.com"],
   "What would you like to run? (optional)": ["¿Qué te gustaría ejecutar? (opcional)", "你想运行什么？（选填）", "ما الذي تودّ تشغيله؟ (اختياري)"],
   "For example: {0}": ["Por ejemplo: {0}", "例如：{0}", "مثلًا: {0}"],
-  "The red sailboat tips over to the left and sinks into the lake, with big splashes of white water, until only empty blue water is left": ["El velero rojo vuelca hacia la izquierda y se hunde en el lago, con grandes salpicaduras de agua blanca, hasta que solo queda el agua azul y vacía", "红色帆船向左倾覆，沉入湖中，溅起巨大的白色水花，最后只剩下空荡荡的蓝色湖面", "ينقلب المركب الشراعي الأحمر إلى اليسار ويغرق في البحيرة وسط رذاذ أبيض كثيف، حتى لا يبقى إلا الماء الأزرق الخالي"],
+  "A red sailboat drifts on a calm lake in front of green mountains. Suddenly a dense wall of thick white fog pours across the water from the left. It swallows the mountains, the shore and the sky, until the whole picture is white and the sailboat has disappeared in the fog.": ["Un velero rojo navega por un lago tranquilo frente a unas montañas verdes. De repente, un muro de niebla blanca y espesa avanza sobre el agua desde la izquierda. Se traga las montañas, la orilla y el cielo, hasta que toda la imagen queda blanca y el velero ha desaparecido en la niebla.", "一艘红色帆船漂在平静的湖面上，背后是绿色的群山。突然，一堵浓密的白雾墙从左侧涌过水面，吞没了群山、湖岸和天空，直到整个画面一片白茫茫，帆船消失在雾中。", "يطفو مركب شراعي أحمر على بحيرة هادئة أمام جبال خضراء. فجأة يندفع جدار كثيف من الضباب الأبيض فوق الماء من جهة اليسار، ويبتلع الجبال والشاطئ والسماء، إلى أن تصبح الصورة كلها بيضاء ويختفي المركب في الضباب."],
   "For example, transcribe long interviews": ["Por ejemplo, transcribir entrevistas largas", "例如，转写长时间的访谈", "مثلًا، نسخ مقابلات طويلة"],
   "KittenML will use your email to send you an invite.": ["KittenML usará tu correo electrónico para enviarte una invitación.", "KittenML 会通过此邮箱向你发送邀请。", "ستستخدم KittenML بريدك الإلكتروني لإرسال دعوة إليك."],
   "Request access": ["Solicitar acceso", "申请使用权限", "طلب الوصول"],
@@ -964,7 +1009,7 @@ export function t(key, ...values) {
   return values.length ? text.replace(/\{(\d+)\}/g, (_, i) => values[i]) : text;
 }
 
-export function setupLanguage() {
+export function setupLanguage(unsaved = () => true) { // what a reload would lose
   document.documentElement.lang = language;
   document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
   const picker = document.getElementById("ui-language");
@@ -972,6 +1017,7 @@ export function setupLanguage() {
   picker.value = language;
   picker.addEventListener("change", () => {
     if (picker.value === language) return;
+    if (!unsaved()) return change();
     ask.returnValue = "";
     ask.showModal();
   });
@@ -982,6 +1028,9 @@ export function setupLanguage() {
       picker.value = language;
       return;
     }
+    change();
+  });
+  function change() {
     const url = new URL(location.href);
     url.searchParams.set("lang", picker.value);
     try {
@@ -990,7 +1039,7 @@ export function setupLanguage() {
     } catch { /* Carry the selection in the URL instead. */ }
     if (url.href === location.href) location.reload();
     else location.assign(url);
-  });
+  }
   // Only the original, static controls are marked. Dynamic views call t when rendering.
   for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.textContent);
   for (const attr of ["aria-label", "title", "data-empty", "data-advanced", "placeholder"]) {

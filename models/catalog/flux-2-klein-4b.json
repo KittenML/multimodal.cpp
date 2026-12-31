@@ -291,6 +291,12 @@
           "memory_gb": 13.2,
           "memory_gb_source": "measured",
           "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        },
+        "metal": {
+          "memory_gb": 15.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "the whole model; with less memory the text encoder is read from the file (minimum: process footprint at 1024x1024 on a 16 GB Mac)",
+          "minimum_gb": 7.77
         }
       }
     },
@@ -366,6 +372,12 @@
           "memory_gb": 13.2,
           "memory_gb_source": "measured",
           "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        },
+        "metal": {
+          "memory_gb": 14.4,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "the whole model; with less memory the text encoder is read from the file (minimum: process footprint at 1024x1024 on a 16 GB Mac)",
+          "minimum_gb": 7.77
         }
       }
     },
@@ -447,6 +459,12 @@
           "memory_gb": 13.2,
           "memory_gb_source": "measured",
           "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        },
+        "metal": {
+          "memory_gb": 12.1,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "the whole model; with less memory the text encoder is read from the file (minimum: process footprint at 1024x1024 on a 16 GB Mac)",
+          "minimum_gb": 7.8
         }
       }
     },
@@ -611,6 +629,12 @@
           "memory_gb": 10.1,
           "memory_gb_source": "measured",
           "memory_gb_scope": "peak resident host memory, 512x512 generation and editing on an x86-64 CPU"
+        },
+        "metal": {
+          "memory_gb": 11.2,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "the whole model; with less memory the text encoder is read from the file (minimum: process footprint at 1024x1024 on a 16 GB Mac)",
+          "minimum_gb": 4.55
         }
       }
     },

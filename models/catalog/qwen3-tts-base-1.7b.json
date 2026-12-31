@@ -42,7 +42,8 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 8.75, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
         "cuda": {"memory_gb": 7.95, "memory_gb_source": "measured"},
-        "rocm": {"memory_gb": 7.8, "memory_gb_source": "measured"}
+        "rocm": {"memory_gb": 7.8, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 11.7, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "name": "qwen3-tts-base-1.7b",
@@ -66,7 +67,8 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 4.95, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
         "cuda": {"memory_gb": 4.8, "memory_gb_source": "measured"},
-        "rocm": {"memory_gb": 4.7, "memory_gb_source": "measured"}
+        "rocm": {"memory_gb": 4.7, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 8.1, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "name": "qwen3-tts-base-1.7b",
@@ -89,7 +91,8 @@
       "files": ["Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-talker-f16.gguf", "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"],
       "memory_gb": 0,
       "memory_by_backend": {
-        "cpu": {"memory_gb": 5.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}
+        "cpu": {"memory_gb": 5.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
+        "metal": {"memory_gb": 8.1, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "name": "qwen3-tts-base-1.7b",
@@ -109,7 +112,8 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
         "cuda": {"memory_gb": 3.3, "memory_gb_source": "measured"},
-        "rocm": {"memory_gb": 3.1, "memory_gb_source": "measured"}
+        "rocm": {"memory_gb": 3.1, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 5.0, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "qwen3-tts-base-1.7b",
@@ -134,7 +138,8 @@
       "memory_by_backend": {
         "cpu": {"memory_gb": 2.25, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"},
         "cuda": {"memory_gb": 2.45, "memory_gb_source": "measured"},
-        "rocm": {"memory_gb": 2.25, "memory_gb_source": "measured"}
+        "rocm": {"memory_gb": 2.25, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 4.2, "memory_gb_source": "estimate"}
       },
       "server_config": {
         "name": "qwen3-tts-base-1.7b",

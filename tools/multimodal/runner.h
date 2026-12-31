@@ -42,11 +42,11 @@ struct RunnerError : std::runtime_error {
     LoadFailure load_failure;
 };
 
-// The hint for a runner that ran out of device memory. The CLI adds "--offload auto" when the model takes that option.
+// The hint for a runner that ran out of device memory. The CLI adds "--offload 8GB" when the model takes that option.
 inline constexpr const char* device_memory_hint =
     "free device memory, for example by unloading idle models, or choose a smaller precision";
 inline constexpr const char* device_memory_offload_hint =
-    "free device memory, for example by unloading idle models, choose a smaller precision, or add --offload auto";
+    "free device memory, for example by unloading idle models, choose a smaller precision, or add --offload 8GB";
 
 // A runner in another process space (the iPhone runner app), reached through a local port.
 struct RemoteRunner {
@@ -160,6 +160,8 @@ std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, st
                                                  bool connection_lost);
 // Whether a runner that still runs wrote to its log, from byte `from` on, that it got no more memory.
 bool runner_out_of_memory(const std::filesystem::path& log, std::uintmax_t from = 0);
+// Whether a command failed on a Mac's GPU since then. The runner still answers, but ggml runs nothing more there.
+bool runner_metal_failed(const std::filesystem::path& log, std::uintmax_t from);
 // OmniVoice takes only set attributes as instructions, and its refusal does not say which. "" for other errors.
 inline std::string instructions_hint(std::string_view message) {
     if (message.find("nsupported OmniVoice instruct items") == std::string_view::npos) return {};

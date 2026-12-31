@@ -17,6 +17,8 @@ struct FluxImage3Prompt {
   std::vector<float> hidden_states;
 };
 
+class QwenImageTokenizer;
+
 // The publisher's conditioning settings. The defaults are FLUX.3's Qwen3-VL encoder; FLUX.2 Klein runs Qwen3-4B.
 struct FluxImage3TextShape {
   std::vector<int> taps{4, 8, 12, 16, 20, 24, 28, 32};  // layers (1-based) whose outputs are concatenated; the last one ends the run
@@ -29,6 +31,7 @@ struct FluxImage3TextShape {
   bool ring_upload = false;  // copy resident weights to a CUDA device through a page-locked ring (weight_ring.h)
   bool fused = false;        // resident BF16 weights run the layers on the kernels of tools/ggml_cuda_dit_ops.patch
   bool several_readers = false;  // load resident weights with several threads on an AMD GPU or a CPU too, as on CUDA
+  std::shared_ptr<const QwenImageTokenizer> tokenizer;  // read_tokenizer() of the same checkpoint, or null to read it here
 };
 
 class FluxImage3Text {
@@ -37,6 +40,7 @@ class FluxImage3Text {
                  bool float32_compute = false, bool pin_weights = false, bool q8 = false, bool upsampler = false,
                  FluxImage3TextShape shape = {});
   ~FluxImage3Text();
+  static std::shared_ptr<const QwenImageTokenizer> read_tokenizer(const std::filesystem::path& checkpoint);
   FluxImage3Text(const FluxImage3Text&) = delete;
   FluxImage3Text& operator=(const FluxImage3Text&) = delete;
 

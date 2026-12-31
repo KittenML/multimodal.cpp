@@ -54,6 +54,7 @@ static const std::filesystem::path& test_directory() {
 #include <cmath>
 #include <csignal>
 #include <future>
+#include "vc/h264.h"
 #include "video_input.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -143,6 +144,21 @@ static void edge_mp4_test() {
   ed_image_t noisy{noise_side, noise_side, 3, noise.data()};
   ed_video_t clip{&noisy, 1, nullptr, 0, 0, 0};
   CHECK(!vc::encode_edge_mp4(clip, noise_side, noise_side, fps, false).empty());
+  // The largest picture that OpenH264 takes, and a larger one: never MPEG-4 Part 2 instead, which no browser plays.
+  if (!avcodec_find_encoder_by_name("libopenh264") && !avcodec_find_encoder_by_name("libx264")) return;
+  for (const int height : {2304, 4096}) {
+    std::vector<uint8_t> large(size_t(4096) * height * 3);
+    ed_image_t picture{4096, uint32_t(height), 3, large.data()};
+    CHECK(vc::h264_size_error(4096, height, 32).empty() == (height == 2304));
+    try {
+      const auto encoded = vc::encode_edge_mp4({&picture, 1, nullptr, 0, 0, 0}, 4096, height, fps, false);
+      std::vector<uint8_t> bytes(encoded.size());
+      const int size = av_base64_decode(bytes.data(), encoded.c_str(), static_cast<int>(bytes.size()));
+      CHECK(std::string_view(reinterpret_cast<const char*>(bytes.data()), std::max(size, 0)).find("avc1") != std::string_view::npos);
+    } catch (const std::runtime_error&) {
+      CHECK(height == 4096);
+    }
+  }
 }
 
 // A clip from the engine's encoder: a red that brightens frame by frame, and a tone of `samples` stereo samples.
@@ -1365,6 +1381,19 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
       try { vc::parse_offload(J{{"offload", bad}}); } catch (const std::invalid_argument&) { threw = true; }
       CHECK(threw);
     }
+    // "auto" never takes more than the model's own settings: LTX-2.5 went from 21 to 41 GiB on a large card.
+    const auto with = [](J options, J offload) { options["offload"] = std::move(offload); return options; };
+    const auto without = [](J options) { options.erase("offload"); return options; };
+    const J ltx{{"max_vram_gb", 23.3}, {"dit_offload", true}, {"vae_offload", true}}, size{{"device_budget_mib", 8192}};
+    CHECK(vc::video_offload(ltx) == ltx && without(vc::video_offload(with(ltx, "auto"))) == ltx);
+    const auto capped = vc::video_offload(with(ltx, size));
+    CHECK(capped.at("max_vram_gb") == 8.0 && capped.at("dit_offload") == false && capped.at("text_encoder_offload") == false);
+    CHECK(vc::video_offload(with(ltx, "none")).at("max_vram_gb") == 0.0);
+    const J klein{{"device", "CUDA0"}};
+    CHECK(without(vc::flux2_offload(with(klein, "auto"), false)) == klein);  // it fits: the text encoder stays on the card
+    CHECK(without(vc::flux2_offload(with(klein, "auto"), true)) == vc::flux2_offload(klein, true));
+    CHECK(vc::flux2_offload(klein, true).at("stream_text") == true && vc::flux2_offload(with(klein, size), false).at("stream_text") == true);
+    CHECK(vc::flux2_offload(with(klein, "none"), true).at("stream_text") == false);
   }
   // base64 (RFC 4648 vectors)
   CHECK(vc::base64("") == "");

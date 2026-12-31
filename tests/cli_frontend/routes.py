@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -75,7 +76,7 @@ class Runner(BaseHTTPRequestHandler):
     def json_reply(self, body, status=200):
         self.reply(json.dumps(body).encode(), "application/json", status)
 
-    def stream(self, content_type, frames, pause=False, complete=True, pause_after=None):
+    def stream(self, content_type, frames, pause=False, complete=True, pause_after=()):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Transfer-Encoding", "chunked")
@@ -87,7 +88,7 @@ class Runner(BaseHTTPRequestHandler):
                 deadline = time.monotonic() + 5
                 while not Path("release-stream").exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
-            if index == pause_after:
+            if index in pause_after:
                 time.sleep(1.2)  # the progress line starts after half a second
         if complete:
             self.wfile.write(b"0\r\n\r\n")
@@ -121,6 +122,9 @@ class Runner(BaseHTTPRequestHandler):
         if body["model"] == "fake-copy":
             assert base64.b64decode(body["reference_audio_b64"]) == wav_bytes() and "voice" not in body, body
             assert body.get("reference_text", "own recording") == body["input"], body
+            return self.reply(wav_bytes(), "audio/wav")
+        if body["model"] == "fake-picky":
+            assert body["reference_audio_b64"] and body["reference_text"] == "reference transcript", body
             return self.reply(wav_bytes(), "audio/wav")
         assert body["model"] == "fake-voice" and "weights" not in body, body
         if body["input"] in ("say this", "say it slowly", "say it when seen"):
@@ -196,9 +200,10 @@ class Runner(BaseHTTPRequestHandler):
                 return
             assert body["model"] == "fake-video", body
             if body.get("stream"):  # a terminal follows the steps
-                steps = [b'data: {"type":"video_generation.progress","step":%d,"steps":4}\n\n' % n for n in (1, 2)]
+                time.sleep(1.2)
+                steps = [b'data: {"type":"video_generation.progress","step":%d,"steps":4}\n\n' % n for n in (0, 2)]
                 result = {"type": "video_generation.completed", "b64_json": base64.b64encode(MP4).decode()}
-                self.stream("text/event-stream", [*steps, b"data: " + json.dumps(result).encode() + b"\n\n"], pause_after=1)
+                self.stream("text/event-stream", [*steps, b"data: " + json.dumps(result).encode() + b"\n\n"], pause_after=(0, 1))
                 return
             assert body["num_frames"] == 9, body
             assert body["task"] == "i2v" and base64.b64decode(body["image"]) == PNG, body
@@ -257,6 +262,14 @@ def fixtures(root):
              {"voice": dict(type="string", flag="--voice"), "speed": dict(type="float")}, ["wav", "pcm"], True)
     manifest(catalog, "copy", "speech", "/v1/audio/speech", ["clone"], {"text": text, "ref_audio": dict(audio, tasks=["clone"])},
              {"ref_text": dict(type="string", server="reference_text")}, ["wav"])
+    manifest(catalog, "picky", "speech", "/v1/audio/speech", ["tts", "clone"],
+             {"text": text, "ref_audio": dict(audio, tasks=["clone"], required=True, precisions=["q8_0"], min_seconds=1,
+                                              max_seconds=30, needs_words=True, server="reference_audio_b64"),
+              "ref_text": dict(types=["txt"], tasks=["clone"], server="reference_text")},
+             {"words": dict(type="string", server="reference_text")}, ["wav"])
+    picky = json.loads((catalog / "picky.json").read_text())
+    picky["precisions"]["q8_0"] = dict(backends=["cpu"], default_on=[], files=[])
+    (catalog / "picky.json").write_text(json.dumps(picky), encoding="utf-8")
     manifest(catalog, "whisper", "transcription", "/v1/audio/transcriptions", ["transcribe", "translate"],
              {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language"),
                                                  "diarizer": dict(type="enum", values=["diar"], server="diarizer"),
@@ -468,6 +481,23 @@ def test(executable, root):
     cli("copy", "own recording", "--voice", "anna", "--in", "ref_audio=ref.wav", "-o", "anna.wav")
     assert b"saved voices: anna" in cli("copy", "her words", "--voice", "ana", code=1).stderr
     print("PASS saved voice by name")
+
+    # One precision of this model copies a voice, and is chosen for it. What it cannot copy is refused before it loads.
+    for seconds in (0.5, 5, 30.5):
+        with wave.open(str(root / f"{seconds}.wav"), "wb") as audio:
+            audio.setparams((1, 2, 8000, 0, "NONE", ""))
+            audio.writeframes(b"\1\0" * int(8000 * seconds))
+    recording = lambda name: ("--in", f"ref_audio={name}", "--in", "ref_text=ref.txt")
+    for args, error in (((*recording("30.5.wav"),), b"error: the recording is 30.5 seconds long, and picky copies 1 to 30 seconds"),
+                        ((*recording("0.5.wav"),), b"error: the recording is 0.5 seconds long, and picky copies 1 to 30 seconds"),
+                        ((*recording("5.wav"),), None),
+                        (("--in", "ref_audio=5.wav"), b"error: picky needs the words spoken in the recording"),
+                        (("--in", "ref_audio=5.wav", "--set", "words= "), b"error: picky needs the words spoken in the recording")):
+        result = cli("picky", "her words", *args, "-o", "picky.wav", code=0 if error is None else 1)
+        assert b"picky:q8_0" in result.stderr if error is None else result.stderr.startswith(error), result.stderr
+    refused = cli("picky:f32", "her words", *recording("5.wav"), "-o", "picky.wav", code=1).stderr
+    assert refused.startswith(b"error: picky:f32 does not copy a voice\nhint: use picky:q8_0"), refused
+    print("PASS the precision that copies a voice")
 
     result = cli("voice", "streamed", "--stream", "--json", "-o", "streamed.wav")
     assert json.loads(result.stdout)["sample_rate"] == VOICE_RATE
@@ -733,7 +763,7 @@ def test(executable, root):
 
         shown = on_a_terminal("video", "a kite", "-o", "steps.mp4")
         assert (root / "steps.mp4").read_bytes() == MP4, shown
-        assert b"[========--------]" in shown and b"step 2 of 4" in shown, shown
+        assert re.search(rb"reading the prompt\r.*step 1 of 4 +\r.*\[========--------\].*step 3 of 4", shown), shown
         print("PASS a terminal shows the steps of a video")
         weights.write_bytes(whisper_gguf(ftype=0))
         shown = on_a_terminal("whisper-turbo:f32", "ref.wav", "--set", "weights=" + str(weights), "-o", "given.txt")

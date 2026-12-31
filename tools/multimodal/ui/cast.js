@@ -16,6 +16,38 @@ function voicePrefix(text, voices) {
   return {colon, voice: voices.get(plain(text.slice(0, Math.max(colon, 0))))};
 }
 
+// Whether a voice comes with the model: some precisions list more of them than the setting does.
+export const builtIn = (m, voice) => [m.params.voice?.values, ...Object.values(m.precisions ?? {}).map(p => p.voices)].some(all => all?.includes(voice));
+
+// Where an emotion goes: in front of the words it is for. That is the start of the cursor's line, after the name of a voice,
+// or the last pause or [voice:NAME] before the cursor, because an emotion counts up to the next one. It replaces those there.
+export function placeEmotion(text, cursor, emotion, emotions, voices) {
+  const start = text.slice(0, cursor).lastIndexOf("\n") + 1, line = text.slice(start).split("\n", 1)[0];
+  const [before, words] = around(line), {colon, voice} = voicePrefix(words, voices);
+  let from = voice ? line.indexOf(words, before.length) + colon + 1 : 0;
+  for (const {0: mark, index} of line.matchAll(/\[(?:pause: ?[\d.]|voice:)[^[\]\n]*\]/gi)) {
+    const end = index + mark.length;
+    if (index >= from && (start + end <= cursor || !line.slice(from, index).trim())) from = end;
+  }
+  const any = emotions.map(tag => tag.replace(/[[\]]/g, "\\$&")).join("|");
+  const [there] = line.slice(from).match(new RegExp(`^(?:\\s*(?:${any}))*\\s*`, "i"));
+  return {from: start + from, to: start + from + there.length, words: `${from ? " " : ""}${emotion} `};
+}
+
+// The names at the start of a line that no voice has. Only in a dialogue: every line starts with a name, one of them is a
+// voice, or such a name comes back.
+export function strangers(text, voices) {
+  const names = [];
+  let known = false, other = 0;
+  for (const line of text.split("\n")) {
+    const [, words] = around(line), [head, name] = words.match(/^(\p{L}[\p{L}\p{M}\p{N}.'’_-]*(?: [\p{L}\p{M}\p{N}.'’_-]+){0,2}) ?[:：](?!\/\/)/u) ?? [];
+    if (voicePrefix(words, voices).voice) known = true;
+    else if (head) names.push(name);
+    else if (words.trim()) other++;
+  }
+  return known || names.length > 1 && !other || new Set(names).size < names.length ? [...new Set(names)] : [];
+}
+
 export function cast(text, voices) {
   const parts = [];
   let named = 0;

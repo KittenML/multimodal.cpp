@@ -33,6 +33,16 @@
     }, 200);
     return;
   }
+  if (location.pathname.endsWith("dictation.html")) { // where e2e.py turns dictation off
+    const look = setInterval(() => {
+      const {x, y, width, height} = document.getElementById("on").getBoundingClientRect();
+      if (!document.getElementById("how").textContent) return;
+      clearInterval(look);
+      say(`switch ${Math.round(x + width / 2)} ${Math.round(y + height / 2)}`);
+    }, 200);
+    return;
+  }
+  if (/(bar|licences)\.html$/.test(location.pathname)) return;
 
   if (location.hostname !== "127.0.0.1") { // the app's own loading page
     let shown = "";
@@ -72,7 +82,7 @@
     say("probe " + JSON.stringify(found));
     // This page is the server's: the app's own commands are not for it. Neither call would send anything.
     const commands = {};
-    for (const command of ["report_draft", "report_send", "update"]) {
+    for (const command of ["report_draft", "report_send", "dictation", "dictation_set", "dictation_model", "dictation_download", "dictation_permit", "update"]) {
       commands[command] = await window.__TAURI__.core.invoke(command).then(() => "allowed", String);
     }
     say("commands " + JSON.stringify(commands));

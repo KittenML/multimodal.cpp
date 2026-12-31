@@ -47,10 +47,11 @@ class BufferedMediaQueue {
     for (auto& work : queue_) if (work.id == id) work.cancel(code);
   }
 
-  // Tells the client of the running request how many of its steps are finished, counted over all of its images.
+  // Tells the client of the running request how many of its steps are finished, counted over all of its images. Step 0: the
+  // prompt has been read, and the first step starts.
   void progress(int step, int steps, std::string preview_b64 = {}) {
     std::lock_guard lock(mu_);
-    if (current_) {
+    if (current_ && (step || !current_->image)) {
       json event{{"type", "progress"}, {"step", current_->image * steps + step}, {"steps", current_->images * steps}};
       if (!preview_b64.empty()) event["preview_b64"] = std::move(preview_b64);
       current_->sink->on_event(std::move(event));

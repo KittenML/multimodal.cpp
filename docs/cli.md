@@ -23,7 +23,7 @@ A file after the model name fills its main input, such as a recording to transcr
 | Flag | Use |
 | --- | --- |
 | `--device cpu\|cuda:N\|rocm:N\|metal\|iphone` | Choose a device. GPU indices start at zero. If omitted, the CLI takes the GPU, or the CPU for a model that the GPU cannot run. It takes the CPU too if `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES` hides every GPU. |
-| `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `auto` saves GPU memory, `none` keeps everything on the GPU, and a size such as `12GB` sets a budget. |
+| `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. A size such as `8GB` sets a limit: what does not fit waits in system memory, which is slower. `auto` does this only when the free GPU memory is too small, and `none` never. |
 | `--text-encoder NAME` | Load a smaller text encoder, such as `q8_0`, for models that list some. Also for `pull` and `serve`. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter. Repeat for additional parameters. For `serve`, only settings that a model is loaded with, such as `lanes`. |
@@ -196,7 +196,7 @@ Errors come with a hint on standard error. If a model worker started, the CLI in
 | 1 | Invalid command, input, parameter or output path | Check `multimodal --help` or the options in `multimodal show kokoro` for Kokoro. |
 | 2 | Unknown model, unsupported device or unavailable precision | Check `multimodal list --all` and choose a device and precision available in your package. |
 | 3 | Download or checksum failure | Retry the pull. If access is gated, accept the licence at the URL in the hint and set `HF_TOKEN`. |
-| 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload auto` where supported. |
+| 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload 8GB` where supported. |
 | 5 | Inference or output failed | Check the request and log. After "out of memory", free memory or choose a smaller precision, size or length. |
 | 130 | Interrupted | Run the command again to retry. |
 

@@ -31,7 +31,7 @@ multimodal run kokoro "Hello" -o hello.wav
 | NVIDIA (Linux x86-64) | The driver, a GPU with compute capability 7.5 or newer, and CUDA Toolkit 12.8 or Docker (on Ubuntu 24.04, Debian 13 or newer) |
 | AMD (Linux x86-64) | The driver, a [supported GPU](hardware/amd.md), and ROCm 7.2 or Docker (on Ubuntu 24.04, Debian 13 or newer) |
 | Mac, Apple silicon | macOS 15 or later, the Xcode command line tools and Homebrew |
-| Windows | An NVIDIA GPU with driver 580 or newer and CUDA Toolkit 13.0, or a CPU |
+| Windows | An NVIDIA GPU with driver 580 or newer and CUDA Toolkit 13.0, or a CPU. AMD GPUs use the CPU build |
 
 Building with Docker for a GPU, and running on NVIDIA under Windows, are not verified yet.
 
@@ -76,6 +76,8 @@ On Ubuntu 24.04, install the [Rust toolchain](https://rustup.rs/), then build. O
 bash tools/release_linux_deps.sh
 bash tools/package_release.sh local linux-x64 cpu dist
 ```
+
+On Debian and Raspberry Pi OS 12, the first script adds Debian's bookworm-backports source to get a newer CMake.
 
 For an x86-64 CPU without AVX2, use the [development preset](#development-builds) with `-DMM_CPU_ISA=GENERIC`.
 

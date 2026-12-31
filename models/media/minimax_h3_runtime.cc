@@ -4,6 +4,7 @@
 #include "fast_f16_sums.h"
 #include "gpu_block.h"
 #include "gpu_scratch.h"
+#include "graph_cancellation.h"
 #include "json_lite.h"
 #include "minimax_h3_conditioner.h"
 #include "minimax_h3_image.h"
@@ -950,6 +951,7 @@ void diffusion(const Device& backend, const MiniMaxH3Weights& model, const Modul
     layers->keep(resident_denoising_layers, automatic);
   }
   std::vector<int32_t> indices(tokens);
+  if (step_done) step_done(0, int(kSteps));
   for (size_t step = 0; step < kSteps; ++step) {
     const auto sampling = minimax_h3_image_step(layout, step);
     set_tensor<float>(images, patches);
@@ -1259,6 +1261,7 @@ class MiniMaxH3ImageRuntime::Impl {
   MiniMaxH3Image generate(std::span<const int32_t> tokens, size_t height, size_t width, uint64_t seed,
                           std::span<const float> noise, std::span<const MiniMaxH3ImageReference> references = {}) {
     check_cancelled(cancelled_);
+    const GraphCancellation cancel_graphs({backend_.get()}, [this] { check_cancelled(cancelled_); });
     constexpr size_t multiple = 2 * kCompression;
     if (tokens.empty() || (references.empty() && tokens.size() > 4096) || height == 0 || width == 0 ||
         height % multiple || width % multiple ||
@@ -1534,7 +1537,7 @@ class MiniMaxH3ImageRuntime::Impl {
 
   static Backend open_backend(const std::string& name, int threads) {
     if (threads < 0 || threads > 256) throw std::invalid_argument("MiniMax-H3 threads must be between 0 and 256");
-    ggml_backend_load_all();
+    load_backends();
     Backend result(ggml_backend_init_by_name(name.c_str(), nullptr), ggml_backend_free);
     if (!result) throw std::invalid_argument("MiniMax-H3 backend unavailable " + name);
     if (threads && is_cpu_backend(result.get())) set_cpu_threads(result.get(), threads);

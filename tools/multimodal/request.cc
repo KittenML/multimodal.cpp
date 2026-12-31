@@ -481,6 +481,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     bool showed_progress = false;
     StopThread watcher([&](StopToken stop) {
         unsigned tick = 0;
+        size_t width = 0;
         while (!stop.stop_requested()) {
             if (interrupted && interrupted()) end_wait(client);
             if (progress && ++tick >= 10 && tick % 4 == 2) {
@@ -492,17 +493,19 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 line << '\r' << (speech ? "speaking " : asr ? "listening" : "generating") << "  [" << bar << "]  "
                      << std::fixed << std::setprecision(1) << seconds_since(start) << " s";
                 const auto count = chunks.load();
-                if (done) {
-                    line << "    step " << done << " of " << all;
+                if (all) {
+                    line << "    step " << std::min(done + 1, all) << " of " << all;  // the one being computed
                     // The first step also loads and warms up, so the time left is counted from the next.
                     const double left = done > first_step ? (step_s - first_step_s) / (done - first_step) * (all - done) : 0;
                     if (left >= 90) line << ", " << std::lround(left / 60) << " min left";
                     else if (left >= 1) line << ", " << std::lround(left) << " s left";
                     if (done == all) line << ", finishing";
-                    line << "      ";
                 } else if (count) line << "    " << count << (count == 1 ? " chunk" : " chunks");
-                else line << "          ";
-                write_stderr(line.str());
+                // A server may still be loading the model.
+                else if (!speech && !asr && !server) line << "    reading the prompt" << (inputs.empty() ? "" : " and your files");
+                auto text = line.str();
+                text.resize(width = std::max(width, text.size()), ' ');  // over what the last line leaves
+                write_stderr(text);
                 showed_progress = true;
             }
             stop.sleep_for(std::chrono::milliseconds(50));

@@ -2,12 +2,15 @@
 
 #include "cli_options.h"
 #include "download.h"
+#include "vc/wav_scan.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
+#include <sstream>
 #include <system_error>
 
 namespace mm {
@@ -121,6 +124,40 @@ bool built_in_voice(const Model& model, const std::string& name) {
   for (const auto& [tag, precision] : model.precisions)
     if (std::ranges::find(precision.voices, name) != precision.voices.end()) return true;
   return false;
+}
+
+std::string_view copying_precision(const Model& model) {
+  const auto role = voice_fields(model).audio;
+  if (role.empty() || !model.inputs.at(role).contains("precisions")) return {};
+  return model.inputs.at(role).at("precisions").at(0).get_ref<const std::string&>();
+}
+
+std::optional<RecordingProblem> recording_problem(const Model& model, const Precision& precision, std::string_view wav,
+                                                  bool has_words) {
+  const auto role = voice_fields(model).audio;
+  if (role.empty()) return std::nullopt;
+  const auto& input = model.inputs.at(role);
+  if (const auto only = input.value("precisions", std::vector<std::string>{});
+      !only.empty() && std::ranges::find(only, precision.tag) == only.end())
+    return RecordingProblem{model.id + ":" + precision.tag + " does not copy a voice", "use " + model.id + ":" + only.front()};
+  if (const auto most = input.value("max_seconds", 0); most > 0) {
+    vc_wav sound;
+    if (wav.size() > (6u << 20) || vc_wav_scan(reinterpret_cast<const unsigned char*>(wav.data()), wav.size(), &sound) != VC_WAV_OK ||
+        sound.data_truncated || sound.rate < 8000 || sound.rate > 48000)
+      return RecordingProblem{"the recording to copy is not a WAV file that " + model.name + " can read", "save it as 16-bit PCM WAV at 8 to 48 kHz"};
+    const auto seconds = static_cast<double>(vc_wav_frames(&sound)) / sound.rate;
+    if (const auto least = input.value("min_seconds", 0); seconds < least || seconds > most) {
+      std::ostringstream length;
+      length << std::fixed << std::setprecision(1) << seconds;
+      return RecordingProblem{"the recording is " + length.str() + " seconds long, and " + model.name + " copies " +
+                                  std::to_string(least) + " to " + std::to_string(most) + " seconds",
+                              "5 to " + std::to_string(most) + " seconds of one person works best"};
+    }
+  }
+  if (input.value("needs_words", false) && !has_words)
+    return RecordingProblem{model.name + " needs the words spoken in the recording",
+                            "add them as reference_text, or with --in ref_text=FILE"};
+  return std::nullopt;
 }
 
 }  // namespace mm

@@ -1421,11 +1421,9 @@ def flux(backend, destination, precision=None, *, convert=False):
         settings["identity"]["model_revision"] = FLUX_PUBLISHER[1]
     if release_ready:
         settings.setdefault("assets", {}).update(text="assets/flux-text-bf16.gguf", vae="assets/flux2-vae.gguf")
-        if backend == "cpu":
-            settings["queue_timeout_ms"] = 600000
-        elif backend == "rocm":
+        if backend in ("cpu", "rocm"):
             # RX 7900 XTX: ~4.8 s per image, so the 10 s default rejected the fourth queued request (HTTP 429) at C4.
-            settings["queue_timeout_ms"] = 60000
+            settings["queue_timeout_ms"] = 600000
         packed_config = sys.platform == "linux" and backend == "cuda" and precision in (None, "q8_0", "q4_k")
         return media_pack(model, release_files, destination, "flux-image-3.json",
                           settings=settings, release_files=release_files, packed_config=packed_config)
@@ -1436,10 +1434,8 @@ def flux(backend, destination, precision=None, *, convert=False):
                           for part in ("diffusion", "text", "vae"))
         if retype_diffusion:
             retype_gguf(destination.parents[1] / ".setup", dit, dit.name, precision)
-        if backend == "cpu":
+        if backend in ("cpu", "rocm"):
             entry["queue_timeout_ms"] = 600000
-        elif backend == "rocm":
-            entry["queue_timeout_ms"] = 60000
         tool = ROOT / "tools/safetensors_to_gguf.py"
         text_gguf, vae_gguf = pack / "assets/flux-text-bf16.gguf", pack / "assets/flux2-vae.gguf"
         run(sys.executable, tool, text_gguf, text / "model.safetensors.index.json",

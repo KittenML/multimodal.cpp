@@ -86,6 +86,7 @@ Q8_0 is the default. BF16, F16 and F32 are there too, except on Metal.
 - With less GPU memory, an NVIDIA card moves parts of the model to main memory. An 8 GB card runs `q8_0`.
 - On these Radeon cards, `--offload auto` saves about 1 GB more.
 - A 16 GB Mac is enough. Use `flux:q4_k` there to edit at 1024x1024.
+- A smaller Mac takes `q4_k` by itself when you name no precision and `q8_0` is not downloaded.
 
 ### More memory for faster new prompts
 

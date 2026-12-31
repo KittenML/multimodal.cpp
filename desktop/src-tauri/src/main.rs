@@ -2,7 +2,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window behind the app
 
+mod dictation;
 mod engine;
+#[cfg_attr(target_os = "linux", path = "x11.rs")]
+mod keyboard;
+#[cfg(target_os = "linux")]
+mod notice;
 mod track;
 
 use std::collections::HashSet;
@@ -329,13 +334,18 @@ fn main() {
     }
     let app = tauri::Builder::default()
         // A second start shows the first window: two apps would share one server, and one quitting would end it.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            let test = cfg!(all(feature = "e2e", not(target_os = "linux"))); // e2e.py cannot press the key there
+            if (dictation::wayland() || test) && args.iter().any(|arg| arg == "--dictate") {
+                app.state::<dictation::Dictation>().toggle();
+            } else if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
         }))
-        .invoke_handler(tauri::generate_handler![view, consent, retry, update, report_draft, report_send])
+        .invoke_handler(tauri::generate_handler![view, consent, retry, update, report_draft, report_send,
+            dictation::dictation, dictation::dictation_set, dictation::dictation_model, dictation::dictation_download,
+            dictation::dictation_permit])
         .setup(|app| {
             let folder = app.path().app_data_dir()?;
             std::fs::create_dir_all(&folder)?;
@@ -373,6 +383,7 @@ fn main() {
             if track::token().is_some() {
                 help.append(&MenuItem::with_id(app, "report", "Report a problem…", true, None::<&str>)?)?;
             }
+            help.append(&MenuItem::with_id(app, "licences", "Licences", true, None::<&str>)?)?;
             help.append(&item)?; // last
             #[cfg(feature = "e2e")]
             for entry in help.items()? {
@@ -380,11 +391,19 @@ fn main() {
                 let text = text.or_else(|| entry.as_check_menuitem().map(|entry| entry.text()));
                 eprintln!("MENU Help: {}", text.transpose()?.unwrap_or_default());
             }
+            let tools = tauri::menu::Submenu::new(app, "Tools", true)?;
+            tools.append(&MenuItem::with_id(app, "dictation", "Dictation…", true, None::<&str>)?)?;
+            menu.insert(&tools, menu.items()?.len() - 1)?; // before Help
             app.set_menu(menu)?;
             app.manage(item);
+            app.manage(dictation::Dictation::start(app.handle()));
             app.on_menu_event(|app, event| {
                 if event.id() == "report" {
                     open_report(app);
+                } else if event.id() == "licences" {
+                    open(app, "licences", "Licences", (640.0, 720.0));
+                } else if event.id() == "dictation" {
+                    dictation::open(app);
                 } else if event.id() == "telemetry" {
                     if let Ok(on) = app.state::<CheckMenuItem<Wry>>().is_checked() {
                         let shared = app.state::<Arc<Shared>>();
@@ -456,6 +475,10 @@ fn main() {
             })?;
 
             std::thread::spawn(move || run(window, shared, folder, received));
+            let dictation = app.state::<dictation::Dictation>();
+            if dictation.begin(app.handle()) {
+                dictation::open(app.handle()); // it says what is wrong
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -466,6 +489,10 @@ fn main() {
             for (_, window) in app.webview_windows().into_iter().filter(|(label, _)| label != "main") {
                 let _ = window.destroy();
             }
+        }
+        tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "dictation" => {
+            let app = app.clone();
+            std::thread::spawn(move || app.state::<dictation::Dictation>().closed(&app));
         }
         tauri::RunEvent::Exit => app.state::<Arc<Shared>>().engine.stop(),
         _ => {}

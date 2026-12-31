@@ -2,6 +2,7 @@
 
 #include "cpu_core_binding.h"
 #include "gpu_scratch.h"
+#include "graph_cancellation.h"
 #include "fast_f16_sums.h"
 #include "minimax_h3_vision.h"
 #include "minimax_h3_weights.h"
@@ -53,38 +54,6 @@ using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
 using Workspace = std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)>;
 using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_free)>;
-
-class CpuGraphCancellation {
- public:
-  CpuGraphCancellation(ggml_backend_t backend, const std::function<void()>& check_cancel)
-      : backend_(backend), check_cancel_(check_cancel) {
-    if (backend_) {
-      set_abort_ = cpu_abort_callback(backend_);
-      set_abort_(backend_, abort, this);
-    }
-  }
-
-  CpuGraphCancellation(const CpuGraphCancellation&) = delete;
-  CpuGraphCancellation& operator=(const CpuGraphCancellation&) = delete;
-
-  ~CpuGraphCancellation() {
-    if (set_abort_) set_abort_(backend_, nullptr, nullptr);
-  }
-
- private:
-  static bool abort(void* data) noexcept {
-    try {
-      static_cast<const CpuGraphCancellation*>(data)->check_cancel_();
-      return false;
-    } catch (...) {
-      return true;
-    }
-  }
-
-  ggml_backend_t backend_;
-  ggml_backend_set_abort_callback_t set_abort_ = nullptr;
-  const std::function<void()>& check_cancel_;
-};
 
 Context tensor_context(size_t bytes) {
   Context context(ggml_init({bytes, nullptr, true}), &ggml_free);
@@ -185,7 +154,7 @@ std::vector<float> read_floats(ggml_tensor* tensor) {
 
 Backend cpu_backend(int threads) {
   if (threads < 1 || threads > 128) throw std::invalid_argument("invalid Qwen Image CPU thread count");
-  ggml_backend_load_all();
+  load_backends();
   Backend backend(ggml_backend_init_by_name("CPU", nullptr), &ggml_backend_free);
   if (!backend) throw std::runtime_error("Qwen Image GGML CPU backend is unavailable");
   set_cpu_threads(backend.get(), threads);
@@ -1766,8 +1735,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
       if (model.memory) model.memory->release();
     }
   } release_on_failure{*model_};
-  const auto cpu = model_->accelerator ? nullptr : model_->text_backend.get();
-  CpuGraphCancellation cancel_graph(cpu, check_cancel);
+  const GraphCancellation cancel_graphs({model_->text_backend.get(), model_->accelerator.get()}, check_cancel);
   const int grid_width = width / 16, grid_height = height / 16;
   const size_t samples = size_t(grid_width) * grid_height * 64;
   std::vector<float> generated_noise;
@@ -1854,6 +1822,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   phase("text");
   if (model_->held_vae && model_->memory) model_->memory->release();  // the text encoder's buffers give their place to the VAE
   const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas, shift_sigmas);
+  if (step_done) step_done(0);
   auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule,
                                  check_cancel, step_done, preview);
   phase("denoise");

@@ -9,6 +9,7 @@
 #include "flux_image_3_vae.h"
 #include "ggml_cpu_backend.h"
 #include "gpu_scratch.h"
+#include "graph_cancellation.h"
 #include "lent_blocks.h"
 #include "minimax_h3_weights.h"
 #include "parallel_load.h"
@@ -714,9 +715,11 @@ class Graph {
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
 };
 
-FluxImage3TextShape text_shape(const std::vector<int>& layers, bool fused) {
+FluxImage3TextShape text_shape(const std::vector<int>& layers, bool fused,
+                               const decltype(Flux2KleinOptions::tokenizer)& tokenizer) {
   if (layers.size() != 3) throw std::invalid_argument("FLUX.2 Klein conditions on exactly three text layers");
-  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n", true, fused, true};
+  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n", true, fused, true,
+          tokenizer.valid() ? tokenizer.get() : nullptr};
 }
 
 // VAE statistics of the 128 patched channels (publisher: the VAE's bn layer).
@@ -826,6 +829,7 @@ struct Flux2Klein::Model {
   Model(const std::filesystem::path& diffusion, const std::filesystem::path& text_path, const std::filesystem::path& vae_path,
         ggml_backend* device, ggml_backend* text_device, const Flux2KleinOptions& options)
       : backend(device),
+        text_backend(text_device),
         lendable(options.lend_blocks && LentBlocks::supported(device)),
         loading(std::async(std::launch::async, [&] {
           const size_t after = bytes_of(vae_path);  // loads once this has its memory
@@ -835,7 +839,7 @@ struct Flux2Klein::Model {
         })),
         text(text_path, text_device, options.text_float32, options.stream_text ? device : nullptr, false,
              options.pin_text_weights, false, false,
-             text_shape(options.text_layers, options.fused_kernels && has_dit_ops(text_device))),
+             text_shape(options.text_layers, options.fused_kernels && has_dit_ops(text_device), options.tokenizer)),
         denoiser(loading.get()), vae(vae_path, device, options.direct_vae_decode, options.direct_vae_encode, options.fused_kernels && has_dit_ops(device)),
         scratch(device),
         float16_sums(options.float16_sums && has_fast_f16_sums(device)),
@@ -968,6 +972,7 @@ struct Flux2Klein::Model {
       factors[p] = float(std::pow(kGgmlRopeBase, -p / 64.0) / std::pow(kRopeTheta, -(p % 16) / 16.0));
     set(in.positions.factors, factors.data());
     if (in.rope) set(in.rope, rope_table(positions).data());
+    if (request.step_done) request.step_done(0, int(sigmas.size() - 1 - first));
     for (size_t step = first; step + 1 < sigmas.size(); ++step) {
       if (check_cancel) check_cancel();
       const auto embedding = time_embedding(sigmas[step]);
@@ -1028,6 +1033,7 @@ struct Flux2Klein::Model {
   }
 
   ggml_backend* backend;
+  ggml_backend* text_backend;
   bool lendable;  // the denoiser's blocks may wait in system memory
   std::future<Checkpoint> loading;  // the denoiser loads beside the text encoder: both mostly wait for disk and PCIe
   FluxImage3Text text;
@@ -1090,6 +1096,7 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
     return drawn;
   });
 
+  const GraphCancellation cancel_graphs({model_->backend, model_->text_backend}, check_cancel);
   Phases phases;
   std::array<std::vector<int32_t>, 4> positions;  // T, H, W, L of the text, then the noise, then each reference
   const auto push = [&](int t, int y, int x, int index) {

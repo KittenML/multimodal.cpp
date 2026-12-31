@@ -1,3 +1,4 @@
+import {builtIn} from "./cast.js";
 import {t} from "./i18n.js";
 // KittenML Cloud: a model runs there instead of on this computer. The page sends it nothing until the user opens it or
 // saves a key. Every call carries the user's own key, and a request holds only the fields the service accepts.
@@ -26,7 +27,7 @@ export function cloudRequest(m, {prompt, params, inputs = {}}) {
   const body = {model: m.id, [m.kind === "speech" ? "input" : "prompt"]: prompt};
   for (const [name, v] of Object.entries(cloudSet(m, params))) body[apiName(m, name)] = v;
   const copies = Object.values(m.inputs).some(input => input.server === "reference_audio_b64");
-  if (copies && body.voice && !m.params.voice?.values?.includes(body.voice)) throw {message: t("The voice {0} is saved on this computer only.", body.voice), hint: t("Choose a built-in voice, or record the voice again.")};
+  if (copies && body.voice && !builtIn(m, body.voice)) throw {message: t("The voice {0} is saved on this computer only.", body.voice), hint: t("Choose a built-in voice, or record the voice again.")};
   for (const [role, data] of Object.entries(inputs)) {
     const name = m.inputs[role].server || role;
     if (!takes(m.kind, name)) throw {message: t("Cloud does not take a {0}.", role.replaceAll("_", " ")), hint: t("Remove it, or run on this computer.")};
