@@ -29,17 +29,20 @@ assert.deepEqual(await said(() => failed({code: "runner_unavailable", message: "
 assert.deepEqual(await said(() => broken(events), all), [stopped, ""]);
 assert.deepEqual(await said(() => broken("RIFF"), sound), [stopped, ""]);
 requests = [{model: "other:f32", status: 200, error: "out of memory", hint: "Not this one."}, {model: "voice:f32", status: 200},
-  {model: "voice:f32", status: 200, error: "the model runner stopped: out of memory", hint: "Unload idle models."}];
+  {model: "voice:f32", status: 200, error: "the model runner stopped: out of memory", hint: "Unload idle models.", code: "runner_out_of_memory"}];
 assert.deepEqual(await said(() => broken(events), all), [full, "Unload idle models."]);
 assert.deepEqual(await said(() => broken("RIFF"), sound), [full, "Unload idle models."]);
-requests[2].error = "the model runner stopped during the answer"; delete requests[2].hint;
+requests[2] = {model: "voice:f32", status: 200, error: "the model runner stopped during the answer", code: "runner_unavailable"};
 assert.deepEqual(await said(() => broken("RIFF"), sound), [stopped, ""]);
 // Out of memory keeps the hint, which can name a smaller precision.
-assert.deepEqual(await said(() => failed({code: "runner_error", message: "decode failed: out of memory", hint: "Choose q4_k."}, 500)), [full, "Choose q4_k."]);
-assert.deepEqual(await said(() => new Response(events + 'data: {"type":"error","error":{"message":"decode failed: out of memory","hint":"Choose q4_k."}}\n\n'),
+assert.deepEqual(await said(() => failed({code: "runner_out_of_memory", message: "decode failed: out of memory", hint: "Choose q4_k."}, 500)), [full, "Choose q4_k."]);
+assert.deepEqual(await said(() => new Response(events + 'data: {"type":"error","error":{"code":"runner_out_of_memory","message":"decode failed: out of memory","hint":"Choose q4_k."}}\n\n'),
   async response => { for await (const event of eventsOf(response)) if (event.error) throw event.error; }), [full, "Choose q4_k."]);
-assert.deepEqual(await said(() => failed({message: "Failed to allocate 3 GB of memory", hint: ""}, 500)), [full, ""]);
-// Any other error stays as it is.
+// Any other error stays as it is, also one about memory: that engine goes on.
+for (const [message, hint] of [["not enough free runner memory for voice:f32: flux:q8_0 still working", "retry later, or raise --max-memory"],
+  ["not enough device memory for this: use a smaller size or a smaller picture to edit", ""],
+  ["not enough memory to decode the video: choose a smaller size or fewer frames", ""], ["decode failed: out of memory", "Choose q4_k."]])
+  assert.deepEqual(await said(() => failed({code: "runner_error", message, hint}, 503)), [message, hint]);
 assert.deepEqual(await said(() => failed({code: "bad", message: "No such voice.", hint: "See the list."}, 400)), ["No such voice.", "See the list."]);
 answer = () => new Response("");
 const cancelled = new DOMException("The user aborted a request.", "AbortError");

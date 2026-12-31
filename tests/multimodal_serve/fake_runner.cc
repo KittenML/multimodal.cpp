@@ -39,6 +39,14 @@ void wait_for_release(const fs::path& state, std::chrono::seconds limit = 5s) {
 }
 
 std::atomic<bool> draining{false};
+std::atomic<bool> metal_failed{false};
+
+// As ggml does on a Mac: after one command of the GPU has failed, nothing works in this process any more.
+void fail_on_metal(bool memory = true) {
+  std::cerr << (metal_failed.exchange(true) ? "backend is in error state from a previous command buffer failure"
+                : memory ? "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+                         : "error: Caused GPU Hang Error (00000003:kIOGPUCommandBufferCallbackErrorHang)") << std::endl;
+}
 
 // Like a runner that was asked to end: it takes no more connections at once, and its process ends later.
 void drain(int port) {
@@ -57,8 +65,9 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state,
   const bool sse = kind != "pcm" && kind != "pcm-queue";
   const std::string first = kind == "sse-die" ? "data: {\"step\":1,\"steps\":4}\n\n" : sse ? "data: first\n\n" : "first";
   if (kind == "sse-memory" || kind == "sse-full") std::cerr << "cudaMalloc failed: out of memory\n";
+  if (kind == "sse-metal") fail_on_metal();
   const std::string last = kind == "sse-error" ? "data: {\"error\":{\"message\":\"no memory left\"},\"type\":\"error\"}\n\n"
-                           : kind == "sse-memory" ? "data: {\"error\":{\"message\":\"decode failed\"},\"type\":\"error\"}\n\n"
+                           : kind == "sse-memory" || kind == "sse-metal" ? "data: {\"error\":{\"message\":\"decode failed\"},\"type\":\"error\"}\n\n"
                            : sse ? "data: last\n\n" : "last";
   http::response<http::empty_body> res{http::status::ok, 11};
   res.set(http::field::content_type, sse ? "text/event-stream" : "audio/pcm");
@@ -72,8 +81,8 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state,
 
   wait_for_release(state, kind == "pcm-queue" ? 60s : 5s);
 
-  if (kind == "sse-stop" || kind == "sse-full") return;
-  if (kind == "sse-die") std::_Exit(42);
+  if (kind == "sse-stop") return;
+  if (kind == "sse-die" || kind == "sse-full") std::_Exit(42);
   if (kind == "sse-drain") return drain(port);
   // The blank line after the event may come in the next read.
   const auto split = last.size() - (kind == "sse-memory");
@@ -121,8 +130,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       ws.write(net::buffer(created));
       for (;;) {
         ws.read(buffer);
-        if (beast::buffers_to_string(buffer.data()).find("run out of memory") != std::string::npos)
-          std::cerr << "cudaMalloc failed: out of memory" << std::endl;
+        if (beast::buffers_to_string(buffer.data()).find("fail on Metal") != std::string::npos) fail_on_metal();
         ws.text(ws.got_text());
         ws.write(buffer.data());
         buffer.consume(buffer.size());
@@ -190,13 +198,12 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       drain(port);
       res.result(http::status::service_unavailable);
       res.body() = R"({"error":{"message":"cancelled","code":"request_cancelled"}})";
-    } else if (input == "bad_alloc") {  // only the answer says it
-      res.result(http::status::service_unavailable);
-      res.body() = R"({"error":{"message":"engine: std::bad_alloc","code":"speech_generation_failed"}})";
+    } else if (input.starts_with("metal") || metal_failed) {
+      fail_on_metal(input != "metal hang");
+      res.result(http::status::internal_server_error);
+      res.body() = R"({"error":{"message":"GGML graph compute failed on MTL0","code":"media_generation_failed"}})";
     } else if (input == "fail" || input == "memory" || (body.is_object() && body.value("prompt", json()) == "memory")) {
-      if (input == "memory" && id == "fake-image")  // Metal
-        std::cerr << "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)\n";
-      else if (input != "fail") std::cerr << "cudaMalloc failed: out of memory\n";
+      if (input != "fail") std::cerr << "cudaMalloc failed: out of memory\n";
       res.result(http::status::internal_server_error);
       res.body() = R"({"error":{"message":"decode failed","code":"media_generation_failed"}})";
     } else if (req.body().find("fake-speakers") != std::string::npos) {

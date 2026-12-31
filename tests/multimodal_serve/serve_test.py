@@ -329,8 +329,8 @@ class Router:
                                       seed={"type": "int", "min": -1, "server": "seed"})
             manifest["precisions"]["card"] = {**manifest["precisions"]["q8_0"], "aliases": [], "backends": ["cuda"], "default_on": ["cuda"]}
             path.write_text(json.dumps(manifest))
-        if virtual_mac:  # the speech model runs on Metal and on the processor
-            path = self.catalog / f"{VOICE}.json"
+        for model in (VOICE, "flux") if mac else (VOICE,) if virtual_mac else ():  # they run on Metal and on the processor
+            path = self.catalog / f"{model}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"].update(backends=["cpu", "metal"], default_on=["cpu", "metal"])
             path.write_text(json.dumps(manifest))
@@ -2045,77 +2045,87 @@ def memory_beside(router):
     print("A model that needs all memory got it, and the others worked until its turn came")
 
 
-def speech_stream_ends(router, text):
-    """Whether the server lists this answer as one whose runner stopped."""
-    with closing(router.stream(text)) as conn, suppress(http.client.IncompleteRead):
-        conn.getresponse().read()
-    last = expect_ok(router.request("/v1/requests"))["data"][0]
-    return last["error"] == "the model runner stopped during the answer"
+def memory_kept(router):
+    """A runner that refuses one request for its memory goes on with the others. It does not start again, and nobody waits."""
+    speech(router)
+    with ws_connect(router, f"{SPEECH}/stream?model={VOICE}") as (conn, stream):
+        ws_frame(stream)
+        error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "memory"}), 500)
+        assert error["message"] == "decode failed: out of memory" and error["code"] == "media_generation_failed", error
+        begun = time.monotonic()
+        speech(router)
+        assert time.monotonic() - begun < 3, "a request waited for the live session"
+        ws_send(conn, 1, b"still here")
+        assert ws_frame(stream) == (1, b"still here")
+    speech(router)
+    assert len(router.starts(VOICE)) == 1, router.starts(VOICE)
 
 
 def memory_dropped(router):
-    """A runner that ran out of memory is not kept: the next request starts it again, after idle models were unloaded."""
+    """After a failed command of a Mac's GPU nothing works in that runner any more, so the next request gets a new one."""
     ids = lambda: {model["id"].split(":")[0] for model in expect_ok(router.request("/v1/models/loaded"))["data"]}
     speech(router)
+    expect_ok(picture(router))
     expect_ok(words(router))
-    # Another failure keeps the runner.
-    expect_error(router.request(SPEECH, {"model": VOICE, "input": "fail"}), 500)
-    time.sleep(0.2)
-    assert ids() == {VOICE, "whisper"}, ids()
-
-    expect_error(router.request(SPEECH, {"model": VOICE, "input": "memory"}), 500)
-    eventually(lambda: ids() == {"whisper"}, "a runner that ran out of memory was kept")
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "metal"}), 500)
+    assert error["code"] == "runner_out_of_memory" and error["message"] == "GGML graph compute failed on MTL0: out of memory", error
+    eventually(lambda: ids() == {"flux", "whisper"}, "a runner that works no more was kept")
     speech(router)
-    assert len(router.starts(VOICE)) == 2 and ids() == {VOICE}, (router.starts(VOICE), ids())
+    assert len(router.starts(VOICE)) == 2 and ids() == {VOICE, "whisper"}, ids()  # whisper is not on the GPU
     speech(router)
     assert len(router.starts(VOICE)) == 2, "a runner that works was started again"
 
-    # The end of a stream and a WebSocket session can bring it too.
-    (router.state / "release").touch()
-    with closing(router.stream("sse-memory")) as conn:
-        conn.getresponse().read()
-    speech(router)
+    # A live session in it holds nobody up, and ends.
+    waited = left = None
+    with suppress(AssertionError, OSError), ws_connect(router, f"{SPEECH}/stream?model={VOICE}") as (conn, stream):
+        ws_frame(stream)
+        expect_error(router.request(SPEECH, {"model": VOICE, "input": "metal"}), 500)
+        begun = time.monotonic()
+        speech(router)
+        waited = time.monotonic() - begun
+        left = stream.read()
+    assert waited is not None and waited < 4 and left is not None, (waited, left)
     assert len(router.starts(VOICE)) == 3, router.starts(VOICE)
-    with closing(router.stream("sse-full")) as conn, suppress(http.client.IncompleteRead):  # an answer that breaks off
-        conn.getresponse().read()
-    last = expect_ok(router.request("/v1/requests"))["data"][0]
-    assert last["error"] == "the model runner stopped: out of memory" and "Unload idle models" in last["hint"], last
+
+    # The end of a stream and a session of its own can bring it too. Not only memory does.
+    (router.state / "release").touch()
+    with closing(router.stream("sse-metal")) as conn:
+        event = json.loads(conn.getresponse().read().decode().split("data: ")[-1])
+    assert event["error"]["code"] == "runner_out_of_memory", event
     speech(router)
     assert len(router.starts(VOICE)) == 4, router.starts(VOICE)
-    (router.state / "release").unlink()
-    with ws_connect(router, f"{SPEECH}/stream?model={VOICE}") as (conn, stream):
+    with suppress(AssertionError, OSError), ws_connect(router, f"{SPEECH}/stream?model={VOICE}") as (conn, stream):
         ws_frame(stream)
-        ws_send(conn, 1, b"run out of memory")
+        ws_send(conn, 1, b"fail on Metal")
         ws_frame(stream)
-    eventually(lambda: not ids(), "a runner that ran out of memory in a session was kept")
+    eventually(lambda: VOICE not in ids(), "a runner that works no more was kept after a session")
+    speech(router)
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "metal hang"}), 500)
+    assert error["code"] == "runner_unavailable" and error["message"] == "The model runner stopped.", error
 
-    # A runner that was asked to end runs on for a while. Its last answer says so, and the next request gets a new one.
+
+def runner_ends(router):
+    """A request whose runner ends says so, with a code for the page, and the next one gets a new runner at once."""
     speech(router)
     (router.state / "release").touch()
-    for ask in (lambda: speech_stream_ends(router, "sse-drain"),
-                lambda: expect_error(router.request(SPEECH, {"model": VOICE, "input": "drain"}), 503)["message"] == "The model runner stopped."):
-        count = len(router.starts(VOICE))
-        assert ask()
+    last = lambda: expect_ok(router.request("/v1/requests"))["data"][0]
+    def cut(text):
+        with closing(router.stream(text)) as conn, suppress(http.client.IncompleteRead):
+            conn.getresponse().read()
+        return last()
+    failed = lambda text: expect_error(router.request(SPEECH, {"model": VOICE, "input": text}), 503)
+    # One that was asked to end runs on for a while.
+    for ask, code, message in ((lambda: cut("sse-die"), "runner_unavailable", "the model runner stopped during the answer"),
+                               (lambda: cut("sse-drain"), "runner_unavailable", "the model runner stopped during the answer"),
+                               (lambda: cut("sse-full"), "runner_out_of_memory", "the model runner stopped: out of memory"),
+                               (lambda: failed("drain"), "runner_unavailable", "The model runner stopped."),
+                               (lambda: failed("die"), "runner_out_of_memory", "The model runner stopped: out of memory.")):
+        count, said = len(router.starts(VOICE)), ask()
+        assert said["code"] == code and message == said.get("error", said.get("message")), said
+        assert ("Unload idle models" in said.get("hint", "")) == (code == "runner_out_of_memory"), said
         speech(router)
-        assert len(router.starts(VOICE)) == count + 1, router.starts(VOICE)
-    (router.state / "release").unlink()
-
-    # Some runners say it only in their answer.
-    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "bad_alloc"}), 503)
-    assert error["message"] == "engine: std::bad_alloc: out of memory", error
-    eventually(lambda: not ids(), "a runner that ran out of memory was kept")
-
-    # What the runner has begun it may finish. A request that comes meanwhile gets the new one.
-    with ThreadPoolExecutor(2) as pool:
-        held = pool.submit(picture, router, "until go")
-        eventually(lambda: at_work(router, "flux"), "no picture is being made")
-        expect_error(picture(router, "memory"), 500)
-        later = pool.submit(picture, router)
-        time.sleep(0.2)
-        assert not held.done() and not later.done() and len(router.starts("flux")) == 1
-        (router.state / "go").touch()
-        first, second = expect_ok(held.result()), expect_ok(later.result())
-    assert first["port"] != second["port"] and len(router.starts("flux")) == 2, (first, second)
+        assert len(router.starts(VOICE)) == count + 1, (said, router.starts(VOICE))
+    assert "code" not in cut("sse-memory")  # the runner said why, and works on
 
 
 def memory_unlisted(router):
@@ -3770,7 +3780,7 @@ def page_engine_stops(router):
         stops, full = "stopped while it worked", "ran out of memory"
         for text, streamed, said in (("stuck otherwise", False, stops), ("sse-die", True, stops), ("sse-die", False, stops),
                                      ("drain", False, stops), ("sse-drain", True, stops),
-                                     ("die", False, full), ("sse-full", True, full), ("sse-full", False, full), ("memory", True, full)):
+                                     ("die", False, full), ("sse-full", True, full), ("sse-full", False, full), ("metal", True, full)):
             until(f"(import('/ui/app.js').then(({{S}}) => {{ S.speech.stream = {json.dumps(streamed)}; S.speech.problem = null; window.ready = {loads}; }}), window.ready === {loads})")
             generate(until, text)
             until(f"""document.querySelector('.problem')?.textContent.includes('The engine {said}. The next request starts it again.') &&
@@ -3781,6 +3791,14 @@ def page_engine_stops(router):
             eventually(lambda: f"hello {loads - 1}" in (router.state / f"request-{RUNNERS[VOICE]}").read_text(), "the next request did not run", 20)
             assert len(router.starts(VOICE)) == loads, (text, router.starts(VOICE))
             until("!document.querySelector('.problem')")
+
+        # An engine that goes on keeps its own words.
+        generate(until, "memory")
+        until("""document.querySelector('.problem')?.textContent.includes('decode failed: out of memory') &&
+                 !document.querySelector('.problem').textContent.includes('starts it again')""")
+        generate(until, "hello after that")
+        until("!document.querySelector('.problem')")
+        assert len(router.starts(VOICE)) == loads, router.starts(VOICE)
 
         # A picture comes as a stream of steps.
         until("location.hash = 'images'")
@@ -5241,7 +5259,7 @@ def main():
                          ["--device", "cuda:1"], {"gpus": True}),
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
                         ["--device", "cpu"], {"gpus": True}),
-        "page_engine_stops": (page_engine_stops, [], {"sized": True}),
+        "page_engine_stops": (page_engine_stops, [], {"sized": True, "mac": True}),
         "page_off": (page_off, ["--no-ui"], {}),
         "page_quiet": (page_quiet, [], {}),
         "page_prepared": (page_prepared, ["--device", "cpu"], {"converted_voice": ["cpu", "cuda"]}),
@@ -5269,7 +5287,11 @@ def main():
         "memory_gone": (memory_gone, ["--max-memory", "2GB"], {"queue_limit": 2}),
         "memory_limit": (memory_limit, ["--max-memory", "2GB"], {"queue_limit": 512, "server_config": {"max_inflight": 2}}),
         "memory_beside": (memory_beside, ["--max-memory", "3GB"], {"video_gb": 2.5}),
-        "memory_dropped": (memory_dropped, [], {"server_config": {"max_inflight": 2}}),
+        "memory_kept": (memory_kept, [], {"server_config": {"max_inflight": 4, "cpu_max_inflight": 4}, "configured": VOICE}),
+        "memory_kept_card": (memory_kept, [], {"gpus": True}),
+        "memory_kept_mac": (memory_kept, [], {"mac": True, "server_config": {"max_inflight": 4}, "configured": VOICE}),
+        "memory_dropped": (memory_dropped, [], {"mac": True, "server_config": {"max_inflight": 4}, "configured": VOICE}),
+        "runner_ends": (runner_ends, [], {}),
         "memory_unlisted": (memory_unlisted, ["--max-memory", "8GB"], {"unlisted": True}),
         "memory_shutdown": (memory_shutdown, ["--max-memory", "2GB"], {}),
         "memory_run": (memory_run, ["--max-memory", "2GB"], {"mirror": True}),

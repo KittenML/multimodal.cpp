@@ -49,7 +49,7 @@ endif()
 foreach(case playground stuck recording_seats cpu_recording_seats cpu_seats
              memory_turns memory_batch memory_one_by_one memory_session memory_gone memory_limit memory_beside
              memory_shutdown memory_run
-             memory_dropped memory_unlisted default_budget_mac page_engine_stops)
+             memory_kept memory_kept_card memory_kept_mac memory_dropped runner_ends memory_unlisted default_budget_mac page_engine_stops)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
