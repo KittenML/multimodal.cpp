@@ -13,6 +13,7 @@ use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotK
 use serde_json::{json, Value};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::keyboard::Front;
 use crate::{engine, Shared};
@@ -394,7 +395,7 @@ pub enum Now {
 }
 
 pub trait Keyboard {
-    /// How many letters go without another look at the keys and the window.
+    /// How much goes without another look at the keys and the window, in UTF-16 units. See `block`.
     const STEP: usize;
     fn now(&mut self) -> Result<Now, Box<dyn Error>>;
     /// Whether it went to that window. Otherwise it went nowhere.
@@ -421,14 +422,24 @@ pub fn type_text<K: Keyboard>(keyboard: &mut K, text: &str, mut goes: impl FnMut
             Now::Held => std::thread::sleep(Duration::from_millis(10)),
             Now::Away => return Ok(Typed::UpTo(at)),
             Now::Free => {
-                let end = text[at..].char_indices().nth(K::STEP).map_or(text.len(), |(next, _)| at + next);
-                if keyboard.write(&text[at..end])? {
-                    at = end;
+                let block = block(&text[at..], K::STEP);
+                if keyboard.write(block)? {
+                    at += block.len();
                 }
             }
         }
     }
     Ok(Typed::All)
+}
+
+/// The start of the text: as many whole characters as fit into so many UTF-16 units. An accent belongs to its letter,
+/// and a family emoji is one character. If not even one fits, as many of its code points as do, and at least one.
+fn block(text: &str, most: usize) -> &str {
+    let fits = |end: &usize| text[..*end].encode_utf16().count() <= most;
+    let whole = text.grapheme_indices(true).map(|(at, one)| at + one.len()).take_while(fits).last();
+    let points = || text.char_indices().map(|(at, one)| at + one.len_utf8());
+    let end = whole.or_else(|| points().take_while(fits).last()).or_else(|| points().next());
+    &text[..end.unwrap_or_default()]
 }
 
 /// Whether the system lets this app type. macOS asks for it once, when `ask`.
@@ -826,6 +837,52 @@ mod tests {
         assert_eq!(away, (Typed::UpTo("größ".len()), "gr|öß|".into()));
         assert_eq!(run(&[Away], &mut |_| true), (Typed::UpTo(0), String::new()));
         assert_eq!(run(&[Free, Held], &mut |now| now != Held), (Typed::Cancelled, "gr|".into()));
+    }
+
+    /// Writes down each block. Like macOS it takes only so many UTF-16 units of one.
+    struct Blocks<const MOST: usize>(Vec<String>);
+
+    impl<const MOST: usize> Keyboard for Blocks<MOST> {
+        const STEP: usize = MOST;
+        fn now(&mut self) -> Result<Now, Box<dyn Error>> {
+            Ok(Now::Free)
+        }
+        fn write(&mut self, part: &str) -> Result<bool, Box<dyn Error>> {
+            let units: Vec<u16> = part.encode_utf16().take(MOST).collect();
+            self.0.push(String::from_utf16_lossy(&units));
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn no_letter_is_lost_between_two_blocks() {
+        let family = "👨🏽\u{200d}👩🏽\u{200d}👧🏽"; // one character of 14 units
+        let large = "👨🏽\u{200d}👩🏽\u{200d}👧🏽\u{200d}👦🏽\u{200d}👶🏽"; // of 24
+        let x = |count| "x".repeat(count);
+        let blocks = |text: &str| {
+            let mut keyboard = Blocks::<20>(vec![]);
+            assert_eq!(type_text(&mut keyboard, text, |_| true).unwrap(), Typed::All);
+            assert_eq!(keyboard.0.concat(), text);
+            keyboard.0
+        };
+        assert_eq!(blocks(""), [""; 0]);
+        assert_eq!(blocks(&x(45)), [x(20), x(20), x(5)]);
+        assert_eq!(blocks(&(x(18) + "😀!")), [x(18) + "😀", "!".into()]);
+        assert_eq!(blocks(&(x(19) + "😀!")), [x(19), "😀!".into()]);
+        assert_eq!(blocks(&(x(17) + "👍🏽!")), [x(17), "👍🏽!".into()]);
+        assert_eq!(blocks(&(x(10) + family + family)), [x(10), family.into(), family.into()]);
+        assert_eq!(blocks(&(x(19) + "e\u{301}!")), [x(19), "e\u{301}!".into()]);
+        assert_eq!(blocks("السلام عليكم ورحمة الله"), ["السلام عليكم ورحمة ا", "لله"]);
+        assert_eq!(blocks(&("ا".repeat(19) + "بّ")), ["ا".repeat(19), "بّ".into()]);
+        // Longer than a block: cut inside, but never inside a code point.
+        assert_eq!(blocks(&(x(3) + large + "!")), [x(3), "👨🏽\u{200d}👩🏽\u{200d}👧🏽\u{200d}👦🏽\u{200d}".into(), "👶🏽!".into()]);
+        // X11 types one code point at a time.
+        let text = x(2) + "e\u{301}ب" + "ّ" + large;
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            assert_eq!(block(rest, 1).chars().count(), 1);
+            rest = &rest[block(rest, 1).len()..];
+        }
     }
 
     #[test]

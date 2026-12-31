@@ -17,7 +17,7 @@ impl Front {
 }
 
 impl Keyboard for Front {
-    /// macOS takes as many in one go. Windows takes any number, and lets no other key in between.
+    /// macOS takes as much in one go, and drops the rest. Windows takes any amount, and lets no other key in between.
     const STEP: usize = 20;
 
     fn now(&mut self) -> Result<Now, Box<dyn Error>> {

@@ -2188,6 +2188,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "unicode-segmentation",
  "ureq",
  "uuid",
  "webkit2gtk",
