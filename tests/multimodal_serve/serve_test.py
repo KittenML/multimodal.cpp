@@ -186,7 +186,7 @@ class Router:
         write_manifests(self.catalog)
         for name in real:  # a model of the real catalog, with everything it offers, on a stand-in engine
             manifest = json.loads((REAL_CATALOG / f"{name}.json").read_text(encoding="utf-8"))
-            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "video": "ltx"}[manifest["kind"]]
+            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "upscale": "flux", "video": "ltx"}[manifest["kind"]]
             stand_in = json.loads((self.catalog / f"{like}.json").read_text())
             precision = {**stand_in["precisions"]["q8_0"], "aliases": [], "source": "hf"}
             if gpus:
@@ -5591,6 +5591,8 @@ def limits(router):
         main = {"prompt": "Hello."} if manifest["kind"] != "transcription" else {"inputs": {"audio": sound}}
         if manifest["tasks"] == ["clone"]:
             main["inputs"] = {"ref_audio": sound, **({"ref_text": "SGku"} if "ref_text" in manifest["inputs"] else {})}
+        if manifest["kind"] == "upscale":  # it takes a picture or a video and no words
+            main = {"inputs": {"image": sound}}
 
         def answer(field, value, more={}):
             status, reply = router.request("/v1/generate", {"model": name, **main, "params": {**more, field: value}})
