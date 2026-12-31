@@ -3,6 +3,9 @@
 #include "cpu_gemm.h"
 #include "dit_ops.h"
 #include "fast_f16_sums.h"
+#if defined(MM_FLUX_APPLE_SME)
+#include "flux_image_3_sme.h"
+#endif
 
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -58,7 +61,7 @@ void float32_panel_matmul(ggml_tensor* output, int thread, int threads, void*) {
 
 constexpr int kHeads = 24;
 constexpr int kWidth = 128;
-constexpr int kAxis = 32;
+constexpr int kAxis = FluxImage3Positions::kAxisWidth;
 constexpr float kEpsilon = 1e-6f;
 constexpr float kRopeBase = 10000.0f;
 
@@ -108,6 +111,13 @@ ggml_tensor* rotary(ggml_context* context,
     return ggml_rope_multi(context, heads, positions.axes[0], positions.factors, kWidth, sections, GGML_ROPE_TYPE_MROPE,
                            0, kRopeBase, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
   }
+  if (positions.interleaved) {
+    // Each axis is a contiguous row. Rotate all rows at once without slicing and joining the heads.
+    auto* rows = ggml_reshape_3d(context, heads, kAxis, 1, ggml_nelements(heads) / kAxis);
+    auto* rotated = ggml_rope_ext(context, rows, positions.interleaved, nullptr, kAxis, GGML_ROPE_TYPE_NORMAL,
+                                  0, kRopeBase, spatial_scale, 0.0f, 1.0f, 0.0f, 0.0f);
+    return ggml_reshape_3d(context, rotated, kWidth, kHeads, heads->ne[2]);
+  }
   ggml_tensor* rotated = nullptr;
   for (size_t axis = 0; axis < positions.axes.size(); ++axis) {
     const auto offset = axis * kAxis * heads->nb[0];
@@ -133,43 +143,77 @@ ggml_tensor* flux_image_3_block(ggml_context* context,
                               bool bfloat_compute, float spatial_rope_scale) {
   const auto tokens = hidden->ne[1];
   const auto round = [&](ggml_tensor* value) { return rounded(context, value, bfloat_compute); };
+  const auto project = [&](ggml_tensor* weight, ggml_tensor* input) {
+    auto* product = ggml_mul_mat(context, weight, input);
+    // GGML_TENSOR_FLAG_METAL_HALF_TILE (tools/ggml_metal_half_tile.patch) lets a short projection use narrower tiles.
+    if (positions.interleaved) product->flags |= 1 << 28;
+    return round(product);
+  };
   auto* features = modulate(context, hidden, shift, scale, bfloat_compute);
   const auto transform = [&](ggml_tensor* projection, ggml_tensor* norm) {
-    auto* heads = ggml_reshape_3d(context, round(ggml_mul_mat(context, projection, features)), kWidth, kHeads, tokens);
+    auto* heads = ggml_reshape_3d(context, project(projection, features), kWidth, kHeads, tokens);
     auto* scaled = ggml_mul(context, ggml_rms_norm(context, heads, kEpsilon), norm);
-    return ggml_cont(context, ggml_permute(context, round(rotary(context, scaled, positions, spatial_rope_scale)), 0, 2, 1, 3));
+    auto* view = ggml_permute(context, round(rotary(context, scaled, positions, spatial_rope_scale)), 0, 2, 1, 3);
+    return positions.interleaved ? view : ggml_cont(context, view);
   };
   auto* query = transform(weights.query, weights.query_norm);
   auto* key = transform(weights.key, weights.key_norm);
-  auto* values = ggml_reshape_3d(context, round(ggml_mul_mat(context, weights.value, features)), kWidth, kHeads, tokens);
+  auto* values = ggml_reshape_3d(context, project(weights.value, features), kWidth, kHeads, tokens);
   auto* value_by_head = ggml_cont(context, ggml_permute(context, values, 1, 2, 0, 3));
   auto* scores = ggml_mul_mat(context, key, query);
   auto* distribution = ggml_soft_max_ext(context, scores, mask, 1.0f / std::sqrt(float(kWidth)), 0.0f);
   auto* attended = round(ggml_mul_mat(context, value_by_head, distribution));
   auto* contiguous_attention = ggml_cont(context, ggml_permute(context, attended, 0, 2, 1, 3));
-  auto* attention = round(ggml_mul_mat(context, weights.attention_out,
-                                      ggml_reshape_2d(context, contiguous_attention, kHeads * kWidth, tokens)));
-  auto* packed = round(ggml_mul_mat(context, weights.mlp_in, features));
-  const auto expanded = packed->ne[0] / 2;
-  auto* drive = ggml_view_2d(context, packed, expanded, tokens, packed->nb[1], 0);
-  auto* content = ggml_view_2d(context, packed, expanded, tokens, packed->nb[1], expanded * packed->nb[0]);
-  drive = ggml_cont(context, drive);
-  content = ggml_cont(context, content);
-  auto* gated = bfloat_compute ? round(ggml_mul(context, round(ggml_silu(context, drive)), content))
-                              : ggml_swiglu_split(context, drive, content);
-  auto* mlp = round(ggml_mul_mat(context, weights.mlp_out, gated));
+  auto* attention = project(weights.attention_out, ggml_reshape_2d(context, contiguous_attention, kHeads * kWidth, tokens));
+  auto* packed = project(weights.mlp_in, features);
+  ggml_tensor* gated;
+  if (positions.interleaved && !bfloat_compute) {
+    gated = ggml_swiglu(context, packed);
+  } else {
+    const auto expanded = packed->ne[0] / 2;
+    auto* drive = ggml_view_2d(context, packed, expanded, tokens, packed->nb[1], 0);
+    auto* content = ggml_view_2d(context, packed, expanded, tokens, packed->nb[1], expanded * packed->nb[0]);
+    drive = ggml_cont(context, drive);
+    content = ggml_cont(context, content);
+    gated = bfloat_compute ? round(ggml_mul(context, round(ggml_silu(context, drive)), content))
+                           : ggml_swiglu_split(context, drive, content);
+  }
+  auto* mlp = project(weights.mlp_out, gated);
   auto* combined = round(ggml_add(context, attention, mlp));
   return round(ggml_add(context, hidden, round(ggml_mul(context, combined, gate))));
 }
 
 ggml_tensor* flux_image_3_fused_block(ggml_context* context, ggml_tensor* hidden, std::span<const FluxImage3Segment> segments,
                                     ggml_tensor* gate, const FluxImage3Positions& positions,
-                                    const FluxImage3BlockWeights& weights, FluxImage3Product product) {
+                                    const FluxImage3BlockWeights& weights, FluxImage3Product product, bool slice_projection) {
   if (!product) product = cpu_packed_mul_mat;
   constexpr int64_t width = kHeads * kWidth;
   const auto tokens = hidden->ne[1];
+  auto* features = modulate(context, hidden, segments);
   // Each row holds query, key, value (one model width each) and the two MLP halves of a token.
-  auto* packed = product(context, weights.fused_in, modulate(context, hidden, segments));
+  const auto mlp = [&](ggml_tensor* rows) {
+    auto* halves = ggml_view_2d(context, rows, rows->ne[0] - 3 * width, rows->ne[1], rows->nb[1], 3 * width * rows->nb[0]);
+    return product(context, weights.mlp_out, ggml_swiglu(context, halves));
+  };
+  ggml_tensor* packed = nullptr;
+  const bool sliced = slice_projection && tokens > kFluxImage3ProjectionTokens;
+  if (sliced) {
+    // A lent weight changes address at each turn. Slice its input so every product still uses the weight itself.
+    // Finish each slice's MLP before appending it to QKV, releasing the wide projection before the next slice.
+    for (int64_t first = 0; first < tokens;) {
+      const auto left = tokens - first;
+      auto count = std::min(left, kFluxImage3ProjectionTokens);
+      if (left > count && left - count < 128) count -= 128;  // avoid a tiny final matmul
+      auto* input = ggml_view_2d(context, features, width, count, features->nb[1], first * features->nb[1]);
+      auto* rows = product(context, weights.fused_in, input);
+      auto* qkv = ggml_view_2d(context, rows, 3 * width, count, rows->nb[1], 0);
+      auto* part = ggml_concat(context, qkv, mlp(rows), 0);
+      packed = packed ? ggml_concat(context, packed, part, 1) : part;
+      first += count;
+    }
+  } else {
+    packed = product(context, weights.fused_in, features);
+  }
   const auto heads = [&](int64_t part) {
     return ggml_view_3d(context, packed, kWidth, kHeads, tokens, kWidth * packed->nb[0], packed->nb[1],
                         part * width * packed->nb[0]);
@@ -186,10 +230,10 @@ ggml_tensor* flux_image_3_fused_block(ggml_context* context, ggml_tensor* hidden
   auto* attended = ggml_flash_attn_ext(context, by_head(query), by_head(key), by_head(value), nullptr,
                                        1.0f / std::sqrt(float(kWidth)), 0.0f, 0.0f);
   ggml_prec_set_acc(attended, GGML_PREC_F32);
-  auto* mlp = ggml_swiglu(context, ggml_view_2d(context, packed, packed->ne[0] - 3 * width, tokens, packed->nb[1],
-                                                3 * width * packed->nb[0]));
-  auto* update = ggml_add(context, product(context, weights.attention_out, ggml_reshape_2d(context, attended, width, tokens)),
-                          product(context, weights.mlp_out, mlp));
+  auto* attention = product(context, weights.attention_out, ggml_reshape_2d(context, attended, width, tokens));
+  auto* feed = sliced ? ggml_cont(context, ggml_view_2d(context, packed, width, tokens, packed->nb[1], 3 * width * packed->nb[0]))
+                      : mlp(packed);
+  auto* update = ggml_add(context, attention, feed);
   return ggml_add(context, hidden, ggml_mul(context, update, gate));
 }
 
@@ -199,7 +243,7 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  ggml_tensor* reference_time,
                                  const FluxImage3DenoiserWeights& weights,
                                  bool bfloat_compute, float spatial_rope_scale, bool fused, bool bfloat_conditioning,
-                                 std::vector<ggml_tensor*>* joint_states) {
+                                 std::vector<ggml_tensor*>* joint_states, bool slice_projection) {
   constexpr int64_t width = kHeads * kWidth;
   bfloat_conditioning |= bfloat_compute;
   ggml_tensor* reference_condition = nullptr;
@@ -239,7 +283,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
     if (fused) {
       const auto early_segment = segment(early, input->ne[1]);
       for (const auto& block : stream.early_blocks)
-        projected = flux_image_3_fused_block(context, projected, {&early_segment, 1}, gate, stream.positions, block);
+        projected = flux_image_3_fused_block(context, projected, {&early_segment, 1}, gate, stream.positions, block, nullptr,
+                                             slice_projection && mode == 1);
       joint_segments.push_back(segment(joint, input->ne[1]));
       joint = modulation_slice(context, joint, width, 2);  // only the gate is needed per token
       hidden = hidden ? ggml_concat(context, hidden, projected, 1) : projected;
@@ -269,7 +314,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
   state();
   if (fused) {
     for (const auto& block : weights.joint_blocks) {
-      hidden = flux_image_3_fused_block(context, hidden, joint_segments, joined_modulation, joint_positions, block);
+      hidden = flux_image_3_fused_block(context, hidden, joint_segments, joined_modulation, joint_positions, block, nullptr,
+                                        slice_projection);
       state();
     }
     const auto last = segment(target_modulation, target_tokens);
@@ -437,13 +483,28 @@ void flux_image_3_activation_planes(ggml_context* context, ggml_tensor* output, 
   }
 }
 
-void flux_image_3_float32_weights(ggml_context* context, ggml_tensor* output, ggml_backend* blas, ggml_cgraph* ordered) {
+void flux_image_3_float32_weights(ggml_context* context, ggml_tensor* output, ggml_backend* blas, ggml_cgraph* ordered,
+                                  [[maybe_unused]] ggml_backend* device) {
+#if defined(MM_FLUX_APPLE_SME)
+#if defined(MM_FLUX_CBLAS)
+  // The existing panel op uses OpenBLAS directly. Its accumulation order can differ from Accelerate.
+  const bool sme = !blas && flux_sme::supported(device);
+#else
+  const bool sme = flux_sme::supported(device);
+#endif
+#endif
   auto* graph = ggml_new_graph_custom(context, 16384, false);
   ggml_build_forward_expand(graph, output);
   for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
     auto* node = ggml_graph_node(graph, i);
     auto* weight = node->src[0];
     if (node->op != GGML_OP_MUL_MAT || weight->op != GGML_OP_NONE || weight->type == GGML_TYPE_F32) continue;
+#if defined(MM_FLUX_APPLE_SME)
+    if (sme && flux_sme::rewrite(context, node, blas)) {
+      if (ordered) ggml_build_forward_expand(ordered, node);
+      continue;
+    }
+#endif
     if (!blas || !ggml_backend_supports_op(blas, node)) {
       node->src[0] = ggml_cast(context, weight, GGML_TYPE_F32);
       if (ordered) {  // the cast right after the matmul's input, so one FP32 weight copy is alive at a time

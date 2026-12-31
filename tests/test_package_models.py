@@ -25,6 +25,19 @@ SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm
 # there; the test fails until you do. Keep the blank lines: they let pull requests delete neighbouring entries without a
 # conflict. NOT RUN means that nobody has seen it finish or fail there.
 GAPS = {
+    # Real-ESRGAN is not packaged for the iPhone yet.
+    ("ios-arm64", "real-esrgan-x4plus", "f16"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esrgan-x4plus", "f32"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esrnet-x4plus", "f16"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esrnet-x4plus", "f32"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esrgan-x4plus-anime", "f16"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esrgan-x4plus-anime", "f32"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esrgan-x2plus", "f16"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esrgan-x2plus", "f32"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esr-animevideov3", "f16"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esr-animevideov3", "f32"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esr-general-x4v3", "f16"),  # no iPhone has run it (#1216)
+    ("ios-arm64", "real-esr-general-x4v3", "f32"),  # no iPhone has run it (#1216)
     ("linux-x64-cpu", "ast-audioset", "q8_0"),  # the engine sometimes crashes there (#451)
 
 
