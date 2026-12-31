@@ -1,9 +1,9 @@
 diff --git a/src/ggml-cuda/dit-ops.cu b/src/ggml-cuda/dit-ops.cu
 new file mode 100644
-index 0000000..be7102d
+index 0000000..be00e73
 --- /dev/null
 +++ b/src/ggml-cuda/dit-ops.cu
-@@ -0,0 +1,1368 @@
+@@ -0,0 +1,1407 @@
 +#include "dit-ops.cuh"
 +#include "convert.cuh"
 +#include "dequantize.cuh"
@@ -889,8 +889,13 @@ index 0000000..be7102d
 +            op->ne[2] == 1 && op->ne[3] == 1;
 +    }
 +    // quantised weight [K, OC] (NVFP4 with its tensor's scale [1]) -> BF16 [K, OC]
++    // FP8 weight [K, OC] with FP32 row scales [OC] -> BF16 or F16 [K, OC]
 +    if (strcmp(id, "ggml_internal_dit_dequant") == 0) {
 +        const ggml_tensor * scale = op->src[1];
++        if (x->type == GGML_TYPE_F8_E4M3) {
++            return ggml_is_contiguous(x) && x->ne[0] % 8 == 0 && x->ne[2] == 1 && x->ne[3] == 1 && scale &&
++                dit_vector(scale, x->ne[1]) && is_16bit(op->type) && ggml_are_same_shape(x, op);
++        }
 +        return ggml_is_quantized(x->type) && ggml_is_contiguous(x) && ggml_get_to_bf16_cuda(x->type) != nullptr &&
 +            (x->type == GGML_TYPE_NVFP4) == (scale != nullptr) && (!scale || dit_vector(scale, 1)) &&
 +            op->type == GGML_TYPE_BF16 && ggml_are_same_shape(x, op);
@@ -1029,6 +1034,35 @@ index 0000000..be7102d
 +    y[at] = ggml_cuda_cast<nv_bfloat16>(d * kvalues_mxfp4[q & 0x0F]);
 +    y[at + QK_NVFP4_SUB / 2] = ggml_cuda_cast<nv_bfloat16>(d * kvalues_mxfp4[q >> 4]);
 +}
++
++// FP8 codes times one scale a row, rounded once, as ggml_mul rounds the codes cast to 16 bits times the scale: a byte read
++// and two written for every weight. Groups of 8 values, `width` of them in a row. HALF: F16 results, else BF16.
++template <bool HALF>
++static __global__ void dit_fp8_rows_kernel(const uint16_t * __restrict__ x, const float * __restrict__ scale,
++        uint4 * __restrict__ y, const int64_t groups, const int64_t width) {
++    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
++    if (i >= groups) {
++        return;
++    }
++    const float s = scale[i / width];
++    const uint2 codes = *(const uint2 *) (x + 4 * i);
++    const uint16_t pair[4] = {(uint16_t) codes.x, (uint16_t) (codes.x >> 16), (uint16_t) codes.y, (uint16_t) (codes.y >> 16)};
++    uint32_t out[4];
++#pragma unroll
++    for (int n = 0; n < 4; ++n) {
++        const __half2_raw raw = __nv_cvt_fp8x2_to_halfraw2(pair[n], __NV_E4M3);
++        const __half2 h = *(const __half2 *) &raw;
++        const float a = __low2float(h) * s, b = __high2float(h) * s;
++        if constexpr (HALF) {
++            const __half2 r = __floats2half2_rn(a, b);
++            out[n] = *(const uint32_t *) &r;
++        } else {
++            const __nv_bfloat162 r = __floats2bfloat162_rn(a, b);
++            out[n] = *(const uint32_t *) &r;
++        }
++    }
++    y[i] = make_uint4(out[0], out[1], out[2], out[3]);
++}
 +#endif
 +
 +// A quantised weight rebuilt as BF16 with ggml's own block dequantisers, so its matmul runs on tensor cores (ggml's
@@ -1037,7 +1071,12 @@ index 0000000..be7102d
 +#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 +    const ggml_tensor * w = dst->src[0];
 +    const int64_t n = ggml_nelements(w);
-+    if (dst->src[1]) {
++    if (w->type == GGML_TYPE_F8_E4M3) {
++        const auto kernel = dst->type == GGML_TYPE_F16 ? dit_fp8_rows_kernel<true> : dit_fp8_rows_kernel<false>;
++        kernel<<<(n / 8 + 255) / 256, 256, 0, ctx.stream()>>>((const uint16_t *) w->data, (const float *) dst->src[1]->data,
++            (uint4 *) dst->data, n / 8, w->ne[0] / 8);
++        CUDA_CHECK(cudaGetLastError());
++    } else if (dst->src[1]) {
 +        const int64_t blocks = n / QK_NVFP4;
 +        dit_nvfp4_kernel<<<(blocks + 7) / 8, dim3(32, 8), 0, ctx.stream()>>>((const block_nvfp4 *) w->data,
 +            (const float *) dst->src[1]->data, (nv_bfloat16 *) dst->data, blocks);

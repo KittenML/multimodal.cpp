@@ -27,6 +27,7 @@
 
 #include "../../core/src/registry/json_lite.h"
 #include "vc/data_archive.h"
+#include "vc/file_range.h"
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/registry.h"
@@ -118,8 +119,7 @@ struct Pack {
           size % (kStyleSize * sizeof(float)) != 0 || size > kMaxTokens * kStyleSize * sizeof(float))
         throw std::runtime_error("invalid KittenTTS voice data");
       voice.styles.resize(size / sizeof(float));
-      std::ifstream stream(path, std::ios::binary);
-      if (!stream.seekg(static_cast<std::streamoff>(offset)).read(reinterpret_cast<char*>(voice.styles.data()), size))
+      if (vc::FileRange(path).read(offset, voice.styles.data(), size) != size)
         throw std::runtime_error("incomplete KittenTTS voice data");
       const uint64_t id = voices.size() + 1;
       add_name(voice.name, id);

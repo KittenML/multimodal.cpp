@@ -9,6 +9,7 @@
 #include "flux_image_3_vae.h"
 #include "ggml_cpu_backend.h"
 #include "gpu_scratch.h"
+#include "graph_cancellation.h"
 #include "lent_blocks.h"
 #include "minimax_h3_weights.h"
 #include "parallel_load.h"
@@ -182,6 +183,18 @@ void upload(const MiniMaxH3Weights& weights, const Slice& slice, std::span<uint8
   }
 }
 
+// The quantized weights that tiled_product expands. ggml's own kernels are slow for both on the CPUs that take it.
+bool tiled_type(ggml_type type) { return type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q5_1; }
+
+// Expand Q8_0 or Q5_1 weights a tile at a time and multiply in BF16 with FP32 sums. The weights stay quantized.
+ggml_tensor* tiled_product(ggml_context* c, ggml_tensor* weight, ggml_tensor* input) {
+  if (!tiled_type(weight->type) || !cpu_gemm_reads(weight) || !ggml_is_contiguous(weight) ||
+      input->type != GGML_TYPE_F32 || !ggml_is_contiguous(input))
+    return cpu_packed_mul_mat(c, weight, input);
+  const auto kernel = cpu_gemm_kernel();
+  return cpu_gemm(c, kernel, weight, cpu_gemm_pack_input(c, kernel, input, true));
+}
+
 // lendable: each block's matrices get their own context and share a buffer apart from the other weights, which
 // LentBlocks can divide up and borrow from. When that buffer is over `room`, or the card has no place for it beside
 // `spare` bytes for what loads later, the blocks stay unloaded and lend_source() loads them one by one.
@@ -288,12 +301,15 @@ struct Checkpoint {
     fill(slices, backend, true);
     if (!lendable) file_.reset();  // only lend_source() reads it again: unmap it, as before, on CPU, Metal and AMD
     if (!is_cpu_backend(backend)) return;
+    const auto kernel = cpu_gemm_kernel();
+    if (kernel == CpuGemm::avx512 && cpu_gemm_rounds(kernel) && tiled_type(singles.front().fused_in->type))
+      product = tiled_product;
     // x86 CPUs: BF16 block matrices in the order the kernels of cpu_gemm.h read them, so cpu_packed_mul_mat takes them.
     std::vector<ggml_tensor*> matrices;
     for (const auto& block : doubles)
       for (const auto* s : {&block.text, &block.image}) matrices.insert(matrices.end(), {s->qkv, s->out, s->mlp_in, s->mlp_out});
     for (const auto& block : singles) matrices.insert(matrices.end(), {block.fused_in, block.attention_out, block.mlp_out});
-    parallel_load(matrices.size(), 8, [&] { return [&](size_t i) { cpu_gemm_pack_weight(cpu_gemm_kernel(), matrices[i]); }; });
+    parallel_load(matrices.size(), 8, [&] { return [&](size_t i) { cpu_gemm_pack_weight(kernel, matrices[i]); }; });
   }
 
   // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight, each with
@@ -373,6 +389,7 @@ struct Checkpoint {
   std::unique_ptr<MiniMaxH3Weights> file_;
   std::vector<Double> doubles;
   std::vector<FluxImage3BlockWeights> singles;
+  FluxImage3Product product = cpu_packed_mul_mat;
   std::unordered_map<const ggml_tensor*, ggml_tensor*> matrix_scales;  // empty unless the file is FP8 or NVFP4
   ggml_tensor *image_in, *text_in, *time_in, *time_out, *image_modulation, *text_modulation, *single_modulation,
       *final_modulation, *final_projection;
@@ -436,7 +453,7 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     ggml_tensor *query, *key, *value;
   };
   const auto project = [&](const Stream& s, ggml_tensor* hidden, const Modulation& m) {
-    auto* packed = cpu_packed_mul_mat(c, s.qkv, modulate(c, hidden, m.shift, m.gain));
+    auto* packed = w.product(c, s.qkv, modulate(c, hidden, m.shift, m.gain));
     const auto heads = [&](int64_t i) {
       return ggml_view_3d(c, packed, kHeadWidth, kHeads, hidden->ne[1], kHeadWidth * packed->nb[0], packed->nb[1],
                           i * kWidth * packed->nb[0]);
@@ -445,9 +462,9 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
                  ggml_mul(c, ggml_rms_norm(c, heads(1), kEpsilon), s.key_norm), ggml_cast(c, heads(2), GGML_TYPE_F16)};
   };
   const auto update = [&](const Stream& s, ggml_tensor* hidden, ggml_tensor* attended, const Modulation& m) {
-    hidden = ggml_add(c, hidden, ggml_mul(c, cpu_packed_mul_mat(c, s.out, attended), m.gate));
-    auto* mlp = ggml_swiglu(c, cpu_packed_mul_mat(c, s.mlp_in, modulate(c, hidden, m.mlp_shift, m.mlp_gain)));
-    return ggml_add(c, hidden, ggml_mul(c, cpu_packed_mul_mat(c, s.mlp_out, mlp), m.mlp_gate));
+    hidden = ggml_add(c, hidden, ggml_mul(c, w.product(c, s.out, attended), m.gate));
+    auto* mlp = ggml_swiglu(c, w.product(c, s.mlp_in, modulate(c, hidden, m.mlp_shift, m.mlp_gain)));
+    return ggml_add(c, hidden, ggml_mul(c, w.product(c, s.mlp_out, mlp), m.mlp_gate));
   };
   // The same blocks with fused kernels: activations between the matmuls are BF16, as in the publisher's pipeline, or
   // F16 for F16 weights, and each element-wise step between two matmuls reads and writes its tensor once.
@@ -572,7 +589,7 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     auto* hidden = ggml_concat(c, text, image, 1);
     const FluxImage3Segment segment{tokens, part(single_mod, 0), gain(part(single_mod, 1))};
     for (const auto& block : w.singles)
-      hidden = flux_image_3_fused_block(c, hidden, {&segment, 1}, part(single_mod, 2), in.positions, block);
+      hidden = flux_image_3_fused_block(c, hidden, {&segment, 1}, part(single_mod, 2), in.positions, block, w.product);
 
     return rows(hidden, text_tokens, noise_tokens);
   };
@@ -714,9 +731,11 @@ class Graph {
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
 };
 
-FluxImage3TextShape text_shape(const std::vector<int>& layers, bool fused) {
+FluxImage3TextShape text_shape(const std::vector<int>& layers, bool fused,
+                               const decltype(Flux2KleinOptions::tokenizer)& tokenizer) {
   if (layers.size() != 3) throw std::invalid_argument("FLUX.2 Klein conditions on exactly three text layers");
-  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n", true, fused, true};
+  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n", true, fused, true,
+          tokenizer.valid() ? tokenizer.get() : nullptr};
 }
 
 // VAE statistics of the 128 patched channels (publisher: the VAE's bn layer).
@@ -826,6 +845,7 @@ struct Flux2Klein::Model {
   Model(const std::filesystem::path& diffusion, const std::filesystem::path& text_path, const std::filesystem::path& vae_path,
         ggml_backend* device, ggml_backend* text_device, const Flux2KleinOptions& options)
       : backend(device),
+        text_backend(text_device),
         lendable(options.lend_blocks && LentBlocks::supported(device)),
         loading(std::async(std::launch::async, [&] {
           const size_t after = bytes_of(vae_path);  // loads once this has its memory
@@ -835,7 +855,7 @@ struct Flux2Klein::Model {
         })),
         text(text_path, text_device, options.text_float32, options.stream_text ? device : nullptr, false,
              options.pin_text_weights, false, false,
-             text_shape(options.text_layers, options.fused_kernels && has_dit_ops(text_device))),
+             text_shape(options.text_layers, options.fused_kernels && has_dit_ops(text_device), options.tokenizer)),
         denoiser(loading.get()), vae(vae_path, device, options.direct_vae_decode, options.direct_vae_encode, options.fused_kernels && has_dit_ops(device)),
         scratch(device),
         float16_sums(options.float16_sums && has_fast_f16_sums(device)),
@@ -968,6 +988,7 @@ struct Flux2Klein::Model {
       factors[p] = float(std::pow(kGgmlRopeBase, -p / 64.0) / std::pow(kRopeTheta, -(p % 16) / 16.0));
     set(in.positions.factors, factors.data());
     if (in.rope) set(in.rope, rope_table(positions).data());
+    if (request.step_done) request.step_done(0, int(sigmas.size() - 1 - first));
     for (size_t step = first; step + 1 < sigmas.size(); ++step) {
       if (check_cancel) check_cancel();
       const auto embedding = time_embedding(sigmas[step]);
@@ -1028,6 +1049,7 @@ struct Flux2Klein::Model {
   }
 
   ggml_backend* backend;
+  ggml_backend* text_backend;
   bool lendable;  // the denoiser's blocks may wait in system memory
   std::future<Checkpoint> loading;  // the denoiser loads beside the text encoder: both mostly wait for disk and PCIe
   FluxImage3Text text;
@@ -1090,6 +1112,7 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
     return drawn;
   });
 
+  const GraphCancellation cancel_graphs({model_->backend, model_->text_backend}, check_cancel);
   Phases phases;
   std::array<std::vector<int32_t>, 4> positions;  // T, H, W, L of the text, then the noise, then each reference
   const auto push = [&](int t, int y, int x, int index) {

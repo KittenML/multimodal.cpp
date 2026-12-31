@@ -87,6 +87,9 @@ def main(server):
                 " One, two. Three, four five six ": ["One, two.", "Three,", "four five", "six"],
                 "abcdefghijklmnop": ["abcdefghijkl", "mnop"],
                 "Hello. [pause:1s]Bye now. Hello. ...": ["Hello.", None, "Bye now.", "Hello. ..."],
+                "你好。再见了。": ["你好。", "再见了。"],  # Chinese and Japanese: no space after a mark
+                "我们，去公园。": ["我们，", "去公园。"],
+                "「好。」行こう": ["「好。」", "行こう"],
             }.items():
                 sound = b"".join(silence(1) if piece is None else post(port, piece) for piece in pieces)
                 assert post(port, text, model="brief", stream=False) == sound, text

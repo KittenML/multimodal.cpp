@@ -1,26 +1,22 @@
-CUDA: two opt-in registry functions for qwen-tts. ggml_backend_cuda_trim frees an idle backend's captured graphs and
-scratch pool; ggml_backend_cuda_record_graphs(false) stops this thread recording new captures. Nothing changes for a
+CUDA: two opt-in registry functions for qwen-tts. ggml_backend_cuda_trim frees an idle backend's captured graphs
+(not its scratch pool); ggml_backend_cuda_record_graphs(false) stops this thread recording new captures. Nothing changes for a
 program that asks for neither. qwen_tts_ggml_cuda_trim.patch rebased on ggml 4b326040 and the CUDA patches before it.
 
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
 index a1c9a99..641d70f 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
-@@ -3092,6 +3092,19 @@ static void ggml_backend_cuda_free(ggml_backend_t backend) {
+@@ -3092,6 +3092,15 @@ static void ggml_backend_cuda_free(ggml_backend_t backend) {
      delete backend;
  }
  
-+// Gives back the captured CUDA graphs and the scratch pool of an idle backend; both come back with the next graph.
++// Gives back the captured CUDA graphs of an idle backend; they come back with the next graph. The scratch pool stays:
++// if another program has filled the card meanwhile, a graph that needs it again would end the program.
 +static void ggml_backend_cuda_trim(ggml_backend_t backend) {
-+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
-+
 +    ggml_backend_synchronize(backend);
 +#ifdef USE_CUDA_GRAPH
-+    cuda_ctx->cuda_graphs.clear();  // before the pool: they use its buffers
++    ((ggml_backend_cuda_context *)backend->context)->cuda_graphs.clear();
 +#endif
-+    for (auto & pool : cuda_ctx->pools[cuda_ctx->device]) {
-+        pool.reset();
-+    }
 +}
 +
  static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {

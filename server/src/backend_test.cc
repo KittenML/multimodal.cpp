@@ -238,6 +238,7 @@ class TestImageBackend final : public Backend {
         for (int step = 0; step < steps; ++step) {
           if (prompt == "fail " + std::to_string(step)) throw std::runtime_error("the test image failed");
           if (cancelled_) throw std::runtime_error("cancelled");
+          if (step == 0) queue_.progress(0, steps);
           std::this_thread::sleep_for(step_);
           queue_.progress(step + 1, steps, preview ? base64("test preview") : "");
         }

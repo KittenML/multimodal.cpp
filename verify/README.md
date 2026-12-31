@@ -38,6 +38,15 @@ checker for reads and writes outside an array; it does not look for races, and i
 buffer. The shared NVIDIA and AMD kernels also have their own test against a double-precision reference:
 [`kernels/gpu`](../kernels/gpu/README.md).
 
+## Is a new version slower?
+
+```sh
+python3 verify/pairs.py old/bin/multimodal new/bin/multimodal whisper-turbo hello.wav --device cuda:0
+```
+
+It runs the same command with both programs in turn, ten times each, and prints the median time of the whole command, of
+loading the model, and of everything else. Use it when a single run looks slower: on a busy computer one run says little.
+
 ## Proofs (for developers)
 
 ```sh

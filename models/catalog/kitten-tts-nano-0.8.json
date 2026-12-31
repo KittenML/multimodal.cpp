@@ -15,7 +15,7 @@
   },
   "params": {
     "voice": {"type": "string", "flag": "--voice", "server": "voice", "values": ["Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"]},
-    "speed": {"type": "float", "min": 0.25, "max": 4, "default": 1.0, "server": "speed"}
+    "speed": {"type": "float", "min": 0.25, "max": 4, "page": {"min": 0.35}, "default": 1.0, "server": "speed"}
   },
   "outputs": {
     "sample_rate": 24000,

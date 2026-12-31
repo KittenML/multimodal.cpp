@@ -19,3 +19,4 @@
 | NVIDIA RTX 4090 | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **2.65 s**<br>3.01 s | 20.8 GiB<br>**20.2 GiB** | – | – |
 | NVIDIA RTX 4090 | 1024x1024, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.26 s**<br>4.15 s | 21.0 GiB<br>**20.4 GiB** | 6<br>6 | 19.4 s<br>**16.4 s** |
 | NVIDIA RTX 4090 | 2048x2048, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **6.87 s**<br>9.39 s | 21.7 GiB<br>**21.0 GiB** | 2<br>2 | – |
+| AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **38.7 s**<br>47.9 s<br>275 s | 21.3 GiB<br>23.4 GiB<br>**8.92 GiB** | 0<br>0<br>0 | **77.3 s**<br>104 s<br>308 s |

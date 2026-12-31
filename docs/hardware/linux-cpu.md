@@ -3,7 +3,7 @@
 ## What you need
 
 - 64-bit Linux on x86-64 with AVX2, or on ARM64 (NEON).
-- glibc 2.36 or newer: Debian 12, Raspberry Pi OS 12, Ubuntu 24.04 or later. Releases up to v0.1.4 need 2.38.
+- glibc 2.36 or newer: Debian 12, Raspberry Pi OS 12, Ubuntu 24.04 or later.
 - `curl`.
 
 No driver is needed. For an x86-64 CPU without AVX2, see [Build from source](../build.md#cpu).
@@ -29,17 +29,25 @@ See [Install](../install.md) for the install location and how to uninstall.
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-The first run downloads Kokoro. Set threads with `--threads N`. See the [CLI reference](../cli.md) and the [HTTP API](../server.md).
+- The first run downloads Kokoro.
+- Set threads with `--threads N`.
+- See the [CLI reference](../cli.md) and the [HTTP API](../server.md).
 
 ## Models
 
-On x86-64, every catalog model runs on the CPU.
+On x86-64, every catalog model runs on the CPU. On ARM, some models need more:
 
-A Raspberry Pi 4 (Armv8.0) runs Kokoro, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico. KittenTTS 2 (GGUF), Chatterbox Turbo and Turbo cloning, OmniVoice, BreezeTTS 2, Drama3, Parakeet and Qwen3-ASR need a Raspberry Pi 5 or another Armv8.2 CPU with dot-product and FP16. `multimodal` checks the packaged runner's requirements before downloading weights. VieNeu V3 Turbo also needs an Armv8.2 CPU with dot-product.
+| CPU | Models |
+|---|---|
+| Raspberry Pi 4 (Armv8.0) | Runs Kokoro, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico |
+| Raspberry Pi 5, or another Armv8.2 CPU with dot-product and FP16 | Needed for KittenTTS 2 (GGUF), Chatterbox Turbo and Turbo cloning, OmniVoice, BreezeTTS 2, Drama3, Parakeet and Qwen3-ASR |
+| Armv8.2 CPU with dot-product | Needed for VieNeu V3 Turbo |
+
+`multimodal` checks the packaged runner's requirements before downloading weights.
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo, ZONOS3-Mini |
+| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo, ZONOS3-Mini |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Diarization | Nemotron 3 Diarization |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
@@ -120,12 +128,10 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | IndicConformer NeMo Hindi | Ryzen 9 5950X CPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **437 ms**<br>1.27 s<br>520 ms |
 | KittenASR Tiny | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.06 s**<br>2.37 s<br>3.36 s |
 | KittenASR Tiny | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **738 ms**<br>1.88 s |
-| KittenASR Small Enhanced | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 3.01 s<br>5.31 s<br>**2.82 s**<br>7.60 s |
-| KittenASR Small Enhanced | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 1.84 s<br>3.87 s<br>**1.75 s** |
-| KittenASR Small Enhanced | Ryzen 9 5950X CPU | 4-bit | Multimodal.cpp<br>llama.cpp | 1.30 s<br>1.30 s |
-| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 8.18 s<br>10.9 s<br>**7.10 s**<br>14.4 s |
-| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 4.47 s<br>6.67 s<br>**4.17 s** |
-| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 4-bit | Multimodal.cpp<br>llama.cpp | 3.01 s<br>**2.75 s** |
+| KittenASR Small Enhanced | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **3.01 s**<br>5.31 s<br>7.60 s |
+| KittenASR Small Enhanced | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **1.84 s**<br>3.87 s |
+| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **8.18 s**<br>10.9 s<br>14.4 s |
+| KittenASR Medium Enhanced | Ryzen 9 5950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **4.47 s**<br>6.67 s |
 | AST AudioSet | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **381 ms**<br>1.48 s<br>402 ms |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **219 ms**<br>1.42 s<br>1.42 s |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **154 ms**<br>1.05 s<br>179 ms |

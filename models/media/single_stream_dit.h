@@ -255,6 +255,6 @@ ggml_tensor* bfloat16_rows(ggml_context* c, ggml_tensor* weight, ggml_tensor* ro
 // multi-axis rope over these [4 x tokens] positions instead of cosine and sine, which CUDA fuses with the query and key norms.
 ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_tensor* x, ggml_tensor* cosine,
                        ggml_tensor* sine, ggml_tensor* time, bool hip, ggml_tensor* rows, const Axes& at = {},
-                       bool halves = false, ggml_tensor* positions = nullptr);
+                       bool halves = false, ggml_tensor* positions = nullptr, ggml_cgraph* cuda_graph = nullptr);
 
 }  // namespace vc::media::dit

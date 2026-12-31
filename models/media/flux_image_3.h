@@ -50,11 +50,13 @@ ggml_tensor* flux_image_3_block(ggml_context* context,
                               ggml_tensor* mask,
                               const FluxImage3BlockWeights& weights,
                               bool bfloat_compute = false, float spatial_rope_scale = 1.0f);
+using FluxImage3Product = ggml_tensor* (*)(ggml_context*, ggml_tensor*, ggml_tensor*);
+
 // The same block over the fused weight layout: three matmuls instead of six, flash attention and one RoPE op per query and
 // key. segments cover the tokens in order, gate is per token or one vector. Needs flux_image_3_fused_supported.
 ggml_tensor* flux_image_3_fused_block(ggml_context* context, ggml_tensor* hidden, std::span<const FluxImage3Segment> segments,
                                     ggml_tensor* gate, const FluxImage3Positions& positions,
-                                    const FluxImage3BlockWeights& weights);
+                                    const FluxImage3BlockWeights& weights, FluxImage3Product product = nullptr);
 
 struct FluxImage3Stream {
   ggml_tensor* tokens;

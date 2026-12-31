@@ -22,6 +22,7 @@ namespace mithi {
 
 struct EngineConfig {
     std::string pack_dir;                 // manifest.json, mithi_small.msw, decoder graph (tools/export_mithi_pack.py)
+    std::string weights;                  // the published GGUF; empty: the weights are inside pack_dir
     std::string assets_dir;               // publisher assets (front-end helper: mithi_tts/, model/indic_encoder/)
     std::string helper_python = "python3";
     std::string helper_script;            // frontend/mithi_fe_helper.py

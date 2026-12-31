@@ -74,6 +74,7 @@
 #include "voice_detector.h"
 #include "realtime.h"
 #include "video_input.h"
+#include "vc/ready.h"
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -403,7 +404,9 @@ class Server {
     }
     tcp::endpoint ep{addr, static_cast<unsigned short>(opt.port)};
     acceptor_.open(ep.protocol(), ec);
+#if !defined(_WIN32)  // there it would open a port that another program listens on
     if (!ec) acceptor_.set_option(net::socket_base::reuse_address(true), ec);
+#endif
     if (!ec) acceptor_.bind(ep, ec);
     if (!ec) acceptor_.listen(net::socket_base::max_listen_connections, ec);
     if (ec) {
@@ -2770,6 +2773,10 @@ int main(int argc, char** argv) {
   else if (o.lanes_json == "none") o.lanes_json.clear();
   vc::set_default_lanes_json(o.lanes_json);
   o.voice_detector = packaged("silero_vad_16k.safetensors");
+  if (!o.voice_detector.empty() && cfg.contains("models"))
+    for (auto& model : cfg["models"])
+      if (model.value("plugin", model.value("name", std::string())).starts_with("kitten-asr-"))
+        model["options"]["voice_detector"] = o.voice_detector;
   vc::log_json({{"event", "starting"}, {"models", cfg.value("models", json::array()).size()}, {"host", o.host},
                 {"lanes_json", o.lanes_json.empty() ? std::string("builtin") : o.lanes_json},
                 {"port", o.port}, {"auth", !o.api_keys.empty()}});
@@ -2830,6 +2837,7 @@ int main(int argc, char** argv) {
   };
   signals.async_wait(on_signal);
   vc::log_json({{"event", "ready"}, {"host", o.host}, {"port", o.port}, {"threads", o.threads}});
+  if (exit_on_stdin_eof) vc::say_ready();
   std::vector<std::thread> pool;
   for (int i = 1; i < o.threads; ++i) pool.emplace_back([&] { srv.ioc.run(); });
   srv.ioc.run();

@@ -32,7 +32,6 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -60,6 +59,7 @@
 #include "kt2n/post/post.h"
 #include "kt2n/post/response.h"
 #include "kt2n/sha256.h"
+#include "../../../../../core/include/vc/file_range.h"
 #include "policy.h"
 #include "text_front.h"
 #include "json.h"
@@ -3340,13 +3340,13 @@ struct AutoProbe {
   // kDefaultCheckBelow (the check is skipped there).
   bool decide_only = false;
   uint64_t default_pool_extra_bytes = 0;  // voice cache ALL: the default pool's every-voice prefix pages beyond low's
-  // decide_only, once the check has read them: the text front end (tokenizer loaded, grammars not started) and the
-  // parsed voices file, handed to the DEFAULT create that follows (CreateHandoff) so it does not read them again.
+  // Stopped at the fit decision: the text front end (tokenizer loaded, grammars not started) and the parsed voices
+  // file, handed to the DEFAULT create that follows (CreateHandoff) so it does not read them again.
   std::unique_ptr<TextFront> text;
   std::optional<kt2n::voice::VoicesBlob> vblob;
 };
-// The DEFAULT create after its memory check (default_create_checked) takes over what the check read for the same
-// config: the same tokenizer, grammar settings and voices file, so the same engine as reading them again.
+// The DEFAULT create after its memory check (default_create_checked) or after the AUTO probe takes over what that read
+// for the same config: the same tokenizer, grammar settings and voices file, so the same engine as reading them again.
 struct CreateHandoff {
   std::unique_ptr<TextFront> text;
   std::optional<kt2n::voice::VoicesBlob> vblob;
@@ -3567,7 +3567,7 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
   // uploaded and the voices prepared on the GPU; wait_ready() below, before the workers start, joins it and reports
   // a grammar error with the same code and message (after the GPU loads instead of before them). The tokenizer the
   // sizing below needs loads here. In the automatic profile's probe the load starts once the probe carries on.
-  if (g_create_handoff && g_create_handoff->text) {  // read by the memory check just before (default_create_checked)
+  if (g_create_handoff && g_create_handoff->text) {  // read just before by the memory check or the AUTO probe
     e->text = std::move(g_create_handoff->text);
     e->text->start_loading();  // the grammars now load in the background, as with TextFront::Load::kBackground
   } else {
@@ -3587,9 +3587,9 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
     for (const auto& rec : vblob->voices) prefix_tokens += rec.lm_prefix.size();
   } else if (cfg->voices_file) {
     try {
-      std::ifstream f(cfg->voices_file, std::ios::binary);
-      std::vector<uint8_t> blob((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-      if (blob.empty()) throw std::runtime_error("cannot read voices_file");
+      std::vector<uint8_t> blob;
+      if (!vc::FileRange(cfg->voices_file).read_all(blob) || blob.empty())
+        throw std::runtime_error("cannot read voices_file");
       vblob = kt2n::voice::parse_voices_blob(blob.data(), blob.size());
       for (const auto& rec : vblob->voices) prefix_tokens += rec.lm_prefix.size();
     } catch (const std::exception& ex) {
@@ -4017,6 +4017,8 @@ static int32_t engine_create_attempt(const kt2n_engine_config* cfg, kt2n_engine*
           g_auto_probe->fit_free_bytes >= g_auto_probe->std_need_bytes + kAutoDefaultMargin + default_floor;
       if (!fit.fitted && default_may_fit) {
         g_auto_probe->stopped = true;
+        g_auto_probe->text = std::move(e->text);
+        g_auto_probe->vblob = std::move(vblob);
         return KT2N_OK;
       }
       e->text->start_loading();  // carrying on as the low profile (fitted, or standard sizes)
@@ -4763,7 +4765,11 @@ KT2N_API int32_t kt2n_engine_create(const kt2n_engine_config* cfg, kt2n_engine**
   }
   c.memory_profile = KT2N_MEMORY_PROFILE_DEFAULT;
   kt2n_error default_err{};
-  rc = engine_create_impl(&c, out, &default_err);
+  CreateHandoff handoff{std::move(probe.text), std::move(probe.vblob)};
+  {
+    CreateScope<CreateHandoff> scope(g_create_handoff, &handoff);
+    rc = engine_create_impl(&c, out, &default_err);
+  }
   if (rc == KT2N_OK) {
     (*out)->auto_profile = "default";
     return KT2N_OK;

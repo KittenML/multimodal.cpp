@@ -120,6 +120,7 @@
   },
   "features": {
     "diarization": "now",
+    "live_microphone": "now",
     "long_audio": "now",
     "stream": "now"
   }

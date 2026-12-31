@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -378,6 +380,14 @@ std::string end_of_line(std::string text) {
   return text.substr(from);
 }
 
+// A time as subtitles write it, 00:01:02,345.
+std::string subtitle_time(double seconds) {
+  const auto ms = std::llround(seconds * 1000);
+  std::array<char, 32> text{};
+  std::snprintf(text.data(), text.size(), "%02lld:%02lld:%02lld,%03lld", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
+  return text.data();
+}
+
 // The words so far. Those that a turn or a part ends with are printed for good. Those still being heard can change, so
 // only a terminal shows them, on one line that the next event writes over.
 struct Words {
@@ -385,8 +395,24 @@ struct Words {
   std::string heard{};
   std::size_t printed = 0;
   bool shown = false;
+  int turns = 0;
+
+  // What a diarizer hears: who speaks when, as `run` writes it, and in a terminal also who is speaking now.
+  void add_turn(const json& event) {
+    if (std::exchange(shown, false)) std::cerr << '\r' << std::string(79, ' ') << '\r' << std::flush;
+    const auto times = subtitle_time(event.value("start", 0.0)) + " --> " + subtitle_time(event.value("end", 0.0));
+    const auto speaker = event.value("speaker", "");
+    if (event.value("type", "") == "transcript.text.segment") {
+      std::cout << ++turns << '\n' << times << '\n' << speaker << "\n\n" << std::flush;
+    } else if (preview) {
+      std::cerr << times << "  " << speaker << std::flush;
+      shown = true;
+    }
+  }
 
   void add(const std::string& type, const json& event) {
+    if (event.contains("speaker")) return add_turn(event);
+    if (turns) return;  // the last event repeats the speakers' names
     if (type == "transcript.text.delta") heard += event.value("delta", "");
     else if (type == "transcript.text.snapshot" || type == "transcript.text.done") heard = event.value("text", "");
     else return;

@@ -71,8 +71,9 @@ bool run(ggml_backend_t backend, Op op, const std::array<float, 4>& in, const st
   return true;
 }
 
-// Calls ggml_backend_metal_set_abort_callback, which makes ggml use one command buffer per encoding thread. It is in the file
-// that holds ggml's Metal code, which may be a plugin that ggml loaded by itself.
+// Calls ggml_backend_metal_set_abort_callback, with which ggml sends a graph in smaller chunks and asks between them whether to
+// stop (tools/ggml_metal_abort.patch). It is in the file that holds ggml's Metal code, which may be a plugin that ggml loaded by
+// itself.
 bool set_abort(ggml_backend_dev_t device, ggml_backend_t backend, ggml_abort_callback callback) {
   Dl_info module{};
   void* known = ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_get_features");
@@ -110,7 +111,7 @@ int main() {
   no_pipelines = false;
   expect(run(metal.get(), ggml_sqrt, in, {1, 2, 3, 4}, &right) && right, "the next graph builds it and runs");
 
-  std::puts("-- the same with one command buffer per encoding thread");
+  std::puts("-- the same with an abort callback");
   expect(set_abort(device, metal.get(), [](void*) { return false; }), "ggml_backend_metal_set_abort_callback is there");
   no_pipelines = true;
   expect(!run(metal.get(), ggml_sqr, in, {1, 16, 81, 256}, &right), "a graph that needs it says so");

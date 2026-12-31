@@ -15,7 +15,7 @@
     "language": {"type": "string", "flag": "--language", "server": "language"},
     "prompt": {"type": "string", "server": "prompt"},
     "vad": {"type": "bool", "default": false, "server": "vad"},
-    "vad_threshold": {"type": "float", "min": 0, "max": 1, "server": "vad_threshold"}
+    "vad_threshold": {"type": "float", "needs": "vad", "min": 0, "max": 1, "server": "vad_threshold"}
   },
   "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",
@@ -142,7 +142,7 @@
     }
   },
   "features": {
-    "live_microphone": "now",
+    "live_microphone": "partial",
     "transcription": "now",
     "language": "partial",
     "prompt": "now",

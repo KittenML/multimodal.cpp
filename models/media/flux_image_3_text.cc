@@ -108,11 +108,16 @@ bool gguf(const std::filesystem::path& checkpoint) { return checkpoint.extension
 struct FluxImage3Text::Model {
   Model(const std::filesystem::path& checkpoint, ggml_backend* device, bool float32, ggml_backend* stream_device,
         bool float32_compute, bool pin_weights, bool q8, bool upsampler, FluxImage3TextShape text_shape)
-      : shape(std::move(text_shape)), tokenizer(gguf(checkpoint) ? checkpoint : checkpoint / "tokenizer.json"),
+      : shape(std::move(text_shape)), tokenizer(shape.tokenizer ? shape.tokenizer : read_tokenizer(checkpoint)),
         // release_pages: after each layer is copied into its own buffer, drop the mapped file pages so they are
         // not counted twice in host memory (they re-fault from the file if read again).
         weights(gguf(checkpoint) ? checkpoint : checkpoint / "model.safetensors.index.json", true),
-        embedding(weights.at(shape.prefix + "embed_tokens.weight")), parameters(context(1 << 20)),
+        embedding([&]() -> const MiniMaxH3Weight& {
+          // Z-Image Turbo's pack, which FLUX.2 may load, has the same Qwen3-4B under names without "model.".
+          if (shape.prefix == "model." && weights.contains("embed_tokens.weight")) shape.prefix.clear();
+          return weights.at(shape.prefix + "embed_tokens.weight");
+        }()),
+        parameters(context(1 << 20)),
         buffer(nullptr, &ggml_backend_buffer_free), uploader(nullptr, &ggml_backend_free), backend(device), stream_device(stream_device),
         scratch(stream_device ? stream_device : device),
         float32_compute(float32_compute) {
@@ -132,6 +137,14 @@ struct FluxImage3Text::Model {
     // their stored type: no widening or requantizing at load, so a mapped CPU stream reads the 4-bit blocks in place.
     prequantized = gguf(checkpoint) && ggml_is_quantized(weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type);
     publisher_rounding = is_cpu_backend(stream_device ? stream_device : device) && !prequantized && !float32 && !q8 && !float32_compute;
+    // FP32 compute (FLUX.3 on a GPU) copies each matmul's weights to FP32, which ggml's GPU backends cannot do for
+    // K-quantized blocks (Q4_K): those matrices multiply at their stored type.
+    if (prequantized && !is_cpu_backend(stream_device ? stream_device : device)) {
+      const auto stored = weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type;
+      if (stored == GGML_TYPE_Q2_K || stored == GGML_TYPE_Q3_K || stored == GGML_TYPE_Q4_K || stored == GGML_TYPE_Q5_K ||
+          stored == GGML_TYPE_Q6_K)
+        this->float32_compute = false;
+    }
     if (prequantized && (float32 || q8))
       throw std::invalid_argument("FLUX text GGUF " + checkpoint.filename().string() + " is already quantized (" +
                                   ggml_type_name(weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type) +
@@ -261,7 +274,7 @@ struct FluxImage3Text::Model {
     request.append(prompt);
     request.append("<|im_end|>\n");
     if (generation_prompt) request.append(shape.generation_prompt);
-    auto ids = tokenizer.tokenize(request);
+    auto ids = tokenizer->tokenize(request);
     const auto limit = max_tokens ? max_tokens : shape.max_tokens;
     const auto multiple = max_tokens ? max_tokens : shape.pad_multiple;
     const auto real = std::min(ids.size(), limit);
@@ -464,7 +477,7 @@ struct FluxImage3Text::Model {
   }
 
   FluxImage3TextShape shape;
-  QwenImageTokenizer tokenizer;
+  std::shared_ptr<const QwenImageTokenizer> tokenizer;
   MiniMaxH3Weights weights;
   const MiniMaxH3Weight& embedding;
   const int64_t width = embedding.shape[0];
@@ -507,7 +520,7 @@ struct FluxImage3Text::Model {
     } release{*this};
     std::string request = "<|im_start|>system\n";
     request.append(system).append("<|im_end|>\n<|im_start|>user\n").append(user).append("<|im_end|>\n<|im_start|>assistant\n");
-    const auto prompt = tokenizer.tokenize(request);
+    const auto prompt = tokenizer->tokenize(request);
     constexpr int32_t kEnd = 151645, kText = 151643;  // <|im_end|>, <|endoftext|>
     const int64_t capacity = int64_t(prompt.size()) + max_new_tokens, head = 128, kv_heads = 8, heads = 32;
     auto cache_meta = context(1 << 16);
@@ -613,7 +626,7 @@ struct FluxImage3Text::Model {
       generated.push_back(next);
       step = {next};
     }
-    return tokenizer.decode(generated);
+    return tokenizer->decode(generated);
   }
 };
 
@@ -624,6 +637,10 @@ FluxImage3Text::FluxImage3Text(const std::filesystem::path& checkpoint, ggml_bac
                                      std::move(shape))) {}
 
 FluxImage3Text::~FluxImage3Text() = default;
+
+std::shared_ptr<const QwenImageTokenizer> FluxImage3Text::read_tokenizer(const std::filesystem::path& checkpoint) {
+  return std::make_shared<QwenImageTokenizer>(gguf(checkpoint) ? checkpoint : checkpoint / "tokenizer.json");
+}
 
 std::string FluxImage3Text::upsample(std::string_view system, std::string_view user, int max_new_tokens,
                                      float presence_penalty, const std::function<void()>& check_cancel) const {

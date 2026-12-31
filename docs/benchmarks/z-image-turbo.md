@@ -25,3 +25,5 @@
 | AMD Radeon RX 7900 XTX | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **2.14 s**<br>2.48 s<br>2.30 s | – | – | – |
 | AMD Radeon RX 7900 XTX | 1024x1024, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **7.96 s**<br>10.1 s<br>8.21 s | 14.8 GiB<br>14.8 GiB<br>18.4 GiB | – | **12.3 s**<br>17.1 s<br>44.6 s |
 | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **729 s**<br>758 s | **5.97 GiB**<br>7.01 GiB | 0<br>0 | **729 s**<br>758 s |
+| Apple M6 Mac CPU | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 50.9 s<br>58.9 s<br>**45.6 s** | 13.1 GiB<br>12.1 GiB<br>11.9 GiB | 0<br>0<br>0 | 71.3 s<br>57.4 s<br>**52.1 s** |
+| Apple M6 Mac GPU | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **25.6 s**<br>29.2 s<br>34.3 s | 12.0 GiB<br>**11.6 GiB**<br>12.6 GiB | 1<br>1<br>0 | 36.3 s<br>**28.2 s**<br>41.8 s |

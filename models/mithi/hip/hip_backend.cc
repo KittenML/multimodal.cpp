@@ -85,6 +85,7 @@ class HipEngine final : public mithi::Engine {
   bool start(int device, std::string* err) {
     Options eo;
     eo.pack_dir = cfg_.pack_dir;
+    eo.weights = cfg_.weights;
     eo.device = device;
     eo.rows = opt_.value("rows", 64);
     eo.tmax = opt_.value("tmax", 768);

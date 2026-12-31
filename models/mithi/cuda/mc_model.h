@@ -33,7 +33,7 @@ constexpr int kRefP = 20, kRefE = 24;
 
 struct Tensor {
   float* d = nullptr;               // device copy
-  const float* h = nullptr;         // host view into the mapped pack
+  const float* h = nullptr;         // host copy (a mapped pack), for build()
   std::vector<int64_t> shape;
   size_t numel() const {
     size_t n = 1;
@@ -97,7 +97,8 @@ struct Options {
 
 class Model {
  public:
-  bool load(const std::string& pack_path, const Options& opt, std::string* err);
+  // weights: the published GGUF, with `pack` the folder that holds manifest.json; empty: `pack` is a .vcmp file.
+  bool load(const std::string& pack, const std::string& weights, const Options& opt, std::string* err);
   ~Model();
 
   const std::vector<std::string>& voices() const { return voices_; }
@@ -163,6 +164,7 @@ class Model {
   int sm_count = 28, max_threads_per_sm = 1536;
 
  private:
+  std::string map_pack(const std::string& path);
   bool build(std::string* err);
   ConvW conv(const std::string& pfx, int dil, int pad, bool transposed, bool has_bias, std::string* err);
   AdaIN adain(const std::string& pfx, std::vector<float>& fcw, std::vector<float>& fcb);

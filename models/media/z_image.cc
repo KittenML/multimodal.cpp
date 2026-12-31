@@ -7,6 +7,7 @@
 #include "flux_image_3_vae.h"
 #include "ggml_weight_stream.h"
 #include "gpu_scratch.h"
+#include "graph_cancellation.h"
 #include "lent_blocks.h"
 #include "minimax_h3_weights.h"
 #include "parallel_load.h"
@@ -161,7 +162,7 @@ ggml_tensor* rms(ggml_context* c, ggml_tensor* x, ggml_tensor* scale, float rang
 // read 16-bit activations, except for FP32 weights and publisher_precision.
 ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_tensor* x, ggml_tensor* cosine,
                        ggml_tensor* sine, ggml_tensor* time, bool hip, ggml_tensor* rows, const Axes& at, bool halves,
-                       ggml_tensor* positions) {
+                       ggml_tensor* positions, ggml_cgraph* cuda_graph) {
   const bool exact = rows != nullptr;
   const int64_t head = b.norm_q->ne[0], count = b.q->ne[1] / head, width = b.out->ne[1];
   // Metal's matrix units then read half the bytes, and reading them is most of the wide products (w2 reads 10,240 values
@@ -189,6 +190,10 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     gate_msa = ggml_tanh(c, part(1));
     scale_mlp = ggml_scale_bias(c, part(2), 1.0f, 1.0f);
     gate_mlp = ggml_tanh(c, part(3));
+    if (cuda_graph) {
+      // Schedule the four vectors first so the norms, multiplies and residuals are adjacent.
+      for (auto* tensor : {x, scale_msa, gate_msa, scale_mlp, gate_mlp}) ggml_build_forward_expand(cuda_graph, tensor);
+    }
   }
   // RMS norm then the modulation. On ROCm the two weights multiply first, so the activation is written once.
   const auto modulated = [&](ggml_tensor* value, ggml_tensor* weight, ggml_tensor* scale) {
@@ -226,7 +231,7 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     auto* query = rotated(b.q, b.norm_q);
     if (bfloat) query = ggml_cast(c, ggml_cast(c, query, GGML_TYPE_BF16), GGML_TYPE_F32);
     attended = cpu_attention(c, kernel, query, rotated(b.k, b.norm_k), heads(b.v), nullptr, nullptr, nullptr, bfloat);
-  } else if (hip) {  // views, not copies: the WMMA attention reads by strides
+  } else if (hip || cuda_graph) {  // Both attention kernels read the heads by their strides.
     const auto turned = [&](ggml_tensor* t) { return ggml_permute(c, t, 0, 2, 1, 3); };
     auto* query = turned(rotated(b.q, b.norm_q));
     auto* key = turned(ggml_cast(c, rotated(b.k, b.norm_k), GGML_TYPE_F16));
@@ -250,7 +255,8 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
   const auto half_of = [&](int i) {
     return ggml_view_2d(c, both, b.w2->ne[0], tokens, both->nb[1], i * b.w2->ne[0] * both->nb[0]);
   };
-  auto* gated = ggml_scale(c, hip ? ggml_swiglu(c, both) : ggml_mul(c, ggml_silu(c, half_of(0)), half_of(1)), kRange);
+  auto* activation = hip || cuda_graph ? ggml_swiglu(c, both) : ggml_mul(c, ggml_silu(c, half_of(0)), half_of(1));
+  auto* gated = ggml_scale(c, activation, kRange);
   added = rms(c, mul_mat(b.w2, narrow(gated, b.w2)), b.ffn_norm2, kRange);
   if (time) added = ggml_mul(c, added, gate_mlp);
   return ggml_add(c, x, added);
@@ -751,7 +757,8 @@ struct ZImage::Impl {
 
   // Qwen3 chat template with the generation prompt, then the context refiner: [kWidth, padded tokens]. The result does
   // not depend on the timestep, so one request computes it once.
-  std::vector<float> encode(const std::string& prompt, int max_length, bool exact, int64_t* padded) {
+  std::vector<float> encode(const std::string& prompt, int max_length, bool exact, int64_t* padded,
+                            const std::function<void()>& cancel) {
     auto ids = tokenizer.tokenize("<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n");
     if (ids.size() > size_t(max_length)) ids.resize(size_t(max_length));
     const int64_t tokens = int64_t(ids.size());
@@ -784,7 +791,7 @@ struct ZImage::Impl {
       if (table.type == GGML_TYPE_F32) std::memcpy(out, row, kTextWidth * sizeof(float));
       else ggml_get_type_traits(table.type)->to_float(row, out, kTextWidth);
     }
-    if (streamed_text) states = stream_text_layers(states, cosine, sine, mask, tokens);
+    if (streamed_text) states = stream_text_layers(states, cosine, sine, mask, tokens, cancel);
     auto c = context(8192);
     auto* cos_t = streamed_text ? nullptr : input_tensor(c.get(), GGML_TYPE_F32, half, 1, tokens);
     auto* sin_t = streamed_text ? nullptr : input_tensor(c.get(), GGML_TYPE_F32, half, 1, tokens);
@@ -838,7 +845,8 @@ struct ZImage::Impl {
   // The text layers with one layer's weights on the card at a time: each layer's weights are copied into the same
   // tensors while the layer before them computes, and one graph runs for all of them.
   std::vector<float> stream_text_layers(const std::vector<float>& states, const std::vector<float>& cosine,
-                                        const std::vector<float>& sine, const std::vector<float>& mask, int64_t tokens) {
+                                        const std::vector<float>& sine, const std::vector<float>& mask, int64_t tokens,
+                                        const std::function<void()>& cancel) {
     auto slots = context(16);
     std::array<ggml_tensor*, 11> slot{};
     const auto first = tensors_of(text_layers.front());
@@ -866,8 +874,13 @@ struct ZImage::Impl {
     };
     vc::GgmlWeightStream stream(backend, {slot.begin(), slot.end()}, uploads.get(), hip && !turns.empty());
     if (mapped_text) stream.drop_staging();  // one memory: a second copy of the layer would gain nothing
+    const struct Drain {  // queued work must not outlive the tensors above, also when the request is cancelled
+      ggml_backend* backend;
+      ~Drain() { ggml_backend_synchronize(backend); }
+    } drain{backend};
     stream.prefetch(sources(0));
     for (size_t layer = 0; layer < text_layers.size(); ++layer) {
+      if (cancel) cancel();
       stream.take();
       if (layer + 1 < text_layers.size()) stream.prefetch(sources(layer + 1));
       if (ggml_backend_graph_compute_async(backend, graph) != GGML_STATUS_SUCCESS)
@@ -978,6 +991,7 @@ struct ZImage::Impl {
   }
 
   ZImageOutput generate(const ZImageRequest& r, const std::function<void()>& cancel, const std::function<void(int)>& progress) {
+    const GraphCancellation cancel_graphs({backend}, cancel);
     if (r.width < 16 || r.height < 16 || r.width % 16 || r.height % 16)
       throw std::invalid_argument("Z-Image sides must be divisible by 16");
     const int64_t lw = r.width / 8, lh = r.height / 8, pw = lw / 2, ph = lh / 2, image_tokens = pw * ph;
@@ -1018,9 +1032,10 @@ struct ZImage::Impl {
     std::array<int64_t, 2> captions{};
     std::array<std::vector<float>, 2> encoded;
     if (streamed_text) hold({}, kTextRoom, false);
-    encoded[0] = with_room(false, [&] { return encode(r.prompt, r.max_sequence_length, exact, &captions[0]); });
+    encoded[0] = with_room(false, [&] { return encode(r.prompt, r.max_sequence_length, exact, &captions[0], cancel); });
     if (guided)
-      encoded[1] = with_room(false, [&] { return encode(r.negative_prompt, r.max_sequence_length, exact, &captions[1]); });
+      encoded[1] = with_room(
+          false, [&] { return encode(r.negative_prompt, r.max_sequence_length, exact, &captions[1], cancel); });
     if (cancel) cancel();
     log("text", start);
 
@@ -1172,7 +1187,8 @@ struct ZImage::Impl {
             throw std::runtime_error("Z-Image graph does not fit on the device");
     });
 
-    std::vector<float> patches(size_t(kPatch * image_tokens)), prediction(latent.size());
+    std::vector<float> patches(size_t(kPatch * image_tokens)), prediction;
+    if (r.preview) prediction.resize(latent.size());
     const auto each_value = [&](const auto& visit) {  // patch vector order: (row in patch, column in patch, channel)
       for (int64_t y = 0; y < ph; ++y)
         for (int64_t x = 0; x < pw; ++x)
@@ -1182,6 +1198,7 @@ struct ZImage::Impl {
                 visit(size_t((y * pw + x) * kPatch + (dy * 2 + dx) * kLatent + ch),
                       size_t(ch * lw * lh + (y * 2 + dy) * lw + x * 2 + dx));
     };
+    if (progress) progress(0);
     for (int step = first; step < steps; ++step) {
       if (cancel) cancel();
       start = now();
@@ -1230,6 +1247,11 @@ struct ZImage::Impl {
         const double limit = std::sqrt(positive) * r.cfg_normalization;
         if (r.cfg_normalization > 0 && std::sqrt(combined) > limit)
           for (auto& value : output[0]) value *= float(limit / std::sqrt(combined));
+      }
+      if (r.preview) {
+        // The model predicts negative velocity. Extrapolate to zero noise without changing the sampler.
+        each_value([&](size_t patch, size_t at) { prediction[at] = latent[at] + sigmas[step] * output[0][patch]; });
+        r.preview(prediction);
       }
       const float delta = sigmas[step + 1] - sigmas[step];
       each_value([&](size_t patch, size_t at) { latent[at] -= delta * output[0][patch]; });  // the model predicts -velocity

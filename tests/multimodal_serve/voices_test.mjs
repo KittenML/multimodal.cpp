@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {File} from "node:buffer"; // not a global before Node 20
 import {readFileSync} from "node:fs";
+import {englishSource} from "./english_test.mjs";
 
 const ui = new URL("../../tools/multimodal/ui/", import.meta.url);
 const source = readFileSync(new URL("voices.js", ui), "utf8").replace(/^import .*$/gm, "");
@@ -39,7 +40,7 @@ const field = {value: "", focus() {}, select() {}, scrollIntoView() {}};
 globalThis.Audio = class { paused = true; pause() {} };
 globalThis.document = {getElementById: () => null};
 Object.assign(globalThis, {
-  S, TONES: 8, WORDLESS: [], api, renameVoice, problem: () => "", $: () => field, esc: String, icon: () => "", glyph: () => "", letters: () => 0, keyOf: id => id, isRefText: () => false,
+  S, TONES: 8, WORDLESS: [], api, renameVoice, problem: () => "", $: () => field, esc: String, icon: () => "", glyph: () => "", letters: () => 0, keyOf: id => id, isRefText: () => false, copyTags: m => m.inputs.ref_audio?.precisions, voices: () => [], builtIn: (m, name) => !!m.params.voice?.values.includes(name),
   refRole: () => "ref_audio", refRequired: () => true, drawBox() {}, note: text => notes.push(text), micOpen: () => false, microphoneChoice: () => "", ready: () => false, list: () => [],
   base64: bytes => Buffer.from(bytes).toString("base64"), download: (blob, name, type) => downloads.push({blob, name: `${name}.${type}`}),
   decode: async file => { if (!(await file.arrayBuffer()).byteLength) throw Error("empty"); return {seconds: 6}; },
@@ -53,6 +54,25 @@ const label = new Function("S", "refRole", "copied", "value", "voiceName", "refR
   {ref: {name: "me.wav"}}, m => m.copies ? "ref_audio" : undefined, () => "", () => "af_heart", () => ["Heart"], () => false);
 assert.equal(label({copies: true}), "Your recording");
 assert.equal(label({copies: false}), "Heart");
+
+// 0.1.7 kept Kokoro's language beside the voice, as it was typed. It becomes the first voice that speaks it.
+const between = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from))), kept = {values: {}, models: new Map()};
+const kokoro = JSON.parse(readFileSync(new URL("../../models/catalog/kokoro.json", import.meta.url), "utf8"));
+const tidied = (values, tag = "f32", m = kokoro) => {
+  kept.values = structuredClone({[m.id]: values});
+  new Function("S", "refRole", "tagOf", "inCloud", between("function tidy(", "// Settings saved under a name") + between("const REGION = ", "const label = ")
+    + between("const partsOf = ", "// Settings that have one possible value")
+    + between("const onDevice = ", "const usesSetting = ") + between("const JAPANESE = ", '// "partial"') + "return tidy;")(kept, () => undefined, () => tag, () => false)(m);
+  return kept.values[m.id];
+};
+assert.deepEqual(tidied(JSON.parse('{"kokoro":{"language":"es"}}').kokoro), {voice: "ef_dora"});
+for (const [voice, language, now, tag] of [
+  ["af_heart", "fr-fr", "ff_siwis"], ["af_heart", " PT-BR ", "pf_dora"], ["af_heart", "pt", "pf_dora"], ["af_heart", "I", "if_sara"], ["em_alex", "es", "em_alex"],
+  ["bf_emma", "en", "bf_emma"], ["ef_dora", "en", "af_heart"], ["af_heart", "en-GB", "bf_alice"], ["bf_emma", "en-us", "af_heart"],
+  ["af_heart", "ja", "af_heart"], ["af_heart", "ja", "jf_alpha", "f32-multilingual"], ["am_adam", "de", "am_adam"], // 0.1.7 refused German
+]) assert.deepEqual(tidied({voice, language, speed: 1.2}, tag), {voice: now, speed: 1.2}, `${voice} with ${language}`);
+assert.deepEqual(tidied({speed: 1.2}), {speed: 1.2});
+assert.deepEqual(tidied({language: "es"}, "f32", {id: "omnivoice", params: {language: {type: "string"}}}), {language: "es"}); // a setting of its own
 
 // The chosen voice offers all three.
 reset();
@@ -78,6 +98,35 @@ act("save");
 while (!S.speech.problem) await turn();
 assert.equal(saved.get("Anna").text, "mine");
 assert.equal(S.ref.saving, false);
+
+// Where one precision copies voices, a voice to copy chooses it, for as long as it is chosen, and a built-in voice goes back.
+{
+  const {cast, plain} = await import("data:text/javascript," + encodeURIComponent(englishSource("cast")));
+  const kitten = {id: "kitten", params: {voice: {values: ["Bruno"]}}, inputs: {ref_audio: {precisions: ["q8_0"], max_seconds: 30}}, precisions: {q8_0: {voices: ["Bruno", "Claire"]}, ternary: {voices: ["Bruno", "Claire"]}}};
+  const page = {kind: "speech", model: "kitten", ref: null, saved: ["Anna"], values: {kitten: {}}, picked: {}, manifests: {kitten},
+    models: new Map([["kitten", {default_precision: "ternary", pulled_precisions: ["ternary"], precisions: ["q8_0", "ternary"].map(id => ({id, available: true}))}]])};
+  const text = {value: ""}, copies = m => page.ref ? "" : page.saved.find(name => name === page.values[m.id].voice) ?? "";
+  const {tagOf, copyKey} = new Function("S", "refRole", "copied", "cast", "plain", "box", app.slice(app.indexOf("const has ="), app.indexOf("// The hardware: what the server chose")) + "return {tagOf, copyKey}")(
+    page, () => "ref_audio", copies, cast, plain, text);
+  assert.equal(tagOf("kitten"), "ternary");
+  page.values.kitten.voice = "Anna";
+  assert.equal(tagOf("kitten"), "q8_0", "a saved voice");
+  page.values.kitten.voice = "Claire";
+  assert.equal(tagOf("kitten"), "ternary", "a built-in voice");
+  text.value = "Bruno: Hello.\nAnna: Good morning.";
+  assert.equal(tagOf("kitten"), "q8_0", "a line of the text names a saved voice");
+  text.value = "";
+  page.ref = {name: "me.wav"}; page.picked.kitten = "ternary";
+  assert.equal(tagOf("kitten"), "q8_0", "a recording");
+  assert.equal(copyKey(kitten, "kitten:ternary"), "kitten:q8_0", "one line of an older result");
+  assert.equal(copyKey({...kitten, inputs: {ref_audio: {}}}, "kitten:ternary"), "kitten:ternary");
+}
+// A recording longer than the model takes is refused before it is sent.
+{
+  const longest = new Function("refRole", source.match(/^const longest = .*$/m)[0] + "\nreturn longest")(() => "ref_audio");
+  assert.equal(longest({inputs: {ref_audio: {max_seconds: 30}}}), 30);
+  assert.equal(longest({inputs: {ref_audio: {}}}), 60);
+}
 
 // Files that are not an exported voice are refused.
 const good = JSON.parse(await file.text());

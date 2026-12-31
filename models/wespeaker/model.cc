@@ -4,6 +4,7 @@
 #include "fbank.h"
 
 #include "vc/cpu/kernels.h"
+#include "vc/file_range.h"
 #include "vc/platform/cpu_features.h"
 #include "vc/platform/thread_pool.h"
 
@@ -15,7 +16,6 @@
 #include <cstdio>
 #include <condition_variable>
 #include <cstring>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <new>
@@ -73,7 +73,7 @@ class Pack {
   // CPU has VDPBF16PS.
   ggml_type type = GGML_TYPE_F32;
 
-  explicit Pack(const std::filesystem::path& path) : file_(path, std::ios::binary) {
+  explicit Pack(const std::filesystem::path& path) : file_(path) {
     const auto utf8 = path.u8string();
     ggml_context* data = nullptr;
     gguf_.reset(gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {true, &data}));
@@ -97,11 +97,10 @@ class Pack {
     const int64_t n = ggml_nelements(t);
     std::vector<float> values(static_cast<size_t>(n));
     std::vector<uint16_t> half(want == GGML_TYPE_F32 ? 0 : static_cast<size_t>(n));
-    file_.seekg(static_cast<std::streamoff>(gguf_get_data_offset(gguf_.get()) +
-                                            gguf_get_tensor_offset(gguf_.get(), gguf_find_tensor(gguf_.get(), name.c_str()))));
-    file_.read(half.empty() ? reinterpret_cast<char*>(values.data()) : reinterpret_cast<char*>(half.data()),
-               static_cast<std::streamsize>(ggml_nbytes(t)));
-    if (!file_) fail("the file ends inside tensor " + name);
+    const auto offset = gguf_get_data_offset(gguf_.get()) +
+                        gguf_get_tensor_offset(gguf_.get(), gguf_find_tensor(gguf_.get(), name.c_str()));
+    void* to = half.empty() ? static_cast<void*>(values.data()) : half.data();
+    if (file_.read(offset, to, ggml_nbytes(t)) != ggml_nbytes(t)) fail("the file ends inside tensor " + name);
     if (want == GGML_TYPE_F16) ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t*>(half.data()), values.data(), n);
     if (want == GGML_TYPE_BF16) ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t*>(half.data()), values.data(), n);
     return values;
@@ -131,7 +130,7 @@ class Pack {
     void operator()(gguf_context* p) const { gguf_free(p); }
     void operator()(ggml_context* p) const { ggml_free(p); }
   };
-  std::ifstream file_;
+  vc::FileRange file_;
   std::unique_ptr<gguf_context, Free> gguf_;
   std::unique_ptr<ggml_context, Free> data_;
 };

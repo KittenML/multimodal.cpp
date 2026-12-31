@@ -16,10 +16,12 @@
     "ref_text": {"types": ["txt"], "tasks": ["clone"], "server": "reference_text"}
   },
   "params": {
+    "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"},
     "reference_text": {"type": "string", "server": "reference_text"},
     "voice": {"type": "enum", "values": ["default"], "default": "default", "flag": "--voice", "server": "voice"},
     "text_chunk_mode": {"type": "enum", "values": ["sentence", "tag_aware"], "server": "control.text_chunk_mode"},
     "max_pause_frames": {"type": "int", "min": 0, "max": 100000, "server": "control.max_pause_frames"},
+    "long_take_retries": {"type": "int", "min": 0, "max": 10, "server": "control.long_take_retries"},
     "cpu_expert_layers": {"type": "int", "min": 0, "max": 40, "server": "cpu_expert_layers", "load": true}
   },
   "outputs": {
@@ -35,7 +37,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["Drama3-Small-GGUF/drama3-small-iq3_xxs.gguf"],
       "memory_gb": 0,
-      "memory_by_backend": {"cpu": {"memory_gb": 10.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 10.9}, "cuda": {"memory_gb": 10.8, "memory_gb_source": "measured", "minimum_gb": 6.5}, "rocm": {"memory_gb": 10.0, "memory_gb_source": "estimate"}},
+      "memory_by_backend": {"cpu": {"memory_gb": 10.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 10.9}, "cuda": {"memory_gb": 10.8, "memory_gb_source": "measured", "minimum_gb": 6.5}, "rocm": {"memory_gb": 10.0, "memory_gb_source": "estimate"}, "metal": {"memory_gb": 10.4, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "drama",
         "backend": "multimodal",

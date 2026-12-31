@@ -16,3 +16,7 @@
 | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | 6.32 s<br>**6.01 s** | 6.78 GiB<br>6.69 GiB | 0<br>0 |
 | Galaxy S25 | mixed (ternary) | Multimodal.cpp<br>audio.cpp | **4.82 s**<br>17.0 s | **2.19 GiB**<br>3.38 GiB | – |
 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **12.6 s**<br>14.1 s | 4.41 GiB<br>4.43 GiB | 0<br>0 |
+| Apple M6 Mac CPU | mixed (ternary) | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.49 s**<br>22.7 s<br>35.6 s | **1.93 GiB**<br>6.48 GiB<br>7.66 GiB | **2**<br>0<br>0 |
+| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | 21.9 s<br>**21.3 s** | 7.58 GiB<br>**7.37 GiB** | 0<br>0 |
+| Apple M6 Mac GPU | mixed (ternary) | Multimodal.cpp<br>PyTorch | **4.05 s**<br>16.4 s | **1.60 GiB**<br>6.89 GiB | **4**<br>1 |
+| Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 11.5 s<br>11.4 s | **5.66 GiB**<br>6.10 GiB | 1<br>1 |

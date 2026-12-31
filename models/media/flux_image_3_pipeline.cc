@@ -5,6 +5,7 @@
 #include "fast_f16_sums.h"
 #include "flux_image_3_text.h"
 #include "flux_image_3_vae.h"
+#include "graph_cancellation.h"
 #include "lent_blocks.h"
 #include "minimax_h3_weights.h"
 #include "phase_memory.h"
@@ -221,10 +222,9 @@ struct FluxImage3Pipeline::Model {
         const std::filesystem::path& vae_path, ggml_backend* device, ggml_backend* text_device,
         FluxImage3WeightStorage storage, bool float_text, bool stream_text, bool direct_vae_decode,
         ggml_backend* denoiser_blas, FluxImage3Tuning tuning)
-      : backend(device), text(text_path, text_device, float_text,
-                              stream_text ? (tuning.map_cpu_text ? text_device : device) : nullptr,
-                              tuning.text_float32_compute, tuning.pin_text_weights, tuning.text_q8,
-                              tuning.prompt_upsampler),
+      : backend(device), text_backend(text_device),
+        text(text_path, text_device, float_text, stream_text ? (tuning.map_cpu_text ? text_device : device) : nullptr,
+             tuning.text_float32_compute, tuning.pin_text_weights, tuning.text_q8, tuning.prompt_upsampler),
         float16_sums(tuning.float16_sums && !tuning.float32_compute && has_fast_f16_sums(device)),
         dense_quantized(flux_image_3_wants_dense_matmuls(device) && !tuning.float32_compute && !tuning.float16_activations &&
                         tuning.activation_planes <= 1),
@@ -424,6 +424,7 @@ struct FluxImage3Pipeline::Model {
     } else {
       for (size_t axis = 0; axis < 4; ++axis) set(positions.axes[axis], position[axis].data());
     }
+    if (step_done) step_done(0);
     for (int step = 0; step < steps; ++step) {
       check_cancel();
       const auto current = schedule(step, steps, flow_shift);
@@ -474,6 +475,7 @@ struct FluxImage3Pipeline::Model {
   }
 
   ggml_backend* backend;
+  ggml_backend* text_backend;
   FluxImage3Text text;
   bool float16_sums;
   bool dense_quantized;  // quantized weights are rebuilt as BF16 on the GPU for their matmuls
@@ -545,14 +547,21 @@ struct FluxImage3Pipeline::Model {
 FluxImage3Pipeline::FluxImage3Pipeline(const std::filesystem::path& diffusion, const std::filesystem::path& text,
                                        const std::filesystem::path& vae, ggml_backend* image_backend, ggml_backend* text_backend,
                                        FluxImage3WeightStorage storage, bool float_text, bool stream_text,
-                                       bool direct_vae_decode, ggml_backend* denoiser_blas, FluxImage3Tuning tuning)
-    : model_(std::make_unique<Model>(diffusion, text, vae, image_backend, text_backend, storage, float_text,
-                                     stream_text, direct_vae_decode, denoiser_blas, tuning)) {}
+                                       bool direct_vae_decode, ggml_backend* denoiser_blas, FluxImage3Tuning tuning) {
+  // FP32 casts read ordinary Q4 blocks, not the interleaved rows used by GGML's CPU matmul.
+  // Keep the original layout and kernel selection for this path.
+  if (tuning.cpu_repack && tuning.float32_compute && storage == FluxImage3WeightStorage::packed &&
+      is_cpu_backend(image_backend))
+    tuning.cpu_repack = false;
+  model_ = std::make_unique<Model>(diffusion, text, vae, image_backend, text_backend, storage, float_text,
+                                   stream_text, direct_vae_decode, denoiser_blas, tuning);
+}
 
 FluxImage3Pipeline::~FluxImage3Pipeline() = default;
 
 std::string FluxImage3Pipeline::upsample(std::string_view system, std::string_view user, int max_new_tokens,
                                          float presence_penalty, const std::function<void()>& check_cancel) const {
+  const GraphCancellation cancel_graphs({model_->text_backend}, check_cancel);
   if (model_->memory.kept) model_->memory.kept->release();  // its KV cache takes about 1.5 GB
   return model_->with_room([&] { return model_->text.upsample(system, user, max_new_tokens, presence_penalty, check_cancel); });
 }
@@ -579,6 +588,7 @@ FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width
     throw std::invalid_argument("wrong FLUX Image noise dimensions");
   }
   check_cancel();
+  const GraphCancellation cancel_graphs({model_->backend, model_->text_backend}, check_cancel);
   std::array<std::vector<int32_t>, 4> positions;
   const auto push = [&](int t, int y, int x, int index) {
     positions[0].push_back(t);

@@ -17,6 +17,7 @@
 #include <cufft.h>
 
 #include "vck/vck.h"
+#include "../gpu_weights.h"
 
 #define CK(x)                                                                                                    \
   do {                                                                                                           \
@@ -59,7 +60,36 @@ Tensor& Model::T(const std::string& name) {
   return it->second;
 }
 
-bool Model::load(const std::string& pack_path, const Options& opt, std::string* err) {
+// A pack converted on this computer (tools/convert_pack.py): maps it, points w_ into the mapping, returns its settings.
+std::string Model::map_pack(const std::string& path) {
+  const int fd = open(path.c_str(), O_RDONLY);
+  if (fd < 0) throw std::runtime_error("cannot open pack " + path);
+  struct stat sb {};
+  fstat(fd, &sb);
+  map_size_ = (size_t)sb.st_size;
+  map_ = mmap(nullptr, map_size_, PROT_READ, MAP_PRIVATE, fd, 0);
+  close(fd);
+  if (map_ == MAP_FAILED) {
+    map_ = nullptr;
+    throw std::runtime_error("mmap failed");
+  }
+  const char* base = static_cast<const char*>(map_);
+  if (map_size_ < 16 || std::memcmp(base, "VCMP1\0\0\0", 8) != 0) throw std::runtime_error("not a VCMP1 pack");
+  uint64_t hlen = 0;
+  std::memcpy(&hlen, base + 8, 8);
+  json hdr = json::parse(std::string(base + 16, base + 16 + hlen));
+  const size_t data0 = (16 + hlen + 63) / 64 * 64;
+  if (hdr["meta"].contains("pack_sha256")) pack_sha_ = hdr["meta"]["pack_sha256"].get<std::string>();
+  for (auto it = hdr["tensors"].begin(); it != hdr["tensors"].end(); ++it) {
+    Tensor t;
+    for (auto& d : (*it)["shape"]) t.shape.push_back(d.get<int64_t>());
+    t.h = reinterpret_cast<const float*>(base + data0 + (*it)["offset"].get<size_t>());
+    w_[it.key()] = t;
+  }
+  return hdr["meta"].dump();
+}
+
+bool Model::load(const std::string& pack, const std::string& weights, const Options& opt, std::string* err) {
   opt_ = opt;
   try {
     CK(cudaSetDevice(opt.device));
@@ -67,33 +97,21 @@ bool Model::load(const std::string& pack_path, const Options& opt, std::string* 
     CK(cudaGetDeviceProperties(&prop, opt.device));
     sm_count = prop.multiProcessorCount;
     max_threads_per_sm = prop.maxThreadsPerMultiProcessor;
-    const int fd = open(pack_path.c_str(), O_RDONLY);
-    if (fd < 0) throw std::runtime_error("cannot open pack " + pack_path);
-    struct stat sb {};
-    fstat(fd, &sb);
-    map_size_ = (size_t)sb.st_size;
-    map_ = mmap(nullptr, map_size_, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (map_ == MAP_FAILED) {
-      map_ = nullptr;
-      throw std::runtime_error("mmap failed");
+    json meta;
+    mithi::GpuTensors host;  // of a GGUF: read only until build() has copied what it needs
+    if (weights.empty()) {
+      meta = json::parse(map_pack(pack));
+    } else {
+      meta = mithi::read_manifest(pack);
+      mithi::GgufPack gguf(weights);
+      host = mithi::cuda_tensors(gguf, pack, meta);
+      for (auto& [name, t] : host) {
+        w_[name].shape = t.shape;
+        w_[name].h = t.v.data();
+      }
     }
-    const char* base = static_cast<const char*>(map_);
-    if (map_size_ < 16 || std::memcmp(base, "VCMP1\0\0\0", 8) != 0) throw std::runtime_error("not a VCMP1 pack");
-    uint64_t hlen = 0;
-    std::memcpy(&hlen, base + 8, 8);
-    const json hdr = json::parse(std::string(base + 16, base + 16 + hlen));
-    const size_t data0 = (16 + hlen + 63) / 64 * 64;
-    const json& meta = hdr["meta"];
-    if (meta.contains("pack_sha256")) pack_sha_ = meta["pack_sha256"].get<std::string>();
     size_t total = 0;
-    for (auto it = hdr["tensors"].begin(); it != hdr["tensors"].end(); ++it) {
-      Tensor t;
-      for (auto& d : (*it)["shape"]) t.shape.push_back(d.get<int64_t>());
-      t.h = reinterpret_cast<const float*>(base + data0 + (*it)["offset"].get<size_t>());
-      total += (t.numel() + 63) / 64 * 64;
-      w_[it.key()] = t;
-    }
+    for (const auto& kv : w_) total += (kv.second.numel() + 63) / 64 * 64;
     float* dev = dalloc<float>(total);
     dev_allocs_.push_back(dev);
     size_t o = 0;
@@ -121,7 +139,10 @@ bool Model::load(const std::string& pack_path, const Options& opt, std::string* 
     if (writer_temp <= 0.f) throw std::runtime_error("writer_temp must be > 0");
     if (std::abs(st["writer_top_p"].get<float>() - 1.0f) > 0 || voicing_temp != 0.f)
       throw std::runtime_error("this build implements writer_top_p = 1.0 and voicing_temp = 0 (the shipped settings)");
-    return build(err);
+    const bool ok = build(err);
+    if (!host.empty())
+      for (auto& kv : w_) kv.second.h = nullptr;
+    return ok;
   } catch (const std::exception& e) {
     *err = e.what();
     return false;

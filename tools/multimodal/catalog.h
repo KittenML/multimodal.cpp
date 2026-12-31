@@ -23,7 +23,11 @@ struct Param {
   std::string name, type, flag, server;
   json def;
   std::map<std::string, json> backend_def;  // backends whose default differs
-  std::optional<double> min, max;
+  // Numbers that the engine itself refuses: outside min and max, or not above "above". Also for one backend, where the
+  // status can be "unsupported" too.
+  json engine_limits = json::object();
+  std::map<std::string, json, std::less<>> backend_limits;
+  std::optional<double> min, max, above;
   std::vector<std::string> values;
   std::optional<double> step;
   std::string status;
@@ -42,6 +46,7 @@ struct Precision {
   std::string runner;  // the model's runner unless this precision names its own
   bool stream = false;  // streamed output; the model's outputs.stream unless this precision overrides it
   std::vector<std::string> backends, default_on, files;
+  std::vector<std::string> voices;  // when this runner's presets differ from the model's voice parameter
   double memory_gb = 0;
   json server_config;
   std::string source, convert_command;
@@ -68,6 +73,9 @@ struct Precision {
   // text_encoder is set on such a copy only.
   std::string default_encoder, text_encoder;
   std::map<std::string, std::shared_ptr<const Precision>, std::less<>> other_encoders;
+  // Itself as it ran from a pack converted on this computer, before the files it lists were published
+  // ("converted_config" in the catalog). Null without one.
+  std::shared_ptr<const Precision> earlier;
 };
 
 struct Model {
@@ -78,10 +86,11 @@ struct Model {
   std::map<std::string, Precision> precisions;
   std::string license_url, convert_command;
   std::vector<std::string> text_encoders;  // names a precision's text encoder can be swapped for
+  std::vector<std::string> text_tags;  // directions that a speech model takes in its text: "[sad]", "<sigh>", "(((word)))"
   bool gated = false;
   json manifest;
 
-  bool accepts_local_weights() const { return id == "whisper-turbo"; }
+  bool accepts_local_weights() const { return id == "whisper-turbo" || id == "kokoro"; }
 };
 
 struct Catalog {
@@ -96,6 +105,8 @@ struct Catalog {
   std::map<std::string, std::pair<std::string, std::string>, std::less<>> aliases_;  // model ID, precision or ""
 };
 
+// Names the "[words]" and "<word>" in the text that a model with text_tags does not know; "" without one.
+std::string unknown_tags(const Model&, std::string_view text);
 std::string default_precision(const Model&, std::string_view backend);
 // The precision with the named text encoder: itself for "" or its own, a copy for another. Null when there is no such one.
 const Precision* with_text_encoder(const Precision&, std::string_view name);
@@ -119,6 +130,10 @@ double minimum_memory_gb(const Precision&, std::string_view backend);
 // models are counted against the card, so the larger of main memory (`ram`, bytes; 0: unknown) and the cards' total
 // (`cards_gib`) counts.
 double default_max_memory_gib(std::uint64_t ram, double cards_gib);
+// What Metal lets a program use of a Mac's memory (`ram`, bytes) for the GPU, in bytes: Metal's recommendedMaxWorkingSetSize,
+// which takes 30 to 40 ms to ask for. Apple names 21 GB of 32 GB and 48 GB of 64 GB (Tech Talk 10580); newer systems allow a
+// little more. `limit_mb` is the user's own limit, the sysctl iogpu.wired_limit_mb (0: none).
+std::uint64_t metal_memory(std::uint64_t ram, std::uint64_t limit_mb);
 std::string format_memory_gb(double gib);
 // card: the GPU's compute capability ("8.9") or gfx target ("gfx1100"), for the settings under "$card"; "": none.
 json runner_config(const Model&, const Precision&, std::string_view backend,
@@ -127,13 +142,13 @@ json runner_config(const Model&, const Precision&, std::string_view backend,
 // that folder's contents to converted_dir lets the CLI run them there, including on phones, which have no Python.
 bool needs_conversion(const Model&, const Precision&);
 std::filesystem::path converted_dir(const std::filesystem::path& home, const Model&, const Precision&);
-// The preparation command, with "$backend" filled in where each backend needs its own files.
-std::string convert_command(const Precision&, std::string_view backend);
 // Folders a converted pack uses outside itself ("$file:../..." in the config for `backend`, e.g. a frontend runtime
 // the converter prepares beside the pack), relative to the pack: they are copied too, to the same place beside dir.
 std::vector<std::filesystem::path> conversion_extras(const Precision&, std::string_view backend);
 // Whether dir holds a converted pack: not empty, with every "$file:" path of the config for `backend`.
 bool converted(const Precision&, std::string_view backend, const std::filesystem::path& dir);
+// The precision to run on `backend`: its earlier form while that pack is on this computer, so nothing is downloaded again.
+const Precision& installed_form(const std::filesystem::path& home, const Model&, const Precision&, std::string_view backend);
 // Installed for listing: converted for at least one of the precision's backends.
 bool converted_any(const Precision&, const std::filesystem::path& dir);
 std::string conversion_hint(const Precision&, std::string_view backend, const std::filesystem::path& dir);
@@ -145,6 +160,11 @@ void select_gpu(json& config, std::string_view backend, int index);
 inline bool wan_loads_by_phase(double transformer, double decoder, double card, double budget) {
   return transformer + 4 <= std::min(card, budget) && transformer + decoder + 6 > card;
 }
+// The setting with the limits that the engine has too, on this backend.
+Param param_on(const Param& param, std::string_view backend);
+// Why the engine refuses this value, or nothing. The speech route sends on every other number, also one that the
+// command line and the page do not offer.
+std::string engine_error(const Model& model, const Param& param, const json& value, std::string_view backend);
 json param_default(const Param&, std::string_view backend);
 std::map<std::string, std::string> runner_environment(const Precision&, std::string_view backend,
                                                       const std::filesystem::path& files_dir);
@@ -155,8 +175,11 @@ std::string param_name(const Model&, std::string_view name);
 void set_threads(json& model_config, int threads);
 // Of a request's settings those that the catalog marks with "load": options for the runner that it starts.
 json load_options(const Model&, const json& request);
+// Why the picture of a video is too large to save, or nothing. `params` may leave out a side.
+std::string video_size_error(const Model&, const json& params, std::string_view backend = {});
 std::string validate_request(const Model&, const json& params, const json& inputs,
-                             std::string_view task);
+                             std::string_view task, const Precision* precision = nullptr, std::string_view backend = {});
+void use_listed_voice(const Model&, json& params, const Precision* precision = nullptr);
 
 // Pulled entries may be model IDs or model:precision pairs.
 std::string render_list(const Catalog&, const std::vector<std::string>& pulled = {}, bool show_all = false,

@@ -67,7 +67,7 @@ struct Cancelled {};   // thrown by Model::synth_piece when its cancel flag is s
 class Model {
  public:
     // pack_dir: manifest.json, mithi_small.msw, mithi_decoder_fp32_arch.json, mithi_decoder_fp32.bin
-    static std::unique_ptr<Model> load(const std::string& pack_dir, std::string* err);
+    static std::unique_ptr<Model> load(const std::string& pack_dir, const std::string& weights, std::string* err);
     ~Model();
 
     // One piece -> float audio at 24 kHz (unclipped), as Mithi.synth_sentence(). `threads` = this request's team

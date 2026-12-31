@@ -8,10 +8,10 @@
 #include "end_wait.h"
 #endif
 #include <nlohmann/json.hpp>
+#include <vc/file_range.h>
 #include <vc/gguf_files.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -176,22 +176,16 @@ bool regular_file(const fs::path& path) {
 }
 
 std::string sha256(const fs::path& path, const DownloadOptions& options) {
-#ifdef _WIN32
-  std::vector<char> buffer(1 << 20);  // must outlive the stream
-#endif
-  std::ifstream input(path, std::ios::binary);
-  if (!input) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
-#ifdef _WIN32
-  // Without a buffer set after opening, Microsoft's stream reads 4 KB at a time, whatever read() asks for. That is slow from disk.
-  input.rdbuf()->pubsetbuf(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-#endif
+  vc::FileRange input(path);
   vcvn::Sha256 digest;
-  std::array<char, 1 << 16> block;
-  for (input.read(block.data(), block.size()); input.gcount(); input.read(block.data(), block.size())) {
+  std::vector<char> block(1 << 20);
+  std::uint64_t done = 0;
+  while (const auto got = input.read(done, block.data(), block.size())) {
     check_interrupt(options);
-    digest.update(block.data(), static_cast<std::size_t>(input.gcount()));
+    digest.update(block.data(), got);
+    done += got;
   }
-  if (!input.eof() || input.bad()) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
+  if (!input || done != input.size()) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
   return digest.hex();
 }
 
@@ -204,7 +198,7 @@ void wait_for_lock(const DownloadOptions& options, int& tries) {
 
 class CacheLock {
  public:
-  explicit CacheLock(const fs::path& path, const DownloadOptions& options = {}) {
+  explicit CacheLock(const fs::path& path, const DownloadOptions& options = {}, bool shared = false) {
     fs::create_directories(path.parent_path());
     int tries = 0;
 #ifdef _WIN32
@@ -212,7 +206,7 @@ class CacheLock {
                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!lock_) throw std::system_error(GetLastError(), std::system_category(), "open model cache lock");
     OVERLAPPED range{};
-    while (!LockFileEx(lock_.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
+    while (!LockFileEx(lock_.get(), (shared ? 0 : LOCKFILE_EXCLUSIVE_LOCK) | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
       const auto error = GetLastError();
       if (error != ERROR_LOCK_VIOLATION) throw std::system_error(error, std::system_category(), "lock model cache");
       wait_for_lock(options, tries);
@@ -221,7 +215,7 @@ class CacheLock {
     const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd == -1) throw std::system_error(errno, std::generic_category(), "open model cache lock");
     try {
-      while (flock(fd, LOCK_EX | LOCK_NB) == -1) {
+      while (flock(fd, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) == -1) {
         if (errno != EWOULDBLOCK && errno != EINTR) {
           throw std::system_error(errno, std::generic_category(), "lock model cache");
         }
@@ -370,7 +364,7 @@ class Unfinished {
 class Progress {
  public:
   Progress(const DownloadOptions& options, const std::string& file, bool many)
-      : enabled_(options.progress), on_bytes_(options.on_bytes), label_(options.label) {
+      : enabled_(options.progress), on_bytes_(options.on_bytes), on_retry_(options.on_retry), label_(options.label) {
     if (label_.empty() || many) {
       if (!label_.empty()) label_ += "  ";
       label_ += fs::path(file).filename().string();
@@ -387,6 +381,7 @@ class Progress {
   // Without this an offline pull prints nothing for the whole retry window.
   void retrying(const std::string& reason, int retry, int limit, int seconds) {
     if (whole_) return whole_->retrying(reason, retry, limit, seconds);
+    if (on_retry_) on_retry_();
     std::lock_guard lock(mutex_);
     if (!enabled_) return;
     const auto now = Clock::now();
@@ -453,6 +448,7 @@ class Progress {
  private:
   bool enabled_;
   std::function<void(std::uint64_t)> on_bytes_;
+  std::function<void()> on_retry_;
   std::string label_;
   Clock::time_point start_ = Clock::now(), last_{}, window_ = start_;
   std::uint64_t window_bytes_ = 0;
@@ -1106,16 +1102,18 @@ Pieces plan_pieces(const fs::path& part, std::uint64_t size) {
 void append_piece(const fs::path& part, std::uint64_t first, const fs::path& piece, const DownloadOptions& options) {
   std::vector<char> block(1 << 20);
   fs::resize_file(part, first);
-  std::ifstream input(piece, std::ios::binary);
+  vc::FileRange input(piece);
   std::ofstream output(part, std::ios::binary | std::ios::app);
-  while (input.read(block.data(), static_cast<std::streamsize>(block.size())), input.gcount()) {
+  std::uint64_t done = 0;
+  while (const auto got = input.read(done, block.data(), block.size())) {
     check_interrupt(options);
-    output.write(block.data(), input.gcount());
+    output.write(block.data(), static_cast<std::streamsize>(got));
+    done += got;
   }
   output.close();
   if (!output) cache_write_error(part, errno);
-  if (!input.eof() || input.bad()) throw DownloadError("could not read '" + piece.string() + "'", cache_hint);
-  input.close();  // Windows does not delete an open file
+  if (!input || done != input.size()) throw DownloadError("could not read '" + piece.string() + "'", cache_hint);
+  input = {};  // Windows does not delete an open file
   fs::remove(piece);
 }
 
@@ -1274,7 +1272,7 @@ void download_file(const std::string& file, const fs::path& dest, const std::str
       unavailable_model(options, file, response.status, !token.empty());
     }
     const auto reason = response.status ? "HTTP " + std::to_string(response.status) : response.error;
-    throw DownloadError("could not download '" + file + "' (" + reason + ')', download_hint);
+    throw DownloadError("could not download '" + file + "' (" + reason + ')', download_hint, false, response.retry);
   }
   fs::rename(part, dest);
 }
@@ -1339,7 +1337,7 @@ void download_pinned(const std::string& address, const fs::path& dest, const std
   }
   if (!response.complete) {
     const auto reason = response.status ? "HTTP " + std::to_string(response.status) : response.error;
-    throw DownloadError("could not download " + address + " (" + reason + ')', download_hint);
+    throw DownloadError("could not download " + address + " (" + reason + ')', download_hint, false, response.retry);
   }
   if (sha256(part, options) != hash) {
     fs::remove(part);
@@ -1350,6 +1348,24 @@ void download_pinned(const std::string& address, const fs::path& dest, const std
 
 }  // namespace
 
+bool prepare_local_kokoro(nlohmann::json& entry, const fs::path& pack) {
+  if (entry.value("plugin", "") != "kokoro-ggml") {
+    entry["options"]["verify_sha256"] = true;
+    return true;
+  }
+  auto sidecar = pack;
+  sidecar += ".sha256";
+  std::error_code error;
+  if (!fs::is_regular_file(sidecar, error)) return false;
+  std::string expected(64, ' ');
+  if (!std::ifstream(sidecar, std::ios::binary).read(expected.data(), 64)) return false;
+  try {
+    return sha256(pack, {}) == expected;
+  } catch (const DownloadError&) {
+    return false;
+  }
+}
+
 void download_url(const std::string& address, const fs::path& dest, const std::string& sha256_hex,
                   const DownloadOptions& options) {
   CacheLock lock(dest.parent_path() / ".lock", options);
@@ -1358,11 +1374,11 @@ void download_url(const std::string& address, const fs::path& dest, const std::s
   download_pinned(address, dest, sha256_hex, options);
 }
 
-DownloadError::DownloadError(std::string message, std::string hint, bool interrupted)
-    : std::runtime_error(std::move(message)), hint(std::move(hint)), interrupted(interrupted) {}
+DownloadError::DownloadError(std::string message, std::string hint, bool interrupted, bool offline)
+    : std::runtime_error(std::move(message)), hint(std::move(hint)), interrupted(interrupted), offline(offline) {}
 
-std::shared_ptr<void> lock_file(const fs::path& path, const DownloadOptions& options) {
-  return std::make_shared<CacheLock>(path, options);
+std::shared_ptr<void> lock_file(const fs::path& path, const DownloadOptions& options, bool shared) {
+  return std::make_shared<CacheLock>(path, options, shared);
 }
 
 fs::path multimodal_home() {
@@ -1381,11 +1397,27 @@ fs::path release_files_dir(const fs::path& home) {
   return home / "models" / pinned.at("repository").get<std::string>() / pinned.at("revision").get<std::string>();
 }
 
+// A download was whole when it was checked. One with another size now was cut off, by a copy that stopped or a power cut.
+bool cut_off(const fs::path& files_dir, const std::string& file) {
+  if (!regular_file(files_dir / file) || !regular_file(files_dir / ".verified" / file)) return false;
+  const auto size = fs::file_size(files_dir / file);
+  return size != release().at("sizes").value(file, size);
+}
+
 bool files_cached(const fs::path& files_dir, const std::vector<std::string>& files) {
   if (files.empty()) return false;
   return std::all_of(files.begin(), files.end(), [&](const auto& file) {
-    return release().at("sha256").contains(file) && regular_file(files_dir / file);
+    return release().at("sha256").contains(file) && regular_file(files_dir / file) && !cut_off(files_dir, file);
   });
+}
+
+bool cached(const Precision& precision, const fs::path& files_dir) {
+  return files_cached(files_dir, precision.files) &&
+         std::all_of(precision.sha256_sidecars.begin(), precision.sha256_sidecars.end(),
+                     [&](const auto& file) {
+                       std::error_code ec;
+                       return fs::is_regular_file(files_dir / (file + ".sha256"), ec);
+                     });
 }
 
 const Precision* cached_variant(const fs::path& files_dir, const Precision& precision) {
@@ -1397,17 +1429,22 @@ const Precision* cached_variant(const fs::path& files_dir, const Precision& prec
 
 bool pulled(const fs::path& home, const fs::path& files_dir, const Model& model, const Precision& precision) {
   if (needs_conversion(model, precision)) return converted_any(precision, converted_dir(home, model, precision));
+  if (precision.earlier && pulled(home, files_dir, model, *precision.earlier)) return true;
   return cached_variant(files_dir, precision) != nullptr;  // with any of its text encoders
+}
+
+// These files are here, whole, and unchanged since their check.
+bool verified(const fs::path& files_dir, const std::vector<std::string>& files) {
+  return std::all_of(files.begin(), files.end(), [&](const auto& file) {
+    return regular_file(files_dir / file) &&
+           cache_file_matches(files_dir / ".verified" / file, verification_stamp(files_dir / file, pinned_hash(file)));
+  });
 }
 
 // True when an earlier pull finished this model and its files have not changed since.
 bool ready(const fs::path& files_dir, const fs::path& marker, const std::string& names, const std::vector<std::string>& files,
            const std::vector<std::string>& sidecars) {
-  if (marker.empty() || !cache_file_matches(marker, names)) return false;
-  for (const auto& file : files) {
-    if (!regular_file(files_dir / file)) return false;
-    if (!cache_file_matches(files_dir / ".verified" / file, verification_stamp(files_dir / file, pinned_hash(file)))) return false;
-  }
+  if (marker.empty() || !cache_file_matches(marker, names) || !verified(files_dir, files)) return false;
   return std::all_of(sidecars.begin(), sidecars.end(), [&](const auto& file) {
     return cache_file_matches(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
   });
@@ -1550,6 +1587,41 @@ bool remove_cached(const fs::path& files_dir, const std::string& file, const std
   return removed;
 }
 
+// All files are here: writes what goes beside them, and that this model has them.
+void record_pull(const fs::path& files_dir, const fs::path& marker, const std::string& names,
+                 const std::vector<std::string>& files, const DownloadOptions& options) {
+  CacheLock refs(refs_lock_path(files_dir), options);  // also: Windows refuses to replace a reference that `rm` is reading
+  for (const auto& file : options.sha256_sidecars) {
+    if (std::find(files.begin(), files.end(), file) == files.end()) {
+      throw DownloadError("no downloaded weight for the SHA-256 sidecar of '" + file + "'",
+                          "use a catalog from the same Multimodal.cpp release");
+    }
+    if (std::find(files.begin(), files.end(), file + ".sha256") == files.end()) {
+      write_cache_file(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
+    }
+  }
+  if (!marker.empty()) {
+    // The files this model no longer lists: after this write nothing would name them.
+    auto before = reference_files(marker);
+    std::erase_if(before, [&](const auto& file) { return std::ranges::find(files, file) != files.end(); });
+    // This pull has its files, so it succeeds even when the cleanup cannot run: another model's record cannot be
+    // read, or a file is open on Windows. shortcut: the earlier files then stay, and nothing names them.
+    try {
+      const auto kept = before.empty() ? std::set<std::string>{} : other_references(files_dir, marker, true);
+      for (const auto& file : before) {
+        if (kept.contains(file)) continue;
+        try {
+          remove_cached(files_dir, file, kept);
+        } catch (const std::exception&) {  // this one stays; the others can still go
+        }
+      }
+    } catch (const std::exception&) {
+    }
+    write_cache_file(marker, names);
+    fs::remove(unfinished_path(marker));
+  }
+}
+
 }  // namespace
 
 PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
@@ -1560,6 +1632,21 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     const auto names = json(files).dump() + '\n';
     // `run` of a model that is ready does not wait for the download of another one.
     if (options.reuse_verification && ready(files_dir, marker, names, files, options.sha256_sidecars)) return {};
+    // Nor does one whose files all came with other models: it only has to be recorded. A GGUF that a stopped pull left
+    // after taking its files out is removed in turn below: another pull can be writing it now.
+    const bool pack_left = std::ranges::any_of(files, [&](const auto& file) {
+      const auto pack = packed_in(file);
+      return !pack.empty() && fs::exists(files_dir / pack);
+    });
+    if (options.reuse_verification && !pack_left && verified(files_dir, files)) {
+      std::optional<CacheLock> model_lock;
+      if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
+      const Claim claim(files_dir, marker, names, options);
+      if (verified(files_dir, files)) {  // `rm` of the other model could take them until they were claimed
+        record_pull(files_dir, marker, names, files, options);
+        return {};
+      }
+    }
     // The cache lock comes first: a pull waiting for its turn must not hold up `rm` of its model.
     CacheLock lock(files_dir / ".lock", options);
     std::optional<CacheLock> model_lock;
@@ -1594,7 +1681,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
         }
       }
       if (options.offline) throw DownloadError(options.label + " is incomplete", "run: multimodal pull " + options.label);
-      fs::remove(stamp);
+      if (!cut_off(files_dir, file)) fs::remove(stamp);  // else the file stays known as cut off if this download stops
       if (const auto pack = packed_in(file); pack.empty()) download_file(file, dest, hash, file_options, files.size() > 1);
       else unpack_file(files_dir, pack, file, hash, file_options, files.size() > 1, packs);
       write_cache_file(stamp, verification_stamp(dest, hash));
@@ -1604,37 +1691,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     }
     for (const auto& file : files)  // the files are out, so their GGUF goes (also one an interrupted pull left)
       if (const auto pack = packed_in(file); !pack.empty()) fs::remove(files_dir / pack);
-    for (const auto& file : options.sha256_sidecars) {
-      if (std::find(files.begin(), files.end(), file) == files.end()) {
-        throw DownloadError("no downloaded weight for the SHA-256 sidecar of '" + file + "'",
-                            "use a catalog from the same Multimodal.cpp release");
-      }
-      if (std::find(files.begin(), files.end(), file + ".sha256") == files.end()) {
-        write_cache_file(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
-      }
-    }
-    if (!marker.empty()) {
-      // Windows refuses to replace a reference that `rm` is reading.
-      CacheLock refs(refs_lock_path(files_dir), options);
-      // The files this model no longer lists: after this write nothing would name them.
-      auto before = reference_files(marker);
-      std::erase_if(before, [&](const auto& file) { return std::ranges::find(files, file) != files.end(); });
-      // This pull has its files, so it succeeds even when the cleanup cannot run: another model's record cannot be
-      // read, or a file is open on Windows. shortcut: the earlier files then stay, and nothing names them.
-      try {
-        const auto kept = before.empty() ? std::set<std::string>{} : other_references(files_dir, marker, true);
-        for (const auto& file : before) {
-          if (kept.contains(file)) continue;
-          try {
-            remove_cached(files_dir, file, kept);
-          } catch (const std::exception&) {  // this one stays; the others can still go
-          }
-        }
-      } catch (const std::exception&) {
-      }
-      write_cache_file(marker, names);
-      fs::remove(unfinished_path(marker));
-    }
+    record_pull(files_dir, marker, names, files, options);
     return result;
   } catch (const std::system_error& error) {
     throw DownloadError(error.what(), cache_hint);
@@ -1705,6 +1762,7 @@ std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, cons
       removed += remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
     for (const auto& [name, other] : precision.other_encoders)  // what was pulled with another text encoder
       removed += remove_files(files_dir, other->files, {}, download_options(model, *other).cache_key, options);
+    if (precision.earlier) removed += remove_weights(home, files_dir, model, *precision.earlier, options);
     return removed + remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
   }
   // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.

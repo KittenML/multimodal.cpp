@@ -1,0 +1,1070 @@
+diff --git a/src/code-predictor-forward.h b/src/code-predictor-forward.h
+index 38b12a5..462cf56 100644
+--- a/src/code-predictor-forward.h
++++ b/src/code-predictor-forward.h
+@@ -438,7 +438,10 @@ static bool code_predictor_frame_step(const CodePredictorWeights * cw,
+     ggml_backend_tensor_set(sp->codes, c0, 0, (size_t) N * sizeof(int32_t));
+     sampler_inputs_upload(sp, slots, N);
+ 
+-    if (ggml_backend_graph_compute(backend, frame_graph->gf) != GGML_STATUS_SUCCESS) {
++    // On a card another program filled, recording a CUDA graph can fail part way. The frame graph changes none of its
++    // inputs and the failure turns recording off, so a second try runs the kernels directly.
++    if (ggml_backend_graph_compute(backend, frame_graph->gf) != GGML_STATUS_SUCCESS &&
++        ggml_backend_graph_compute(backend, frame_graph->gf) != GGML_STATUS_SUCCESS) {
+         qt_log(QT_LOG_ERROR, "[CodePredictor] FATAL: frame graph compute failed");
+         return false;
+     }
+diff --git a/src/graph-scratch.h b/src/graph-scratch.h
+new file mode 100644
+index 0000000..ead69de
+--- /dev/null
++++ b/src/graph-scratch.h
+@@ -0,0 +1,46 @@
++#pragma once
++
++#include "ggml-alloc.h"
++#include "ggml-backend.h"
++
++// One buffer for the intermediates of the step graphs (codec stream, talker decode). They run one after another and
++// keep nothing between computes, so they can share it instead of holding a buffer each (32 codec graphs in a batch
++// of 8). A graph that needs more gets a new buffer: graphs built before hold dead addresses and rebuild (generation).
++struct GraphScratch {
++    ggml_gallocr_t galloc     = nullptr;
++    size_t         bytes      = 0;
++    uint64_t       generation = 1;
++};
++
++static inline void graph_scratch_free(GraphScratch * s) {
++    ggml_gallocr_free(s->galloc);
++    s->galloc = nullptr;
++    s->bytes  = 0;
++    s->generation++;
++}
++
++static inline bool graph_scratch_alloc(GraphScratch * s, ggml_backend_t backend, struct ggml_cgraph * gf) {
++    ggml_backend_buffer_type_t buft   = ggml_backend_get_default_buffer_type(backend);
++    ggml_gallocr_t             sizing = ggml_gallocr_new(buft);
++    size_t                     need   = 0;
++    if (!sizing) {
++        return false;
++    }
++    ggml_gallocr_reserve_n_size(sizing, gf, NULL, NULL, &need);  // plans only, allocates nothing
++    ggml_gallocr_free(sizing);
++    if (need > s->bytes) {
++        // the old buffer goes only once the new one exists: a failed growth leaves every built graph usable
++        ggml_gallocr_t grown = ggml_gallocr_new(buft);
++        if (!grown || !ggml_gallocr_reserve(grown, gf)) {
++            ggml_gallocr_free(grown);
++            return false;
++        }
++        ggml_gallocr_free(s->galloc);
++        s->galloc = grown;
++        s->bytes  = ggml_gallocr_get_buffer_size(grown, 0);
++        s->generation++;
++    } else if (!ggml_gallocr_reserve(s->galloc, gf)) {
++        return false;
++    }
++    return ggml_gallocr_alloc_graph(s->galloc, gf);
++}
+diff --git a/src/kv-cache.h b/src/kv-cache.h
+index 369ce73..7c2bb15 100644
+--- a/src/kv-cache.h
++++ b/src/kv-cache.h
+@@ -21,6 +21,7 @@
+ #include "qt-error.h"
+ 
+ #include <cstddef>
++#include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <utility>
+@@ -246,3 +247,73 @@ static bool kv_cache_fit(KVCache * kv, int len, int sets) {
+     *kv = std::move(grown);
+     return true;
+ }
++
++// The capacity kv_cache_fit gives for len positions, and the device bytes of a cache that size.
++static int kv_cache_len(const KVCache * kv, int len) {
++    int out = kv->max_seq_len;
++    while (out < len && out < kv->max_cap) {
++        out *= 2;
++    }
++    return out < kv->max_cap ? out : kv->max_cap;
++}
++
++static size_t kv_cache_bytes(const KVCache * kv, int len, int sets) {
++    return (size_t) (2 * kv->n_layers) * ggml_row_size(kv->k4[0]->type, kv->head_dim) * (size_t) len *
++           (size_t) kv->n_kv_heads * (size_t) sets;
++}
++
++// Rows [0, len) of one set to (rows == NULL: size them) or from host memory, k then v, layer by layer, head by head.
++static void kv_cache_save(const KVCache * kv, int set, std::vector<uint8_t> & rows) {
++    rows.clear();
++    for (int l = 0; l < kv->n_layers; l++) {
++        for (struct ggml_tensor * t : { kv_cache_k(kv, set, l), kv_cache_v(kv, set, l) }) {
++            const size_t n = (size_t) kv->cur_len[(size_t) set] * t->nb[1];
++            for (int h = 0; h < kv->n_kv_heads; h++) {
++                const size_t at = rows.size();
++                rows.resize(at + n);
++                ggml_backend_tensor_get(t, rows.data() + at, (size_t) h * t->nb[2], n);
++            }
++        }
++    }
++}
++
++static void kv_cache_load(KVCache * kv, int set, const std::vector<uint8_t> & rows, int len) {
++    size_t at = 0;
++    for (int l = 0; l < kv->n_layers; l++) {
++        for (struct ggml_tensor * t : { kv_cache_k(kv, set, l), kv_cache_v(kv, set, l) }) {
++            const size_t n = (size_t) len * t->nb[1];
++            for (int h = 0; h < kv->n_kv_heads; h++) {
++                ggml_backend_tensor_set(t, rows.data() + at, (size_t) h * t->nb[2], n);
++                at += n;
++            }
++        }
++    }
++    kv->cur_len[(size_t) set] = len;
++}
++
++// As kv_cache_fit, when the old and the larger cache do not fit side by side: the rows of the sets [0, sets) wait in
++// host memory while the old buffer is freed. Returns false, with the old capacity back, when the larger one fails.
++static bool kv_cache_refit(KVCache * kv, int len, int sets) {
++    const int       layers = kv->n_layers, heads = kv->n_kv_heads, head_dim = kv->head_dim;
++    const int       old_len = kv->max_seq_len, new_len = kv_cache_len(kv, len);
++    const int       max_cap = kv->max_cap, generation = kv->generation;
++    const ggml_type type    = kv->k4[0]->type;
++    ggml_backend_t  backend = kv->backend;
++
++    const int                         kept = sets < kv->n_sets ? sets : kv->n_sets;
++    const std::vector<int>            used(kv->cur_len.begin(), kv->cur_len.begin() + kept);
++    std::vector<std::vector<uint8_t>> rows((size_t) kept);
++    for (int s = 0; s < kept; s++) {
++        kv_cache_save(kv, s, rows[(size_t) s]);
++    }
++    kv_cache_free(kv);
++    const bool grown = kv_cache_init(kv, layers, heads, head_dim, new_len, sets, type, backend);
++    // shortcut: another program would have to take the memory just freed; the runner then restarts
++    GGML_ASSERT(grown || kv_cache_init(kv, layers, heads, head_dim, old_len, sets, type, backend));
++    kv->max_cap    = max_cap;
++    kv->generation = generation + 1;
++    for (int s = 0; s < kept; s++) {
++        kv_cache_load(kv, s, rows[(size_t) s], used[(size_t) s]);
++    }
++    return grown;
++}
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index 07a9614..f9a80f2 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -315,7 +315,8 @@ static bool pipeline_codec_stream_ensure(PipelineCodec * pc) {
+     qt_log(QT_LOG_INFO, "[Pipeline] Codec stream state ready: %d conv contexts, KV ring %d, %d sets (1 staging)",
+            pc->stream_n_state, CODEC_STREAM_RING, S);
+     // One lane's graphs are built now, while there is room: a request alone is still decoded after the card has filled.
+-    for (int cls = 0; cls < CODEC_STREAM_CLASSES; cls++) {
++    // Widest first, so the scratch buffer is taken once.
++    for (int cls = CODEC_STREAM_CLASSES - 1; cls >= 0; cls--) {
+         codec_stream_graph_ensure(pc, cls, 1, false);
+     }
+     return true;
+@@ -324,9 +325,6 @@ static bool pipeline_codec_stream_ensure(PipelineCodec * pc) {
+ // Free every static stream graph: they hold views of the state tensors.
+ static void codec_stream_graphs_release(PipelineCodec * pc) {
+     auto graph_release = [](CodecStreamGraph & sg) {
+-        if (sg.galloc) {
+-            ggml_gallocr_free(sg.galloc);
+-        }
+         if (sg.ctx) {
+             ggml_free(sg.ctx);
+         }
+@@ -667,17 +665,15 @@ static bool codec_stream_graph_build(PipelineCodec * pc, int cls, int M, bool st
+ 
+     struct ggml_tensor * h = codec_stream_chain_append(pc, gctx, gf, codes_in, pos_in, rows_in, mask_in, set0, M);
+ 
+-    sg->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(pc->backend));
+-    if (!sg->galloc || !ggml_gallocr_alloc_graph(sg->galloc, gf)) {
++    if (!graph_scratch_alloc(&pc->scratch, pc->backend, gf)) {
+         qt_log(QT_LOG_ERROR, "[Pipeline] stream graph allocation failed (T=%d, M=%d)", T, M);
+-        if (sg->galloc) {
+-            ggml_gallocr_free(sg->galloc);
+-        }
+         ggml_free(sg->ctx);
+         *sg = {};
+         return false;
+     }
+ 
++    sg->generation = pc->scratch.generation;
++
+     sg->gf    = gf;
+     sg->codes = codes_in;
+     sg->pos   = pos_in;
+@@ -693,9 +689,13 @@ static CodecStreamGraph * codec_stream_graph_ensure(PipelineCodec * pc, int cls,
+     CodecStreamGraph * sg = staging ?
+                                 &pc->staging_graphs[cls] :
+                                 &pc->stream_graphs[(size_t) cls * (size_t) (pc->stream_sets - 1) + (size_t) (M - 1)];
+-    if (sg->ctx) {
++    if (sg->ctx && sg->generation == pc->scratch.generation) {
+         return sg;
+     }
++    if (sg->ctx) {
++        ggml_free(sg->ctx);
++        *sg = {};
++    }
+     return codec_stream_graph_build(pc, cls, M, staging, sg) ? sg : nullptr;
+ }
+ 
+@@ -749,6 +749,41 @@ static bool codec_stream_run(PipelineCodec *    pc,
+     return true;
+ }
+ 
++bool pipeline_codec_stream_reserve(PipelineCodec * pc, int lanes) {
++    return codec_stream_graph_ensure(pc, CODEC_STREAM_CLASSES - 1, lanes, false) != nullptr;
++}
++
++// Every state tensor of one set, the conv contexts then the KV ring: each is one dense block.
++static std::vector<struct ggml_tensor *> codec_stream_set_tensors(PipelineCodec * pc, int set) {
++    std::vector<struct ggml_tensor *> out(
++        pc->stream_set_views.begin() + (size_t) set * (size_t) pc->stream_n_state,
++        pc->stream_set_views.begin() + (size_t) (set + 1) * (size_t) pc->stream_n_state);
++    for (int l = 0; l < pc->stream_kv.n_layers; l++) {
++        out.push_back(kv_cache_k(&pc->stream_kv, set, l));
++        out.push_back(kv_cache_v(&pc->stream_kv, set, l));
++    }
++    return out;
++}
++
++void pipeline_codec_stream_save(PipelineCodec * pc, int set, std::vector<uint8_t> & state, int * pos) {
++    state.clear();
++    for (struct ggml_tensor * t : codec_stream_set_tensors(pc, set)) {
++        const size_t at = state.size();
++        state.resize(at + ggml_nbytes(t));
++        ggml_backend_tensor_get(t, state.data() + at, 0, ggml_nbytes(t));
++    }
++    *pos = pc->stream_pos[(size_t) set];
++}
++
++void pipeline_codec_stream_load(PipelineCodec * pc, int set, const std::vector<uint8_t> & state, int pos) {
++    size_t at = 0;
++    for (struct ggml_tensor * t : codec_stream_set_tensors(pc, set)) {
++        ggml_backend_tensor_set(t, state.data() + at, 0, ggml_nbytes(t));
++        at += ggml_nbytes(t);
++    }
++    pc->stream_pos[(size_t) set] = pos;
++}
++
+ bool pipeline_codec_decode_stream_batch(PipelineCodec * pc, const int32_t * codes, int T, int M, float ** audio_out) {
+     int cls = 0;
+     while ((1 << cls) < T) {
+@@ -1066,6 +1101,7 @@ void pipeline_codec_free(PipelineCodec * pc) {
+     }
+     graph_arena_free(&pc->dec_arena);
+     pipeline_codec_stream_free(pc);
++    graph_scratch_free(&pc->scratch);
+     for (int i = 0; i < CODEC_SNAP_SLOTS; i++) {
+         CodecStateSnap * s = &pc->snaps[i];
+         if (s->buf) {
+diff --git a/src/pipeline-codec.h b/src/pipeline-codec.h
+index 0911dd5..69d4661 100644
+--- a/src/pipeline-codec.h
++++ b/src/pipeline-codec.h
+@@ -31,6 +31,7 @@
+ #include "ggml-backend.h"
+ #include "gguf-weights.h"
+ #include "graph-arena.h"
++#include "graph-scratch.h"
+ #include "kv-cache.h"
+ #include "quantizer-decode.h"
+ #include "quantizer-encode.h"
+@@ -60,7 +61,7 @@ static const int CODEC_STREAM_CLASSES = 4;
+ struct CodecStreamGraph {
+     struct ggml_context * ctx    = nullptr;
+     struct ggml_cgraph *  gf     = nullptr;
+-    ggml_gallocr_t        galloc = nullptr;
++    uint64_t              generation = 0;  // of the scratch buffer it was allocated in
+     struct ggml_tensor *  codes  = nullptr;  // [T, K, M] i32
+     struct ggml_tensor *  pos    = nullptr;  // [T * M] i32
+     struct ggml_tensor *  rows   = nullptr;  // [T, 1, M] i64
+@@ -150,6 +151,9 @@ struct PipelineCodec {
+     std::vector<CodecStreamGraph> stream_graphs;  // index cls * (stream_sets - 1) + (M - 1)
+     CodecStreamGraph              staging_graphs[CODEC_STREAM_CLASSES];
+ 
++    // Intermediates of every stream graph, and of the talker decode graphs.
++    GraphScratch scratch;
++
+     // Snapshot LRU over the stream state: after an ICL reference
+     // priming the conv contexts, KV ring, and position copy device to
+     // device into the slot keyed by the reference content hash, so a
+@@ -204,6 +208,13 @@ void pipeline_codec_stream_free(PipelineCodec * pc);
+ // major (T contiguous per codebook, K codebooks per lane);
+ // audio_out[m] receives lane m's T * TOKENIZER_HOP_LENGTH samples,
+ // NULL discards that lane's audio. Every lane's position advances.
++// Take the buffer the widest chunk over [0, lanes) needs now, so no later flush allocates. False without room.
++bool pipeline_codec_stream_reserve(PipelineCodec * pc, int lanes);
++
++// One lane's whole streaming state to and from host memory (a request set aside on a full card).
++void pipeline_codec_stream_save(PipelineCodec * pc, int set, std::vector<uint8_t> & state, int * pos);
++void pipeline_codec_stream_load(PipelineCodec * pc, int set, const std::vector<uint8_t> & state, int pos);
++
+ bool pipeline_codec_decode_stream_batch(PipelineCodec * pc, const int32_t * codes, int T, int M, float ** audio_out);
+ 
+ // Decode one chunk of T frames through the STAGING set (the last
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index c960e47..c2e7b8c 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -546,11 +546,23 @@ struct TtsSlot {
+     Timer     t_total;
+ };
+ 
++// A request set aside in host memory: the card has no room for the whole batch's talker cache.
++struct TtsParked {
++    TtsSlot              slot;
++    std::vector<uint8_t> rows;    // its talker cache, len positions
++    std::vector<float>   bridge;  // its talker hidden: before its first step only the prefill has written it
++    std::vector<uint8_t> lane;    // its codec stream state, empty for a buffered request
++    int                  len;
++    int                  lane_pos;
++};
++
+ struct TtsEngine {
+-    PipelineTTS *        pt;
+-    BPETokenizer *       tok;
+-    std::vector<TtsSlot> slots;
+-    int64_t              next_serial;
++    PipelineTTS *          pt;
++    BPETokenizer *         tok;
++    std::vector<TtsSlot>   slots;
++    std::vector<TtsParked> parked;
++    int                    fit;  // slots that had room when one was last set aside
++    int64_t                next_serial;
+ 
+     // Shared codec streaming ramp, lockstep over the compacted lanes
+     // [0, codec_M): every streaming slot accumulates into the same
+@@ -574,6 +586,7 @@ TtsEngine * tts_engine_new(PipelineTTS * pt, BPETokenizer * tok) {
+     e->pt              = pt;
+     e->tok             = tok;
+     e->next_serial     = 0;
++    e->fit             = pt->max_batch;
+     const size_t maxM  = (size_t) pt->max_batch;
+     const size_t K     = (size_t) pt->num_code_groups;
+     const size_t maxT  = (size_t) (1 << (CODEC_STREAM_CLASSES - 1));
+@@ -594,17 +607,24 @@ void tts_engine_free(TtsEngine * e) {
+ }
+ 
+ int tts_engine_active(const TtsEngine * e) {
+-    return (int) e->slots.size();
++    return (int) (e->slots.size() + e->parked.size());
+ }
+ 
+ static void * tts_backend_proc(const PipelineTTS * pt, const char * name) {
+     return ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(ggml_backend_get_device(pt->backend)), name);
+ }
+ 
+-void tts_engine_trim(TtsEngine * e) {
++// The backend frees the CUDA graphs it recorded; the next compute records them again.
++static void tts_engine_drop_recordings(PipelineTTS * pt) {
++    if (void * trim = tts_backend_proc(pt, "ggml_backend_cuda_trim")) {
++        ((void (*)(ggml_backend_t)) trim)(pt->backend);
++    }
++}
++
++bool tts_engine_trim(TtsEngine * e) {
+     PipelineTTS * pt = e->pt;
+     if (pt->cp_graphs.size() <= 1) {
+-        return;
++        return false;
+     }
+     for (size_t n = 1; n < pt->cp_graphs.size(); n++) {
+         code_predictor_graph_set_free(&pt->cp_graphs[n]);
+@@ -614,6 +634,7 @@ void tts_engine_trim(TtsEngine * e) {
+         talker_decode_graph_free(&tg);
+     }
+     pipeline_codec_stream_free(&pt->codec);
++    graph_scratch_free(&pt->codec.scratch);
+     KVCache & kv = pt->talker_kv;
+     KVCache   one;
+     if (kv_cache_init(&one, kv.n_layers, kv.n_kv_heads, kv.head_dim, 256, 1, kv.k4[0]->type, kv.backend)) {
+@@ -622,10 +643,8 @@ void tts_engine_trim(TtsEngine * e) {
+         kv_cache_free(&kv);
+         kv = std::move(one);
+     }
+-    // the backend's own share: captured graphs
+-    if (void * trim = tts_backend_proc(pt, "ggml_backend_cuda_trim")) {
+-        ((void (*)(ggml_backend_t)) trim)(pt->backend);
+-    }
++    tts_engine_drop_recordings(pt);  // the backend's own share
++    return true;
+ }
+ 
+ double tts_engine_lead(const TtsEngine * e) {
+@@ -642,6 +661,9 @@ double tts_engine_lead(const TtsEngine * e) {
+ bool tts_engine_has_room(const TtsEngine * e) {
+     const KVCache & kv   = e->pt->talker_kv;
+     const int       sets = (int) e->slots.size() + 1;
++    if (!e->parked.empty()) {
++        return false;  // requests already admitted come first
++    }
+     if (sets == 1) {
+         return true;
+     }
+@@ -734,6 +756,19 @@ static bool tts_engine_codec_flush(TtsEngine * e) {
+     return true;
+ }
+ 
++// A failed codec decode loses the pending frames of every streaming answer: those answers end with an error.
++static void tts_engine_codec_fail(TtsEngine * e) {
++    e->codec_pending_n = 0;
++    qt_set_error("streaming codec decode failed");
++    qt_log(QT_LOG_ERROR, "[Pipeline] streaming codec decode failed");
++    for (TtsSlot & s : e->slots) {
++        if (s.codec_set >= 0) {
++            s.finished   = true;
++            s.fin_status = QT_STATUS_GENERATE_FAILED;
++        }
++    }
++}
++
+ // Attach a fresh streaming lane for an admitted slot: drain the
+ // pending rows of the current lanes first (their chunks come out
+ // shorter around the event), zero or ICL prime the new set, restart
+@@ -749,7 +784,8 @@ static bool tts_engine_codec_admit(TtsEngine * e, TtsSlot * s) {
+         return false;
+     }
+     const int set = e->codec_M;
+-    if (!pipeline_codec_stream_fit(pc, set + 1, pt->max_batch)) {
++    // The widest chunk of this many lanes takes its buffer now: a flush allocates nothing later.
++    if (!pipeline_codec_stream_fit(pc, set + 1, pt->max_batch) || !pipeline_codec_stream_reserve(pc, set + 1)) {
+         return false;
+     }
+     if (s->ref_codes_ptr != NULL) {
+@@ -778,8 +814,9 @@ static bool tts_engine_codec_admit(TtsEngine * e, TtsSlot * s) {
+                 }
+                 t0 += T;
+             }
+-            if (!pipeline_codec_stream_snapshot(pc, key, staging) ||
+-                !pipeline_codec_stream_copy_set(pc, staging, set)) {
++            // without room for a snapshot the next request with this voice primes again
++            pipeline_codec_stream_snapshot(pc, key, staging);
++            if (!pipeline_codec_stream_copy_set(pc, staging, set)) {
+                 return false;
+             }
+         }
+@@ -805,6 +842,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+     const struct qt_tts_params * params = job->params;
+     job->status                         = QT_STATUS_OK;
+     job->error.clear();
++    job->no_room = false;
+ 
+     if ((int) e->slots.size() >= pt->max_batch) {
+         qt_set_error("tts_engine_admit: no free slot (%d active, max_batch %d)", (int) e->slots.size(), pt->max_batch);
+@@ -867,9 +905,9 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+             Timer t_spk_load;
+             if (!speaker_encoder_weights_load(&pt->speaker_encoder, pt->gguf_talker, pt->backend) ||
+                 pt->speaker_encoder.weight_buf == NULL) {
+-                pt->has_speaker_encoder = false;
+                 qt_set_error("tts_engine_admit: speaker encoder load failed");
+                 qt_log(QT_LOG_ERROR, "[Pipeline] speaker encoder load failed");
++                job->no_room = true;
+                 return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
+             }
+             pt->spk_enc_loaded = true;
+@@ -877,6 +915,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+         }
+         if (!speaker_encoder_extract(&pt->speaker_encoder, pt->sched, params->ref_audio_24k, params->ref_n_samples,
+                                      ref_spk_emb, params->dump_dir)) {
++            job->no_room = params->ref_n_samples >= TOKENIZER_HOP_LENGTH;  // a shorter clip fails anywhere
+             return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
+         }
+         if ((int) ref_spk_emb.size() != pt->talker.hidden_size) {
+@@ -939,6 +978,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+             qt_set_error("tts_engine_admit: pipeline_codec_encode returned empty codes");
+             qt_log(QT_LOG_ERROR, "[Pipeline] pipeline_codec_encode returned empty codes");
+             e->slots.pop_back();
++            job->no_room = true;
+             return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
+         }
+         s.ref_codes_ptr = s.ref_codes_store.data();
+@@ -958,6 +998,15 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+         return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
+     }
+     s.perf.build_ms = t_build.ms();
++    // Before a lane or a cache grows for it: the talker cache never holds more than max_cap positions.
++    if (s.prompt.T_ctx > pt->talker_kv.max_cap) {
++        qt_set_error("tts_engine_admit: the text needs %d positions, the model has %d", s.prompt.T_ctx,
++                     pt->talker_kv.max_cap);
++        qt_log(QT_LOG_ERROR, "[Pipeline] text needs %d positions, the model has %d", s.prompt.T_ctx,
++               pt->talker_kv.max_cap);
++        e->slots.pop_back();
++        return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
++    }
+ 
+     if (params->dump_dir) {
+         DebugDumper d;
+@@ -996,6 +1045,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+         if (!tts_engine_codec_admit(e, &s)) {
+             qt_set_error("tts_engine_admit: codec stream lane admit failed");
+             e->slots.pop_back();
++            job->no_room = true;
+             return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
+         }
+     }
+@@ -1005,7 +1055,9 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+     // measured span is the batch's join cost.
+     TalkerForwardOutput fw;
+     Timer               t_prefill;
+-    if (!talker_forward_prefill(&pt->talker, &pt->talker_kv, slot_idx, pt->sched, &pt->talker_arena, pt->hidden_bridge,
++    // The predictor graph of this batch width is built now: a later step, at this width or narrower, finds it.
++    if (!pipeline_tts_cp_graphs_ensure(pt, slot_idx + 1, SAMPLER_TAIL_FIXED) ||
++        !talker_forward_prefill(&pt->talker, &pt->talker_kv, slot_idx, pt->sched, &pt->talker_arena, pt->hidden_bridge,
+                                 s.prompt.input_embed.data(), s.prompt.T_ctx, pt->use_flash_attn, pt->clamp_fp16,
+                                 params->dump_dir, &fw)) {
+         // The lane just attached is the tail one; dropping it needs no
+@@ -1014,6 +1066,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+             e->codec_M--;
+         }
+         e->slots.pop_back();
++        job->no_room = true;
+         return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
+     }
+     s.perf.prefill_ms = t_prefill.ms();
+@@ -1142,17 +1195,15 @@ static void tts_slot_complete(TtsEngine * e, TtsSlot & s) {
+     job->status = st;
+ }
+ 
+-void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+-    PipelineTTS * pt = e->pt;
+-    const int     N  = (int) e->slots.size();
+-    if (N == 0) {
+-        return;
+-    }
+-    const int hidden        = pt->talker.hidden_size;
+-    const int vocab         = pt->talker.vocab_size;
+-    const int num_codebooks = pt->num_code_groups;
+-    const int codec_eos_id  = pt->codec_specials.eos_id;
+-    const int n_acoustic    = pt->code_predictor.num_acoustic_codebooks;
++// Batched talker decode of the slots past their prefill; false when it
++// cannot run, with no slot changed.
++static bool tts_engine_talker(TtsEngine * e) {
++    PipelineTTS * pt            = e->pt;
++    const int     N             = (int) e->slots.size();
++    const int     hidden        = pt->talker.hidden_size;
++    const int     vocab         = pt->talker.vocab_size;
++    const int     num_codebooks = pt->num_code_groups;
++    const int     n_acoustic    = pt->code_predictor.num_acoustic_codebooks;
+ 
+     // 1) Batched talker decode over the slots past their prefill. The
+     // freshly admitted slots form a contiguous tail (step == 0) and
+@@ -1180,37 +1231,243 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+         }
+         TalkerForwardOutput fw;
+         Timer               t_talker;
+-        if (!talker_forward_decode(&pt->talker, &pt->talker_kv, pt->backend, pt->talker_decode_graphs,
+-                                   pt->hidden_bridge, ids.data(), pt->code_predictor.codec_embedding.data(), n_acoustic,
+-                                   overlays.data(), N_dec, pt->use_flash_attn, pt->clamp_fp16, any_dump, &fw)) {
+-            qt_set_error("tts_engine_step: talker decode failed");
+-            for (TtsSlot & s : e->slots) {
+-                s.finished   = true;
+-                s.fin_status = QT_STATUS_GENERATE_FAILED;
++        // Twice: as for the code predictor, the second try runs without the CUDA graph the first could not record. A
++        // failed decode advances nothing.
++        const auto decode = [&] {
++            return talker_forward_decode(&pt->talker, &pt->codec.scratch, &pt->talker_kv, pt->backend,
++                                         pt->talker_decode_graphs, pt->hidden_bridge, ids.data(),
++                                         pt->code_predictor.codec_embedding.data(), n_acoustic, overlays.data(), N_dec,
++                                         pt->use_flash_attn, pt->clamp_fp16, any_dump, &fw);
++        };
++        if (!decode() && !decode()) {
++            return false;
++        }
++        const double ms = t_talker.ms();
++        for (int i = 0; i < N_dec; i++) {
++            TtsSlot & s = e->slots[(size_t) i];
++            s.perf.talker_ms += ms;
++            s.logits.assign(fw.logits_last.begin() + (size_t) i * (size_t) vocab,
++                            fw.logits_last.begin() + (size_t) (i + 1) * (size_t) vocab);
++
++            // Bisection dump: the talker hidden_last at step 1 is
++            // the input the code predictor consumes after consuming
++            // the next-emb of step 0. Pairing it byte for byte with
++            // the Python hook tells us whether the next-emb
++            // composition + talker decode round trip is bit exact
++            // end to end.
++            if (s.job->params->dump_dir && s.step == 1) {
++                DebugDumper d;
++                debug_init(&d, s.job->params->dump_dir);
++                debug_dump_1d(&d, "talker-hidden-step1", fw.hidden_last.data() + (size_t) i * (size_t) hidden,
++                              hidden);
+             }
+-        } else {
+-            const double ms = t_talker.ms();
+-            for (int i = 0; i < N_dec; i++) {
+-                TtsSlot & s = e->slots[(size_t) i];
+-                s.perf.talker_ms += ms;
+-                s.logits.assign(fw.logits_last.begin() + (size_t) i * (size_t) vocab,
+-                                fw.logits_last.begin() + (size_t) (i + 1) * (size_t) vocab);
+-
+-                // Bisection dump: the talker hidden_last at step 1 is
+-                // the input the code predictor consumes after consuming
+-                // the next-emb of step 0. Pairing it byte for byte with
+-                // the Python hook tells us whether the next-emb
+-                // composition + talker decode round trip is bit exact
+-                // end to end.
+-                if (s.job->params->dump_dir && s.step == 1) {
+-                    DebugDumper d;
+-                    debug_init(&d, s.job->params->dump_dir);
+-                    debug_dump_1d(&d, "talker-hidden-step1", fw.hidden_last.data() + (size_t) i * (size_t) hidden,
+-                                  hidden);
+-                }
++        }
++    }
++    return true;
++}
++
++// Slot i leaves the batch: the tail slot's talker KV set copies device
++// side into the freed index; the bridge column and the predictor set
++// rewrite next frame before any read, so only the talker cache moves. The
++// codec lane span compacts the same way: the tail lane's stream state
++// copies into the freed lane and its slot reindexes.
++static void tts_engine_remove(TtsEngine * e, int i) {
++    PipelineTTS * pt = e->pt;
++    if (e->slots[(size_t) i].codec_set >= 0) {
++        TtsSlot & dead  = e->slots[(size_t) i];
++        const int freed = dead.codec_set;
++        const int tail  = e->codec_M - 1;
++        pipeline_codec_stream_copy_set(&pt->codec, tail, freed);
++        for (TtsSlot & o : e->slots) {
++            if (o.codec_set == tail) {
++                o.codec_set = freed;
++                break;
+             }
+         }
++        dead.codec_set = -1;
++        e->codec_M--;
+     }
++    const int last = (int) e->slots.size() - 1;
++    if (i != last) {
++        kv_cache_copy_set(&pt->talker_kv, last, i);
++        e->slots[(size_t) i] = std::move(e->slots[(size_t) last]);
++    }
++    kv_cache_reset(&pt->talker_kv, last);
++    e->slots.pop_back();
++}
++
++// The newest request waits in host memory, its audio paused, until another one ends.
++static void tts_engine_park(TtsEngine * e) {
++    PipelineTTS * pt = e->pt;
++    if (e->codec_pending_n > 0 && !tts_engine_codec_flush(e)) {
++        tts_engine_codec_fail(e);
++    }
++    const int i = (int) e->slots.size() - 1;
++    TtsParked p;
++    p.len      = pt->talker_kv.cur_len[(size_t) i];
++    p.lane_pos = 0;
++    kv_cache_save(&pt->talker_kv, i, p.rows);
++    p.bridge.resize((size_t) pt->talker.hidden_size);
++    ggml_backend_tensor_get(pt->hidden_bridge, p.bridge.data(), (size_t) i * pt->hidden_bridge->nb[1],
++                            p.bridge.size() * sizeof(float));
++    if (e->slots[(size_t) i].codec_set >= 0) {
++        pipeline_codec_stream_save(&pt->codec, e->slots[(size_t) i].codec_set, p.lane, &p.lane_pos);
++    }
++    p.slot = std::move(e->slots[(size_t) i]);  // the moved-from slot keeps its lane index for the removal
++    tts_engine_remove(e, i);
++    qt_log(QT_LOG_WARN, "[Batch] No room on the device: request set aside at %d positions (%d running)", p.len, i);
++    e->parked.push_back(std::move(p));
++    e->fit = i > 0 ? i : 1;
++}
++
++// Make the talker cache hold sets sets of len positions: beside the old one, else through host memory. Nothing is
++// tried when it cannot fit, so a request set aside costs one memory query a step while it waits.
++static bool tts_engine_kv_take(TtsEngine * e, int len, int sets) {
++    KVCache & kv = e->pt->talker_kv;
++    if (sets <= kv.n_sets && len <= kv.max_seq_len) {
++        return true;
++    }
++    size_t free = 0, total = 0;
++    ggml_backend_dev_memory(ggml_backend_get_device(e->pt->backend), &free, &total);
++    const size_t need = kv_cache_bytes(&kv, kv_cache_len(&kv, len), sets) + ((size_t) 64 << 20);
++    if (need <= free) {
++        return kv_cache_fit(&kv, len, sets);
++    }
++    if (need > free + kv_cache_bytes(&kv, kv.max_seq_len, kv.n_sets)) {
++        return false;
++    }
++    tts_engine_drop_recordings(e->pt);
++    return kv_cache_refit(&kv, len, sets);
++}
++
++// The request set aside last, the oldest of them, takes the next slot again.
++static bool tts_engine_resume(TtsEngine * e) {
++    PipelineTTS * pt = e->pt;
++    TtsParked &   p  = e->parked.back();
++    const int     i  = (int) e->slots.size();
++    if (e->codec_pending_n > 0 && !tts_engine_codec_flush(e)) {
++        tts_engine_codec_fail(e);
++        return false;
++    }
++    if (!tts_engine_kv_take(e, p.len, i + 1)) {
++        return false;
++    }
++    if (!p.lane.empty()) {
++        if (!pipeline_codec_stream_fit(&pt->codec, e->codec_M + 1, pt->max_batch) ||
++            !pipeline_codec_stream_reserve(&pt->codec, e->codec_M + 1)) {
++            return false;
++        }
++        pipeline_codec_stream_load(&pt->codec, e->codec_M, p.lane, p.lane_pos);
++        p.slot.codec_set = e->codec_M++;
++        e->codec_target  = 1;
++    }
++    kv_cache_load(&pt->talker_kv, i, p.rows, p.len);
++    ggml_backend_tensor_set(pt->hidden_bridge, p.bridge.data(), (size_t) i * pt->hidden_bridge->nb[1],
++                            p.bridge.size() * sizeof(float));
++    e->slots.push_back(std::move(p.slot));
++    e->parked.pop_back();
++    if (e->parked.empty()) {
++        e->fit = pt->max_batch;
++    }
++    qt_log(QT_LOG_INFO, "[Batch] Set-aside request resumed (%d running)", i + 1);
++    return true;
++}
++
++// Room for one more position in every decoding slot's talker cache. When the
++// old and the larger cache do not fit side by side (another program fills the
++// card), the cache moves through host memory and the newest requests wait.
++static void tts_engine_kv_room(TtsEngine * e) {
++    KVCache & kv  = e->pt->talker_kv;
++    const int n   = (int) e->slots.size();
++    int       len = 0;
++    for (int i = 0; i < n; i++) {
++        if (e->slots[(size_t) i].step > 0) {
++            len = std::max(len, kv.cur_len[(size_t) i] + 1);
++        }
++    }
++    if (len <= kv.max_seq_len || len > kv.max_cap || kv_cache_fit(&kv, len, n)) {
++        return;
++    }
++    tts_engine_drop_recordings(e->pt);  // recorded CUDA graphs hold memory of the card too
++    size_t free = 0, total = 0;
++    ggml_backend_dev_memory(ggml_backend_get_device(e->pt->backend), &free, &total);
++    const size_t have = free + kv_cache_bytes(&kv, kv.max_seq_len, kv.n_sets);  // once the old one is freed
++    int          sets = n;
++    while (sets > 1 && kv_cache_bytes(&kv, kv_cache_len(&kv, len), sets) + ((size_t) 64 << 20) > have) {
++        sets--;
++    }
++    while ((int) e->slots.size() > sets) {
++        tts_engine_park(e);
++    }
++    kv_cache_refit(&kv, len, sets);
++}
++
++void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
++    PipelineTTS * pt = e->pt;
++    // A set-aside request whose client left, or whose frames a failed flush took, ends without its seat back.
++    for (size_t i = 0; i < e->parked.size();) {
++        TtsSlot &                    s = e->parked[i].slot;
++        const struct qt_tts_params * p = s.job->params;
++        if (!s.finished && p->cancel && p->cancel(p->cancel_user_data)) {
++            qt_log(QT_LOG_INFO, "[Pipeline] cancelled at step %d (set aside)", s.step);
++            s.finished   = true;
++            s.fin_status = QT_STATUS_CANCELLED;
++        }
++        if (!s.finished) {
++            i++;
++            continue;
++        }
++        tts_slot_complete(e, s);
++        if (retired) {
++            retired->push_back(s.job);
++        }
++        e->parked.erase(e->parked.begin() + (std::ptrdiff_t) i);
++    }
++    // Set-aside requests come back as others end.
++    if (e->slots.empty()) {
++        e->fit = pt->max_batch;
++    }
++    while (!e->parked.empty() && (int) e->slots.size() < e->fit && tts_engine_resume(e)) {
++    }
++    if (e->slots.empty()) {
++        // only a failing device keeps a request from the empty batch: end it rather than spin
++        if (!e->parked.empty()) {
++            TtsJob * job = e->parked.back().slot.job;
++            job->status  = QT_STATUS_GENERATE_FAILED;
++            job->error   = qt_last_error();
++            e->parked.pop_back();
++            if (retired) {
++                retired->push_back(job);
++            }
++        }
++        return;
++    }
++    const int hidden        = pt->talker.hidden_size;
++    const int vocab         = pt->talker.vocab_size;
++    const int num_codebooks = pt->num_code_groups;
++    const int codec_eos_id  = pt->codec_specials.eos_id;
++
++    // 1) Batched talker decode, after making room for it. A batch that cannot
++    // run gives up its newest requests to host memory before anything fails.
++    tts_engine_kv_room(e);
++    // HIP graphs recorded while the batch changes width cost 0.6 ms a talker step (7900 XTX): for one request only there.
++    if (void * record = tts_backend_proc(pt, "ggml_backend_cuda_record_graphs")) {
++        const bool rocm = std::strncmp(ggml_backend_name(pt->backend), "ROCm", 4) == 0;
++        ((void (*)(bool)) record)(!rocm || e->slots.size() == 1);
++    }
++    while (!tts_engine_talker(e)) {
++        if (e->slots.size() > 1) {
++            tts_engine_park(e);
++            continue;
++        }
++        qt_set_error("tts_engine_step: talker decode failed");
++        for (TtsSlot & s : e->slots) {
++            s.finished   = true;
++            s.fin_status = QT_STATUS_GENERATE_FAILED;
++        }
++        break;
++    }
++    const int N = (int) e->slots.size();
+ 
+     // 2) Cancel poll and per slot c0 sampling: suppression, repetition
+     // penalty over the slot's own history, its own Philox stream.
+@@ -1467,53 +1724,20 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+             }
+         }
+         if (!ok) {
+-            e->codec_pending_n = 0;  // these frames belong to the slots that end now
+-            qt_set_error("tts_engine_step: streaming codec decode failed");
+-            qt_log(QT_LOG_ERROR, "[Pipeline] streaming codec decode failed");
+-            for (TtsSlot & s : e->slots) {
+-                if (s.codec_set >= 0) {
+-                    s.finished   = true;
+-                    s.fin_status = QT_STATUS_GENERATE_FAILED;
+-                }
+-            }
++            tts_engine_codec_fail(e);
+         }
+     }
+ 
+     // 6) Retirement: swap-remove keeps the active range consecutive.
+-    // The tail slot's talker KV set copies device side into the freed
+-    // index; the bridge column and the predictor set rewrite next frame
+-    // before any read, so only the talker cache moves. The codec lane
+-    // span compacts the same way: the tail lane's stream state copies
+-    // into the freed lane and its slot reindexes.
+     for (int i = 0; i < (int) e->slots.size();) {
+         if (!e->slots[(size_t) i].finished) {
+             i++;
+             continue;
+         }
+         tts_slot_complete(e, e->slots[(size_t) i]);
+-        if (e->slots[(size_t) i].codec_set >= 0) {
+-            TtsSlot & dead  = e->slots[(size_t) i];
+-            const int freed = dead.codec_set;
+-            const int tail  = e->codec_M - 1;
+-            pipeline_codec_stream_copy_set(&pt->codec, tail, freed);
+-            for (TtsSlot & o : e->slots) {
+-                if (o.codec_set == tail) {
+-                    o.codec_set = freed;
+-                    break;
+-                }
+-            }
+-            dead.codec_set = -1;
+-            e->codec_M--;
+-        }
+         if (retired) {
+             retired->push_back(e->slots[(size_t) i].job);
+         }
+-        const int last = (int) e->slots.size() - 1;
+-        if (i != last) {
+-            kv_cache_copy_set(&pt->talker_kv, last, i);
+-            e->slots[(size_t) i] = std::move(e->slots[(size_t) last]);
+-        }
+-        kv_cache_reset(&pt->talker_kv, last);
+-        e->slots.pop_back();
++        tts_engine_remove(e, i);
+     }
+ }
+diff --git a/src/pipeline-tts.h b/src/pipeline-tts.h
+index 1398507..6a749df 100644
+--- a/src/pipeline-tts.h
++++ b/src/pipeline-tts.h
+@@ -222,6 +222,7 @@ struct TtsJob {
+     qt_status                    status;
+     std::string                  error;
+     bool                         done;
++    bool                         no_room = false;  // admit failed for want of memory: worth a try once a request ends
+ };
+ 
+ // Batch engine: drives up to pt->max_batch concurrent synthesis slots
+@@ -255,8 +256,9 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired);
+ int tts_engine_active(const TtsEngine * e);
+ 
+ // Give back what requests running together added: their graphs, caches
+-// and codec lanes. Only while no slot is active.
+-void tts_engine_trim(TtsEngine * e);
++// and codec lanes. Only while no slot is active. True when there was
++// something to give back.
++bool tts_engine_trim(TtsEngine * e);
+ 
+ // Seconds of streamed audio that the request with the least has not played yet, for a player that starts at its first
+ // chunk. Large when no request streams.
+diff --git a/src/qwen.cpp b/src/qwen.cpp
+index e8ed1f8..785f178 100644
+--- a/src/qwen.cpp
++++ b/src/qwen.cpp
+@@ -25,9 +25,11 @@
+ #include "timer.h"
+ #include "version.h"
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <cctype>
+ #include <chrono>
++#include <climits>
+ #include <condition_variable>
+ #include <cstdarg>
+ #include <cstdio>
+@@ -292,7 +294,6 @@ static qt_status qt_extract_voice_ref_run(qt_context * q, RefJob * job) {
+             Timer t_spk_load;
+             if (!speaker_encoder_weights_load(&q->pt.speaker_encoder, q->pt.gguf_talker, q->pt.backend) ||
+                 q->pt.speaker_encoder.weight_buf == NULL) {
+-                q->pt.has_speaker_encoder = false;
+                 qt_set_error("qt_extract_voice_ref: speaker encoder load failed");
+                 return QT_STATUS_GENERATE_FAILED;
+             }
+@@ -377,6 +378,8 @@ static const double MM_REF_LEAD_S = 0.5;
+ static void qt_worker(qt_context * q) {
+     TtsEngine *                  e = tts_engine_new(&q->pt, &q->tok);
+     std::vector<TtsJob *>        retired;
++    // An extraction or a job that found no room beside the running requests waits until fewer run than then.
++    int                          ref_wait = INT_MAX, job_wait = INT_MAX;
+     std::unique_lock<std::mutex> lk(q->mu);
+     for (;;) {
+         const auto work = [&] { return q->stop || !q->queue.empty() || !q->ref_queue.empty(); };
+@@ -393,7 +396,7 @@ static void qt_worker(qt_context * q) {
+             // until every streamed answer has MM_REF_LEAD_S of audio that its
+             // player has not reached, at most 1 s (a card slower than real
+             // time never gets there).
+-            while (!q->ref_queue.empty() &&
++            while (!q->ref_queue.empty() && tts_engine_active(e) < ref_wait &&
+                    (tts_engine_lead(e) >= MM_REF_LEAD_S || q->ref_queue.front()->queued.ms() >= 1000)) {
+                 RefJob * r = q->ref_queue.front();
+                 q->ref_queue.pop_front();
+@@ -416,7 +419,15 @@ static void qt_worker(qt_context * q) {
+                 if (r->status != QT_STATUS_OK) {
+                     r->error = qt_last_error();
+                 }
++                // No room: again once a running request ends, or now if idle memory could be given back.
++                const bool later = r->status != QT_STATUS_OK &&
++                                   (tts_engine_active(e) > 0 || tts_engine_trim(e));
+                 lk.lock();
++                ref_wait = later ? std::max(tts_engine_active(e), 1) : INT_MAX;
++                if (later) {
++                    q->ref_queue.push_front(r);
++                    break;
++                }
+                 r->done = true;
+                 q->cv_done.notify_all();
+             }
+@@ -424,12 +435,19 @@ static void qt_worker(qt_context * q) {
+             // each one stalls the active slots for one prefill.
+             // None while an extraction waits: a new answer has nothing ahead.
+             while (q->ref_queue.empty() && !q->queue.empty() && tts_engine_active(e) < q->pt.max_batch &&
+-                   tts_engine_has_room(e)) {
++                   tts_engine_active(e) < job_wait && tts_engine_has_room(e)) {
+                 TtsJob * j = q->queue.front();
+                 q->queue.pop_front();
+                 lk.unlock();
+                 const bool admitted = tts_engine_admit(e, j);
++                // Refused for want of memory only: any other failure would be the same alone.
++                const bool later = !admitted && j->no_room && (tts_engine_active(e) > 0 || tts_engine_trim(e));
+                 lk.lock();
++                job_wait = later ? std::max(tts_engine_active(e), 1) : INT_MAX;
++                if (later) {
++                    q->queue.push_front(j);
++                    break;
++                }
+                 if (!admitted) {
+                     j->done = true;
+                     q->cv_done.notify_all();
+diff --git a/src/talker-decode-graph.h b/src/talker-decode-graph.h
+index a0a35e6..0742cda 100644
+--- a/src/talker-decode-graph.h
++++ b/src/talker-decode-graph.h
+@@ -15,7 +15,7 @@
+ struct TalkerDecodeGraph {
+     struct ggml_context *    ctx     = nullptr;
+     struct ggml_cgraph *     gf      = nullptr;
+-    ggml_gallocr_t           galloc  = nullptr;
++    uint64_t generation = 0;  // of the scratch buffer it was allocated in
+     struct ggml_tensor *     ids_in  = nullptr;  // [(1 + n_acoustic) * N] i32, group major: g * N + slot
+     struct ggml_tensor *     overlay = nullptr;  // [hidden, N] f32
+     struct ggml_tensor *     pos_in  = nullptr;  // [N] i32
+@@ -31,10 +31,6 @@ struct TalkerDecodeGraph {
+ };
+ 
+ static void talker_decode_graph_free(TalkerDecodeGraph * tg) {
+-    if (tg->galloc) {
+-        ggml_gallocr_free(tg->galloc);
+-        tg->galloc = nullptr;
+-    }
+     if (tg->ctx) {
+         ggml_free(tg->ctx);
+         tg->ctx = nullptr;
+diff --git a/src/talker-forward.h b/src/talker-forward.h
+index 8864f4d..629f5a6 100644
+--- a/src/talker-forward.h
++++ b/src/talker-forward.h
+@@ -41,6 +41,7 @@
+ #include "ggml-backend.h"
+ #include "ggml.h"
+ #include "graph-arena.h"
++#include "graph-scratch.h"
+ #include "kv-cache.h"
+ #include "qt-error.h"
+ #include "talker-decode-graph.h"
+@@ -618,6 +619,7 @@ static struct ggml_tensor * talker_layer_forward_batch(struct ggml_context * ctx
+ // and masks stay plain inputs re-uploaded before every replay since
+ // each slot's n_past moves every step.
+ static bool talker_decode_graph_build(const TalkerWeights *        tw,
++                                      GraphScratch *               scratch,
+                                       KVCache *                    kv,
+                                       ggml_backend_t               backend,
+                                       struct ggml_tensor *         hidden_bridge,
+@@ -692,15 +694,15 @@ static bool talker_decode_graph_build(const TalkerWeights *        tw,
+     ggml_build_forward_expand(gf, logits);
+     ggml_build_forward_expand(gf, bridge_cpy);
+ 
+-    tg->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+-    if (!tg->galloc || !ggml_gallocr_alloc_graph(tg->galloc, gf)) {
++    if (!graph_scratch_alloc(scratch, backend, gf)) {
+         qt_log(QT_LOG_ERROR, "[TalkerForward] FATAL: decode graph allocation failed");
+         talker_decode_graph_free(tg);
+         return false;
+     }
+ 
+-    tg->gf      = gf;
+-    tg->ids_in  = ids_in;
++    tg->generation = scratch->generation;
++    tg->gf         = gf;
++    tg->ids_in     = ids_in;
+     tg->overlay = overlay;
+     tg->pos_in  = pos_in;
+     tg->rows_in = rows_in;
+@@ -725,6 +727,7 @@ static bool talker_decode_graph_build(const TalkerWeights *        tw,
+ // out->logits_last as [vocab, N] column blocks; read_hidden_host pulls
+ // the bridge back as [hidden, N] for dump paths.
+ static bool talker_forward_decode(const TalkerWeights *            tw,
++                                  GraphScratch *                   scratch,
+                                   KVCache *                        kv,
+                                   ggml_backend_t                   backend,
+                                   std::vector<TalkerDecodeGraph> & graphs,
+@@ -767,10 +770,10 @@ static bool talker_forward_decode(const TalkerWeights *            tw,
+     const int n_kv_pad   = kv_pad_raw < kv->max_seq_len ? kv_pad_raw : kv->max_seq_len;
+ 
+     TalkerDecodeGraph * tg = &graphs[(size_t) ((n_kv_pad + 255) / 256 - 1)];
+-    if (tg->ctx && (tg->N != N || tg->kv_gen != kv->generation)) {
++    if (tg->ctx && (tg->N != N || tg->kv_gen != kv->generation || tg->generation != scratch->generation)) {
+         talker_decode_graph_free(tg);
+     }
+-    if (!tg->ctx && !talker_decode_graph_build(tw, kv, backend, hidden_bridge, acoustic_embd, n_acoustic, n_kv_pad, N,
++    if (!tg->ctx && !talker_decode_graph_build(tw, scratch, kv, backend, hidden_bridge, acoustic_embd, n_acoustic, n_kv_pad, N,
+                                                use_flash_attn, clamp_fp16, tg)) {
+         return false;
+     }

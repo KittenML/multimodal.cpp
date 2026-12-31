@@ -1,6 +1,7 @@
 // Changing a stored result (amend in tools/multimodal/ui/app.js), against a store that does with pictures what WebKit's does.
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import "./english_test.mjs";
 
 const app = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
 

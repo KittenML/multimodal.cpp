@@ -202,6 +202,9 @@ def check_speech_only(port):
     # A text to align belongs to the whole recording.
     refused = json.loads(post(port, [recording], vad="true", control='{"align_text": "Hello."}', status=400))
     assert refused["error"]["param"] == "align_text", refused
+    # So does a reference transcript: each stretch would be given all of it.
+    refused = json.loads(post(port, [recording], vad="true", control='{"reference_transcript": "Hello."}', status=400))
+    assert refused["error"]["param"] == "reference_transcript", refused
 
 
 def check_turns(port):

@@ -38,6 +38,29 @@ def check_memory_peak(model, tag, target, peak):
         raise ValueError(f"{model}:{tag}: invalid {target} minimum_gb")
 
 
+def check_kitten_voices(manifests, root):
+    """The GGUF runner refuses a voice that its own list lacks, so that list and the catalog's must agree."""
+    source = (root / "models/ggml_tts/plugin.cc").read_text()
+    listed = re.search(r"kitten_voices\{(.*?)\};", source, re.S)
+    names = re.findall(r'"(\w+)"', listed[1]) if listed else []
+    for tag, precision in manifests["kitten-tts-2-gguf"]["precisions"].items():
+        if sorted(names) != sorted(precision.get("voices", [])) or names[:1] != ["Bruno"]:
+            raise ValueError(f"kitten-tts-2-gguf:{tag}: the catalog's voices differ from the ggml_tts plugin's")
+
+
+def check_kitten_tags(manifest, root):
+    """The page and the CLI name the tags of the catalog, so both runners must know exactly those."""
+    listed = sorted(tag[1:-1] for tag in manifest["text_tags"] if tag != "(((word)))")
+    native = re.findall(r'U"([a-z]+)"', (root / "models/kitten_tts/kt2n/src/textplan/spans.cc").read_text())
+    patch = (root / "models/ggml_tts/sdk-kitten2-expression.patch").read_text()
+    gguf = re.findall("[a-z]+", re.search(r'regex tag\(R"\((.*)\)"', patch)[1])
+    if sorted(native) != listed or sorted(gguf) != listed:
+        raise ValueError("kitten-tts-2-gguf: the catalog's text_tags differ from a runner's")
+    # A tag counts for the whole request, so a long text is asked once and not chunk by chunk.
+    if "+        const bool expressive = has_expression(request.text_input->text);" not in patch:
+        raise ValueError("kitten-tts-2-gguf: the GGUF runner no longer looks for tags in the whole request")
+
+
 def check_gpu_packages(manifests, packaging, sources):
     """What the catalog offers on a GPU needs a GPU runner with that plugin in the package, not only the CPU runner."""
     systems = {"linux-x64": "linux-x86_64", "macos-arm64": "darwin-arm64", "windows-x64": "windows"}
@@ -82,6 +105,46 @@ def check_cpu_defaults(model, precisions):
         general = [tag for tag in offered if "cpu" in precisions[tag]["default_on"]]
         if offered and name not in own and len(general) != 1:
             raise ValueError(f"{model}: {name} needs one CPU default, not {general}; see cpu_default_platforms")
+
+
+def bits(tag):
+    """How wide a precision's weights are, by its name; 0 when the name does not say."""
+    if tag == "ternary":
+        return 2
+    found = re.match(r"(?:int|i?q|nf|nvfp|fp|bf|f)(\d+)", tag)
+    return int(found[1]) if found else 0
+
+
+# An estimate that lists a narrower precision with more memory than a wider one needs a reason here.
+MEMORY_ORDER_NOTES = {
+    ("chatterbox-turbo", "rocm", "f16", "f32"): "f16 is not measured on an AMD card",
+    ("minimax-h3-image", "cuda", "q8_0", "bf16"): "bf16 is kept in 13 bits a value on these cards, q8_0 is not; q8_0 "
+                                                  "is not measured, its licence bars the places of our test cards",
+    ("qwen-image-2.1-turbo", "cpu", "bf16", "f32"): "most of the resident peak is mapped weights that can be dropped",
+    ("wan2.2-ti2v-5b", "metal", "q4_k", "q8_0"): "q4_k has no Metal figure and shows the one for all devices; q8_0 was "
+                                                 "measured with a clip of 9 frames",
+}
+
+
+def check_memory_order(manifests):
+    """A hint sends people to a precision with less memory, so a guessed figure must not turn the order around."""
+    odd = set()
+    for manifest in manifests.values():
+        rows = {}
+        for tag, precision in manifest.get("precisions", {}).items():
+            peaks = precision.get("memory_by_backend", {})
+            for backend in {*precision.get("backends", []), *peaks}:
+                peak = peaks.get(backend, precision)
+                if bits(tag) and peak.get("memory_gb"):
+                    rows.setdefault(backend, []).append((bits(tag), tag, peak["memory_gb"], peak["memory_gb_source"]))
+        for backend, listed in rows.items():
+            odd.update((manifest["id"], backend, narrow[1], wide[1]) for narrow in listed for wide in listed
+                       if narrow[0] < wide[0] and narrow[2] > wide[2] and "estimate" in (narrow[3], wide[3]))
+    for row in sorted(odd - MEMORY_ORDER_NOTES.keys()):
+        raise ValueError("{}:{}: on {}, an estimate lists it with more memory than {}: measure both, or add the reason to "
+                         "MEMORY_ORDER_NOTES".format(row[0], row[2], row[1], row[3]))
+    for row in sorted(MEMORY_ORDER_NOTES.keys() - odd):
+        raise ValueError(f"MEMORY_ORDER_NOTES: {row} is in order now; remove its line")
 
 
 def check_manifests(manifests, checksums, runners_path):
@@ -170,7 +233,7 @@ def check_manifests(manifests, checksums, runners_path):
                 raise ValueError(f"{model}:{tag}: cpu_max_inflight was measured on linux-x86_64 only; "
                                  "measure latency and memory on the other CPU platforms first")
             for backend, peak in precision.get("memory_by_backend", {}).items():
-                if backend not in precision["backends"]:
+                if backend.removesuffix("-windows") not in precision["backends"]:
                     raise ValueError(f"{model}:{tag}: memory peak for unavailable backend {backend}")
                 check_memory_peak(model, tag, backend, peak)
             cuda_platforms = set(precision.get("backend_platforms", {}).get("cuda") or PLATFORMS)
@@ -329,6 +392,44 @@ def check_iphone_bf16(manifests):
                                  "and no default")
 
 
+def check_mac_defaults(manifests):
+    """What a 16 GB Mac takes by itself must fit there, or it warns about a model that runs. A model that reads weights
+    from the file when memory is short says in minimum_gb how little it needs."""
+    for model, manifest in manifests.items():
+        for tag, precision in manifest["precisions"].items():
+            memory = precision.get("memory_by_backend", {}).get("metal", precision)
+            needs = memory.get("minimum_gb", memory.get("memory_gb", 0))
+            # Ideogram's default text encoder is too large: docs/models/ideogram.md names a smaller one for such a Mac.
+            if "metal" in precision["default_on"] and needs > 16 * 2 / 3 and model != "ideogram-4.6-dev":
+                raise ValueError(f"{model}:{tag}: needs {needs} GiB, too much for the GPU of a 16 GB Mac")
+
+
+def check_mac_memory(manifests, sizes):
+    """No memory figure of a Mac may be smaller than the files that stay in its memory: a process footprint leaves out the
+    weights that Metal reads from the mapped file. minimum_gb is the one place that says how little a model needs which
+    reads weights from the file when memory is short."""
+    for model, manifest in manifests.items():
+        for tag, precision in manifest["precisions"].items():
+            memory = precision.get("memory_by_backend", {}).get("metal", precision).get("memory_gb", 0)
+            if "metal" not in precision["backends"] or memory <= 0:  # without a figure, the size of the files counts
+                continue
+            config = precision["server_config"]
+            metal = config.get("$backend", {}).get("metal", {})
+            options = {**config.get("options", {}), **metal.get("options", {})}
+            assets = {**config.get("assets", {}), **metal.get("assets", {})}
+            loaded = {value.removeprefix("$file:"): part for part, value in reversed(assets.items()) if isinstance(value, str)}
+            loaded = {file: part for file, part in loaded.items() if file in sizes} or dict.fromkeys(precision["files"], "")
+            # Packs of several files name a folder: there the file says what it is.
+            loaded = {file: "text" if part.startswith("text") or "text_encoder" in file else part for file, part in loaded.items()}
+            # Options that never load a part whole. A text encoder's word table, up to a tenth, always stays in the file.
+            text = 0 if any(options.get(name) for name in ("stream_text", "stream_text_weights", "text_encoder_offload")) else .9
+            share = {"text": text, "diffusion": 0 if options.get("dit_offload") else 1, "vae": 0 if options.get("vae_offload") else 1}
+            parts = [sizes[file] * share.get(part, 1) / 2**30 for file, part in loaded.items()]
+            held = max(parts) if options.get("stage_weights") else sum(parts)  # stage_weights: one part at a time
+            if memory < held * .99:
+                raise ValueError(f"{model}:{tag}: a Mac holds {held:.1f} GiB of files, more than its memory_gb {memory}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -353,6 +454,11 @@ def main():
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
+            check_memory_order(manifests)
+            check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
+            check_mac_memory({manifest["id"]: manifest for manifest in manifests.values()}, sizes)
+            check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)
+            check_kitten_tags(next(manifest for manifest in manifests.values() if manifest["id"] == "kitten-tts-2-gguf"), root)
         else:
             check_runner_configs(root, args.config.resolve(), manifests, checksums)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

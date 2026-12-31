@@ -25,6 +25,19 @@ def command(path, script):
     path.chmod(0o700)
 
 
+def nvidia_smi(path, *cards):
+    """A stand-in that lists these cards, each as (compute capability, MiB free, MiB in all), and notes what it is asked."""
+    kinds = "\\n".join(kind for kind, _, _ in cards)
+    rows = "\\n".join(f"GPU-{slot}, {free}, {total}, GPU" for slot, (_, free, total) in enumerate(cards))
+    command(path, f"""echo "$1" >> "$0.asked"
+case "$1" in
+    --query-gpu=compute_cap) printf '{kinds}\\n' ;;
+    --query-gpu=uuid,memory.free,memory.total,name) printf '{rows}\\n' ;;
+    *) exit 1 ;;
+esac
+""")
+
+
 @contextmanager
 def reject_downloads():
     # These tests need an immediate final download error after architecture/memory
@@ -63,7 +76,7 @@ def cpu_for_missing_precisions(root, catalog, env, check, gpu, binary):
     check(["pull", "parakeet:q8_0"], 3, started)
     refused = f"parakeet:bf16 is not available on {gpu}"
     check(["pull", "parakeet:bf16", "--device", gpu.lower()], 2, refused)
-    if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < 100e9 and gpu == "CUDA":  # the files are 134 GB
+    if gpu == "CUDA":  # too large for the main memory that main() gives this test
         for precision in ("f32", "f16"):
             check(["pull", f"ltx-2.5:{precision}"], 2, f"ltx-2.5:{precision} is not available on CUDA",
                   "available here: q8_0 (default), bf16, q4_k")
@@ -199,12 +212,7 @@ def main(binary, catalog, hip, backend="cpu"):
     hip = Path(hip).resolve()
     with tempfile.TemporaryDirectory(prefix="multimodal-gpu-") as temp, reject_downloads() as endpoint:
         root = Path(temp)
-        command(root / "nvidia-smi", """case "$1" in
-    --query-gpu=compute_cap) printf '7.5\\n8.9\\n' ;;
-    --query-gpu=memory.free,memory.total) printf '15258, 16380\\n24576, 24576\\n' ;;
-    *) exit 1 ;;
-esac
-""")
+        nvidia_smi(root / "nvidia-smi", ("7.5", 15258, 16380), ("8.9", 24576, 24576))
         command(
             root / "rocminfo",
             "printf 'Name: AMD CPU\\nName: gfx1030\\nName: gfx1102:sramecc+:xnack-\\n"
@@ -220,9 +228,13 @@ esac
             no_proxy="127.0.0.1,localhost",
             PATH=str(root) + os.pathsep + os.environ.get("PATH", ""),
             LD_LIBRARY_PATH=str(hip.parent),
-            MULTIMODAL_SYSTEM_ROOT=str(root / "system"),  # an empty one: this computer's own GPUs are not looked at
+            MULTIMODAL_TEST_CUDA_ORDER="GPU-0,GPU-1",
+            MULTIMODAL_SYSTEM_ROOT=str(root / "system"),  # this computer's own GPUs are not looked at
         )
         env.pop("HF_TOKEN", None)
+        memory = root / "system/sys/fs/cgroup/memory.max"  # main memory: the same on every computer
+        memory.parent.mkdir(parents=True)
+        memory.write_text(f"{8 << 30}\n")
 
         def check(args, code, message, hint=None, warning=None, note=None):
             started = time.monotonic()
@@ -251,7 +263,7 @@ esac
                 ["run", "vieneu", "hello", "--device", "cuda:0"],
                 2,
                 "vieneu:bf16 requires CUDA compute capability 8.0+; cuda:0 has 7.5",
-                "try vieneu:int8 --device cpu",
+                "try vieneu:bf16 --device cuda:1 or vieneu:int8 --device cpu",
             )
             # A shared pack may have distinct architecture floors in the Linux and Windows packages.
             scoped_catalog = root / "platform-catalog"
@@ -265,7 +277,7 @@ esac
             env["MULTIMODAL_CATALOG_DIR"] = str(scoped_catalog)
             check(["run", "vieneu", "hello", "--device", "cuda:0"], 2,
                   "vieneu:bf16 requires CUDA compute capability 8.9+; cuda:0 has 7.5",
-                  "try vieneu:int8 --device cpu")
+                  "try vieneu:bf16 --device cuda:1 or vieneu:int8 --device cpu")
             check(["run", "vieneu", "--device", "cuda:1"], 1, "vieneu-v3-turbo needs text to speak")
             # A platform default tested up to some GPU gives way to the general default on a newer one.
             model_path = catalog / "kitten-tts-2-gguf.json"
@@ -309,7 +321,7 @@ esac
                 ["run", "ltx-2.5:q8_0", "a kite", "--device", device],
                 3,
                 "could not download '",
-                warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)",
+                warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload 8GB)",
             )
             # LTX streams its weights by default, so `pull` does not judge the card by the estimate.
             check(["pull", "ltx-2.5:q8_0", "--device", device], 3, "could not download '")
@@ -326,13 +338,13 @@ esac
                 ["pull", "ltx-2.5:q8_0", "--device", device],
                 3,
                 "could not download '",
-                warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB (try ltx-2.5:q4_k or --offload auto)"
+                warning="ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB (try ltx-2.5:q4_k or --offload 8GB)"
                 if backend == "cuda" else None,
             )
             env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
             cpu_for_missing_precisions(root, catalog, env, check, "CUDA" if backend == "cuda" else "ROCm", binary)
         if backend == "cuda":
-            # A model whose runner has nothing to offload is not told to use --offload auto.
+            # A model whose runner has nothing to offload is not told to use --offload.
             full = root / "full-catalog"
             full.mkdir()
             speech = json.loads((catalog / "chatterbox-turbo-clone.json").read_text())
@@ -363,15 +375,60 @@ esac
                  "--steps", "20", "--seed", "42", "-o", str(root / "kite.mp4")],
                 3,
                 "could not download '",
-                warning="wan2.2-ti2v-5b:mixed needs about 24 GB and this GPU has 16 GB free (try wan2.2-ti2v-5b:q4_k or --offload auto)",
+                warning="wan2.2-ti2v-5b:mixed needs about 24 GB and this GPU has 16 GB free (try wan2.2-ti2v-5b:q4_k or --offload 8GB)",
             )
 
+        hidden_gpu(root, catalog, env, check, binary)
         # Last: these download, or stand in another nvidia-smi.
         if sys.platform == "linux":
             gpu_without_a_driver(root, env, check, backend, binary)
         large_download_asks_first(env, binary)
         if backend == "cuda":
             default_precision_fits_the_card(root, catalog, env, check, binary)
+
+
+def hidden_gpu(root, catalog, env, check, binary):
+    """A list that hides every GPU leaves the work to the processor, once a driver that runs has said that it does."""
+    only = root / "gpu-only-catalog"  # a model that this computer's processor cannot run
+    only.mkdir()
+    model = json.loads((catalog / "kokoro.json").read_text())
+    for precision in model["precisions"].values():
+        precision["cpu_platforms"] = ["android-arm64"]
+    (only / "kokoro.json").write_text(json.dumps(model))
+    system = root / "hidden"
+    driver = system / "dev/kfd"
+    driver.parent.mkdir(parents=True)
+    fetching = "could not download '"
+    saved = dict(env)
+    for backend, name in (("cuda", "CUDA_VISIBLE_DEVICES"), ("rocm", "HIP_VISIBLE_DEVICES")):
+        env.update({"MULTIMODAL_TEST_BACKEND": backend, name: "-1", "MULTIMODAL_SYSTEM_ROOT": str(system),
+                    "PATH": str(system) + os.pathsep + env["PATH"], "MULTIMODAL_TEST_CUDA_ORDER": ""})
+        # Without a driver CUDA and HIP count no GPU either, whatever the list says: the GPU stays the choice, also in a
+        # server that is running when the driver starts.
+        command(system / "nvidia-smi", "exit 9\n")
+        for args in (["pull", "kokoro"], ["run", "kokoro", "Hello"], ["run", "kokoro", "Hello", "--device", backend]):
+            check(args, 3, fetching)
+        with serving(binary, env, []) as call:
+            for _ in range(2):
+                listed = next(entry for entry in call("GET", "/v1/models")["data"] if entry["id"] == "kokoro")
+                assert listed["device"] == backend + ":0", listed["device"]
+                command(system / "nvidia-smi", "echo GPU-one\n")
+                driver.touch()
+        if backend == "rocm":  # a HIP that fails has not said that there is no GPU
+            env[name] = "broken"
+            check(["run", "kokoro", "Hello"], 3, fetching)
+            env[name] = "-1"
+        why = f'no graphics card is visible with {name}="-1"'
+        for args in (["pull", "kokoro"], ["run", "kokoro", "Hello"]):
+            check(args, 3, fetching, note=f"kokoro:f32 runs on the CPU: {why}")
+        for device in (backend, backend + ":1"):
+            check(["run", "kokoro", "Hello", "--device", device], 2, why, "change that setting or use --device cpu")
+        check(["pull", "kokoro", "--device", backend], 3, fetching)  # a download needs no GPU
+        env["MULTIMODAL_CATALOG_DIR"] = str(only)
+        check(["run", "kokoro", "Hello"], 2, f"kokoro is not available on CPU, and {why}", "change that setting to use the GPU")
+        driver.unlink()
+        env.clear()
+        env.update(saved)
 
 
 def gpu_without_a_driver(root, env, check, backend, binary):
@@ -417,6 +474,16 @@ def gpu_without_a_driver(root, env, check, backend, binary):
                   note="nvidia-smi fails or does not answer here; run it to see why" if backend == "cuda" else
                   "the NVIDIA GPU here is not used: nvidia-smi fails or does not answer, run it to see why "
                   "(--device cpu hides this)")
+        if backend == "cuda":  # `run` asks for the card's kind, and once for the rest: a warning goes by what is free now
+            smi = broken / "nvidia-smi"
+            asked = Path(f"{smi}.asked")
+            video = ["run", "ltx-2.5:q8_0", "a kite"]
+            for free, warning in ((8000, "ltx-2.5:q8_0 needs about 30 GB and this GPU has 8.4 GB free "
+                                         "(try ltx-2.5:q4_k or --offload 8GB)"), ("[N/A]", None)):
+                nvidia_smi(smi, ("8.9", free, 24576))
+                check(video, 3, "could not download '", warning=warning)
+                assert len(asked.read_text().splitlines()) == 2, asked.read_text()
+                asked.unlink()
         # Without the driver in a container, --gpus all alone cannot help: the host has none loaded.
         loaded.unlink()
         command(broken / "nvidia-smi", "exit 9\n")
@@ -435,12 +502,12 @@ def gpu_without_a_driver(root, env, check, backend, binary):
 
 
 @contextmanager
-def serving(binary, env):
-    """A `multimodal serve` on cuda:0, and a call to its HTTP API."""
+def serving(binary, env, device=("--device", "cuda:0")):
+    """A `multimodal serve` on that device, and a call to its HTTP API."""
     with socket.socket() as free_port:
         free_port.bind(("127.0.0.1", 0))
         port = free_port.getsockname()[1]
-    server = subprocess.Popen([binary, "serve", "--port", str(port), "--device", "cuda:0"], env=env,
+    server = subprocess.Popen([binary, "serve", "--port", str(port), *device], env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     opener = build_opener(ProxyHandler({}))
 
@@ -517,7 +584,7 @@ def default_precision_fits_the_card(root, catalog, env, check, binary):
     """A card too small for the default takes q8_0 and says so. Nobody who worked before gets another model."""
     fetching = "could not download '"
     picked = ("picked qwen-image-2.1:q8_0: bf16 needs about 18 GB and this GPU has {} free "
-              "(to use it anyway: qwen-image-2.1:bf16 --offload auto)")
+              "(to use it anyway: qwen-image-2.1:bf16)")
     release = json.loads((catalog.parents[1] / "tools/gguf-release.json").read_text())
     files = root / "cache/models" / release["repository"] / release["revision"]
     precisions = json.loads((catalog / "qwen-image-2.1.json").read_text())["precisions"]
@@ -531,12 +598,7 @@ def default_precision_fits_the_card(root, catalog, env, check, binary):
         return [name for name in precisions[tag]["files"] if not (files / name).exists()]
 
     def card(free, total):  # MiB
-        command(root / "nvidia-smi", f"""case "$1" in
-    --query-gpu=compute_cap) echo 8.9 ;;
-    --query-gpu=memory.free,memory.total) echo '{free}, {total}' ;;
-    *) exit 1 ;;
-esac
-""")
+        nvidia_smi(root / "nvidia-smi", ("8.9", free, total))
 
     def run(*args):
         return subprocess.run([binary, *args, "--device", "cuda:0"], env=env, stdin=subprocess.DEVNULL,
@@ -558,13 +620,23 @@ esac
     keeps_bf16("run", "qwen-image-2.1", "a kite", "--offload", "auto", "-o", str(root / "kite.png"))
     card(10000, 24576)  # another program fills the card, and nothing is downloaded yet
     check(["pull", "qwen-image-2.1", "--device", "cuda:0"], 3, fetching, note=picked.format("10 GB"))
-    # --offload streams the default, whatever else is downloaded.
-    downloaded("q8_0")
-    for index in ("cuda:0", "cuda:1"):
-        result = subprocess.run(
-            [binary, "run", "qwen-image-2.1", "a kite", "--offload", "auto", "-o", str(root / "kite.png"), "--device", index],
-            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
-        assert result.returncode == 3 and "picked " not in result.stderr, (index, result)
+    # What is downloaded is used before the default, or its stand-in for this card, is downloaded: also where bf16 fits or
+    # could stream. `pull` still gets bf16.
+    kite = ["qwen-image-2.1", "a kite", "-o", str(root / "kite.png"), "--device"]
+    using = "using {}, which is downloaded; the default is {}".format
+    for only, args, note in (("f32", ["run", *kite, "cuda:0"], picked.format("10 GB")),  # larger: it may not fit
+                             ("f32", ["run", *kite, "cuda:1"], None),
+                             ("q4_k", ["run", *kite, "cuda:0"], using("q4_k", "bf16")),
+                             ("q8_0", ["run", *kite, "cuda:0", "--offload", "auto"], using("q8_0", "bf16")),
+                             ("q8_0", ["run", *kite, "cuda:1"], using("q8_0", "bf16")),
+                             ("q8_0", ["run", *kite, "cuda:0"], picked.format("10 GB")),
+                             ("q8_0", ["run", "qwen-image-2.1:bf16", *kite[1:], "cuda:1"], None),
+                             ("q8_0", ["pull", "qwen-image-2.1", "--device", "cuda:1"], None)):
+        downloaded(only)
+        result = subprocess.run([binary, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        assert result.returncode == 3, (args, result)  # the stand-in is no real file, so it is fetched again
+        notes = [line for line in result.stderr.splitlines() if line.startswith("note ")]
+        assert notes == ([f"note     {note}"] if note else []), (args, result)
     # Removal does not look at the card: without a precision it is the published default, never the downloaded q8_0.
     q8_0 = files / "Qwen-Image-2.1-GGUF/q8_0/transformer.gguf"
     result = run("rm", "qwen-image-2.1")

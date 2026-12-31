@@ -1,0 +1,118 @@
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -19,6 +19,7 @@
+ #include "talker-forward.h"
+ #include "timer.h"
+ 
++#include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -535,6 +536,8 @@ struct TtsSlot {
+     // -1 for buffered and wav slots.
+     bool                              streaming;
+     int                               codec_set;
++    int64_t                           streamed;     // samples sent to on_chunk
++    Timer                             first_chunk;  // restarted when the first of them leaves
+     std::vector<std::vector<int32_t>> all_codes;
+ 
+     bool      finished;
+@@ -625,6 +628,17 @@ void tts_engine_trim(TtsEngine * e) {
+     }
+ }
+ 
++double tts_engine_lead(const TtsEngine * e) {
++    double lead = 1e9;
++    for (const TtsSlot & s : e->slots) {
++        if (s.streaming) {
++            const double played = s.streamed > 0 ? s.first_chunk.ms() / 1e3 : 0.0;
++            lead                = std::min(lead, (double) s.streamed / TOKENIZER_SAMPLE_RATE - played);
++        }
++    }
++    return lead;
++}
++
+ bool tts_engine_has_room(const TtsEngine * e) {
+     const KVCache & kv   = e->pt->talker_kv;
+     const int       sets = (int) e->slots.size() + 1;
+@@ -699,6 +713,10 @@ static bool tts_engine_codec_flush(TtsEngine * e) {
+             }
+             TtsSlot *                    s = tts_engine_codec_lane_slot(e, m);
+             const struct qt_tts_params * p = s->job->params;
++            if (s->streamed == 0) {
++                s->first_chunk.reset();
++            }
++            s->streamed += T * hop;
+             if (!p->on_chunk(e->codec_outs[(size_t) m], T * hop, p->on_chunk_user_data)) {
+                 qt_log(QT_LOG_INFO, "[Pipeline] on_chunk callback aborted the synthesis (lane %d)", m);
+                 s->finished   = true;
+@@ -887,6 +905,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+     s.has_frame        = false;
+     s.streaming        = (params->on_chunk != NULL);
+     s.codec_set        = -1;
++    s.streamed         = 0;
+     s.finished         = false;
+     s.fin_status       = QT_STATUS_OK;
+     s.perf             = {};
+diff --git a/src/pipeline-tts.h b/src/pipeline-tts.h
+--- a/src/pipeline-tts.h
++++ b/src/pipeline-tts.h
+@@ -258,6 +258,10 @@ int tts_engine_active(const TtsEngine * e);
+ // and codec lanes. Only while no slot is active.
+ void tts_engine_trim(TtsEngine * e);
+ 
++// Seconds of streamed audio that the request with the least has not played yet, for a player that starts at its first
++// chunk. Large when no request streams.
++double tts_engine_lead(const TtsEngine * e);
++
+ // True when one more slot may join: the first always may, a further one
+ // only while the device has room for 1.5 times every slot's longest talker cache plus
+ // 512 MiB and 256 MiB per slot of working buffers. A request that finds no room waits for
+diff --git a/src/qwen.cpp b/src/qwen.cpp
+--- a/src/qwen.cpp
++++ b/src/qwen.cpp
+@@ -54,6 +54,7 @@ struct RefJob {
+     qt_status             status;
+     std::string           error;
+     bool                  done;
++    Timer                 queued;
+ };
+ 
+ // Internal definition of the opaque handle. C++ types are fine here
+@@ -364,6 +365,9 @@ static qt_status qt_extract_voice_ref_run(qt_context * q, RefJob * job) {
+     }
+ }
+ 
++// Audio a streamed answer holds ahead of playback before an extraction may stall it, seconds.
++static const double MM_REF_LEAD_S = 0.5;
++
+ // Compute worker: the single thread that touches the backend on this
+ // handle. Sleeps until work arrives, then drains pending extractions at
+ // a frame boundary, admits queued jobs into free slots and steps the
+@@ -385,8 +389,12 @@ static void qt_worker(qt_context * q) {
+         }
+         while (!q->queue.empty() || !q->ref_queue.empty() || tts_engine_active(e) > 0) {
+             // Extractions run between two frames: they stall the active
+-            // slots for one extraction and never split a frame.
+-            while (!q->ref_queue.empty()) {
++            // slots for one extraction and never split a frame. So one waits
++            // until every streamed answer has MM_REF_LEAD_S of audio that its
++            // player has not reached, at most 1 s (a card slower than real
++            // time never gets there).
++            while (!q->ref_queue.empty() &&
++                   (tts_engine_lead(e) >= MM_REF_LEAD_S || q->ref_queue.front()->queued.ms() >= 1000)) {
+                 RefJob * r = q->ref_queue.front();
+                 q->ref_queue.pop_front();
+                 lk.unlock();
+@@ -414,7 +422,9 @@ static void qt_worker(qt_context * q) {
+             }
+             // Admit up to max_batch: joins happen at frame boundaries,
+             // each one stalls the active slots for one prefill.
+-            while (!q->queue.empty() && tts_engine_active(e) < q->pt.max_batch && tts_engine_has_room(e)) {
++            // None while an extraction waits: a new answer has nothing ahead.
++            while (q->ref_queue.empty() && !q->queue.empty() && tts_engine_active(e) < q->pt.max_batch &&
++                   tts_engine_has_room(e)) {
+                 TtsJob * j = q->queue.front();
+                 q->queue.pop_front();
+                 lk.unlock();

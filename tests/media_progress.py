@@ -1,4 +1,4 @@
-"""An image request with "stream": true reports every step and then the same images as a request without it."""
+"""An image request with "stream": true reports the start of the first step, the end of every step and then the same images as a request without it."""
 
 import base64
 import http.client
@@ -49,7 +49,7 @@ def main(server):
 
             for path, name, more in ((IMAGES, "image_generation", {}), (EDITS, "image_edit", {"image": "aGk="})):
                 *steps, last = events(port, path, prompt="a kite", steps=3, **more)
-                assert steps == [{"type": name + ".progress", "step": n, "steps": 3} for n in (1, 2, 3)], steps
+                assert steps == [{"type": name + ".progress", "step": n, "steps": 3} for n in (0, 1, 2, 3)], steps
                 assert last["type"] == name + ".completed" and last["b64_json"] == whole["image_b64"], last
                 assert last["effective"] == whole["effective"] and "image_b64" not in last, last
 
@@ -61,13 +61,13 @@ def main(server):
             assert pictures == [(b"a kite 7", 7), (b"a kite 8", 8), (b"a kite 9", 9)], several
             assert several["image_b64"] == several["data"][0]["b64_json"] and several["effective"]["seed"] == 7, several
             received = events(port, IMAGES, prompt="a kite", steps=2, n=3, seed=7)
-            assert [(event["step"], event["steps"]) for event in received[:6]] == [(n, 6) for n in range(1, 7)], received
-            assert [(event["b64_json"], event["seed"], event["effective"]["seed"]) for event in received[6:]] == [
+            assert [(event["step"], event["steps"]) for event in received[:7]] == [(n, 6) for n in range(7)], received
+            assert [(event["b64_json"], event["seed"], event["effective"]["seed"]) for event in received[7:]] == [
                 (item["b64_json"], item["seed"], item["seed"]) for item in several["data"]], received
             previewed = events(port, IMAGES, prompt="a kite", steps=2, n=3, seed=7, preview=True)
-            assert [(event["step"], event["steps"]) for event in previewed[:6]] == [(n, 6) for n in range(1, 7)], previewed
-            assert all(base64.b64decode(event["preview_b64"]) == b"test preview" for event in previewed[:6]), previewed
-            assert [event["b64_json"] for event in previewed[6:]] == [item["b64_json"] for item in several["data"]], previewed
+            assert [(event["step"], event["steps"]) for event in previewed[:7]] == [(n, 6) for n in range(7)], previewed
+            assert all(base64.b64decode(event["preview_b64"]) == b"test preview" for event in previewed[1:7]), previewed
+            assert [event["b64_json"] for event in previewed[7:]] == [item["b64_json"] for item in several["data"]], previewed
             assert all("preview_b64" not in event for event in received), received
             for path, body in ((IMAGES, {"preview": True}), (IMAGES, {"preview": "yes", "stream": True}),
                                (EDITS, {"preview": True, "stream": True})):
@@ -79,7 +79,7 @@ def main(server):
                 status, _, response = post(port, IMAGES, prompt="a kite", image=image, stream=True, preview=True)
                 assert status == 400 and json.loads(response.read())["error"]["param"] == "preview", status
             empty_reference = events(port, IMAGES, prompt="a kite", steps=1, image=[], preview=True)
-            assert empty_reference[0]["preview_b64"] == previewed[0]["preview_b64"], empty_reference
+            assert empty_reference[1]["preview_b64"] == previewed[1]["preview_b64"], empty_reference
             without_preview = events(port, IMAGES, prompt="a kite", steps=1, image=[reference], preview=False)
             assert without_preview[-1]["b64_json"] == whole["image_b64"], without_preview
 
@@ -96,21 +96,21 @@ def main(server):
             for body, code in (({"prompt": ""}, 400), ({"prompt": "x", "stream": "yes"}, 400), ({"prompt": "fail 0"}, 500)):
                 status, kind, response = post(port, IMAGES, **{"stream": True, **body})
                 assert (status, kind) == (code, "application/json"), (body, status, response.read())
-            first, error = events(port, IMAGES, prompt="fail 1")
-            assert first["step"] == 1 and error["type"] == "error", error
+            *steps, error = events(port, IMAGES, prompt="fail 1")
+            assert [event["step"] for event in steps] == [0, 1] and error["type"] == "error", error
             assert error["error"]["message"] == "the test image failed", error
 
             # A large result comes in pieces, so that a slow reader is never one long write behind.
             _, _, response = post(port, IMAGES, prompt="big", steps=1, stream=True)
             pieces = [size for size in iter(lambda: int(response.fp.readline(), 16), 0) if len(response.fp.read(size + 2)) == size + 2]
-            assert len(pieces) == 6 and max(pieces) == 1 << 20, pieces
+            assert len(pieces) == 7 and max(pieces) == 1 << 20, pieces
 
             # A client that leaves stops the work: 200 more steps would take 4 seconds.
             _, _, response = post(port, IMAGES, prompt="a kite", steps=200, stream=True)
             assert response.readline().startswith(b"data:")
             response.close()
             start = time.monotonic()
-            assert len(events(port, IMAGES, prompt="next", steps=1)) == 2 and time.monotonic() - start < 2
+            assert len(events(port, IMAGES, prompt="next", steps=1)) == 3 and time.monotonic() - start < 2
         finally:
             process.terminate()
             process.wait(timeout=10)

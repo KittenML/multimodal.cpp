@@ -29,7 +29,7 @@ using Device = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
 
 Device open_device(const std::string& name, int threads) {
   if (threads < 1 || threads > 128) throw std::invalid_argument("invalid FLUX Image thread count");
-  ggml_backend_load_all();
+  media::load_backends();
   Device result(ggml_backend_init_by_name(name.c_str(), nullptr), &ggml_backend_free);
   if (!result) throw std::runtime_error("FLUX Image device is unavailable " + name);
   if (media::is_cpu_backend(result.get())) media::set_cpu_threads(result.get(), threads);

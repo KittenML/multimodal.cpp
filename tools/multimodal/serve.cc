@@ -17,6 +17,7 @@
 #include "../../server/src/speech_input.h"
 #include "../../server/src/util.h"
 #include "vc/audio.h"
+#include "vc/voice_alias.h"
 #ifndef CPPHTTPLIB_OPENSSL_SUPPORT
 #ifdef _WIN32
 #include "vc/windows_process.h"
@@ -171,8 +172,19 @@ double quantity(const std::string& text, const std::string& flag,
   throw CliError(1, "invalid value '" + text + "' for " + flag, "example: " + flag + " " + example);
 }
 
-bool cached(const Precision& precision, const fs::path& files_dir) {
-  return files_cached(files_dir, precision.files) &&
+// The files that an answer has looked for so far. Precisions and text encoders share many, and each is looked up once.
+using SeenFiles = std::map<std::string, bool>;
+
+bool have_file(const std::string& file, const fs::path& files_dir, SeenFiles& seen) {
+  const auto [entry, first] = seen.try_emplace(file);
+  if (first) entry->second = files_cached(files_dir, {file});
+  return entry->second;
+}
+
+bool cached(const Precision& precision, const fs::path& files_dir, SeenFiles& seen) {
+  return !precision.files.empty() &&
+         std::all_of(precision.files.begin(), precision.files.end(),
+                     [&](const auto& file) { return have_file(file, files_dir, seen); }) &&
          std::all_of(precision.sha256_sidecars.begin(), precision.sha256_sidecars.end(),
                      [&](const auto& file) {
                        std::error_code ec;
@@ -181,7 +193,7 @@ bool cached(const Precision& precision, const fs::path& files_dir) {
 }
 
 std::string pull_hint(const Model& model, const Precision& precision, const Device& device) {
-  if (!precision.convert_command.empty()) return convert_command(precision, device.backend);
+  if (!precision.convert_command.empty()) return precision.convert_command;
   return "run multimodal pull " + model.id + ":" + precision.tag + " --device " + device.backend +
          (precision.text_encoder.empty() ? "" : " --text-encoder " + precision.text_encoder);
 }
@@ -195,6 +207,7 @@ class RunnerPool {
   struct Slot {
     std::string id, device;  // model:precision, and the device that this copy of it is on
     fs::path weights;  // a file chosen from the server's addons directory
+    std::string offload;  // what a request chose instead of the server's own
     std::string config_suffix;
     std::optional<RunnerHandle> runner;
     Clock::time_point last_used;
@@ -211,6 +224,8 @@ class RunnerPool {
     bool phone = false;
     std::string shared_on;  // the device whose memory it shares; empty for a phone, which holds one runner
     bool shared = false;  // whether the runner was told to keep to its estimate
+    bool spent = false;  // it works no more or is about to end: it takes no more requests, and the next one gets a new runner
+    bool out_of_memory = false;  // the next runner loads after the idle ones have made way
     int telling = 0;      // /v1/device calls to the runner that it has not answered
   };
 
@@ -253,7 +268,7 @@ class RunnerPool {
   }
 
   std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device, bool live,
-                               std::shared_ptr<Lease> lease, const fs::path& weights) {
+                               std::shared_ptr<Lease> lease, const fs::path& weights, const std::string& offload) {
     if (!lease) lease = std::make_shared<Lease>(*this);
     lease->live = live;
     lease->arrived = Clock::now();
@@ -266,13 +281,14 @@ class RunnerPool {
     }
     // shortcut: --max-memory stays one total, so a processor copy takes room from a card's; split it per device
     // when that unloads models that would have fitted.
-    auto key = id + ' ' + precision.text_encoder + ' ' + device.name + ' ' + device.visible;
+    auto key = id + ' ' + precision.text_encoder + ' ' + device.name + ' ' + device.visible + ' ' + offload;
     if (!weights.empty()) key += ' ' + utf8(weights.filename());
     Slot& slot = slots_[key];
-    if (slot.id.empty() && !weights.empty()) {
+    if (slot.id.empty() && (!weights.empty() || !offload.empty())) {
       slot.weights = weights;
+      slot.offload = offload;
       // Concurrent loads use separate configs. Never put a client's file name in the config path.
-      slot.config_suffix = "-local-" + std::to_string(slots_.size());
+      slot.config_suffix = "-" + std::to_string(slots_.size());
     }
     slot.id = id;
     slot.device = device.name;
@@ -291,8 +307,9 @@ class RunnerPool {
     return lease;
   }
 
-  void acquire(Lease& lease, const Model& model, const Precision& precision, const Device& device,
+  void acquire(Lease& lease, const Model& model, const Precision& listed, const Device& device,
                const json& offload, const json& load, const Connected& connected, std::string_view& start, bool stuck = false) {
+    const auto& precision = installed_form(options_.home, model, listed, device.backend);
     const std::string key = model.id + ":" + precision.tag;
     std::unique_lock lock(mutex_);
     Slot& slot = *lease.slot;
@@ -302,16 +319,20 @@ class RunnerPool {
       while (!closing_ && (!open(slot) || *lease.waiter != slot.waiters.begin()) && connected())
         (*lease.waiter)->wait_for(lock, disconnect_poll_interval);
       check_open();
-      if (!connected()) throw ServeError{499, "the client disconnected", "", "client_disconnected"};
+      if (!connected()) throw client_gone();
       remove_waiter(lease);
       slot.busy = true;
       slot.requests.insert(&lease);
       wake();  // the next waiter may fit too
+    } else {  // `retire` may have dropped it since it was admitted, and the engine may be ending
+      while (slot.unloading) wait_for_change(lock, connected);
+      slot.busy = true;
+      slot.requests.insert(&lease);
     }
 
     // Two requests can find that the runner has died. Files that are being deleted load on no device.
     while (slot.loading || removing_.contains(slot.id)) wait_for_change(lock, connected);
-    if (slot.runner && runner_alive(*slot.runner)) {
+    if (slot.runner && runner_alive(*slot.runner) && !slot.spent) {
       start = "warm";
     } else {
       start = "cold";
@@ -333,20 +354,24 @@ class RunnerPool {
       if (convert && !converted(precision, device.backend, files)) {
         throw ServeError{503, key + " is not converted", conversion_hint(precision, device.backend, files), "model_not_pulled"};
       }
-      if (slot.weights.empty() && !convert && !cached(precision, files_dir_)) {
-        throw ServeError{503, key + " is not pulled", pull_hint(model, precision, device), "model_not_pulled"};
+      if (SeenFiles seen; slot.weights.empty() && !convert && !cached(precision, files_dir_, seen)) {
+        const bool part = std::ranges::any_of(precision.files, [&](const auto& file) { return fs::exists(files_dir_ / file); });
+        throw ServeError{503, key + (part ? " is incomplete" : " is not pulled"), pull_hint(model, precision, device), "model_not_pulled"};
       }
-      // A device holds one copy of a precision: an idle one with another text encoder makes way.
+      // A device holds one copy of a precision: an idle one with another text encoder or offload makes way.
       unload_idle(lock, [&](const Slot& other) { return other.id == slot.id && other.device == slot.device; });
       check_open();
-      const double estimate = memory_gb(precision, device.backend);
+      // A precision without a figure counts as the size of its files.
+      double estimate = memory_gb(precision, device.backend);
+      const bool known = estimate > 0;
+      if (!known) estimate = std::max(unestimated_runner_gib, download_size(precision.files) / double(1 << 30));
 #ifdef __APPLE__
       if (device.backend == "cpu") warn_low_memory(model, precision, device, "", model.id, true);
 #endif
       // The iPhone runner app hosts one runner at a time (a new launch replaces the old one), so a phone model
       // claims the whole budget: an idle model is unloaded first and a busy one makes the request wait.
       const bool turn = reserve(
-          lease, !device.phone.empty() ? limit_ : (estimate > 0 ? estimate : unestimated_runner_gib) + runner_context_gib,
+          lease, !device.phone.empty() ? limit_ : estimate + runner_context_gib,
           key, lock, connected, waited, !device.phone.empty());
       slot.shared_on = device.phone.empty() ? device.name : "";
       slot.shared = false;
@@ -357,6 +382,7 @@ class RunnerPool {
           return entry.second.telling && entry.second.shared_on == slot.shared_on;
         });
       });
+      if (slot.out_of_memory) unload_idle(lock, [&](const Slot& other) { return other.device == slot.device; });
       lock.unlock();
       try {
         // No failed load unloads idle models for such a runner, so they make room before it starts.
@@ -384,19 +410,36 @@ class RunnerPool {
         const bool cpu_seats = model.kind != "image" && device.backend == "cpu" && entry.contains("cpu_max_inflight");
         if (cpu_seats) entry["max_inflight"] = entry["cpu_max_inflight"];
         entry.erase("cpu_max_inflight");
+        // This router sends a runner no more than it takes, so a request waits there only for one that was cancelled and has
+        // not ended yet. On an NVIDIA or AMD card that finishes its step first, in a minute at most.
+        entry["queue_timeout_ms"] = 600'000;
         slot.seats = model.kind == "image" || device.backend != "cpu" || cpu_seats ? entry.value("max_inflight", 1) : 1;
         // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
         if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
         if (options_.threads) set_threads(entry, options_.threads);
-        set_offload(entry, offload, device);
+        const auto wanted = slot.offload.empty() ? offload : offload_value(slot.offload);
+        set_offload(entry, wanted, device);
         if (const auto set = load_settings_.find(model.id); set != load_settings_.end()) entry["options"].update(set->second);
         if (!load.empty()) entry["options"].update(load);  // after `serve --set`, so the request wins
-        // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
-        // would add "options": null, which runners refuse.
-        if (const auto settings = entry.find("options"); limited_ && entry.value("backend", "") == "minimax-h3-image" &&
-            settings != entry.end() && settings->value("offload", json()).is_string()) {
-          if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
-          (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+        // A model loaded for `max_batch` requests at once is sent as many. One seat in the catalog means requests were never
+        // run together there (NVIDIA under Windows), so a larger setting does not reach the engine.
+        if (model.params.contains("max_batch") && entry.contains("max_inflight")) {
+          if (entry.at("max_inflight") == 1) entry["options"]["max_batch"] = 1;
+          else slot.seats = entry["max_inflight"] = entry.at("options").value("max_batch", slot.seats);
+        }
+        // MiniMax-H3 fills the free memory of its device, and takes a budget. `--offload auto` keeps to the limit too: the
+        // video models have a limit of their own to lower, and the others take a budget when they need more or nobody knows.
+        // Not operator[] on a model without options: it would add "options": null, which runners refuse.
+        if (const auto settings = entry.find("options"); limited_ && settings != entry.end() &&
+            settings->value("offload", json()).is_string()) {
+          const auto runner = entry.value("backend", "");
+          if (wanted == "auto" && (runner == "edge-ltx" || runner == "edge-wan")) {
+            const double own = settings->value("max_vram_gb", 21.0);  // 0: all that is free
+            (*settings)["max_vram_gb"] = own > 0 ? std::min(own, limit_) : limit_;
+          } else if (runner == "minimax-h3-image" || (wanted == "auto" && (!known || slot.memory_gb >= limit_))) {
+            if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
+            (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+          }
         }
         std::ofstream output(path);
         output << config.dump(2) << '\n';
@@ -419,6 +462,14 @@ class RunnerPool {
         options.phone = device.phone;
         options.files_dir = files_dir_;
         options.files = precision.files;
+        // Without its client a load ends early only when another model waits for the memory: the next request is often for
+        // the same model.
+        options.cancelled = [&] {
+          if (closing_) return true;
+          if (connected()) return false;
+          const std::lock_guard others(mutex_);
+          return !line_.empty() && slot.waiters.empty() && slot.requests.size() == 1;
+        };
         const auto backend = entry.value("backend", "");
         if (backend == "edge-wan" || backend == "edge-ltx") {
           options.environment["ED_BACKEND"] = device.backend == "rocm"
@@ -431,6 +482,7 @@ class RunnerPool {
             auto runner = start_runner(precision.runner, path, options);
             lock.lock();
             slot.runner.emplace(std::move(runner));
+            slot.spent = slot.out_of_memory = false;
             slot.phone = !device.phone.empty();
             slot.turn_ends = Clock::now();
             lease.load = slot.turn_ends - lease.began;
@@ -439,7 +491,7 @@ class RunnerPool {
             break;
           } catch (const RunnerError& ex) {
             using LoadFailure = RunnerError::LoadFailure;
-            if (retried || ex.load_failure == LoadFailure::none) throw;
+            if (retried || ex.load_failure == LoadFailure::none || ex.load_failure == LoadFailure::port_taken) throw;
             lock.lock();
             if (closing_) throw;
             const bool evicted = evict_idle(lock);
@@ -450,6 +502,7 @@ class RunnerPool {
       } catch (const std::exception& ex) {
         if (!lock.owns_lock()) lock.lock();
         slot.memory_gb = 0;
+        if (!closing_ && !connected()) throw client_gone();
         if (const auto* runner_error = dynamic_cast<const RunnerError*>(&ex)) {
           if (!device.phone.empty())
             if (auto memory = phone_memory_error(*runner_error, model, precision, files_dir_, model.id)) throw *memory;
@@ -458,16 +511,35 @@ class RunnerPool {
         throw RunnerError("could not prepare " + key + " for loading: " + ex.what());
       }
       check_open();
+      if (!connected()) throw client_gone();  // the model stays loaded for the next request
     }
     lease.port = slot.runner->port;
     lease.log_path = slot.runner->log_path;
+  }
+
+  // Whether the process of this lease's runner still runs.
+  bool alive(const Lease& lease) {
+    std::lock_guard lock(mutex_);
+    const Slot& slot = *lease.slot;
+    return slot.runner && slot.runner->port == lease.port && runner_alive(*slot.runner);
+  }
+
+  // The runner of this lease takes no more requests, because nothing works in it any more or because it is about to end.
+  // The next request stops it, without waiting for the others that it has: one of them can be a live session.
+  void retire(const Lease& lease, bool out_of_memory) {
+    std::lock_guard lock(mutex_);
+    Slot& slot = *lease.slot;
+    if (!slot.runner || slot.runner->port != lease.port || slot.spent) return;  // another request was first
+    slot.spent = true;
+    slot.out_of_memory = out_of_memory;
+    std::erase_if(slot.requests, [&](const Lease* other) { return other != &lease; });
   }
 
   void expire() {
     std::unique_lock lock(mutex_);
     for (auto& [key, slot] : slots_) {
       if (closing_) return;
-      if (idle(slot) && Clock::now() - slot.last_used >= keep_alive_) {
+      if (idle(slot) && (slot.spent || Clock::now() - slot.last_used >= keep_alive_)) {
         slot.busy = true;
         unload(slot, lock);
         slot.busy = false;
@@ -490,6 +562,7 @@ class RunnerPool {
                     {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
                     {"state", state}};
       if (!slot.weights.empty()) entry["weights"] = utf8(slot.weights.filename());
+      if (!slot.offload.empty()) entry["offload"] = slot.offload;
       if (const auto ram = slot.runner ? runner_ram(*slot.runner) : 0) entry["ram_gb"] = std::round(ram / 1e6) / 1e3;
       if (std::string_view(state) == "idle") {
         const auto left = keep_alive_ - Seconds(Clock::now() - slot.last_used);
@@ -551,13 +624,15 @@ class RunnerPool {
  private:
   // Whether the runner can take one more request now.
   static bool open(const Slot& slot) {
-    return !slot.held && (!slot.busy || (slot.runner && !slot.loading && !slot.unloading &&
+    return !slot.held && (!slot.busy || (slot.runner && !slot.loading && !slot.unloading && !slot.spent &&
                                          slot.requests.size() < size_t(slot.seats) && runner_alive(*slot.runner)));
   }
 
   static bool idle(const Slot& slot) {
     return slot.runner && !slot.busy && slot.waiters.empty();
   }
+
+  static ServeError client_gone() { return {499, "the client disconnected", "", "client_disconnected"}; }
 
   // Tells the runners whether they must keep to their estimate: another model is, or is being loaded, on their device, or
   // the user's --max-memory has no room for more. A runner that holds more gives it back before it answers here.
@@ -567,7 +642,7 @@ class RunnerPool {
           std::any_of(slots_.begin(), slots_.end(), [&](const auto& entry) {
             return &entry.second != &slot && entry.second.shared_on == slot.shared_on && entry.second.memory_gb > 0;
           }));
-      if (closing_ || !slot.runner || slot.shared == shared) continue;
+      if (closing_ || !slot.runner || slot.shared == shared || !runner_alive(*slot.runner)) continue;
       // shortcut: a runner that does not answer counts as told and is not told again. A model then loads beside what it
       // still holds, and that load is tried once more.
       slot.shared = shared;
@@ -772,7 +847,7 @@ class RunnerPool {
   void wait_for_change(std::unique_lock<std::mutex>& lock, const Connected& connected) {
     changed_.wait_for(lock, disconnect_poll_interval);
     check_open();
-    if (!connected()) throw ServeError{499, "the client disconnected", "", "client_disconnected"};
+    if (!connected()) throw client_gone();
   }
 
   // Call it with the mutex held. The others in a queue only look every now and then whether their client is still there.
@@ -797,8 +872,7 @@ class RunnerPool {
       remove_waiter(lease);
     } else {
       slot.last_used = Clock::now();
-      slot.requests.erase(&lease);
-      if (slot.requests.empty()) slot.busy = false;
+      if (slot.requests.erase(&lease) && slot.requests.empty()) slot.busy = false;  // `retire` may have dropped it
     }
     wake();
   }
@@ -835,6 +909,7 @@ class PullQueue {
     std::uint64_t total = 0;
     std::atomic<std::uint64_t> done{0};  // kept when a cancelled or failed pull is asked for again: it resumes there
     std::atomic<bool> cancel{false};
+    std::atomic<bool> retrying{false};  // no connection: it is tried again until bytes arrive
     const Model* model = nullptr;
     const Precision* precision = nullptr;
     json error;
@@ -902,6 +977,11 @@ class PullQueue {
     return jobs;
   }
 
+  bool busy() {
+    std::lock_guard lock(mutex_);
+    return !running_.empty() || !queue_.empty();
+  }
+
  private:
   bool waiting(const std::string& key) const { return std::find(queue_.begin(), queue_.end(), key) != queue_.end(); }
 
@@ -910,6 +990,7 @@ class PullQueue {
     json entry = {{"type", "pull"}, {"model", key}, {"attempt", job.attempt},
                   {"state", key == running_ && job.cancel ? "cancelling" : job.state},
                   {"done", job.done.load()}, {"total", job.total}};
+    if (key == running_ && job.retrying) entry["retrying"] = true;
     if (!job.error.is_null()) entry["error"] = job.error;
     return entry;
   }
@@ -923,6 +1004,7 @@ class PullQueue {
       Job& job = jobs_.at(key);
       job.state = "downloading";
       job.cancel = false;
+      job.retrying = false;
       job.error = nullptr;
       const auto files = job.precision->files;
       auto options = download_options(*job.model, *job.precision);
@@ -930,7 +1012,10 @@ class PullQueue {
       options.reuse_verification = true;
       lock.unlock();
       options.interrupted = [&] { return job.cancel || stop.stop_requested(); };
-      options.on_bytes = [&](std::uint64_t bytes) { job.done = bytes; };
+      options.on_bytes = [&](std::uint64_t bytes) {
+        if (job.done.exchange(bytes) != bytes) job.retrying = false;
+      };
+      options.on_retry = [&] { job.retrying = true; };
       std::string_view state = "done";
       json error;
       const auto started = Clock::now();
@@ -939,6 +1024,7 @@ class PullQueue {
       } catch (const DownloadError& ex) {
         state = ex.interrupted ? "cancelled" : "failed";
         if (!ex.interrupted) error = {{"message", ex.what()}, {"hint", ex.hint}};
+        if (ex.offline) error["code"] = "no_connection";
       } catch (const std::exception& ex) {
         state = "failed";
         error = {{"message", ex.what()}, {"hint", "check the router log and MULTIMODAL_HOME"}};
@@ -972,10 +1058,34 @@ struct RequestLog {
   fs::path runner_log;
   std::uintmax_t runner_log_start = 0;  // where the lines of this request begin
   std::string cut;  // why an answer that began with status 200 is not whole
+  std::string hint, code;  // what to do about it, and which failure it was
   bool resizes_pictures = false;  // an edit by a model that gives every picture the side `output_resolution`
   std::function<std::string(bool loaded)> smaller_precision;  // for an out-of-memory hint, see smaller_precision_hint
+  std::function<std::optional<bool>(bool gone)> ended;  // see runner_ended
+  std::function<bool()> alive;  // whether the process of its runner is still there
 };
 thread_local RequestLog request_log;
+
+// Whether this request's runner got no more memory, which often stands only in its log.
+bool out_of_memory() { return runner_out_of_memory(request_log.runner_log, request_log.runner_log_start); }
+
+// Whether this request, which failed, has a runner that is no good any more, so that the next request gets a new one.
+// `cut`: its connection ended early. A runner that crashed can take connections for a moment longer.
+// `gone`: a connection to it has just shown that, so it is not asked again. A runner that runs and does not answer,
+// as on a busy computer, has not ended.
+bool runner_ended(bool cut = false, bool gone = false) {
+  if (!request_log.ended) return false;
+  for (int attempt = 0; attempt < (cut ? 10 : 0); ++attempt, std::this_thread::sleep_for(20ms)) {
+    const auto ended = request_log.ended(gone);
+    if (!ended || *ended) return ended.value_or(false);
+  }
+  return request_log.ended(gone).value_or(false);
+}
+
+// The code of a failure. The first two promise that the next request gets a new runner.
+std::string failure_code(bool ended, bool full) {
+  return !ended ? "runner_error" : full ? "runner_out_of_memory" : "runner_unavailable";
+}
 
 // `hint`, and the smaller precision of this request's model that would fit, if there is one.
 std::string memory_hint(std::string hint, bool loaded) {
@@ -998,7 +1108,7 @@ struct RecentRequests {
   std::list<json> list;
 } recent;
 
-void log_request(const httplib::Request& req, const httplib::Response& res) {
+void log_request(const httplib::Request& req, const httplib::Response& res, bool only_failures) {
   const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - request_log.started);
   if (request_log.start != "-" || !request_log.cut.empty() || (res.status >= 400 && req.path.starts_with("/v1/"))) {
     const auto now = std::chrono::system_clock::now().time_since_epoch();
@@ -1009,6 +1119,8 @@ void log_request(const httplib::Request& req, const httplib::Response& res) {
     if (request_log.start != "-" && res.status < 400) entry["loaded"] = request_log.start == "cold";
     if (!request_log.cut.empty()) {
       entry["error"] = log_field(request_log.cut);
+      if (!request_log.hint.empty()) entry["hint"] = request_log.hint;
+      if (!request_log.code.empty()) entry["code"] = request_log.code;
     } else if (res.status >= 400) {
       const auto body = json::parse(res.body, nullptr, false);
       if (body.is_object() && body.contains("error") && body["error"].is_object() && body["error"].value("message", json()).is_string())
@@ -1018,7 +1130,12 @@ void log_request(const httplib::Request& req, const httplib::Response& res) {
     recent.list.push_front(std::move(entry));
     if (recent.list.size() > 100) recent.list.pop_back();
   }
-  if (req.path == "/v1/requests" && res.status == 200) return;  // an open list on the page asks every two seconds
+  // The page asks for these by itself: an open list every two seconds, and a hidden tab every minute.
+  if ((req.path == "/v1/requests" || req.path == "/health") && res.status == 200) return;
+  if (only_failures && res.status < 400 && request_log.cut.empty()) {
+    request_log = {};
+    return;
+  }
   std::ostringstream out;
   out << log_field(req.method) << ' ' << log_field(req.path)
       << "  model=" << log_field(request_log.model) << "  runner=" << request_log.start
@@ -1030,6 +1147,14 @@ void log_request(const httplib::Request& req, const httplib::Response& res) {
   std::lock_guard lock(log_mutex);
   std::cerr << out.str();
   request_log = {};
+}
+
+// A note about how this server is used, which holds for many requests and is said for the first.
+void say_once(const std::string& note) {
+  static std::mutex mutex;
+  static std::set<std::string> said;
+  const std::lock_guard lock(mutex);
+  if (said.insert(note).second) std::cerr << "note     " + note + '\n';
 }
 
 std::atomic_flag interrupted;
@@ -1177,11 +1302,11 @@ std::string request_model(const httplib::Request& request, std::string* device =
 }
 
 // `multimodal run` fills catalog defaults for the parameters a request leaves out (e.g. indic-conformer's language "hi");
-// requests on the OpenAI routes get the same, keyed by each parameter's server field. A size given in one form
+// requests for speech and transcripts get the same, keyed by each parameter's server field. A size given in one form
 // (size, or width/height) skips the defaults of the other, as in the CLI. control.* knobs keep the runner's own default
-// (the same value), since OpenAI clients may set them through top-level aliases such as x_vector_only. Only the audio
-// routes get defaults: image and video backends derive missing dimensions from the request (output_resolution, the
-// reference image), which a catalog default would override.
+// (the same value), since OpenAI clients may set them through top-level aliases such as x_vector_only. Pictures and video
+// get none: their backends derive missing dimensions from the request (output_resolution, the reference image), which a
+// catalog default would override.
 template <typename Has, typename Set>
 void apply_param_defaults(const Model& model, const Has& has, const Set& set) {
   const bool size = has("size"), axes = has("width") || has("height");
@@ -1216,8 +1341,9 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
     if (recording) fields.push_back(recording);
     for (const auto& field : form) fields.push_back(&field);
     for (const auto* field : fields) {
-        if (field->name.empty() || field->name.find_first_of("\r\n\"\\") != std::string::npos ||
-            field->filename.find_first_of("\r\n\"\\") != std::string::npos ||
+        // A runner reads names between quotes and takes no escapes. A quote in a file name is sent on as %22, below.
+        if (field->name.empty() || field->name.find_first_of("\r\n\"\\;") != std::string::npos ||
+            field->filename.find_first_of("\r\n\\") != std::string::npos ||
             field->content_type.find_first_of("\r\n") != std::string::npos)
             invalid_proxy_input("invalid multipart metadata", "use valid form field names and filenames");
     }
@@ -1232,7 +1358,11 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
     std::string body;
     if (recording) body.reserve(recording->content.size() + 4096);
     for (const auto* field : fields) {
-        body += httplib::detail::serialize_multipart_formdata_item_begin(*field, boundary);
+        auto filename = field->filename;
+        for (auto at = filename.find('"'); at != std::string::npos; at = filename.find('"', at + 3))
+            filename.replace(at, 1, "%22");  // as browsers write it
+        body += httplib::detail::serialize_multipart_formdata_item_begin(
+            httplib::MultipartFormData{field->name, {}, std::move(filename), field->content_type}, boundary);
         body += field->content;
         body += httplib::detail::serialize_multipart_formdata_item_end();
     }
@@ -1531,6 +1661,11 @@ bool named_page(const httplib::Request& request) {
 // neither does it for a page named with --allow-origin.
 bool saved_voices_on = true;
 
+bool precision_voices(const Model& model) {
+    return std::any_of(model.precisions.begin(), model.precisions.end(),
+                       [](const auto& entry) { return !entry.second.voices.empty(); });
+}
+
 // The recording and the words of the saved voice that `fields` names, for a model that copies voices.
 std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Request& request, const Model& model,
                                                              const json& fields) {
@@ -1545,14 +1680,38 @@ std::optional<std::pair<std::string, std::string>> saved_for(const httplib::Requ
     return std::pair{std::string(std::istreambuf_iterator<char>(file), {}), saved->words};
 }
 
-ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
+// Refuses a recording that this model cannot copy, before the model is loaded.
+void check_recording(const Model& model, const Precision& precision, const json& fields) {
+    const auto recording = fields.find("reference_audio_b64");
+    if (recording == fields.end() || !recording->is_string()) return;
+    std::string wav;
+    if (!vc::decode_reference_base64(recording->get_ref<const std::string&>(), wav)) wav.clear();
+    const auto words = fields.find("reference_text");
+    if (const auto problem = recording_problem(model, precision, wav, words != fields.end() && words->is_string() &&
+            words->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos))
+        invalid_proxy_input(problem->error, problem->hint);
+}
+
+// Whether a speech request brings a recording to copy, or names a saved voice.
+bool copies_voice(const httplib::Request& request, const Model& model) {
+    const bool generic = request.path == "/v1/generate";
+    if (request.method != "POST" || (!generic && request.path != "/v1/audio/speech")) return false;
+    const auto body = proxy_json(request);
+    const auto inputs = generic ? body.value("inputs", json()) : body;
+    const auto fields = generic ? body.value("params", json()) : body;
+    return inputs.contains(generic ? voice_fields(model).audio : "reference_audio_b64") ||
+           (fields.is_object() && saved_for(request, model, fields));
+}
+
+ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision,
+                               std::string_view backend, bool phone) {
     const auto body = proxy_json(request);
     auto inputs = body.value("inputs", json::object());
     const auto given = body.value("params", json::object());
     if (!inputs.is_object() || !given.is_object())
         invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name");
     if (model.kind == "image" || model.kind == "video") {
-        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params", "device", "preview"};
+        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params", "device", "offload", "preview"};
         for (const auto& [key, value] : body.items()) {
             const bool no_effect = value.is_null() || key == "user" || (key == "stream" && value == false) ||
                                    (key == "n" && value == 1) || (key == "response_format" && value == "b64_json") ||
@@ -1640,12 +1799,16 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
 
     if (preview) {
         const bool picture = model.kind == "image" && task == "t2i" && target == "/v1/images/generations" &&
-                             (model.server_model == "flux-2-klein-4b" || model.server_model == "flux-3-image-klein");
+                             (model.server_model == "flux-2-klein-4b" || model.server_model == "flux-3-image-klein" ||
+                              model.server_model == "z-image-turbo" || model.server_model == "qwen-image-2.1" ||
+                              model.server_model == "qwen-image-2.1-turbo");
         const bool clip = model.kind == "video" && task == "t2v" && target == "/v1/clips" &&
                           (model.server_model == "wan2.2-ti2v-5b" || model.server_model == "ltx-2.5-dev" ||
                            model.server_model == "ltx-2.5-distilled");
         if (!streaming || (!picture && !clip) || (!inputs.empty() && (inputs.size() != 1 || !inputs.contains("prompt"))))
-            invalid_proxy_input("previews require streamed text to image with FLUX.2 Klein 4B or FLUX.3 Image Klein, or text to video with Wan2.2 TI2V-5B or LTX-2.5",
+            invalid_proxy_input("previews require streamed text to image with FLUX.2 Klein 4B, FLUX.3 Image Klein, Z-Image Turbo, "
+                                "Qwen Image 2.1 or Qwen Image 2.1 Turbo, "
+                                "or text to video with Wan2.2 TI2V-5B or LTX-2.5",
                                 "set params.stream to true and leave out references and masks");
         fields["preview"] = true;
     }
@@ -1663,7 +1826,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         if (!present.contains(role) && std::find(required_on.begin(), required_on.end(), task) != required_on.end())
             invalid_proxy_input("missing required input '" + role + "'", "send inputs." + role + " as base64 or a public URL");
     }
-    if (const auto error = validate_request(model, params, present, task); !error.empty())
+    if (const auto error = validate_request(model, params, present, task, &precision, backend); !error.empty())
         invalid_proxy_input(error, "see accepted tasks, inputs and params at GET /v1/models/" + model.id);
     for (const auto& [key, value] : params.items()) {
         const auto& param = model.params.at(key);
@@ -1710,6 +1873,9 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget, picture ? budget : max_reference_bytes));
         }
     }
+    if (speech || asr)
+        apply_param_defaults(model, [&](const std::string& field) { return fields.contains(field); },
+            [&](const std::string& field, const json& value) { fields[field] = value; });
     if (asr) {
         if (fields.contains("diarizer"))
             invalid_proxy_input("speaker labels need the transcription route", "send diarizer to POST /v1/audio/transcriptions");
@@ -1733,6 +1899,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input");
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
+    if (speech) check_recording(model, precision, fields);
     try {
         ForwardRequest forward{std::move(target), fields.dump(), "application/json"};
         forward.load = load_options(model, fields);
@@ -1770,8 +1937,8 @@ fs::path whisper_weights(const httplib::Request& request, const Model& model, st
             if (utf8(it->path().filename()) != name || !fs::is_regular_file(it->symlink_status(error))) continue;
             std::ifstream file(it->path(), std::ios::binary);
             if (!file) break;
-            auto metadata = local_whisper_metadata(file);
-            if (metadata.other_architecture)
+            auto metadata = local_metadata(file, "whisper");
+            if (!metadata.other_architecture.empty())
                 invalid_proxy_input("the GGUF declares a different model architecture", "choose a Whisper Turbo GGUF");
             declared = std::move(metadata.precision);
             return it->path();
@@ -1780,19 +1947,20 @@ fs::path whisper_weights(const httplib::Request& request, const Model& model, st
     invalid_proxy_input("cannot read the requested Whisper weights", "put a regular GGUF file in the server's addons directory");
 }
 
-// The text_encoder field of a picture request, in a form or a JSON body.
-std::string encoder_field(const httplib::Request& request) {
+// A field that chooses the runner, text_encoder or offload, in a form or a JSON body.
+std::string runner_field(const httplib::Request& request, const std::string& name) {
     if (request.is_multipart_form_data())
-        return request.has_file("text_encoder") ? request.get_file_value("text_encoder").content : std::string();
+        return request.has_file(name) ? request.get_file_value(name).content : std::string();
     const auto body = json::parse(request.body, nullptr, false);
-    const auto found = body.is_object() ? body.find("text_encoder") : body.end();
+    const auto found = body.is_object() ? body.find(name) : body.end();
     if (!body.is_object() || found == body.end() || found->is_null()) return {};
-    if (!found->is_string()) invalid_proxy_input("text_encoder must be a name", "see the model at multimodal show");
+    if (!found->is_string()) invalid_proxy_input(name + " must be a string", name == "offload" ? "use auto or a size such as 8GB" : "see the model at multimodal show");
     return found->get<std::string>();
 }
 
-ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
-    if (request.path == "/v1/generate") return generic_request(request, model, precision, phone);
+ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision,
+                           std::string_view backend, bool phone) {
+    if (request.path == "/v1/generate") return generic_request(request, model, precision, backend, phone);
     const std::string_view path = request.path;
     const auto query_at = request.target.find('?');
     const std::string_view parameters = query_at == request.target.npos
@@ -1846,7 +2014,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
             // speaker_turns is what this router adds after running the diarizer; a client names the diarizer instead.
-            if (key == "device" || key == "diarizer" || key == "speaker_turns" || key == "weights") continue;
+            if (key == "device" || key == "offload" || key == "diarizer" || key == "speaker_turns" || key == "weights") continue;
             if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
@@ -1866,7 +2034,8 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                                                            : proxy_json(request);
     body["model"] = model.server_model;
     body.erase("device");
-    body.erase("text_encoder");  // chose the runner
+    body.erase("text_encoder");  // these two chose the runner
+    body.erase("offload");
     if (const auto voice = speech ? saved_for(request, model, body) : std::nullopt) {
         const auto copied = voice_fields(model);
         body.erase("voice");
@@ -1878,11 +2047,52 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                 body["control"].emplace("x_vector_only_mode", true);
         }
     }
-    if (speech)
+    if (speech && precision_voices(model) && body.contains("voice")) {
+        const auto& voice = body.at("voice");
+        const auto& id = voice.is_object() && voice.contains("id") ? voice.at("id") : voice;
+        if (id.is_string()) {
+            const auto& name = id.get_ref<const std::string&>();
+            const auto& preset = model.params.at("voice").def;
+            // The GGUF runner accepts "default" and its preset names in any case. Keep the client's spelling
+            // on this route. Ternary preset names are exact.
+            const bool any_case = precision.tag != "ternary";
+            auto known = name;
+            if (any_case)
+                for (const auto& listed : precision.voices)
+                    if (wire::case_ignore::equal(name, listed)) known = listed;
+            const bool use_default = any_case && (wire::case_ignore::equal(name, "default") ||
+                (preset.is_string() && wire::case_ignore::equal(name, preset.get_ref<const std::string&>())));
+            if (!name.empty() && !use_default && !vc::openai_voice(name)) {
+                if (const auto error = validate_request(model, json{{"voice", known}}, nullptr, {}, &precision); !error.empty())
+                    invalid_proxy_input(error, "see GET /v1/audio/voices?model=" + model.id + ":" + precision.tag);
+            }
+        }
+    }
+    if (speech) {
+        check_recording(model, precision, body);
+        // Some engines answer a value that they refuse as if they had failed. Every other number goes to the engine,
+        // also one that /v1/generate does not take: programs that speak OpenAI's language send what they always sent.
+        for (const auto& [name, param] : model.params) {
+            const bool inside = param.server.starts_with("control.");
+            if (inside && !body.contains("control")) continue;  // beside "control" the engine ignores it
+            const auto& given = inside ? body["control"] : body;
+            const auto value = given.is_object() ? given.find(inside ? param.server.substr(8) : param.server) : given.end();
+            if (!given.is_object() || value == given.end() || !value->is_number()) continue;
+            if (param.type == "int" && !value->is_number_integer()) continue;  // the engine's to judge
+            auto error = engine_error(model, param, *value, backend);
+            if (error.starts_with("--set ")) error.erase(0, 6);
+            if (!error.empty()) {
+                throw ServeError{400, std::move(error), "see accepted params at GET /v1/models/" + model.id,
+                                 "invalid_request", inside ? param.server.substr(8) : param.server};
+            }
+        }
         apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
             [&](const std::string& field, const json& value) { body[field] = value; });
+    }
     // OpenAI's "auto" size leaves the choice to the model, as omitting it does.
     if (const auto size = body.find("size"); image && size != body.end() && *size == "auto") body.erase(size);
+    if (const auto error = video_size_error(model, body, backend); !error.empty())
+        invalid_proxy_input(error, "see accepted params at GET /v1/models/" + model.id);
     std::string content;
     try {
         content = body.dump();
@@ -2162,6 +2372,14 @@ public:
         for (auto socket : active_) end_wait(socket);
     }
 
+    // An open page holds an event stream. Deferred inference keeps its client until the response is finished too.
+    bool stop_if_idle(Clock::time_point before) {
+        std::lock_guard lock(mutex_);
+        if (!active_.empty() || last_disconnect_ > before) return false;
+        httplib::Server::stop();
+        return true;
+    }
+
 private:
     bool defer_response(httplib::Stream& wire_stream, httplib::Request& request, httplib::Response& response) override {
         auto& stream = static_cast<ProxyStream&>(wire_stream);
@@ -2217,6 +2435,7 @@ private:
             delete client;
             std::lock_guard lock(mutex_);
             active_.erase(socket);
+            if (active_.empty()) last_disconnect_ = Clock::now();
             wire::shutdown_socket(socket);
             wire::close_socket(socket);
         });
@@ -2247,6 +2466,7 @@ private:
 
     std::mutex mutex_;
     std::unordered_set<socket_t> active_;
+    Clock::time_point last_disconnect_{};
     InferencePool inference_;
 };
 
@@ -2303,10 +2523,11 @@ public:
     std::shared_ptr<void> lease;
 };
 
+// One connection to a runner, given up after `limit_us`. `refused`: nothing listens on its port.
 #ifdef _WIN32
-// A runner listens on this machine, so a blocking connect completes at once. cpp-httplib connects without blocking and
-// waits in WSAPoll, which in the router reports the connection only at a later clock tick: about 10 ms a request.
-socket_t connect_local(int port) {
+// cpp-httplib waits for a connection in WSAPoll, which in the router reports it only at a later clock tick: about 10 ms
+// a request. This waits in select().
+socket_t connect_local(int port, int limit_us, bool& refused) {
     const socket_t socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
                                        WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
     if (socket == INVALID_SOCKET) return socket;
@@ -2319,13 +2540,53 @@ socket_t connect_local(int port) {
     to.sin_family = AF_INET;
     to.sin_port = htons(static_cast<u_short>(port));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    wire::set_nonblocking(socket, true);
     if (::connect(socket, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) != 0) {
-        closesocket(socket);
-        return INVALID_SOCKET;
+        const int error = WSAGetLastError();
+        fd_set open, failed;
+        FD_ZERO(&open);
+        FD_ZERO(&failed);
+        FD_SET(socket, &open);
+        FD_SET(socket, &failed);
+        timeval limit{limit_us / 1'000'000, limit_us % 1'000'000};
+        const bool waits = error == WSAEWOULDBLOCK;
+        const bool answered = waits && select(0, nullptr, &open, &failed, &limit) > 0;
+        if (!answered || !FD_ISSET(socket, &open)) {
+            refused = answered || error == WSAECONNREFUSED;
+            closesocket(socket);
+            return INVALID_SOCKET;
+        }
     }
+    wire::set_nonblocking(socket, false);
+    return socket;
+}
+#else
+socket_t connect_local(int port, int limit_us, bool& refused) {
+    auto error = httplib::Error::Unknown;
+    const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
+                                                   limit_us / 1'000'000, limit_us % 1'000'000, 30, 0, 30, 0, "", error);
+    refused = socket == INVALID_SOCKET && error == httplib::Error::Connection;
     return socket;
 }
 #endif
+
+struct RunnerSocket {
+    socket_t socket = INVALID_SOCKET;
+    bool gone = false;  // with no socket: the runner has ended, not only kept us waiting
+};
+
+// A runner listens on this machine, where an open port answers in a few milliseconds. One whose process is gone is not
+// tried, which Windows would do for 2 seconds. One that runs and does not answer at once, as on a busy computer, gets
+// those 2 seconds.
+RunnerSocket connect_runner(int port, const std::function<bool()>& alive) {
+    const auto gone = [&] { return alive && !alive(); };
+    if (gone()) return {INVALID_SOCKET, true};
+    bool refused = false;
+    if (const auto socket = connect_local(port, 300'000, refused); socket != INVALID_SOCKET) return {socket};
+    if (refused || gone()) return {INVALID_SOCKET, true};
+    if (const auto socket = connect_local(port, 2'000'000, refused); socket != INVALID_SOCKET) return {socket};
+    return {INVALID_SOCKET, gone()};
+}
 
 std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, const ForwardRequest& forward,
                                               int port, httplib::Response& response, bool websocket) {
@@ -2334,16 +2595,10 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 400, "Invalid request URL.", "Send a valid route and query string.", "invalid_request");
         return {};
     }
-#ifdef _WIN32
-    const auto socket = connect_local(port);
-#else
-    httplib::Error connect_error;
-    const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
-                                                  2, 0, 30, 0, 30, 0, "", connect_error);
-#endif
+    const auto [socket, gone] = connect_runner(port, request_log.alive);
     if (socket == INVALID_SOCKET) {
         error_response(response, 503, "Could not connect to the model runner.",
-                       "Check the runner log and retry.", "runner_unavailable");
+                       "Check the runner log and retry.", failure_code(gone && runner_ended(false, true), false));
         return {};
     }
     auto upstream = std::make_shared<RunnerConnection>(socket, *downstream_stream);
@@ -2388,10 +2643,11 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 499, "the client disconnected", "", "client_disconnected");
         return {};
     }
-    const bool full = runner_out_of_memory(request_log.runner_log, request_log.runner_log_start);
+    const bool full = out_of_memory();
     error_response(response, 503,
                    full ? "The model runner stopped: out of memory." : "The model runner did not return a valid HTTP response.",
-                   full ? memory_hint(kMemoryHint, false) : "Check the runner log and retry.", "runner_unavailable");
+                   full ? memory_hint(kMemoryHint, false) : "Check the runner log and retry.",
+                   failure_code(runner_ended(true), full));
     return {};
 }
 
@@ -2405,14 +2661,23 @@ bool read_runner_body(RunnerConnection& runner, const httplib::ContentReceiverWi
 bool explain_memory(json& answer) {
     if (!answer.is_object() || !answer.contains("error") || !answer["error"].is_object()) return false;
     auto& error = answer["error"];
-    if (!error.value("message", json()).is_string() ||
-        !runner_out_of_memory(request_log.runner_log, request_log.runner_log_start)) return false;
+    if (!error.value("message", json()).is_string() || !out_of_memory()) return false;
     auto message = error["message"].get<std::string>();
     if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
     // Neither the size asked for nor the length changes what resized pictures need.
     error["hint"] = memory_hint(request_log.resizes_pictures
-        ? "Use fewer pictures, or set output_resolution (Side of an edited picture) to 768 or less."
+        ? "Use fewer pictures, or set output_resolution (Side of an added picture) to 768 or less."
         : kMemoryHint, true);
+    return true;
+}
+
+// Says in a runner's error why it failed, when that is not the request's fault: memory ran out, or the runner has ended.
+bool explain_error(json& answer) {
+    const bool full = explain_memory(answer);
+    if (!answer.is_object() || !answer.contains("error") || !answer["error"].is_object() || !runner_ended()) return full;
+    auto& error = answer["error"];
+    if (!full) error.update({{"message", "The model runner stopped."}, {"hint", "Retry: the next request starts it again."}});
+    error["code"] = failure_code(true, full);
     return true;
 }
 
@@ -2424,7 +2689,7 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
         return true;
     });
     auto parsed = json::parse(body, nullptr, false);
-    if (runner.response.status >= 500) explain_memory(parsed);
+    if (runner.response.status >= 500) explain_error(parsed);
     const auto lookup = [&](const char* field, std::string fallback) {
         if (!parsed.is_object()) return fallback;
         const auto error = parsed.find("error");
@@ -2527,7 +2792,7 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
                 if (const auto event = events ? part.rfind(kErrorEvent) : part.npos; event != part.npos) {
                     const auto end = std::min(part.find('\n', event), n);
                     auto failed = json::parse(part.substr(event + 6, end - event - 6), nullptr, false);
-                    if (explain_memory(failed)) {
+                    if (explain_error(failed)) {
                         explained.assign(part.substr(0, event + 6)).append(json_text(failed)).append(part.substr(end));
                         last.append(explained);
                         return taken = sink.write(explained.data(), explained.size());
@@ -2559,6 +2824,12 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         if (!whole) {
             request_log.cut = !wire::is_socket_alive(downstream_stream->socket()) ? "the client left during the answer"
                               : taken ? "the model runner stopped during the answer" : "the client stopped reading the answer";
+            if (taken) {  // the answer has begun, so the page asks /v1/requests for the reason
+                const bool full = out_of_memory();
+                if (full) request_log.cut = "the model runner stopped: out of memory";
+                if (full) request_log.hint = memory_hint(kMemoryHint, true);
+                request_log.code = failure_code(runner_ended(true), full);
+            }
         } else if (const auto event = last.rfind(kErrorEvent); event != last.npos) {
             // An event stream names a failure in its last event.
             const auto failed = json::parse(last.substr(event + 6), nullptr, false);
@@ -2636,6 +2907,7 @@ void proxy_websocket(const httplib::Request& request, httplib::Response& respons
         [runner, client, lease = std::move(lease)](size_t, httplib::DataSink&) {
             client->allow_stream();
             relay_websocket(*client, runner->stream);
+            runner_ended();  // the session's messages passed unread
             return false;
         });
 }
@@ -2645,6 +2917,7 @@ struct SelectedRequest {
     int port;
     std::shared_ptr<void> lease;
     std::string server_model;
+    json language;  // that the catalog names for a request without one, or null
 };
 
 using WebsocketSelector =
@@ -2865,6 +3138,8 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     auto selection = select((*options)["model"].get_ref<const std::string&>(), device, error);
     if (!selection) return websocket_error(client, error);
     (*options)["model"] = selection->server_model;
+    // As for a recording: some models need to be told their language.
+    if (!realtime && !selection->language.is_null()) options->emplace("language", selection->language);
     request.headers.erase("Sec-WebSocket-Extensions");
     request.headers.erase("Sec-WebSocket-Protocol");
     auto runner = open_runner(request, selection->forward, selection->port, error, true);
@@ -2890,8 +3165,10 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
         return websocket_error(client, error);
     }
     // A Realtime message goes on as it came: its runner has the model from the URL.
-    if (write_websocket_frame(runner->stream, 1, realtime ? text : message.dump(), &mask))
+    if (write_websocket_frame(runner->stream, 1, realtime ? text : message.dump(), &mask)) {
         relay_websocket(client, runner->stream);
+        runner_ended();
+    }
 }
 
 void proxy_deferred_websocket(const httplib::Request& request, httplib::Response& response,
@@ -3005,7 +3282,10 @@ std::optional<int> local_server(const CliOptions& options, const fs::path& home,
       }
       const auto held = server.value("device", std::string());
       // An iPhone is left out first: select_device() would set up this command for the phone.
-      if (differs("offload") || differs("threads") || differs("text_encoder") || differs("environment") ||
+      // A text encoder that the command names goes with its request. So does an --offload that lowers the memory, to a server
+      // that has none of its own.
+      const bool lowers = !options.offload.empty() && options.offload != "none" && server.value("offload", json()).is_null();
+      if ((!lowers && differs("offload")) || differs("threads") || (options.text_encoder.empty() && differs("text_encoder")) || differs("environment") ||
           (!held.empty() && (iphone::requested(held) || select_device(held, &model, tag).name != device.name))) {
         why += " was started with other settings";
         continue;
@@ -3070,12 +3350,26 @@ std::string_view embedded(const unsigned char (&bytes)[N]) {
   return {reinterpret_cast<const char*>(bytes), N};
 }
 
-int serve_main(const CliOptions& args, const Catalog& catalog) {
+int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
+  const bool background = playground == Playground::background;
+  std::chrono::seconds playground_idle = 5min;
+#ifdef MM_TEST_QUEUE_LIMIT
+  if (playground != Playground::off) {
+    if (const char* port = std::getenv("MULTIMODAL_TEST_PLAYGROUND_PORT")) {
+      args.port = std::atoi(port);
+      playground_idle = 1s;
+    }
+  }
+#endif
   // The default precision follows the memory that is free now, before this server's own models take some.
-  note_free_memory(select_device(args.device));
+  const auto usual = select_device(args.device);
+  note_free_memory(usual);
+  if (!usual.cpu_reason.empty()) std::cerr << "note     models run on the CPU: " << usual.cpu_reason << '\n';
   if (args.device.empty()) {
     for (const auto& choice : device_choices()) note_free_memory(chosen_device(choice.id));
     if (const auto note = gpu_note(); !note.empty()) std::cerr << "note     " << note << '\n';
+    if (unusable_virtual_gpu())
+      std::cerr << "note     models run on the CPU: this virtual machine's GPU cannot run them\n";
   }
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
       {{"", 1}, {"MS", 0.001}, {"S", 1}, {"M", 60}, {"H", 3600}}, "5m"));
@@ -3121,7 +3415,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   server.set_payload_max_length(max_recording_mb << 20);
   server.allowed_origins = args.allow_origins;
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
-  const auto bound_authority = bound_host + ':' + std::to_string(args.port);
+  auto bound_authority = bound_host + ':' + std::to_string(args.port);
+  std::atomic<int> other_server{0};  // the port that `multimodal run` wanted, when another multimodal server has it
   bool local_only = true;
   server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
     request_log = {};
@@ -3193,7 +3488,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     if (req.method == "POST") downstream_stream->upload_pause = upload_pause_limit();
     return httplib::Server::HandlerResponse::Unhandled;
   });
-  server.set_logger(log_request);
+  // `multimodal run` is for a person who looks at the page: a line for every file of it would push its address off the
+  // terminal. `-v` shows them all.
+  const bool only_failures = playground == Playground::foreground && !args.no_ui && !args.verbose;
+  server.set_logger([only_failures](const auto& req, const auto& res) { log_request(req, res, only_failures); });
   server.set_exception_handler([](const auto&, auto& res, std::exception_ptr) {
     error_response(res, 500, "could not process the request",
                    "check the router configuration and logs", "router_error");
@@ -3221,8 +3519,17 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   // The page has no more rights than any other client: it uses the routes below. Without a loopback address there is
   // no page, because the router has no authentication.
   const std::string cloud = cloud_url();
+  // Only the invite form can contact this first-party endpoint. No requests are made on page load.
+  std::string waitlist = "https://api.kittenml.com/v1/waitlist";
+  if (const char* set = std::getenv("MULTIMODAL_CLOUD_WAITLIST"); set && std::string_view(set) == "0") waitlist.clear();
+#ifdef MM_TEST_QUEUE_LIMIT
+  if (const char* port = std::getenv("MULTIMODAL_TEST_WAITLIST_PORT"); port && *port &&
+      std::string_view(port).find_first_not_of("0123456789") == std::string_view::npos)
+    waitlist = "http://127.0.0.1:" + std::string(port) + "/v1/waitlist";
+#endif
   const std::string policy = "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*" +
                              (cloud.empty() ? "" : " " + cloud) +
+                             (waitlist.empty() ? "" : " " + waitlist) +
                              "; img-src 'self' data: blob:; media-src 'self' data: blob:; base-uri 'none'; "
                              "form-action 'none'; frame-ancestors 'none'";
   const auto page = [&](std::string_view bytes, const char* type) {
@@ -3242,6 +3549,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/", page(embedded(mm_ui_html), "text/html; charset=utf-8"));
     server.Get("/ui/style.css", page(embedded(mm_ui_css), "text/css; charset=utf-8"));
     server.Get("/ui/app.js", page(embedded(mm_ui_js), "text/javascript; charset=utf-8"));
+    server.Get("/ui/i18n.js", page(embedded(mm_ui_i18n), "text/javascript; charset=utf-8"));
     server.Get("/ui/transcribe.js", page(embedded(mm_ui_transcribe), "text/javascript; charset=utf-8"));
     server.Get("/ui/voices.js", page(embedded(mm_ui_voices), "text/javascript; charset=utf-8"));
     server.Get("/ui/pictures.js", page(embedded(mm_ui_pictures), "text/javascript; charset=utf-8"));
@@ -3249,6 +3557,13 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/ui/cast.js", page(embedded(mm_ui_cast), "text/javascript; charset=utf-8"));
     server.Get("/ui/stream.js", page(embedded(mm_ui_stream), "text/javascript; charset=utf-8"));
     server.Get("/ui/cloud.js", page(embedded(mm_ui_cloud), "text/javascript; charset=utf-8"));
+    server.Get("/ui/examples/lake.webp", page(embedded(mm_ui_lake_webp), "image/webp"));
+    server.Get("/ui/examples/sign.webp", page(embedded(mm_ui_sign_webp), "image/webp"));
+    server.Get("/ui/examples/breezy-kite.webp", page(embedded(mm_ui_breezy_kite_webp), "image/webp"));
+    server.Get("/ui/examples/flight.webp", page(embedded(mm_ui_flight_webp), "image/webp"));
+    server.Get("/ui/examples/flight.webm", page(embedded(mm_ui_flight_webm), "video/webm"));
+    server.Get("/ui/examples/orchard.webp", page(embedded(mm_ui_orchard_webp), "image/webp"));
+    server.Get("/ui/examples/orchard.webm", page(embedded(mm_ui_orchard_webm), "video/webm"));
     server.Get("/ui/mic.js", page(embedded(mm_ui_mic), "text/javascript; charset=utf-8"));
     server.Get("/ui/microphone.js", page(embedded(mm_ui_microphone), "text/javascript; charset=utf-8"));
     server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
@@ -3262,18 +3577,17 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     const auto* own = with_text_encoder(listed, args.text_encoder);
     return own ? *own : listed;
   };
-  const auto pulled_precisions = [&](const Model& model) {
-    json pulled = json::array();
-    for (const auto& [tag, listed] : model.precisions) {
-      const auto& precision = served(listed);
-      if (needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
-                                             : cached(precision, files_dir)) pulled.push_back(tag);
-    }
-    return pulled;
+  const auto is_pulled = [&](const Model& model, const Precision& precision, SeenFiles& seen) {
+    return needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
+                                              : cached(precision, files_dir, seen);
   };
   // Where a request runs: the device it names, or the one that serve was started with. An explicit --device is a hard
   // limit, and naming the device that is used anyway means the same copy of the model.
   const bool offloading = !args.offload.empty() && args.offload != "none";
+  const auto lowered = [&, limited = !args.max_memory.empty()](const std::string& asked, const Model& model, const Precision& precision,
+                                                               const Device& on) {
+    return request_offload(asked, offload, max_memory, limited, model, precision, on);
+  };
   const auto device_for = [&](const std::string& asked, const Model* model, std::string_view tag = {},
                               std::string_view encoder = {}) {
     auto usual = select_device(args.device, model, tag, encoder);
@@ -3291,6 +3605,17 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       throw ServeError{400, error.what(), error.hint, "invalid_request"};
     }
   };
+  const auto pulled_precisions = [&](const Model& model, const std::string& asked, SeenFiles& seen) {
+    std::vector<std::string> pulled;
+    for (const auto& [tag, listed] : model.precisions) {
+      const auto& precision = served(listed);
+      // An earlier pack was converted for one device: on another one, the model is still to be downloaded.
+      const bool earlier = precision.earlier && &installed_form(home, model, precision, device_for(asked, &model, tag,
+                                                                    args.text_encoder).backend) != &precision;
+      if (earlier || is_pulled(model, precision, seen)) pulled.push_back(tag);
+    }
+    return pulled;
+  };
   const auto respond = [](httplib::Response& res, const auto& action) {
     try {
       action();
@@ -3307,6 +3632,25 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       error_response(res, 500, ex.what(), "check the router configuration and logs", "router_error");
     }
   };
+  // What a precision needs of the disk and of the memory, with the text encoder that it has here.
+  const auto measure = [&](json& entry, const Model& model, const Precision& precision, const std::string& backend,
+                           SeenFiles& seen) {
+    if (const auto bytes = needs_conversion(model, precision) ? 0 : download_size(precision.files)) {
+      const auto& own = installed_form(home, model, precision, backend);
+      auto missing = own.files;  // precisions share files
+      std::erase_if(missing, [&](const auto& file) { return have_file(file, files_dir, seen); });
+      entry["download_bytes"] = bytes;
+      entry["missing_bytes"] = download_size(missing);
+      if (&own == &precision && !cached(precision, files_dir, seen))
+        if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(model, precision).cache_key))
+          entry["partial_bytes"] = left;
+    }
+    if (const auto memory = memory_gb(precision, backend); memory > 0) {
+      entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
+      if (const auto least = minimum_memory_gb(precision, backend); least < memory)
+        entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
+    }
+  };
   // With ?device= the models are listed as that device sees them.
   server.Get("/v1/models", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto asked = device_value(req.get_param_value("device"));
@@ -3317,8 +3661,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         if (args.device.empty() || device.name == select_device(args.device).name) choices.push_back(std::move(device));
       }
     json listing = json::array();
+    SeenFiles seen;
     for (const auto* model : catalog.all()) {
-      auto pulled = pulled_precisions(*model);
+      auto pulled = pulled_precisions(*model, asked, seen);
       const auto device = device_for(asked, model, {}, args.text_encoder);
       json precisions = json::array(), devices = json::array();
       for (const auto& choice : choices) {
@@ -3332,33 +3677,49 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         // and one that the GPU has room for stays on it when the model's default goes to the CPU.
         // Available: pull and run accept it on the device that they take for it.
         const auto named = asked.empty() ? device_for(asked, model, tag, args.text_encoder) : device;
-        json entry = {{"id", tag}, {"available", runs_on(precision, named)}};
+        bool missing_runner = false;
+        const bool available = runs_on(precision, named, &missing_runner);
+        json entry = {{"id", tag}, {"available", available}};
+        if (missing_runner) entry["missing_runner"] = true;
+        if (const auto size = offloading ? "" : lowered(saving_offload(*model, precision, named), *model, precision, named); !size.empty())
+          entry["offload"] = size;
         if (named.name != device.name) entry["device"] = named.name;
-        if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
-        else if (const auto bytes = download_size(precision.files)) {
-          auto missing = precision.files;  // precisions share files
-          std::erase_if(missing, [&](const auto& file) { return files_cached(files_dir, {file}); });
-          entry["download_bytes"] = bytes;
-          entry["missing_bytes"] = download_size(missing);
-          if (!cached(precision, files_dir))
-            if (const auto left = unfinished_bytes(files_dir, precision.files, download_options(*model, precision).cache_key))
-              entry["partial_bytes"] = left;
+#ifdef __linux__
+        // Only the NVIDIA build of the video engine for Linux can change a part of a video.
+        if (available && named.backend == "cuda" && std::ranges::find(model->tasks, "retake") != model->tasks.end()) entry["changes_video"] = true;
+#endif
+        if (needs_conversion(*model, precision)) {
+          entry["needs_conversion"] = true;
+          // Inventory includes packs prepared for another device. Only offer to run a matching pack.
+          entry["prepared"] = available && converted(precision, named.backend, converted_dir(home, *model, precision));
         }
-        if (const auto memory = memory_gb(precision, named.backend); memory > 0) {
-          entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
-          if (const auto least = minimum_memory_gb(precision, named.backend); least < memory)
-            entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
+        measure(entry, *model, precision, named.backend, seen);
+        if (!listed.other_encoders.empty()) {
+          entry["text_encoder"] = precision.text_encoder.empty() ? precision.default_encoder : precision.text_encoder;
+          for (const auto& name : model->text_encoders) {
+            const auto* choice = with_text_encoder(listed, name);
+            if (!choice) continue;
+            auto& one = entry["text_encoders"][name] = {{"pulled", is_pulled(*model, *choice, seen)},
+                {"file_bytes", download_size({model->manifest.at("text_encoders").at(name).at("file").get<std::string>()})}};
+            measure(one, *model, *choice, named.backend, seen);
+          }
         }
+        // The page names a precision with a larger download only if it streams or both figures were measured.
+        if (measured_on(precision, named.backend)) entry["memory_measured"] = true;
+        if (available && !needs_conversion(*model, precision) && streams_by_default(precision, named.backend))
+          entry["streams"] = true;
         precisions.push_back(std::move(entry));
       }
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
-                    {"name", model->name}, {"pulled", !pulled.empty()},
+                    {"name", model->name}, {"tasks", model->tasks}, {"pulled", !pulled.empty()},
                     {"pulled_precisions", std::move(pulled)}, {"precisions", std::move(precisions)},
                     {"device", device.name}, {"devices", std::move(devices)},
                     {"license", model->license}, {"gated", model->gated}};
+      if (model->kind == "video") entry["generates_audio"] = model->params.contains("audio");
       if (!model->text_encoders.empty()) entry["text_encoders"] = model->text_encoders;
       try {
         entry["default_precision"] = select_precision(*model, "", device).tag;
+        entry["precision"] = precision_to_run(*model, "", device, args.text_encoder).tag;
       } catch (const CliError&) {
         // No precision of this model runs on this device.
       }
@@ -3366,10 +3727,18 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
     json_response(res, 200, {{"object", "list"}, {"data", std::move(listing)}});
   }); });
+  server.Get("/v1/audio/models", [&](const auto&, auto& res) {
+    json models = json::array();
+    for (const auto* model : catalog.all())
+      if (model->kind == "speech" && (allowed.empty() || allowed.contains(model->id)))
+        models.push_back({{"id", model->id}});
+    json_response(res, 200, {{"models", std::move(models)}});
+  });
   // Open WebUI and other OpenAI-style clients fill their voice picker from this route.
-  server.Get("/v1/audio/voices", [&](const auto& req, auto& res) {
+  server.Get("/v1/audio/voices", [&](const auto& req, auto& res) { respond(res, [&] {
     const auto wanted = req.get_param_value("model");
     const Model* only = nullptr;
+    std::string tag;
     if (!wanted.empty()) {
       request_log.model = wanted;
       const auto colon = wanted.find(':');
@@ -3380,17 +3749,30 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         return error_response(res, 404, "model '" + only->id + "' is unavailable on this router",
                               "ask the operator to include it in --models", "model_disabled");
       }
-      if (colon != wanted.npos && !only->precisions.contains(wanted.substr(colon + 1))) {
+      tag = colon == wanted.npos ? std::string(catalog.alias_precision(id)) : wanted.substr(colon + 1);
+      if (colon != wanted.npos && !only->precisions.contains(tag)) {
         return error_response(res, 400, "invalid model selector '" + wanted + "'", "use model[:precision]", "invalid_model");
+      }
+      if (tag.empty() && precision_voices(*only)) {
+        const auto device = device_for(device_value(req.get_param_value("device")), only);
+        tag = precision_to_run(*only, "", device).tag;
       }
     }
     std::set<std::string> names;
+    SeenFiles seen;
     bool copies = only && !voice_fields(*only).audio.empty();
     for (const auto* model : catalog.all()) {
-      if (only ? model != only : (!allowed.empty() && !allowed.contains(model->id)) || pulled_precisions(*model).empty())
-        continue;
-      if (const auto voice = model->params.find("voice"); model->kind == "speech" && voice != model->params.end())
-        names.insert(voice->second.values.begin(), voice->second.values.end());
+      if (model->kind != "speech" || (only ? model != only : !allowed.empty() && !allowed.contains(model->id))) continue;
+      // A named model can be inspected before download. Without a selector, combine installed packs only.
+      const auto tags = only ? std::vector{tag} : pulled_precisions(*model, {}, seen);
+      if (tags.empty()) continue;
+      if (const auto voice = model->params.find("voice"); voice != model->params.end()) {
+        for (const auto& key : tags) {
+          const auto* pack = key.empty() ? nullptr : &model->precisions.at(key);
+          const auto& values = pack && !pack->voices.empty() ? pack->voices : voice->second.values;
+          names.insert(values.begin(), values.end());
+        }
+      }
       copies |= !voice_fields(*model).audio.empty();
     }
     json voices = json::array();
@@ -3399,7 +3781,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       for (const auto& name : saved_voices())
         if (!names.contains(name)) voices.push_back({{"id", name}, {"name", name}, {"saved", true}});
     json_response(res, 200, {{"voices", std::move(voices)}});
-  });
+  }); });
   server.Get("/v1/models/loaded", [&](const auto&, auto& res) {
     json_response(res, 200, {{"object", "list"}, {"data", runners.loaded()}});
   });
@@ -3445,26 +3827,36 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     std::string declared;
     const auto weights = whisper_weights(req, *model, declared);
     if (!declared.empty() && selector.find(':') == selector.npos) tag = declared;
-    auto encoder = model->kind == "image" ? encoder_field(req) : std::string();
+    // One precision of the model copies voices: a request that names no precision gets that one.
+    if (const auto copying = copying_precision(*model); tag.empty() && !copying.empty() && copies_voice(req, *model)) tag = copying;
+    auto encoder = model->kind == "image" ? runner_field(req, "text_encoder") : std::string();
     if (encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
     auto device = device_for(asked, model, tag, encoder);
+    const auto asked_offload = runner_field(req, "offload");
+    if (!asked_offload.empty()) device.keep_default = true;  // as `run --offload` does
     if (!weights.empty()) {
       if (!device.phone.empty()) invalid_proxy_input("local weights cannot be used on a phone", "choose a local device");
       device.keep_default = true;
     }
-    const auto& precision = select_text_encoder(*model, select_precision(*model, tag, device), encoder);
+    std::string why;
+    const auto& listed = weights.empty() ? precision_to_run(*model, tag, device, encoder, {}, &why)
+                                         : select_precision(*model, tag, device);
+    const auto& precision = select_text_encoder(*model, listed, encoder);
+    if (!why.empty()) say_once(why.starts_with("picked ") ? why : model->id + ": " + why);
     if (!declared.empty() && declared != precision.tag)
       invalid_proxy_input("local Whisper weights declare " + declared + ", but you selected " + precision.tag,
                           "use whisper-turbo:" + declared + " or provide a " + precision.tag + " file");
+    const bool offloads = check_offload(*model, precision, device, asked_offload, model->id, "offload");
     check_phone_precision(*model, precision, device, model->id);
     // A runner this CPU cannot run is refused with that reason, not as a model to pull.
     if (!asked.empty() || !cpu_can_run(precision.runner, device.backend) || !driver_fix(device.backend).empty())
       check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
-    auto forward = map_request(req, *model, precision, !device.phone.empty());
+    auto forward = map_request(req, *model, precision, device.backend, !device.phone.empty());
     request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
-    auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights);
+    auto lease = runners.admit(*model, precision, device, is_websocket_upgrade(req), std::move(session), weights,
+                               lowered(offloads ? asked_offload : "", *model, precision, device));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
   const auto log_from_here = [](const fs::path& log) {
@@ -3480,6 +3872,26 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
                                      device = pending.device](bool loaded) {
       return smaller_precision_hint(*model, *precision, device, loaded);
     };
+    request_log.alive = [&runners, held = std::weak_ptr(lease), phone = !pending.device.phone.empty()] {
+      const auto still = held.lock();
+      return phone || !still || runners.alive(*still);
+    };
+    request_log.ended = [&runners, held = std::weak_ptr(lease), metal = pending.device.backend == "metal",
+                         phone = !pending.device.phone.empty()](bool gone) -> std::optional<bool> {
+      const auto still = held.lock();
+      if (!still || phone) return false;  // a phone is reached through a port that stays open
+      if (!gone && (!metal || !runner_metal_failed(request_log.runner_log, request_log.runner_log_start))) {
+        // One that is ending takes no more connections, but its process can run on for seconds.
+        const auto [socket, ended] = connect_runner(still->port, request_log.alive);
+        if (socket != INVALID_SOCKET) {
+          wire::close_socket(socket);
+          return false;
+        }
+        if (!ended) return std::nullopt;
+      }
+      runners.retire(*still, out_of_memory());
+      return true;
+    };
     try {
       runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, pending.forward.load,
                       [stream = downstream_stream] { return stream->connected(); }, request_log.start);
@@ -3494,7 +3906,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       pending.forward.encoder_log = dir /
           ("iphone-ffmpeg-" + std::to_string(encoders.fetch_add(1) % 16) + ".log");
     }
-    return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model};
+    const auto language = pending.model->params.find("language");
+    return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model,
+            language == pending.model->params.end() ? json() : language->second.def};
   };
 
   // Runs the diarization model and returns its turns as the speech model's runner takes them, or "" after writing what
@@ -3685,7 +4099,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
                            const std::string& asked = {},
                            const httplib::Request* download = nullptr) -> std::pair<const Model*, const Precision*> {
     const auto [model, tag] = named(selector);
-    auto encoder = download ? encoder_field(*download) : std::string();
+    auto encoder = download ? runner_field(*download, "text_encoder") : std::string();
     if (download && encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
     auto device = device_for(asked, model, tag, encoder);
     device.keep_default |= !download;  // DELETE only: it names the published default. Cancel names what pull started
@@ -3715,6 +4129,17 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         std::erase_if(info["devices"].get_ref<json::array_t&>(),
                       [&](const json& one) { return one["id"] != info["device"]["id"]; });
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
+      if (const int port = other_server) {  // the history is there only if it has a page
+        httplib::Client other("127.0.0.1", port);
+        other.set_connection_timeout(200ms);
+        other.set_read_timeout(200ms);
+        const auto page = other.Get("/");
+        if (page && page->status == 200 && page->body.find("<title>Multimodal.cpp</title>") != std::string::npos)
+          info["other_server"] = port;
+        else if (page || page.error() == httplib::Error::Connection)
+          other_server = 0;  // another program can take the port of one that has ended
+      }
+      if (!waitlist.empty()) info["waitlist"] = waitlist;
       if (!cloud.empty()) info["cloud"] = cloud;
       json_response(res, 200, info);
     });
@@ -3851,6 +4276,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
             events += "data: " + json_text(event) + "\n\n";
             last = std::move(event);
           };
+          if (background) send("temporary", {{"type", "temporary"}});  // its page has to say that it is open, also when hidden
           json loaded = runners.loaded();
           for (auto& model : loaded) {  // leave out what changes all the time
             model.erase("expires_in");
@@ -3879,15 +4305,70 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 #ifdef SIGPIPE
   std::signal(SIGPIPE, SIG_IGN);
 #endif
-  if (!server.bind_to_port(args.host, args.port)) {
+  bool bound = server.bind_to_port(args.host, args.port);
+  if (!bound && playground == Playground::foreground && !args.no_ui) {
+    // `multimodal run` is for the page: take a free port, such as when the page of an earlier run still has this one.
+    // The next ones first: the browser keeps results and settings by address, so the page should not move about.
+    int port = args.port;
+    while (!bound && ++port <= args.port + 10 && port < 65536) {
+      server.httplib::Server::stop();  // a failed bind leaves it unusable until this
+      bound = server.bind_to_port(args.host, port);
+    }
+    if (!bound) {
+      server.httplib::Server::stop();
+      bound = (port = server.bind_to_any_port(args.host)) > 0;
+    }
+    if (bound) {
+      std::cerr << "note: port " << args.port << " is in use\n";
+      for (const char* held : {".lock", ".page.lock"}) {  // servers before 0.1.7 hold only the first
+        try {
+          DownloadOptions at_once;
+          at_once.interrupted = [] { return true; };
+          lock_file(home / "serve" / (std::to_string(args.port) + held), at_once, true);
+        } catch (const DownloadError&) {
+          other_server = args.port;
+        } catch (const std::exception&) {
+          // The page then does not say so.
+        }
+      }
+      args.port = port;
+      bound_authority = bound_host + ':' + std::to_string(port);
+    }
+  }
+  // Held while a server on this computer shows the page at a port, so a later run can open that page again.
+  // A run that only looks shares the lock, so that two of them never take each other for that server.
+  const auto page_lock = [&](bool look) {
+    DownloadOptions wait;
+    wait.interrupted = [look, give_up = Clock::now() + 1s] { return look || Clock::now() > give_up; };
+    return lock_file(home / "serve" / (std::to_string(args.port) + ".page.lock"), wait, look);
+  };
+  if (!bound && background) {
+    try {
+      page_lock(true);
+    } catch (const DownloadError&) {
+      open_playground(args.port);
+      return 0;
+    }
+  }
+  if (!bound) {
     throw CliError(1, "could not listen on " + args.host + ":" + std::to_string(args.port),
-                   "another program may be using this port: try a different --port, or check --host");
+                   playground == Playground::off ? "another program may be using this port: try a different --port, or check --host" :
+                   "another program may be using this port: try multimodal serve --port 8001");
   }
   local_only = saved_voices_on = server.loopback_listener();
-  // `multimodal run` on this computer finds the server by this file. The lock shows that the server still runs.
+  const bool ipv4_local = server.ipv4_loopback_listener();
+  std::shared_ptr<void> shows_page;
+  if (!args.no_ui && ipv4_local) {
+    try {
+      shows_page = page_lock(false);
+    } catch (const std::exception&) {
+      // Without the lock, a later run does not open this page.
+    }
+  }
+  // The temporary Playground must never intercept later CLI jobs. Only advertise an explicit foreground server.
   std::shared_ptr<void> running;
   fs::path listing;
-  if (server.ipv4_loopback_listener()) {
+  if (!background && ipv4_local) {
     try {
       const auto stem = home / "serve" / std::to_string(args.port);
       DownloadOptions wait;
@@ -3904,20 +4385,38 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   }
   const auto unlist = wire::scope_exit([&] {
     std::error_code ignored;
-    fs::remove(listing, ignored);
+    if (!listing.empty()) fs::remove(listing, ignored);
   });
   if (!args.quiet) {
     std::cerr << "serving  " << args.host << ':' << args.port << "   idle " << args.keep_alive
               << "   runner memory " << format_memory_gb(max_memory) << '\n';
     if (!args.no_ui && local_only) std::cerr << "open     http://" << bound_authority << '\n';
+    if (playground == Playground::foreground) std::cerr << "Press Ctrl+C to stop.\n";
   }
   StopThread watcher([&](StopToken stop) {
     while (!server.is_running() && !stop.stop_requested()) std::this_thread::sleep_for(2ms);
+    if (stop.stop_requested()) return;
+    if (playground != Playground::off && !args.no_ui && !interrupted.test(std::memory_order_relaxed)) {
+      // Open only a socket this process bound. Never probe or navigate to an occupied port.
+      const bool opened = ipv4_local && open_playground(args.port);
+      if (background && !opened) {
+        server.stop();
+        return;
+      }
+    }
+    auto last_busy = Clock::now(), looked = last_busy;
     while (!stop.stop_requested()) {
       if (interrupted.test(std::memory_order_relaxed)) {
         runners.close();
         server.stop();
         return;
+      }
+      if (background) {
+        const auto now = Clock::now();
+        // After a sleep of the computer, a hidden tab needs up to a minute to say that it is open.
+        if (pulls.busy() || (now - looked) * 5 > playground_idle) last_busy = now;
+        else if (now - last_busy >= playground_idle && server.stop_if_idle(now - playground_idle)) return;
+        looked = now;
       }
       runners.expire();
       std::this_thread::sleep_for(50ms);

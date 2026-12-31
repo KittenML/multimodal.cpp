@@ -5,7 +5,13 @@
 - Linux x86-64 with a compatible AMDGPU driver. Your user must be able to access `/dev/kfd`.
 - `curl`.
 
-The ROCm download is built with ROCm 7.2.4 and includes the ROCm runtime libraries and CPU support. It targets these GPU architectures. Run `rocminfo` to see your GPU's `gfx` target.
+The ROCm download:
+
+- is built with ROCm 7.2.4,
+- includes the ROCm runtime libraries and CPU support, and
+- targets these GPU architectures.
+
+Run `rocminfo` to see your GPU's `gfx` target.
 
 | Target | Example GPUs |
 |---|---|
@@ -33,7 +39,8 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 
 ### WSL2
 
-Install the compatible Windows driver and ROCDXG. [ROCm on WSL2](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/wsl/howto_wsl.html) Then set `HSA_ENABLE_DXG_DETECTION=1` and pass `--backend rocm` to the installer.
+1. Install the compatible Windows driver and ROCDXG. See [ROCm on WSL2](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/wsl/howto_wsl.html).
+2. Set `HSA_ENABLE_DXG_DETECTION=1` and pass `--backend rocm` to the installer.
 
 ```sh
 export HSA_ENABLE_DXG_DETECTION=1
@@ -46,7 +53,9 @@ curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/instal
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-Choose a GPU with `--device rocm:N`. GPU indices start at zero. If a model's memory estimate exceeds free GPU memory, `run` warns and continues. Try a smaller precision or `--offload auto`. See the [CLI reference](../cli.md).
+- Choose a GPU with `--device rocm:N`. GPU indices start at zero.
+- If a model's memory estimate exceeds free GPU memory, `run` warns and continues. Try a smaller precision or `--offload 8GB`.
+- All options are in the [CLI reference](../cli.md).
 
 ## Models
 
@@ -54,7 +63,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 2 GGUF, Kokoro, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo, ZONOS3-Mini |
+| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 2 GGUF, Kokoro, Mithi V1 Flash, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo, ZONOS3-Mini |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR streaming, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Sound classification | AST AudioSet |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1 and 2.1 Turbo, Z-Image Turbo |
@@ -62,7 +71,12 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Diarization | Nemotron 3 Diarization |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 
-† Requires [local model setup](../build.md#model-builds). On the GPU, VieNeu V3 Turbo needs gfx1100, gfx1101, gfx1102, gfx1150, gfx1151, gfx1200 or gfx1201. KittenTTS 2 GGUF defaults to the `ternary` precision on gfx1100, gfx1101, gfx1102, gfx1200 and gfx1201. Run `multimodal show <model>` for the precisions available on ROCm.
+† Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on ROCm.
+
+| Model | Condition | GPU targets |
+|---|---|---|
+| VieNeu V3 Turbo | Needed to run on the GPU | gfx1100, gfx1101, gfx1102, gfx1150, gfx1151, gfx1200, gfx1201 |
+| KittenTTS 2 GGUF | Defaults to the `ternary` precision | gfx1100, gfx1101, gfx1102, gfx1200, gfx1201 |
 
 ## Benchmarks
 
@@ -113,12 +127,10 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Moonshine Streaming Medium | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **175 ms**<br>250 ms |
 | KittenASR Tiny | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **182 ms**<br>350 ms<br>727 ms |
 | KittenASR Tiny | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **189 ms**<br>396 ms |
-| KittenASR Small Enhanced | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 361 ms<br>542 ms<br>**285 ms**<br>1.00 s |
-| KittenASR Small Enhanced | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 339 ms<br>607 ms<br>**260 ms** |
-| KittenASR Small Enhanced | AMD Radeon RX 7900 XTX | 4-bit | Multimodal.cpp<br>llama.cpp | 292 ms<br>**209 ms** |
-| KittenASR Medium Enhanced | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp<br>PyTorch | 602 ms<br>737 ms<br>**454 ms**<br>1.43 s |
-| KittenASR Medium Enhanced | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp<br>llama.cpp | 438 ms<br>663 ms<br>**323 ms** |
-| KittenASR Medium Enhanced | AMD Radeon RX 7900 XTX | 4-bit | Multimodal.cpp<br>llama.cpp | 367 ms<br>**259 ms** |
+| KittenASR Small Enhanced | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **361 ms**<br>542 ms<br>1.00 s |
+| KittenASR Small Enhanced | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **339 ms**<br>607 ms |
+| KittenASR Medium Enhanced | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **602 ms**<br>737 ms<br>1.43 s |
+| KittenASR Medium Enhanced | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **438 ms**<br>663 ms |
 | AST AudioSet | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **24.7 ms**<br>37.7 ms<br>43.6 ms |
 | WeSpeaker ResNet34-LM | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 9.7 ms<br>63.7 ms<br>**9.0 ms** |
 | WeSpeaker ResNet34-LM | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>PyTorch | **10.1 ms**<br>10.8 ms |
@@ -132,6 +144,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, low latency, 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **740 ms**<br>1.55 s<br>1.05 s |
 | Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, 8-bit | Multimodal.cpp<br>audio.cpp | **66.0 ms**<br>129 ms |
 | Nemotron 3 Diarization | AMD Radeon RX 7900 XT | 60 s, low latency, 8-bit | Multimodal.cpp<br>audio.cpp | **743 ms**<br>1.40 s |
+| MiniMax-H3-Image | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **38.7 s**<br>47.9 s<br>275 s |
 | Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.23 s**<br>9.29 s<br>5.44 s |
 | Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **13.2 s**<br>33.3 s<br>17.5 s |
 | Qwen Image 2.1 | AMD Radeon RX 9070 XT | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.21 s**<br>9.22 s |

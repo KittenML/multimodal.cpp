@@ -420,6 +420,22 @@ def main(executable):
                     pulling.wait()
                 assert pulling.returncode == 0 and dest.read_bytes() == payload, error
 
+                # The GGUF that a stopped pull left after taking its files out goes with the next `run`.
+                unpacked, pack = next(iter(release["packed"].items()))
+                (catalog / "fixture-packed.json").write_text(json.dumps(
+                    {**manifest, "id": "fixture-packed", "precisions": {
+                        "q8_0": {**manifest["precisions"]["q8_0"], "files": [unpacked]}}}), encoding="utf-8")
+                for path in (dest.parent / unpacked, dest.parent / ".verified" / unpacked, dest.parent / pack):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(payload)
+                os.utime(dest.parent / unpacked, ns=(dest.stat().st_atime_ns, dest.stat().st_mtime_ns))
+                checked = (dest.parent / ".verified" / asset).read_text(encoding="utf-8")
+                (dest.parent / ".verified" / unpacked).write_bytes(
+                    checked.replace(release["sha256"][asset], release["sha256"][unpacked]).encode())
+                assert "runner 'qwen-tts' was not found" in cli("run", "fixture-packed", "Hello", code=4).stderr
+                assert (dest.parent / unpacked).exists() and not (dest.parent / pack).exists(), "the GGUF stayed"
+                cli("rm", "fixture-packed")
+
                 # `run` of a model that is ready does not wait for that download either.
                 held.clear()
                 release_held.clear()
@@ -428,6 +444,9 @@ def main(executable):
                 try:
                     assert held.wait(10), "the pull did not start"
                     assert "runner 'qwen-tts' was not found" in cli("run", "fixture-one", "Hello", code=4, timeout=8).stderr
+                    record.unlink()  # As when its files came with another model: it only has to be recorded.
+                    assert "runner 'qwen-tts' was not found" in cli("run", "fixture-one", "Hello", code=4, timeout=8).stderr
+                    assert json.loads(record.read_text(encoding="utf-8")) == [asset]
                     dest.write_bytes(payload)  # A new time: the file is checked again, so this one waits.
                     waiting = subprocess.Popen([executable, "run", "fixture-one", "Hello"], env={**env, "HF_TOKEN": token},
                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

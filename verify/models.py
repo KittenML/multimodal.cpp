@@ -230,19 +230,19 @@ class Checker:
                 yield "transcribe", [str(self.speech("english", SENTENCE))], \
                     lambda r: judge_words(SENTENCE, r.get("text", ""), 0.15)
         if "tts" in tasks:
-            path = out / "speech.wav"
+            speech = out / "speech.wav"
             described = manifest.get("features", {}).get("voice_design") == "now" and "clone" not in tasks
             extra = ["--instructions", "A calm, warm female voice."] if described else []  # VoiceDesign speaks only from a description
-            yield "tts", [sentence, *extra, "-o", str(path)], lambda _: spoken(path, sentence, language)
+            yield "tts", [sentence, *extra, "-o", str(speech)], lambda _: spoken(speech, sentence, language)
         if "clone" in tasks and manifest["kind"] == "speech":
-            path = out / "clone.wav"
+            clone = out / "clone.wav"
             reference = self.speech("english", SENTENCE)
             extra = ["--in", f"ref_audio={reference}"]
             if "ref_text" in inputs:
                 text_file = self.work / "english.txt"
                 text_file.write_text(SENTENCE, encoding="utf-8")
                 extra += ["--in", f"ref_text={text_file}"]
-            yield "clone", [SECOND, *extra, "-o", str(path)], lambda _: spoken(path, SECOND, "en")
+            yield "clone", [SECOND, *extra, "-o", str(clone)], lambda _: spoken(clone, SECOND, "en")
         if manifest["kind"] == "image":
             first, edit = out / "image.png", out / "edit.png"
             yield "t2i", ["A red apple on a wooden table, studio photo", "--seed", "1", "-o", str(first)], \
@@ -293,6 +293,20 @@ def memory_errors(logs):
     if not logs or any("ERROR SUMMARY" not in text for text in logs):
         return errors, "the checker did not finish for every process"
     return errors, ""
+
+
+def limits(manifest, backend):
+    """(setting, value, other settings it needs) for the lowest and highest values offered on this backend."""
+    if manifest["kind"] not in ("speech", "transcription"):
+        return  # the largest picture or video takes hours
+    for name, param in manifest["params"].items():
+        parts = [param, param.get("engine", {}), param.get("page", {}), param.get("$backend", {}).get(backend, {})]
+        if param["type"] not in ("int", "float") or any(part.get("status") in ("planned", "unsupported") for part in parts):
+            continue
+        least = [part["min"] for part in parts if "min" in part] + [part["above"] + .001 for part in parts if "above" in part]
+        most = [part["max"] for part in parts if "max" in part]
+        for value in sorted({*([max(least)] if least else []), *([min(most)] if most else [])}):
+            yield name, value, [f"{param['needs']}=true"] if "needs" in param else []
 
 
 def check_model(checker, spec, out):
@@ -354,6 +368,14 @@ def check_model(checker, spec, out):
             except (Failed, AssertionError, ValueError, KeyError, OSError) as error:
                 status = "NOT RUN" if isinstance(error, NotRun) or "needs conversion" in str(error) else "FAIL"
                 out(status, mid, tag, task, time.monotonic() - start, str(error) or type(error).__name__)
+        for name, value, needed in limits(manifest, backend) if args.limits and tasks else ():
+            start, check = time.monotonic(), f"{name}={value}"
+            try:
+                settings = [word for one in (*needed, check) for word in ("--set", one)]
+                checker.run(model, [*tasks[0][1], *settings], args.device)
+                out("PASS", mid, tag, check, time.monotonic() - start, "the engine takes it")
+            except (Failed, OSError) as error:
+                out("FAIL", mid, tag, check, time.monotonic() - start, str(error))
 
 
 def selftest():
@@ -370,11 +392,25 @@ def selftest():
     done = "ERROR SUMMARY: 0 errors"
     assert memory_errors([done, done]) == (0, "") and memory_errors([done, "killed"])[1] and memory_errors([])[1]
     assert memory_errors([done, "ERROR SUMMARY: 2 errors"])[0] == 2
+    with tempfile.TemporaryDirectory() as folder:
+        checker = Checker(None, folder)
+        checker.speech = lambda name, *_: Path(folder, name)
+        both = {"id": "both", "kind": "speech", "tasks": ["tts", "clone"], "inputs": {}}
+        for task, arguments, judge in list(checker.checks(both, "both")):  # listed first, as check_model does
+            made = Path(arguments[arguments.index("-o") + 1])
+            made.write_bytes(b"RIFF\0\0\0\0WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 24000, 48000, 2, 16) + b"data" + bytes(4))
+            assert "0.0 s of sound" in judge({})[1], f"{task} must judge the file it made"
+            made.unlink()
     assert cosine([1, 0], [1, 0]) > 0.99 and abs(cosine([1, 0], [0, 1])) < 1e-9
     one = {"precisions": {"f32": {"backends": ["cpu"], "default_on": ["cpu"]}, "q": {"backends": ["cuda"]}}}
     assert offered(one, "cpu") == ["f32"] and default_precision(one, "cpu") == "f32" and offered(one, "metal") == []
     one["precisions"]["q"] = {"backends": ["cpu"], "cpu_default_platforms": [PLATFORM]}
     assert default_precision(one, "cpu") == "q"
+    speed = {"type": "float", "min": 0.5, "max": 2, "$backend": {"cuda": {"min": 1, "max": 1}}}
+    two = {"kind": "speech", "params": {"speed": speed, "voice": {"type": "string"}}}
+    assert [v for _, v, _ in limits(two, "cpu")] == [0.5, 2] and [v for _, v, _ in limits(two, "cuda")] == [1]
+    two["params"]["speed"].update(min=0, engine={"above": 0}, page={"max": 1.5})
+    assert [v for _, v, _ in limits(two, "cpu")] == [0.001, 1.5] and [v for _, v, _ in limits(two, "cuda")] == [1]
     print("selftest ok")
 
 
@@ -385,6 +421,7 @@ def main():
     parser.add_argument("--device", default="metal" if MACOS else "cuda:0", help="cpu, cuda:0, rocm:0 or metal")
     parser.add_argument("--judge-device", default="cpu", help="where Whisper listens to made speech (default cpu)")
     parser.add_argument("--precision", default="default", help="default, all, or one such as q8_0")
+    parser.add_argument("--limits", action="store_true", help="also try the lowest and highest value of every setting")
     parser.add_argument("--memcheck", action="store_true", help="run under compute-sanitizer (NVIDIA)")
     parser.add_argument("--mm", default=shutil.which("multimodal") or "multimodal", help="the program to check")
     parser.add_argument("--out", help="also write the table to this file")

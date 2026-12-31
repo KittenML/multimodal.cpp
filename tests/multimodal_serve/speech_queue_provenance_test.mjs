@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {t} from './english_test.mjs';
 
 const ui = new URL('../../tools/multimodal/ui/', import.meta.url);
 const voices = readFileSync(new URL('voices.js', ui), 'utf8');
@@ -11,11 +12,12 @@ const provenance = voices.slice(voices.indexOf('const savedVoiceTokens ='), voic
 const helpers = app.slice(app.indexOf('const withoutReference ='), app.indexOf('// The names that a line')) ;
 const queue = app.slice(app.indexOf('const speechQueue = []'), app.indexOf('async function checkSavedVoices'));
 const context = vm.createContext({
+  t,
   S: {speech: {model: 'qwen', job: {}}, manifests: {qwen: {id: 'qwen', params: {voice: {values: []}, ref_text: {server: 'reference_text'}, x_vector_only: {server: 'control.x_vector_only_mode'}, speed: {type: 'float'}}}}, ref: {name: 'Unrelated.wav'}, refText: 'unrelated'},
   box: {value: 'Studio: First\nOther: Second', focus() {}},
   micOpen: () => false, keyOf: x => x, refRole: () => 'ref_audio',
-  names: () => [], cast: () => [{voice: 'Studio', text: 'First'}, {voice: 'Other', text: 'Second'}],
-  formatOf: () => 'wav', refRequired: () => true, copied: () => '', tagOf: () => 'f32',
+  names: () => [], builtIn: () => false, cast: () => [{voice: 'Studio', text: 'First'}, {voice: 'Other', text: 'Second'}],
+  formatOf: () => 'wav', copyProblem: () => null, tagOf: () => 'f32',
   SOUND_ONLY: 'x_vector_only', isRefText: p => p.server === 'reference_text',
   speechOptions: () => ({response_format: 'wav'}), speechTake: () => ({ref: 'Unrelated.wav', set: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}, values: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}}), deviceField: () => ({}),
   params: () => ({ref_text: 'unrelated', x_vector_only: true, speed: 1.2}), watching: () => false, grow() {}, drawSpeechQueue() {}, drawDock() {}, note() {},

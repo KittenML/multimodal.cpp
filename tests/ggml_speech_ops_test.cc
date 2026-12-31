@@ -13,6 +13,7 @@
 
 #include "../models/ggml_tts/shared_ggml/compat.h"  // as audio.cpp sees the shared ggml
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -26,6 +27,33 @@ static float rounded(float x) {
   ggml_fp32_to_bf16_row(&x, &half, 1);
   ggml_bf16_to_fp32_row(&half, &x, 1);
   return x;
+}
+
+// A wide RMS norm can still be writing its result when CUDA launches the rounding kernel.
+// Change the sign on every replay so reading a previous result also fails the check.
+static int round_after_norm_wrong(ggml_backend* backend) {
+  constexpr int64_t width = 16384, rows = 8;
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> context{
+      ggml_init({ggml_tensor_overhead() * 16 + ggml_graph_overhead(), nullptr, true}), &ggml_free};
+  ggml_context* c = context.get();
+  ggml_tensor* x = ggml_new_tensor_2d(c, GGML_TYPE_F32, width, rows);
+  ggml_tensor* out = ggml_round_bf16(c, ggml_rms_norm(c, x, 1e-6f));
+  ggml_cgraph* graph = ggml_new_graph(c);
+  ggml_build_forward_expand(graph, out);
+  const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> memory{
+      ggml_backend_alloc_ctx_tensors(c, backend), &ggml_backend_buffer_free};
+  if (!memory) return 1;
+  std::vector<float> input(width * rows), got(width * rows);
+  int wrong = 0;
+  for (int pass = 0; pass < 8; ++pass) {
+    const float sign = pass % 2 ? -1.0f : 1.0f;
+    std::fill(input.begin(), input.end(), 2.0f * sign);
+    ggml_backend_tensor_set(x, input.data(), 0, ggml_nbytes(x));
+    if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) return 1;
+    ggml_backend_tensor_get(out, got.data(), 0, ggml_nbytes(out));
+    for (float value : got) wrong += value != sign;
+  }
+  return wrong;
 }
 
 // out[j, o] = sum of kernel[k, o, i] * input[(j - k) / stride, i] over the i and the k that divide evenly
@@ -160,6 +188,9 @@ int main() {
       continue;
     }
     gpu |= type == GGML_BACKEND_DEVICE_TYPE_GPU;
+    const int stale = round_after_norm_wrong(backend.get());
+    std::printf("%s round after RMS norm: %d wrong%s\n", ggml_backend_name(backend.get()), stale, stale ? " FAIL" : "");
+    failed += stale;
     for (const int kind : {0, 1, 2}) {
       for (const ggml_type kernel : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
         const int wrong = conv_wrong(backend.get(), kind, kernel,

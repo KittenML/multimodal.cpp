@@ -129,7 +129,7 @@ class EngineImpl final : public Engine {
  public:
     bool init(const EngineConfig& cfg, std::string* err) {
         cfg_ = cfg;
-        model_ = Model::load(cfg.pack_dir, err);
+        model_ = Model::load(cfg.pack_dir, cfg.weights, err);
         if (!model_) return false;
         cpus_ = cfg.cpus.empty() ? process_cpus() : cfg.cpus;
         alloc_ = std::make_unique<CoreAllocator>(cpus_);

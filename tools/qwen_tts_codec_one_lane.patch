@@ -1,0 +1,23 @@
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -198,6 +198,8 @@
+ // step graph shape never changes.
+ static const int CODEC_STREAM_RING = 128;
+ 
++static CodecStreamGraph * codec_stream_graph_ensure(PipelineCodec * pc, int cls, int M, bool staging);
++
+ // Allocate the streaming state on first use: one [t, c, S] tensor per
+ // causal conv left context and per transposed conv carry over the
+ // stream_sets lanes plus staging, the multi-set transformer KV ring,
+@@ -312,6 +314,10 @@
+     pc->stream_ready = true;
+     qt_log(QT_LOG_INFO, "[Pipeline] Codec stream state ready: %d conv contexts, KV ring %d, %d sets (1 staging)",
+            pc->stream_n_state, CODEC_STREAM_RING, S);
++    // One lane's graphs are built now, while there is room: a request alone is still decoded after the card has filled.
++    for (int cls = 0; cls < CODEC_STREAM_CLASSES; cls++) {
++        codec_stream_graph_ensure(pc, cls, 1, false);
++    }
+     return true;
+ }
+ 

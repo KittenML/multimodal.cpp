@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/stream.js", import.meta.url), "utf8");
-const {speechOptions, switchShown, textInPieces, transcriptOptions, watching} = await import("data:text/javascript," + encodeURIComponent(source));
+const {hearsLive, speechOptions, switchShown, textInPieces, transcriptOptions, watching} = await import("data:text/javascript," + encodeURIComponent(source));
 const model = id => {
   const m = JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
   return [m, Object.keys(m.precisions)[0]];
@@ -13,6 +13,8 @@ assert.ok(switchShown(...kokoro, "wav"));
 assert.ok(!switchShown(...kokoro, "mp3")); // only WAV is played while it is made
 assert.ok(switchShown(...tiny, "txt")); // its answer does not stream, but its words show while you speak
 assert.ok(switchShown(...model("cohere-transcribe-2.0"), "txt")); // and this one takes no live audio, but its answer streams
+for (const id of ["moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium", "nemotron-3-diarization"]) assert.ok(hearsLive(...model(id)), id);
+assert.ok(!hearsLive(...model("cohere-transcribe-2.0")) && !hearsLive(...sounds));
 assert.ok(!switchShown(...buffered, "wav"));
 assert.ok(!switchShown(...sounds, "txt"));
 

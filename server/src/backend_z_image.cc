@@ -1,5 +1,6 @@
 #include "buffered_media_queue.h"
 #include "image_backend.h"
+#include "latent_preview.h"
 #include "png_encode.h"
 #include "repaint_picture.h"
 #include "util.h"
@@ -65,6 +66,7 @@ class ZImageBackend final : public Backend {
     return {{"backend", "z-image"}, {"task", "image"}, {"device", device_}, {"reference_image", true}};
   }
   json stats() override { return json::object(); }
+  bool takes_preview() const override { return true; }
   bool takes_mask() const override { return true; }
 
   Error start_media(MediaParams&& request, std::shared_ptr<Sink> sink, uint64_t* handle) override {
@@ -85,6 +87,7 @@ class ZImageBackend final : public Backend {
       return invalid("image", "Z-Image repaints one picture");
     if (request.reference.empty() && !request.image_references.empty())
       request.reference = std::move(request.image_references.front());
+    if (request.preview && !request.reference.empty()) return invalid("preview", "previews require text to image");
     Repaint repaint{};
     if (request.reference.empty()) {
       if (!request.mask.empty()) return invalid("mask", "a mask needs a picture to repaint");
@@ -116,8 +119,8 @@ class ZImageBackend final : public Backend {
     }
     return queue_.submit(request.deadline_ns, std::move(sink),
                          [this, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings),
-                          repaint = std::move(repaint)]() mutable {
-                           return queue_.images(count, settings, [&] { return generate(prompt, settings, repaint); });
+                          repaint = std::move(repaint), preview = request.preview]() mutable {
+                           return queue_.images(count, settings, [&] { return generate(prompt, settings, repaint, preview); });
                          }, handle);
   }
 
@@ -158,7 +161,7 @@ class ZImageBackend final : public Backend {
     return {};
   }
 
-  json generate(const std::string& prompt, const json& settings, const Repaint& repaint) {
+  json generate(const std::string& prompt, const json& settings, const Repaint& repaint, bool preview) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     media::ZImageRequest request;
@@ -190,12 +193,17 @@ class ZImageBackend final : public Backend {
       if (!input.read(reinterpret_cast<char*>(request.noise.data()), std::streamsize(request.noise.size() * sizeof(float))))
         throw std::runtime_error("could not read the Z-Image benchmark noise");
     }
+    std::string picture;
+    if (preview) request.preview = [&](std::span<const float> latent) {
+      picture = preview_png(latent.data(), latent.size() / kZImagePreview.channels, request.width / 8, request.height / 8,
+                            kZImagePreview);
+    };
     const auto output = runtime_.generate(
         request,
         [this] {
           if (cancelled_.load()) throw std::runtime_error("Z-Image generation cancelled");
         },
-        [this, steps_run](int step) { queue_.progress(step, steps_run); });
+        [&](int step) { queue_.progress(step, steps_run, std::move(picture)); });
     if (const auto path = options_.value("benchmark_latent", ""); !path.empty())
       std::ofstream(path, std::ios::binary)
           .write(reinterpret_cast<const char*>(output.latent.data()), std::streamsize(output.latent.size() * sizeof(float)));

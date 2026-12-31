@@ -97,6 +97,8 @@ bool check_cuda_runtime() {
 constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
     "  pull  <model[:precision]>               Download model weights\n"
+    "  run [--no-ui]                          Open the local Playground (Ctrl+C to stop)\n"
+    "  ui                                     The same page, opened by name\n"
     "  run   <model[:precision]> [text|file|-] Run inference\n"
     "  listen <model[:precision]>             Write down what the microphone hears\n"
     "  serve                                  Start the model router\n"
@@ -115,6 +117,7 @@ constexpr std::string_view help =
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
     "  --stream            --play             -o FILE|-          -n IMAGES\n"
+    "  --no-ui                                Run without the Playground (API only with no model)\n"
     "  -y, --yes                              (also pull: download without asking)\n\n"
     "Listen options (also --set, --language, --device):\n"
     "  --mic NAME          --list-mics\n\n"
@@ -126,15 +129,35 @@ constexpr std::string_view help =
     "Output options: --json  -v, --verbose  -q, --quiet\n"
     "Other: -h, --help  --version\n";
 
-constexpr std::string_view getting_started =
-    "multimodal makes speech, transcripts, images and video on this computer. Start with one of these:\n\n"
-    "  multimodal run kokoro \"Hello\" -o hello.wav       text to speech\n"
-    "  multimodal run whisper-turbo hello.wav           speech to text\n"
-    "  multimodal run flux \"A red kite\" -o kite.png     an image\n"
-    "  multimodal serve                                 an HTTP API and a web page\n"
-    "  multimodal list --all                            every model\n"
-    "  multimodal --help                                every command\n\n"
-    "A model downloads the first time you use it.\n";
+// What to type first, with models that this package has.
+std::string getting_started(const Catalog& catalog) {
+  std::ostringstream text;
+  const auto line = [&](const std::string& command, std::string_view what) {
+    text << "  multimodal " << std::left << std::setw(38) << command + "  " << what << '\n';
+  };
+  const auto example = [&](std::string_view kind, std::string_view input, std::string_view what) {
+    if (const auto model = first_model(catalog, kind); !model.empty()) line("run " + model + std::string(input), what);
+  };
+  std::vector<std::string> makes;
+  for (const auto& [kind, name] : {std::pair{"speech", "speech"}, {"transcription", "transcripts"}, {"image", "images"},
+                                   {"video", "video"}})
+    if (!first_model(catalog, kind).empty()) makes.push_back(name);
+  text << "multimodal makes ";
+  for (std::size_t i = 0; i < makes.size(); ++i)
+    text << (i == 0 ? "" : i + 1 == makes.size() ? " and " : ", ") << makes[i];
+  text << " on this computer. Start with one of these:\n\n";
+  line("run", "open the local Playground");
+  example("speech", " \"Hello\" -o hello.wav", "text to speech");
+  example("transcription", " hello.wav", "speech to text");
+  example("image", " \"A red kite\" -o kite.png", "an image");
+  line("serve", "an HTTP API and a web page");
+  const auto small = full_package_hint(catalog);
+  line("list --all", small.empty() ? "every model" : "every model in this package");
+  line("--help", "every command");
+  text << "\nA model downloads the first time you use it.\n";
+  if (!small.empty()) text << "hint: " << small << '\n';
+  return text.str();
+}
 
 // A download of this size or more waits for the yes of a person at a shell.
 constexpr std::uintmax_t ask_above = 20'000'000'000;
@@ -158,6 +181,26 @@ bool terminal(FILE* file) {
   return isatty(fileno(file)) != 0;
 #endif
 }
+
+// Windows consoles start in an old code page, where "Zoë.wav" and "CPU…" come out garbled. The console belongs to the
+// shell and keeps its code page after the program, so the one it had comes back at the end.
+struct ConsoleText {
+#ifdef _WIN32
+  static inline std::atomic<UINT> before{0};
+  static void restore() { if (const auto page = before.exchange(0)) SetConsoleOutputCP(page); }
+  ConsoleText() {
+    const auto page = GetConsoleOutputCP();
+    if (page == 0 || page == CP_UTF8 || (!terminal(stdout) && !terminal(stderr))) return;
+    // Ctrl-C reaches this only when nothing else handles it, just before Windows ends the program.
+    SetConsoleCtrlHandler([](DWORD) -> BOOL { restore(); return FALSE; }, TRUE);
+    before = page;
+    SetConsoleOutputCP(CP_UTF8);
+  }
+  ~ConsoleText() { std::cout.flush(); restore(); }
+#else
+  static void restore() {}
+#endif
+};
 
 // A person typed this command: it leads its terminal's foreground job. Not so in a script, under timeout or make, or
 // with &. A container may have a terminal that nobody types into (docker run -t without -i), and Windows cannot tell.
@@ -575,20 +618,29 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (std::getenv("MULTIMODAL_MCP_CALL"))
       throw CliError(1, "an assistant cannot set weights", "the user can use multimodal run --set weights=FILE");
     if (options.command != "run" || !model->accepts_local_weights())
-      throw CliError(1, "--set weights is only supported by multimodal run whisper-turbo", "choose Whisper and run a recording");
+      throw CliError(1, "--set weights is only supported by multimodal run for whisper-turbo and kokoro",
+                     "see local weights in multimodal show whisper-turbo or multimodal show kokoro");
     if (local_weights) throw CliError(1, "--set weights was given more than once", "give one local weights file");
     local_weights = it->value;
     it = request_options.params.erase(it);
   }
   const bool listening = options.command == "listen";
   if (const auto live = model->features.value("live_microphone", ""); listening && live != "now" && live != "partial")
-    throw CliError(1, model->id + " cannot write down a microphone", "use a model such as whisper-turbo");
+    throw CliError(1, model->id + " cannot write down a microphone",
+                   std::string("use a model such as ") + (catalog.find("whisper-turbo") || !catalog.find("kitten-asr-tiny")
+                                                              ? "whisper-turbo" : "kitten-asr-tiny"));
   if (options.command == "show") {
     if (options.json) std::cout << model->manifest.dump() << '\n';
     else std::cout << render_show(*model);
     return 0;
   }
-  auto device = select_device(options.device, model, tag, options.text_encoder);
+  // Only one precision of a model may copy a voice: a run with a recording, and no precision, takes that one.
+  const auto voiced = options.command == "run" ? with_saved_voice(*model, request_options) : request_options;
+  const auto copied = voice_fields(*model);
+  const auto recording = std::ranges::find(voiced.inputs, copied.audio, &Assignment::name);
+  const bool copies = !copied.audio.empty() && recording != voiced.inputs.end();
+  if (copies && tag.empty()) tag = copying_precision(*model);
+  auto device = select_device(options.device, model, tag, options.text_encoder, false, options.command == "run" || listening);
   // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
   // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
   const bool started_before = kept && kept->port != 0;
@@ -609,9 +661,14 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   const auto cached = options.command == "rm" && !tag.empty() ? model->precisions.find(std::string(tag))
                                                               : model->precisions.end();
   std::string picked;  // why it is not the model's default precision
+  const bool runs = (options.command == "run" || listening) && !local_weights;
   const auto& listed = cached != model->precisions.end() ? cached->second
-                                                         : select_precision(*model, tag, device, id, &picked);
-  const auto& precision = select_text_encoder(*model, listed, options.command == "rm" ? "" : options.text_encoder);
+                     : runs ? precision_to_run(*model, tag, device, options.text_encoder, id, &picked)
+                            : select_precision(*model, tag, device, id, &picked);
+  const auto& chosen = select_text_encoder(*model, listed, options.command == "rm" ? "" : options.text_encoder);
+  const auto& precision = options.command == "rm" ? chosen : installed_form(home, *model, chosen, device.backend);
+  if (!check_offload(*model, precision, device, options.offload, id) && options.offload == "auto" && !options.json && !options.quiet)
+    std::cerr << "note     " << id << " does not support --offload\n";
   const auto label = model->id + ":" + precision.tag;
   const auto key = model->id + "--" + precision.tag;
   const bool show_stages = !options.json && !options.quiet;
@@ -650,19 +707,26 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   fs::path weights_path;
   if (local_weights) {
-    if (!device.phone.empty()) throw CliError(1, "local Whisper weights cannot be used on a phone", "choose a local device");
+    const std::string weights = model->id == "kokoro" ? "local Kokoro weights" : "local Whisper weights";
+    if (!device.phone.empty()) throw CliError(1, weights + " cannot be used on a phone", "choose a local device");
     std::error_code error;
     weights_path = fs::absolute(utf8_path(*local_weights), error);
     std::ifstream file;
     if (!local_weights->empty() && !error && fs::is_regular_file(weights_path, error) && !error)
       file.open(weights_path, std::ios::binary);
     if (!file.is_open())
-      throw CliError(1, "cannot read local Whisper weights '" + *local_weights + "'", "provide a readable regular file");
-    if (explicit_precision && model->id == "whisper-turbo") {
-      const auto declared = local_whisper_metadata(file).precision;
-      if (!declared.empty() && declared != precision.tag)
-        throw CliError(1, "local Whisper weights declare " + declared + ", but you selected " + precision.tag,
-                       "use whisper-turbo:" + declared + " or provide a " + precision.tag + " file");
+      throw CliError(1, "cannot read " + weights + " '" + *local_weights + "'", "provide a readable regular file");
+    const bool kokoro = model->id == "kokoro";
+    const auto metadata = local_metadata(file, kokoro ? "kokoro_tts" : "whisper");
+    // Leave unfamiliar converter names to the runner.
+    if (metadata.other_architecture == (kokoro ? "whisper" : "kokoro_tts"))
+      throw CliError(1, kokoro ? "these weights are for Whisper" : "these weights are for Kokoro",
+                     kokoro ? "choose a Kokoro GGUF" : "choose a Whisper Turbo GGUF");
+    if (explicit_precision) {
+      const auto& declared = metadata.precision;
+      if (!declared.empty() && declared != precision.tag && !(declared == "f32" && precision.tag == "f32-multilingual"))
+        throw CliError(1, weights + " declare " + declared + ", but you selected " + precision.tag,
+                       "use " + model->id + ":" + declared + " or provide a " + precision.tag + " file");
     }
   }
   if (show_stages && !device.cpu_reason.empty()) std::cerr << "note     " << label << " runs on the CPU: " << device.cpu_reason << '\n';
@@ -676,18 +740,24 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   std::string prompt, task, output = options.output;
   bool live = false;  // --play of piped text
   if (options.command == "run") {
-    const auto voiced = with_saved_voice(*model, request_options);
     params = parse_params(*model, voiced.params);
+    use_listed_voice(*model, params, &precision);
     prompt = prepare_inputs(*model, voiced, inputs, &live);
     task = resolve_task(*model, options, inputs);
     offload = offload_value(options.offload);
     if (params.contains("diarizer") && options.stream)
       throw CliError(1, "speaker labels need the whole recording", "leave out --stream");
-    if (auto error = validate_request(*model, params, inputs, task); !error.empty()) {
+    if (auto error = validate_request(*model, params, inputs, task, &precision, device.backend); !error.empty()) {
       const auto name = error.rfind(model->id);
       if (name != std::string::npos && id != model->id) error.replace(name, model->id.size(), id);
       if (error.starts_with("unknown voice '"))
         throw CliError(1, error, "see voices in multimodal show " + model->id);
+      if (const auto other = error.find(". The "); other != std::string::npos && error.ends_with(" precision has it"))
+        throw CliError(1, error.substr(0, other), "use " + model->id + ":" +
+                       error.substr(other + 6, error.find(' ', other + 6) - other - 6));
+      if (const auto listed = error.find(". Closest of "); listed != std::string::npos)
+        throw CliError(1, error.substr(0, listed), "closest " + error.substr(listed + 10) + "; multimodal show " +
+                       model->id + " lists all");
       if (const auto values = error.find(". Valid values: "); values != std::string::npos)
         throw CliError(1, error.substr(0, values), "use one of: " + error.substr(values + 16));
       const auto hint = error.starts_with("input '") || error.starts_with("missing input '") ||
@@ -738,6 +808,17 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       } catch (const json::exception&) {
         throw CliError(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
       }
+      if (copies && inputs.contains(copied.audio)) {
+        std::string wav, words = params.value(copied.words, "");
+        try {
+          wav = read_input_file(inputs.at(copied.audio).get<std::string>());
+          if (inputs.contains(copied.words_input)) words = read_input_file(inputs.at(copied.words_input).get<std::string>());
+        } catch (const std::exception& error) {
+          throw CliError(1, error.what(), "see its inputs with: multimodal show " + model->id);
+        }
+        if (const auto problem = recording_problem(*model, precision, wav, words.find_first_not_of(" \t\r\n") != words.npos))
+          throw CliError(1, problem->error, problem->hint);
+      }
     }
     if (options.json && options.output == "-" && model->kind != "transcription") {
       throw CliError(1, "binary stdout cannot be combined with --json", "pass -o FILE to save the output");
@@ -747,7 +828,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
     std::string format;
     try {
-      format = output_format(*model, precision, options.output, options.stream, wants_turns(params));
+      format = output_format(*model, precision, options.output, options.stream, params);
     } catch (const std::exception& ex) {
       throw CliError(1, ex.what(), "see: multimodal show " + model->id);
     }
@@ -834,15 +915,21 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
   } else if (listening) {
     params = parse_params(*model, options.params);
-    if (const auto error = validate_request(*model, params, nullptr, {}); !error.empty())
+    use_listed_voice(*model, params);
+    if (const auto error = validate_request(*model, params, nullptr, {}, &precision, device.backend); !error.empty())
       throw CliError(1, error, params_hint(*model));
     if (params.contains("diarizer"))
       throw CliError(1, "speaker labels need a whole recording", "record first, then use multimodal run");
     offload = offload_value(options.offload);
   }
 
-  if (show_stages && !picked.empty()) std::cerr << "note     picked " << label << ": " << picked << '\n';
-  if (show_stages && (device.backend == "cuda" || (options.device.empty() && device.backend == "cpu"))) {
+  if (show_stages && !started_before && !picked.empty()) std::cerr << "note     " << picked << '\n';
+  if (model->kind == "speech" && show_stages) {
+    if (const auto note = unknown_tags(*model, prompt); !note.empty()) std::cerr << "note     " << note << '\n';
+  }
+  // No note about an NVIDIA GPU that has told its kind: nvidia-smi works, and is not started again to see that.
+  if (show_stages &&
+      (device.backend == "cuda" ? gpu_kind(device).empty() : options.device.empty() && device.backend == "cpu")) {
     if (const auto note = gpu_note(); !note.empty())
       std::cerr << "note     " << note << (device.backend == "cpu" ? " (--device cpu hides this)" : "") << '\n';
   }
@@ -855,10 +942,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
   fs::path model_files = files_dir;
   if (needs_conversion(*model, precision)) {
-    const auto command = convert_command(precision, device.backend);
-    if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
     model_files = converted_dir(home, *model, precision);
     if (!converted(precision, device.backend, model_files)) {
+      const auto& command = precision.convert_command;
+      if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
       if (options.command == "run" || listening) {
         throw CliError(3, label + " needs conversion", conversion_hint(precision, device.backend, model_files));
       }
@@ -941,11 +1028,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     return named.empty() ? named : "; " + named;
   };
   // Starts this command's own model runner, unless one is kept from the recording before.
-  // --offload auto is worth naming in an out-of-memory hint only when the command did not set --offload and auto would
-  // add offload to this run.
+  // --offload 8GB is worth naming in an out-of-memory hint only when the command did not set --offload.
   const auto offload_untried = [&] {
     return options.offload.empty() &&
-           offload_auto_applies(runner_config(*model, precision, device.backend, model_files), device);
+           offload_size_helps(runner_config(*model, precision, device.backend, model_files), device);
   };
   RunOptions run;
   fs::path path;
@@ -955,6 +1041,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     select_gpu(config, device.backend, device.index);
     auto& model_config = config["models"].at(0);
     if (local_weights) {  // the catalog's revision and precision describe its own file, not this one
+      if (model->id == "kokoro" && !prepare_local_kokoro(model_config, weights_path))
+        throw CliError(4, "could not verify local Kokoro weights", "provide the matching .gguf.sha256 file beside the GGUF");
       model_config["pack"] = utf8(weights_path);
       for (const char* key : {"revision", "dtype", "quant"}) model_config.erase(key);
     }
@@ -975,6 +1063,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     run.cancelled = interrupted;
     run.backend = device.backend;
     run.model = id;
+    run.local_weights = local_weights.has_value();
     run.environment = runner_environment(precision, device.backend, model_files);
     run.phone = device.phone;
     run.files_dir = files_dir;
@@ -1022,7 +1111,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     stop_runner(runner);
     return 0;
   }
-  const ServeTarget target{label, options.device.empty() ? "" : device.name};  // a server chooses its own
+  const ServeTarget target{label, options.device.empty() ? "" : device.name, options.text_encoder,  // a server chooses its own
+                           options.offload == "none" ? "" : options.offload};  // such a server was started with it
   Clock::time_point generating;
   GenerationResult result;
   // The iPhone runner has no ffmpeg: for mp3, opus, aac or flac it sends raw PCM, and this computer's ffmpeg encodes
@@ -1060,6 +1150,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       unplayable.emplace(error.code, "cannot play " + output, error.hint);
     }
   };
+  const auto port = [&] {
+    if (server) return *server;
+    // Once the runner has ended, its port can belong to any program. An iPhone's port is this command's own.
+    if (device.phone.empty() && !runner_alive(runner)) throw RunnerConnectionError("the runner has stopped");
+    return runner.port;
+  };
   const auto speak = [&] {
     for (const auto* name : {"sentences.pcm", "sentences-1.wav", "sentences-2.wav"})
       scratch_files.push_back(scratch.paths.emplace_back(phone_scratch(home, name)));
@@ -1077,7 +1173,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         cannot_speak.emplace(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
         return;
       }
-      const auto said = generate(*model, precision, server ? *server : runner.port, params, inputs, sentences, task,
+      const auto said = generate(*model, precision, port(), params, inputs, sentences, task,
                                  utf8(scratch_files[0]), false, false, options.verbose, false, interrupted, {}, 1,
                                  server ? &target : nullptr);
       std::ifstream file(scratch_files[0], std::ios::binary);
@@ -1121,7 +1217,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   std::set<std::string> warned_wavs;
   const auto request = [&] {
     if (live) return speak();
-    result = generate(*model, precision, server ? *server : runner.port, params, inputs, prompt, task, output,
+    result = generate(*model, precision, port(), params, inputs, prompt, task, output,
                       options.stream, options.json, options.verbose, progress, interrupted, audio_tap,
                       options.count, server ? &target : nullptr, &warned_wavs);
   };
@@ -1215,9 +1311,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         if (message.find("memory") == std::string::npos) message += ": out of memory";
         const bool offload = offload_untried();
         hint = model->params.contains("output_resolution") && inputs.contains("image")
-                 ? offload ? "use fewer pictures, add --set output_resolution=768, or add --offload auto"
+                 ? offload ? "use fewer pictures, add --set output_resolution=768, or add --offload 8GB"
                            : "use fewer pictures, or add --set output_resolution=768"
-                 : offload ? "free memory, choose a smaller precision, size or length, or add --offload auto"
+                 : offload ? "free memory, choose a smaller precision, size or length, or add --offload 8GB"
                            : "free memory, or choose a smaller precision, size or length";
         hint += smaller_precision();
       }
@@ -1257,7 +1353,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (!kept) stop_runner(runner);
   timings["total"] = elapsed(started);
   if (options.listed_offset > 0) {
-    const auto format = output_format(*model, precision, options.output, options.stream, wants_turns(params));
+    const auto format = output_format(*model, precision, options.output, options.stream, params);
     if (result.output_path.empty() || result.output_path == "-") {
       result.text = later(result.text, format, options.listed_offset);
     } else {
@@ -1513,7 +1609,7 @@ int ask_router(const CliOptions& options) {
 
 int start_serve(const CliOptions& options, const Catalog& catalog) {
 #ifdef MM_HAVE_SERVE
-  return serve_main(options, catalog);
+  return serve_main(options, catalog, options.command == "run" ? Playground::foreground : Playground::off);
 #else
   (void)options;
   (void)catalog;
@@ -1521,16 +1617,54 @@ int start_serve(const CliOptions& options, const Catalog& catalog) {
 #endif
 }
 
+#ifdef MM_HAVE_SERVE
+bool open_after_run(const CliOptions& options) noexcept try {
+  if (options.command != "run" || options.no_ui || options.quiet || options.json || options.stream ||
+      options.output == "-" || options.positional == "-" || options.positional == "/dev/stdin" ||
+      iphone::requested(options.device) || !terminal(stdin) || !terminal(stdout) || !terminal(stderr)) return false;
+#ifdef _WIN32
+  DWORD mode;
+  for (auto handle : {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
+    if (!GetConsoleMode(GetStdHandle(handle), &mode)) return false;
+#else
+  if (!typed_at_a_shell()) return false;
+#endif
+  return desktop_session();
+} catch (...) {
+  return false;
+}
+
+// The helper stays after its command, so it must not keep that folder, USB stick or network drive in use.
+void leave_folder() {
+  // From another folder a relative path in the environment would lead elsewhere.
+  for (const auto* name : {"MULTIMODAL_HOME", "MULTIMODAL_CATALOG_DIR", "MULTIMODAL_RUNNER_DIR", "MULTIMODAL_FFMPEG",
+                           "HF_HOME", "HF_TOKEN_PATH", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"})
+    if (const auto* path = std::getenv(name); path && *path && fs::path(path).is_relative()) return;
+  std::error_code ignored;
+  fs::current_path(frontend_binary().root_path(), ignored);
+}
+#endif
+
 }  // namespace
 }  // namespace mm
 
 int main(int argc, char** argv) {
   using namespace mm;
+  [[maybe_unused]] ConsoleText console;
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--check-cuda-runtime")
       return check_cuda_runtime() ? 0 : 1;
+#ifdef MM_HAVE_SERVE
+    // The short-lived helper receives no model, input or command options.
+    if (argc == 2 && std::string_view(argv[1]) == "--run-playground") {
+      if (!desktop_session()) return 1;
+      check_cpu();
+      leave_folder();
+      return serve_main({}, Catalog::load(catalog_dir()), Playground::background);
+    }
+#endif
     if (argc < 2) {
-      std::cerr << getting_started;
+      std::cerr << getting_started(Catalog::load(catalog_dir()));
       return 1;
     }
     const auto options = parse_cli(argc, argv);
@@ -1566,7 +1700,8 @@ int main(int argc, char** argv) {
     if (const char* platform = std::getenv("MULTIMODAL_TEST_PLATFORM")) override_cpu_platform(platform);
 #endif
     const auto catalog = Catalog::load(catalog_dir());
-    if (options.command == "serve") return start_serve(options, catalog);
+    if (options.command == "serve" || (options.command == "run" && options.model.empty()))
+      return start_serve(options, catalog);
 #ifdef SIGPIPE
     std::signal(SIGPIPE, SIG_IGN);
 #endif
@@ -1577,7 +1712,7 @@ int main(int argc, char** argv) {
     }
     std::signal(SIGINT, on_interrupt);
     if (options.command == "listen")  // Ctrl-C ends the listening; a second one does not wait for the last words
-      std::signal(SIGINT, [](int) { if (stop_requested.exchange(1)) std::_Exit(130); });
+      std::signal(SIGINT, [](int) { if (stop_requested.exchange(1)) { ConsoleText::restore(); std::_Exit(130); } });
     std::signal(SIGTERM, on_interrupt);
 #ifdef SIGBREAK
     std::signal(SIGBREAK, on_interrupt);
@@ -1603,10 +1738,13 @@ int main(int argc, char** argv) {
       else render_catalog(catalog, home, files, options);
       return 0;
     }
-    if (options.command == "run" && !options.positional.empty() &&
-        (!options.more.empty() || only_ending(utf8_path(options.output)) || recording_list(utf8_path(options.positional))))
-      return run_recordings(catalog, options, home, files);
-    return run_model(catalog, options, home, files);
+    const bool recordings = options.command == "run" && !options.positional.empty() &&
+        (!options.more.empty() || only_ending(utf8_path(options.output)) || recording_list(utf8_path(options.positional)));
+    const int result = recordings ? run_recordings(catalog, options, home, files) : run_model(catalog, options, home, files);
+#ifdef MM_HAVE_SERVE
+    if (!result && !interrupted() && open_after_run(options)) start_playground();
+#endif
+    return result;
   } catch (const CliError& ex) {
     diagnostic(ex.what(), ex.hint);
     return ex.code;

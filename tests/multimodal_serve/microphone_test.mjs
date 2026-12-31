@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-const src = await readFile(new URL('../../tools/multimodal/ui/microphone.js', import.meta.url),'utf8');
+import {englishSource} from './english_test.mjs';
+const src = englishSource('microphone');
 const listeners = {}, values = new Map(); let focused = false, nodes = [], calls = [], stopped = 0;
 globalThis.localStorage = {getItem:k=>values.get(k) ?? null,setItem:(k,v)=>values.set(k,v)};
 globalThis.document = {addEventListener:(type,fn)=>listeners[type]=fn,querySelectorAll:s=>s === ".mic-choice" ? nodes : [{getClientRects:()=>[1],focus:()=>focused=true}]};
@@ -17,7 +17,7 @@ assert.deepEqual(calls,[{audio:{deviceId:{exact:'chosen'}}}]); assert.equal(noti
 calls=[]; navigator.mediaDevices.getUserMedia=async v=>{calls.push(v);if(calls.length===1)throw Object.assign(Error('missing'),{name:'OverconstrainedError'});return stream};
 await mod.getMicrophone(s=>notice=s);assert.equal(calls.length,2);assert.deepEqual(calls[1],{audio:true});assert.match(notice,/unavailable/);assert.equal(values.get('microphone'),'chosen');
 calls=[]; navigator.mediaDevices.getUserMedia=async v=>{calls.push(v);throw Object.assign(Error('denied'),{name:'NotAllowedError'})};
-await assert.rejects(mod.getMicrophone(()=>{}),{name:'NotAllowedError'});assert.equal(calls.length,1);assert.match(mod.microphoneReason({name:'NotAllowedError'}),/Allow/);assert.match(mod.microphoneReason({name:'NotFoundError'}),/No microphone/);
+await assert.rejects(mod.getMicrophone(()=>{}),{name:'NotAllowedError'});assert.equal(calls.length,1);assert.match(mod.microphoneReason({name:'NotAllowedError'}),/Allow/);assert.match(mod.microphoneReason({name:'NotFoundError'}),/No microphone/);assert.match(mod.microphoneReason({name:'OverconstrainedError',message:'Invalid constraint'}),/No microphone/);
 await listeners.click({target:{closest:()=>true}});assert.match(mod.microphoneChoice(),/Allow microphone/);
 navigator.mediaDevices.getUserMedia=async()=>stream;navigator.mediaDevices.enumerateDevices=async()=>[];
 await listeners.click({target:{closest:()=>true}});assert.match(mod.microphoneChoice(),/previously selected microphone unavailable/i);assert.match(mod.microphoneChoice(),/No microphones/);assert.equal(stopped,2);

@@ -49,6 +49,11 @@ struct CannotPack : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// pin() got no page-locked memory. No weight has moved then.
+struct CannotPageLock : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 class MiniMaxH3Weights {
  public:
   // With pinned_host, the tensors that `pinned` selects (all of them without it) are read into page-locked memory; the
@@ -84,8 +89,9 @@ class MiniMaxH3Weights {
   // Linux server with defrag=madvise, 1 s without).
   // narrow: the copy of an F32 tensor holds BF16 (half the bytes); throws unless every value is exactly BF16.
   // pack: which of the selected tensors are copied in the form of packed(); throws CannotPack for a value without that form.
+  // limit: with more bytes than this to lock, throws CannotPageLock before any is taken.
   void pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
-           bool narrow = false, const std::function<bool(std::string_view)>& pack = {});
+           bool narrow = false, const std::function<bool(std::string_view)>& pack = {}, size_t limit = SIZE_MAX);
   // The tensors of the last pin() come from the file again, and their page-locked memory is free.
   void unpin();
   // Type, shape and size of a tensor for the block kernels (gpu_block.h): a BF16 matrix has 13 bits for each value there
