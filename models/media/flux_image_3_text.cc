@@ -12,6 +12,15 @@
 #include "registered_memory.h"
 #include "weight_ring.h"
 
+#if defined(MM_FLUX_APPLE_SME)
+#include "flux_image_3_sme.h"
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <cstdint>
+#endif
+
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 
@@ -29,6 +38,40 @@
 
 namespace vc::media {
 namespace {
+
+#if defined(MM_FLUX_APPLE_SME)
+// Fault the mapped weight through a temporary alias. Share the file pages without keeping
+// the alias mapped after synchronous execution of this layer.
+struct TextMatrixView {
+  mach_vm_address_t base = 0;
+  mach_vm_size_t bytes = 0;
+
+  TextMatrixView() = default;
+  TextMatrixView(const TextMatrixView&) = delete;
+  TextMatrixView& operator=(const TextMatrixView&) = delete;
+  ~TextMatrixView() {
+    if (bytes) (void)mach_vm_deallocate(mach_task_self(), base, bytes);
+  }
+
+  void* prefetch(const ggml_tensor* weight, std::uintptr_t page, bool temporary) {
+    const auto address = std::uintptr_t(weight->data);
+    const auto first = address / page * page;
+    const auto offset = address - first;
+    const auto length = offset + ggml_nbytes(weight);
+    auto start = first;
+    const auto task = mach_task_self();
+    vm_prot_t current{}, maximum{};
+    if (temporary &&
+        mach_vm_remap(task, &base, length, 0, VM_FLAGS_ANYWHERE, task, first, FALSE, &current, &maximum,
+                      VM_INHERIT_NONE) == KERN_SUCCESS) {
+      bytes = length;
+      if (current & VM_PROT_READ) start = base;
+    }
+    madvise(reinterpret_cast<void*>(start), length, MADV_WILLNEED);
+    return reinterpret_cast<void*>(start + offset);
+  }
+};
+#endif
 
 constexpr int kAllLayers = 36;
 constexpr int kRopeHalf = 64;
@@ -318,7 +361,8 @@ struct FluxImage3Text::Model {
     }
     ggml_set_output(features);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
-    if (float32_compute) flux_image_3_float32_weights(operations.get(), features, nullptr, graph);
+    auto* mapped_cpu = mapped_layers && !prequantized ? device : nullptr;
+    if (float32_compute) flux_image_3_float32_weights(operations.get(), features, nullptr, graph, mapped_cpu);
     ggml_build_forward_expand(graph, features);
     auto storage = allocate(data.get(), device);
     std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace(
@@ -336,12 +380,28 @@ struct FluxImage3Text::Model {
     };
     std::vector<float> output(count * width * shape.taps.size());
     if (stream_device || mapped_layers) {
+#if defined(MM_FLUX_APPLE_SME)
+      const bool prefetch = float32_compute && flux_sme::supported(mapped_cpu);
+      const auto page = std::uintptr_t(getpagesize());
+#endif
       std::vector<float> layer_output(count * width);
       for (size_t i = 0, tap = 0; i < layers.size(); ++i) {
         if (check_cancel) check_cancel();
+#if defined(MM_FLUX_APPLE_SME)
+        std::array<TextMatrixView, layer_fields.size()> views;
+        size_t next_view = 0;
+#endif
         for (auto member : layer_fields) {
           auto* weight = layers[i].*member;
-          if (mapped_layers) (working_weights.*member)->data = weight->data;
+          auto* source = weight->data;
+#if defined(MM_FLUX_APPLE_SME)
+          if (prefetch && ggml_nbytes(weight) >= (1u << 20)) {
+            // Release the two feed-forward input matrices together after this layer.
+            const bool temporary = member == &Qwen3VLTextWeights::gate || member == &Qwen3VLTextWeights::up;
+            source = views[next_view++].prefetch(weight, page, temporary);
+          }
+#endif
+          if (mapped_layers) (working_weights.*member)->data = source;
           else if (file_layers && !weight->buffer)
             ggml_backend_tensor_set(working_weights.*member, weight->data, 0, ggml_nbytes(weight));
           else ggml_backend_tensor_copy(weight, working_weights.*member);
