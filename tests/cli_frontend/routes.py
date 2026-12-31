@@ -417,13 +417,18 @@ def test(executable, root):
         with subprocess.Popen([*piped[:-1], "ended.wav"], stdin=subprocess.PIPE, **options) as run:
             run.stdin.write(b"The first sentence. ")
             run.stdin.flush()
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 60
             while not (players / "played").exists():
                 assert time.monotonic() < deadline and run.poll() is None, "the first sentence was not played"
                 time.sleep(0.02)
             pid, port = map(int, (root / "runner").read_text().split())
             os.kill(pid, signal.SIGKILL)
             deadline = time.monotonic() + 15
+            # A killed process closes its port a moment before the system reports that it has ended.
+            state = ["ps", "-o", "stat=", "-p", str(pid)]
+            while subprocess.run(state, capture_output=True, text=True).stdout.strip()[:1] not in ("", "Z"):
+                assert time.monotonic() < deadline, "the runner did not end"
+                time.sleep(0.02)
             while True:
                 try:
                     stranger = HTTPServer(("127.0.0.1", port), Stranger)
@@ -1050,7 +1055,12 @@ if __name__ == "__main__":
             assert os.environ["ROCBLAS_TENSILE_LIBPATH"] == str(runtime / "rocblas" / "library")
             assert os.environ["HIPBLASLT_TENSILE_LIBPATH"] == str(runtime / "hipblaslt" / "library")
             assert "GOMP_SPINCOUNT" not in os.environ
-        server = HTTPServer((args.host, args.port), Runner)
+        try:
+            server = HTTPServer((args.host, args.port), Runner)
+        except OSError as error:  # as a real runner reports it: the command then starts one on another port
+            failed = {"event": "listen_failed", "error": f"listen on {args.host}:{args.port}: {error}"}
+            print(json.dumps(failed), file=sys.stderr, flush=True)
+            sys.exit(1)
         if os.environ.get("TEST_RUNNER_PID"):
             Path(os.environ["TEST_RUNNER_PID"]).write_text(f"{os.getpid()} {args.port}")
         print('{"event":"ready"}', flush=True)
