@@ -76,7 +76,7 @@ function keepReply(take, reply, whole) {
 async function post(take, sounds, name) { // one recording, or several to compare
   const body = new FormData(), {job} = S.transcription, m = await manifest(take.model);
   const whole = !take.cloud && saysMore(m), stream = !whole && !take.set.diarizer && asTheyCome(m), how = take.set.diarizer || whole && !take.compared ? {response_format: "verbose_json"} : take.compared ? {response_format: "json"} : transcriptOptions(stream, take.set.timestamps);
-  for (const [name, v] of [["model", take.cloud ? take.model : take.key], ...take.device ? [["device", take.device]] : [], ...Object.entries(how), ...form(m, take)]) body.append(name, v);
+  for (const [name, v] of [["model", take.cloud ? take.model : take.key], ...take.device ? [["device", take.device]] : [], ...take.threads ? [["threads", take.threads]] : [], ...Object.entries(how), ...form(m, take)]) body.append(name, v);
   for (const sound of [sounds].flat()) body.append("file", sound, name ?? sound.name);
   isCold(job);
   const response = take.cloud ? await cloudFetch("/v1/audio/transcriptions", {body, signal: job.stop.signal, take})
@@ -340,7 +340,7 @@ function listen(take, m) {
     if (S.kind === "transcription") drawDock();
   };
   let socket;
-  try { socket = new WebSocket(location.origin.replace("http", "ws") + "/v1/audio/transcriptions/stream"); }
+  try { socket = new WebSocket(location.origin.replace("http", "ws") + "/v1/audio/transcriptions/stream" + (take.threads ? `?threads=${take.threads}` : "")); }
   catch { fallback(); return null; }
   const early = [];
   const whole = saysMore(m), {"timestamp_granularities[]": times = whole ? "segment" : undefined, diarizer, ...rest} = fields(m, take.set);
@@ -890,8 +890,8 @@ export function transcriptCommand(take, m, view) {
   const file = take.mic ? "recording.wav" : take.voice;
   const set = {...take.set, ...timed && take.set.timestamps === "word" && !take.set.align_text && {timestamps: "segment"}, ...take.set.diarizer && {diarizer: speakersFrom(m, take)}}; // word times would put one word in each subtitle, but a given text is aligned word by word
   const files = take.compared?.map(({name}) => name) ?? [file];
-  if (view === "Command") return ["multimodal run", take.key, ...(take.compared ? (_, options) => [...files.map(name => `--in audio=${quote(name)}`), ...options] : said)(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", take.compared ? "scores.json" : take.numbers ? "speakers.verbose_json" : "transcript." + (take.set.align_text ? "verbose_json" : timed ? "srt" : "txt")])].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, ...(take.compared ? (_, options) => [...files.map(name => `--in audio=${quote(name)}`), ...options] : said)(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.threads ? [`--threads ${take.threads}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", take.compared ? "scores.json" : take.numbers ? "speakers.verbose_json" : "transcript." + (take.set.align_text ? "verbose_json" : timed ? "srt" : "txt")])].join(" ");
   // curl reads "," and ";" in a file name as its own syntax, unless the name is quoted. --form-string takes a value as it is.
   const upload = file => `-F ${quote(/[,;"]/.test(file) ? `file=@"${file.replace(/["\\]/g, "\\$&")}"` : `file=@${file}`)}`;
-  return [`${curl()} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], ...files.map(upload), ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed || !take.compared && saysMore(m) ? "verbose_json" : "json"}`].join(" ");
+  return [`${curl()} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], ...take.threads ? [`-F threads=${take.threads}`] : [], ...files.map(upload), ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed || !take.compared && saysMore(m) ? "verbose_json" : "json"}`].join(" ");
 }

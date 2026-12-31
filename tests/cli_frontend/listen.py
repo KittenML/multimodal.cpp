@@ -129,6 +129,9 @@ case "$1" in --query-gpu=compute_cap) echo 8.9 ;; *) echo "20000, 24576" ;; esac
             alone = listen("--set", "prompt=words", "--set", "diarizer=broken", card="cuda:0")
             assert alone.stdout.splitlines() == turns and "the words come without speakers: " in alone.stderr, alone
             del env["MULTIMODAL_TEST_BACKEND"]
+        # An engine that fails after it has the sound says why.
+        failed = listen("--set", "prompt=break", code=5).stderr
+        assert "error: the stub engine stopped at 100%20 of its limit" in failed, failed
         assert "No such device" in listen("--mic", "missing", code=5).stderr
         assert "cannot write down a microphone" in listen(code=1, model="whole").stderr
 

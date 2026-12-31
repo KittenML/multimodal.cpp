@@ -37,8 +37,9 @@ struct BbAttnArgs {
   const bf16* qkv;      // [rows][1280] (q 12x64 | k 4x64 | v 4x64)
   const bf16* qn;       // [64]
   const bf16* kn;       // [64]
-  bf16* kcache;         // layer base: [slots][4][maxlen][64]
+  bf16* kcache;         // layer base: slot s is [4][maxlen][64] at kcache + s * slot_stride
   bf16* vcache;
+  size_t slot_stride;   // elements from one slot's keys to the next slot's
   const int* slot;      // [rows] slot of each row (decode: identity), prefill: all = the slot
   const int* pos;       // [rows] position of each row's token
   const uint8_t* active;  // [slots] or nullptr
@@ -137,8 +138,9 @@ void unpatch(const float* in, int ntok, int cin, int h, float* out, cudaStream_t
 void layernorm(const float* x, const float* w, const float* b, float* y, int M, int D, float eps, cudaStream_t s);
 struct CodecAttnArgs {
   const float* qkv;     // [n*T][768]
-  float* kring;         // stage-layer base [slots+1][4][cap][64]
+  float* kring;         // stage-layer base: slot s is [4][cap][64] at kring + s * slot_stride
   float* vring;
+  size_t slot_stride;   // elements from one slot's ring to the next slot's
   const int* slots;     // [n]
   const int* fdone;     // [slots+1] frames decoded before this call (position base = fdone*tpf)
   float* out;           // [n*T][256]
