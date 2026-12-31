@@ -338,6 +338,14 @@ function listen(take, m) {
 // or nothing while it is already open.
 let open;
 export const micOpen = () => !!open;
+// A recording keeps the precision it started with, so the precision may not change while one runs or opens.
+export const recordingNow = () => { const at = S.transcription; return !!(at.job || at.opening || micOpen()); };
+// The precision was changed: files that waited for its download start with it, as they do when a download ends.
+export function precisionChosen() {
+  const at = S.transcription;
+  if (at.job || more.length || !S.files.length || S.files.cloud || !ready(at.model, false)) return;
+  useFiles(S.files);
+}
 export async function openMic(rate, heard, lost, wanted, signal) {
   if (open) return;
   let mic, ctx;

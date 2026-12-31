@@ -429,6 +429,7 @@ const translations = {
   "Stop": ["Detener", "停止", "إيقاف"],
   "Stop it or wait, then try again.": ["Detén el modelo o espera a que termine y vuelve a intentarlo.", "请停止模型或等它完成后重试。", "أوقفه أو انتظر حتى ينتهي، ثم أعد المحاولة."],
   "Stop the other recording first, or wait for it.": ["Detén primero la otra grabación o espera a que termine.", "请先停止另一段录音，或等它结束。", "أوقف التسجيل الآخر أولًا أو انتظر حتى ينتهي."],
+  "Stop the recording first, then change the precision.": ["Detén la grabación primero y luego cambia la precisión.", "请先停止录音，再更改精度。", "أوقف التسجيل أولًا، ثم غيّر الدقة."],
   "Stop the other recording first.": ["Detén primero la otra grabación.", "请先停止另一段录音。", "أوقف التسجيل الآخر أولًا."],
   "Stop the recording first, then play it.": ["Detén la grabación antes de reproducirla.", "请先停止录音，再播放。", "أوقف التسجيل أولًا ثم شغّله."],
   "Stop the recording first.": ["Detén la grabación primero.", "请先停止录音。", "أوقف التسجيل أولًا."],

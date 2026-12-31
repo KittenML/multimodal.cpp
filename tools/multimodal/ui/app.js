@@ -1,6 +1,6 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
-import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, record, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
+import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, precisionChosen, record, recordingNow, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
 import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesAsked, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, builtIn, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, strangers, wavHeader} from "./cast.js";
@@ -2804,13 +2804,18 @@ document.addEventListener("change", ({target: el}) => {
     if ($("#f-height")) $("#f-height").value = value(S.manifests[S.model], "height"); // a wide video may have lowered it
   }
   else if (el.dataset.precision) {
-    const id = el.dataset.precision;
+    const id = el.dataset.precision, transcribing = S.kind === "transcription" && S.model === id;
+    if (transcribing && recordingNow()) { // the recording on screen is sent with the precision it started with
+      el.value = tagOf(id);
+      return note(t("Stop the recording first, then change the precision."));
+    }
     S.picked[id] = el.value;
     drawPulls();
     const beside = el.closest("#fields");
     drawSettings(); // the text encoders and the languages of this precision
     if (beside) $("#fields [data-precision]")?.focus();
     if (S.model === id && (S.page === "create" || S.kind in PICTURES)) drawVoices(); // its voices, or the files that it takes
+    if (transcribing) precisionChosen();
   } else if (el.dataset.encoder) {
     const id = el.dataset.encoder, set = S.values[id] ??= {};
     if (el.value === precisionAt(id, tagOf(id)).text_encoder) delete set.text_encoder; else set.text_encoder = el.value;

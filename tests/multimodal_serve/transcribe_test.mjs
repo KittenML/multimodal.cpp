@@ -26,7 +26,7 @@ Object.assign(globalThis, await import("data:text/javascript," + encodeURICompon
   // A file whose length the page cannot read is sent as it is.
   Audio: class { set src(_) { queueMicrotask(() => this.onerror()); } },
 });
-const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, unhold, record, cancelOpening, openMic, micOpen, transcriptMatches, correct, form, hear, markerTools, paperHeading, paperLine, copyText, transcriptCommand} =
+const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, unhold, record, cancelOpening, openMic, micOpen, precisionChosen, recordingNow, transcriptMatches, correct, form, hear, markerTools, paperHeading, paperLine, copyText, transcriptCommand} =
   await import("data:text/javascript," + encodeURIComponent(source + "\nexport {form, hear, markerTools, paperHeading, paperLine};"));
 // Transcript search counts literal, case-insensitive occurrences at their original offsets.
 assert.deepEqual(transcriptMatches(["One [a+b]. [A+B].", "[a+b]"], "[a+b]"), [
@@ -61,6 +61,30 @@ assert.equal(microphone.hidden, false);
 assert.equal(clear.disabled, false);
 assert.equal(S.takes.length, 3);
 assert.equal(S.transcription.problem, null);
+
+// A file dropped while its precision downloads starts once a downloaded precision is chosen (#1170).
+{
+  sent = [];
+  S.files = [];
+  downloaded = false;
+  await useFiles([new File(["sound"], "late.wav")]);
+  assert.deepEqual(S.files.map(file => file.name), ["late.wav"]);
+  assert.equal(sent.length, 0);
+  downloaded = true;
+  precisionChosen();
+  for (let wait = 0; wait < 200 && sent.length === 0; wait++) await new Promise(done => setTimeout(done, 5));
+  assert.equal(sent.length, 1, "the waiting file did not start");
+  assert.equal(S.takes.at(-1).voice, "late.wav");
+  assert.deepEqual(S.files, []);
+}
+// A precision change is refused while a recording runs or opens (#1170): the recording keeps the precision it started with.
+{
+  assert.equal(recordingNow(), false);
+  S.transcription.job = {doing: "Listening"};
+  assert.equal(recordingNow(), true);
+  S.transcription.job = null;
+  assert.equal(recordingNow(), false);
+}
 
 // Rapid corrections debounce per transcript. A deleted transcript must not be saved again.
 {
