@@ -15,6 +15,7 @@
 <link rel="modulepreload" href="/ui/pictures.js">
 <link rel="modulepreload" href="/ui/library.js">
 <link rel="modulepreload" href="/ui/cast.js">
+<link rel="modulepreload" href="/ui/design.js">
 <link rel="modulepreload" href="/ui/stream.js">
 <link rel="modulepreload" href="/ui/cloud.js">
 <link rel="modulepreload" href="/ui/upscale.js">
@@ -74,6 +75,7 @@
 <details class="words" id="tags" hidden><summary data-i18n>Emotions and sounds</summary><div class="chips"></div></details>
 <p class="words" id="unknown-tags" role="status" hidden></p>
 <button type="button" class="chip" id="line-mode" data-act="speak-lines" hidden data-i18n>Make editable lines</button>
+<section id="design" class="words" aria-labelledby="design-title" hidden></section>
 <div id="alert" role="alert"></div>
 <div id="voices"></div>
 <div id="speech-progress" hidden><strong role="status"></strong><span></span><time></time></div>
@@ -110,6 +112,9 @@
 </dialog>
 <dialog id="speech-line-editor" aria-labelledby="speech-line-editor-title">
 <form method="dialog" class="fields words"><h2 id="speech-line-editor-title" data-i18n>Edit line</h2><label><span data-i18n>Line text</span><textarea id="speech-line-text" rows="4" required autofocus></textarea></label><div class="chips"><button type="submit" class="chip" data-i18n>Redo with this text</button><button type="button" class="chip" id="speech-line-cancel" data-i18n>Cancel</button></div></form>
+</dialog>
+<dialog id="keep-voice" aria-labelledby="keep-voice-title">
+<div class="fields words"><h2 id="keep-voice-title" data-i18n>Keep this voice</h2><label><span data-i18n>Name of this voice</span><input type="text" id="keep-voice-name" maxlength="60" autocomplete="off" autofocus></label><label><span data-i18n>Words spoken in it</span><textarea id="keep-voice-words" rows="4" dir="auto"></textarea></label><p id="keep-voice-note"></p><p class="warn" id="keep-voice-error" role="alert" hidden></p><div class="chips"><button type="button" class="chip" id="keep-voice-save" data-i18n>Save voice</button><button type="button" class="chip" id="keep-voice-cancel" data-i18n>Cancel</button></div></div>
 </dialog>
 <dialog id="change-language" aria-labelledby="change-language-question">
 <div class="fields words"><h2 id="change-language-question" data-i18n>Reload to change languages? Unsaved work will be lost.</h2><div class="chips"><button type="button" class="chip" value="reload" data-i18n>Reload</button><button type="button" class="chip" autofocus data-i18n>Cancel</button></div></div>

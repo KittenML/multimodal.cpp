@@ -19,6 +19,8 @@ inline constexpr unsigned char mm_ui_cast[] = {
 @MM_UI_CAST@};
 inline constexpr unsigned char mm_ui_upscale[] = {
 @MM_UI_UPSCALE@};
+inline constexpr unsigned char mm_ui_design[] = {
+@MM_UI_DESIGN@};
 inline constexpr unsigned char mm_ui_stream[] = {
 @MM_UI_STREAM@};
 inline constexpr unsigned char mm_ui_i18n[] = {
