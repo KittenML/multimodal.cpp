@@ -3009,6 +3009,18 @@ def downloads(router):
         wait(voice, "done", attempt=3, done=size, total=size)
         assert len(mirror.ranges) == 2, mirror.ranges
 
+        # A file that was cut off since then is not given to an engine, also after a download that failed.
+        # Another download makes it whole.
+        os.truncate(weights, size // 2)
+        for status, state, attempt in ((404, "failed", 4), (200, "done", 5)):
+            error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "hello"}), 503)
+            assert error["message"] == f"{voice} is incomplete" and f"run multimodal pull {voice}" in error["hint"], error
+            assert VOICE not in pulled()
+            mirror.status = status
+            router.send("POST", pull, {"model": voice})
+            wait(voice, state, attempt=attempt)
+        assert weights.read_bytes() == Mirror.payload and VOICE in pulled()
+
         # A loaded model is not deleted. Unloaded, it is, and the next request says it is not pulled.
         speech(router)
         assert expect_error(router.send("DELETE", f"/v1/models/{voice}"), 409)["code"] == "model_loaded"
@@ -3028,7 +3040,7 @@ def downloads(router):
         # The same failure again is still reported.
         router.send("POST", pull, {"model": whisper})
         wait(whisper, "failed", attempt=failed["attempt"] + 1)
-        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 2
+        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 3
 
         # A stopped download is deleted under its own model, and its record goes with it.
         mirror.status = 200

@@ -42,9 +42,9 @@ While a request is running, type the next text and choose **Queue speech**. Requ
 
 Drop sound or video files of up to 250 MB each, or speak into the microphone. Several files are transcribed one after another, and **Stop** ends them all. If a long video is refused, save its sound as MP3.
 
-With models that support live transcription, words appear as you speak, or after each pause. To hide them, clear **Show words as they come** in Settings. The microphone leaves out silence and noise.
+With models that support live transcription, words appear as you speak, or after each pause, and Nemotron 3 Diarization shows who is speaking. With **Speaker labels**, the speakers are added when you stop. To hide live words, clear **Show words as they come** in Settings. The microphone leaves out silence and noise.
 
-**Save** downloads a transcript as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. A transcript with speakers can also be saved as RTTM, which says who spoke when.
+**Save** downloads a transcript as text or JSON, and with models that give times also as subtitles (SRT or WebVTT). A transcript with speakers can also be saved as RTTM, which says who spoke when.
 
 The KittenASR Enhanced models also show how the words were said: the tone, such as Happy, pauses, sounds such as a chuckle, and emphasis from 1 (light) to 3 (strong). Switch between **Emotion-aware** and **Clean text**. You can download the text with these markers or without them.
 

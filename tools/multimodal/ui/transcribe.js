@@ -3,7 +3,7 @@ import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, 
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
-import {textInPieces, transcriptOptions} from "./stream.js";
+import {hearsLive, saysMore, textInPieces, transcriptOptions} from "./stream.js";
 import {getMicrophone, microphoneChoice, microphoneReason} from "./microphone.js";
 
 const RATE = 16000; // what the models listen to
@@ -27,7 +27,7 @@ function begin(name, doing, there) {
 // A microphone also hears silence and noise, and some models write words for them. So the server looks for speech
 // first, as `multimodal listen` does; words still come while somebody speaks. What the person set wins. Words to align
 // need the whole recording, and the server takes them without this only.
-export const leavesOutSilence = m => Boolean(m.params?.vad) && !NUMBERS.includes(m.id) && !S.values[m.id]?.align_text;
+export const leavesOutSilence = m => Boolean(m.params?.vad_threshold) && !S.values[m.id]?.align_text;
 function fromMicrophone(take, m) {
   if (leavesOutSilence(m) && !take.cloud) {
     const {vad = true, vad_threshold: limit = ""} = S.values[m.id] ?? {};
@@ -42,7 +42,7 @@ async function end(take, sound, error) {
   take.failed = error && {message: error.message ?? String(error), hint: error.hint ?? ""};
   take.took = performance.now() - at.job.began;
   take.done = true;
-  if (take.mic && take.text) take.voice = take.text.length > 48 ? take.text.slice(0, 48).replace(/\s+\S*$/, "") + "…" : take.text; // a recording is known by its first words
+  if (take.mic && take.text && !(take.whole && take.lines[0]?.start !== undefined)) take.voice = take.text.length > 48 ? take.text.slice(0, 48).replace(/\s+\S*$/, "") + "…" : take.text; // a recording is known by its first words, but not by its speakers' names
   await keep(take, sound, at.job.reply);
   at.job = null; // only now: until it is saved, Stop still ends the files that wait
   if (at.on === take.id) select(take);
@@ -52,10 +52,10 @@ async function end(take, sound, error) {
 const speakersFrom = (m, take) => take.cloud ? take.set.diarizer : diarizerKey(m, take.set.diarizer, sentDevice(take).device ?? "");
 const form = (m, take) => Object.entries(fields(m, take.set)).map(([name, v]) =>
   [name, typeof v === "object" ? JSON.stringify(v) : name === "diarizer" ? speakersFrom(m, take) : v]);
-const asTheyCome = (m, take) => !take.set.diarizer && textInPieces(m, tagOf(m.id), S.transcription.stream);
-// The speaker models answer with numbers too. Save has their whole reply, and the screen says what the numbers are.
-const NUMBERS = ["nemotron-3-diarization", "wespeaker-resnet34-lm"];
-const numbersIn = ({segments, duration, frame_probabilities: chances, frame_embeddings: sound}) => ({
+const asTheyCome = m => textInPieces(m, tagOf(m.id), S.transcription.stream);
+const live = (m, take) => !take.cloud && !take.translate && hearsLive(m) && asTheyCome(m);
+// The speaker models answer with numbers too. Save has the whole reply, and the screen says what the numbers are.
+const numbersIn = ({segments, effective, duration = effective?.audio_duration_s, frame_probabilities: chances, frame_embeddings: sound}) => ({
   ...segments?.[0]?.embedding && {embedding: segments[0].embedding.length},
   ...chances?.length && {chances: [chances[0].length, Math.round(duration * 1000 / chances.length)]},
   ...sound && {sound: [sound.dim, sound.frame_ms]},
@@ -66,9 +66,16 @@ const aboutNumbers = ({embedding, chances, sound}) => [
   sound && t("The sound as {0} numbers, every {1} ms.", ...sound),
   t("Save has the numbers, as JSON."),
 ].filter(Boolean).join(" ");
+function keepReply(take, reply, whole) {
+  const numbers = numbersIn(reply);
+  S.transcription.job.reply = whole;
+  take.whole = true;
+  if (Object.keys(numbers).length) take.numbers = numbers;
+  if (numbers.embedding) { take.lines = []; take.text = ""; }
+}
 async function post(take, sounds, name) { // one recording, or several to compare
   const body = new FormData(), {job} = S.transcription, m = await manifest(take.model);
-  const stream = asTheyCome(m, take), whole = !take.cloud && NUMBERS.includes(take.model), how = take.set.diarizer || whole && !take.compared ? {response_format: "verbose_json"} : take.compared ? {response_format: "json"} : transcriptOptions(stream, take.set.timestamps);
+  const whole = !take.cloud && saysMore(m), stream = !whole && !take.set.diarizer && asTheyCome(m), how = take.set.diarizer || whole && !take.compared ? {response_format: "verbose_json"} : take.compared ? {response_format: "json"} : transcriptOptions(stream, take.set.timestamps);
   for (const [name, v] of [["model", take.cloud ? take.model : take.key], ...take.device ? [["device", take.device]] : [], ...Object.entries(how), ...form(m, take)]) body.append(name, v);
   for (const sound of [sounds].flat()) body.append("file", sound, name ?? sound.name);
   isCold(job);
@@ -77,13 +84,10 @@ async function post(take, sounds, name) { // one recording, or several to compar
   let last;
   if (stream) for await (const event of eventsOf(response)) last = hear(take, event);
   else {
-    if (whole) job.reply = await response.blob();
-    const reply = whole ? JSON.parse(await job.reply.text()) : await response.json();
+    const kept = whole && await response.blob(), reply = kept ? JSON.parse(await kept.text()) : await response.json();
     last = hear(take, {type: "transcript.text.done", ...reply});
-    if (whole) take.whole = true;
-    const numbers = whole ? numbersIn(reply) : {};
-    if (Object.keys(numbers).length) take.numbers = numbers;
-    if (numbers.embedding) { take.lines = []; take.text = ""; }
+    if (kept) keepReply(take, reply, kept);
+    if (kept && !m.outputs.formats.includes("srt")) take.lines = lines(take); // sounds have no subtitles
   }
   if (!last) throw {message: t("The model stopped before the end."), hint: t("Try again, or choose another model.")};
 }
@@ -92,8 +96,13 @@ function hear(take, event) {
   if (event.error) throw event.error;
   if (event.type === "transcript.text.delta") take.text += event.delta;
   else if (event.type === "transcript.text.snapshot") take.text = event.text;
+  else if (event.speaker) take.text = turnsSoFar(event);
   else if (event.transcripts) { take.lines = scores(event.transcripts, take.compared); take.text = take.lines.map(transcriptLine).join("\n"); return true; }
-  else if (event.type === "transcript.text.done") { take.text = event.text.trim(); take.lines = lines(event, take.set.diarizer); return true; }
+  else if (event.type === "transcript.text.done") {
+    const language = event.language || event.effective?.detected_language;
+    Object.assign(take, {text: event.text.trim(), lines: lines(event, take.set.diarizer), ...language && {language}});
+    return true;
+  }
   const draft = $("#draft");
   if (draft && S.on === take.id && (draft.textContent !== take.text || event.snapshot)) {
     const box = $("#paper"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -103,6 +112,12 @@ function hear(take, event) {
     paperFind?.refresh();
     if (low) box.scrollTop = box.scrollHeight;
   }
+}
+// Who spoke when, while the microphone is on. ".partial" is where the turn of somebody who still talks stands.
+function turnsSoFar({type, start, end, speaker}) {
+  const {job} = S.transcription, turns = (job.turns ?? []).filter(turn => !turn.open || turn.speaker !== speaker);
+  job.turns = [...turns, {start, end, speaker, open: type.endsWith(".partial")}].sort((a, b) => a.start - b.start);
+  return job.turns.map(turn => `${clock(turn.start)} – ${clock(turn.end)}  ${turn.speaker}`).join("\n");
 }
 // How alike the first recording and each of the others are
 const scores = (transcripts, files) => transcripts.slice(1).map(({similarity}, i) => ({speaker: `${files[0].name} · ${files[i + 1].name}`, text: similarity.toFixed(3)}));
@@ -289,14 +304,22 @@ function listen(take, m) {
   try { socket = new WebSocket(location.origin.replace("http", "ws") + "/v1/audio/transcriptions/stream"); }
   catch { fallback(); return null; }
   const early = [];
-  const {"timestamp_granularities[]": times, ...rest} = fields(m, take.set);
+  const whole = saysMore(m), {"timestamp_granularities[]": times = whole ? "segment" : undefined, diarizer, ...rest} = fields(m, take.set);
   const last = new Promise(done => {
-    socket.onmessage = ({data}) => { const event = JSON.parse(data); try { if (hear(take, event)) done(true); } catch { socket.close(); } };
+    socket.onmessage = ({data}) => {
+      const {type, ...reply} = JSON.parse(data);
+      try {
+        if (whole) reply.segments?.sort((a, b) => a.start - b.start); // they came in the order in which they ended
+        if (!hear(take, {type, ...reply})) return;
+        if (whole) keepReply(take, reply, new Blob([JSON.stringify(reply)]));
+        done(true);
+      } catch { socket.close(); }
+    };
     socket.onclose = () => { fallback(); done(false); };
   });
   socket.onopen = () => { for (const piece of [JSON.stringify({type: "session.config", session: {model: take.key, ...take.device && {device: take.device}, ...rest, ...times && {timestamp_granularities: [times]}}}), ...early]) socket.send(piece); };
   const send = piece => { if (socket.readyState === 1) socket.send(piece); else if (!socket.readyState) early.push(piece); };
-  return {send, async finish(signal) {
+  return {send, close: () => socket.close(), async finish(signal) {
     signal.addEventListener("abort", () => socket.close());
     send(JSON.stringify({type: "input_audio.done"}));
     const whole = await last;
@@ -401,12 +424,12 @@ export async function record() {
   if (!close || !wanted()) { close?.(); return drawBox(); }
   const m = S.manifests[at.model], currentLabels = !there && speakerProblem(m);
   if (currentLabels) { close(); at.problem = currentLabels; return drawBox(); }
-  const take = fromMicrophone(begin("Recording", "Listening", there), m), {job} = at, parts = [], meter = meterOf(RATE), live = take.cloud || take.translate || !asTheyCome(m, take) ? null : listen(take, m);
+  const take = fromMicrophone(begin("Recording", "Listening", there), m), {job} = at, parts = [], meter = meterOf(RATE), session = live(m, take) ? listen(take, m) : null;
   job.stop = {abort: stop};
   heard = data => {
     parts.push(Int16Array.from(data, s => Math.max(-1, Math.min(1, s)) * 32767));
     measure(meter, data);
-    live?.send(data);
+    session?.send(data);
     const elapsed = clock(meter.count / RATE);
     if ($("#transcribe-time").textContent !== elapsed) $("#transcribe-time").textContent = elapsed;
     $("#meter path")?.setAttribute("d", path(meter.heights.slice(-100)));
@@ -427,7 +450,9 @@ export async function record() {
     return useFiles([new File([sound], `recording-${waiting().length + 1}.wav`)]);
   }
   try {
-    if (!(await live?.finish(job.stop.signal))) { take.text = ""; await post(take, sound, "sound.wav"); }
+    // Speakers are told apart in the whole recording, so with labels the words so far were a draft.
+    if (take.set.diarizer) { session?.close(); await post(take, sound, "sound.wav"); }
+    else if (!(await session?.finish(job.stop.signal))) { take.text = ""; await post(take, sound, "sound.wav"); }
     await end(take, sound);
   } catch (error) { await end(take, sound, error); } // a recording is never thrown away
 }
@@ -441,18 +466,17 @@ export function drawRecorder(m, loading) {
   // The catalog says who writes while a person speaks, "now", or after each pause, "partial". The second needs the server
   // to look for pauses.
   const pauses = m.features.live_microphone === "partial";
-  const live = !inCloud(m.id) && !S.values[m.id]?.translate && !params(m).diarizer &&
-    textInPieces(m, tagOf(m.id), S.transcription.stream) && (pauses ? S.values[m.id]?.vad !== false : m.features.live_microphone === "now");
+  const shows = live(m, {cloud: inCloud(m.id), translate: S.values[m.id]?.translate}) && !(pauses && S.values[m.id]?.vad === false);
   const button = $("#mic-action");
-  const label = opening ? t("Cancel microphone startup") : busy ? t("Stop") : live ? t("Start live transcription") : t("Record");
+  const label = opening ? t("Cancel microphone startup") : busy ? t("Stop") : shows ? t("Start live transcription") : t("Record");
   const action = opening ? "cancel-record" : busy ? "stop" : "record";
   const html = `<button type="button" ${opening || busy || enabled ? 'id="go"' : "disabled"} data-act="${action}" aria-label="${esc(label)}" title="${esc(label)}" aria-describedby="mic-help">${opening ? t("Cancel") : icon(action)}</button>`;
   if (button.drawn !== html || !button.firstChild) button.innerHTML = button.drawn = html;
-  $("#mic-title").textContent = opening ? t("Starting microphone…") : busy ? t("Listening") : live ? t("Live microphone") : t("Record audio");
+  $("#mic-title").textContent = opening ? t("Starting microphone…") : busy ? t("Listening") : shows ? t("Live microphone") : t("Record audio");
   $("#mic-help").textContent = opening ? t("Allow access if asked. Wait for Listening before you speak.") :
-    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : live && pauses ? t("Words appear after each pause. Click Stop to finish.") : t("Click Stop to finish.") : job ? job.doing === "Finishing" ? t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
+    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : shows && pauses ? t("Words appear after each pause. Click Stop to finish.") : t("Click Stop to finish.") : job ? job.doing === "Finishing" ? t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
     : switching ? t("Updating the device…") : !enabled ? t("Choose a ready model to record.") :
-    live ? pauses ? t("Click the mic to see words after each pause.") : t("Click the mic to see words as you speak.") : t("Click the mic to record. Transcription starts when you stop.");
+    shows ? saysMore(m) ? t("Click the mic to see who is speaking.") : (pauses ? t("Click the mic to see words after each pause.") : t("Click the mic to see words as you speak.")) + (params(m).diarizer ? " " + t("Speaker labels appear when the recording is finished.") : "") : t("Click the mic to record. Transcription starts when you stop.");
   if (!busy) { $("#transcribe-time").textContent = "0:00"; $("#meter path").removeAttribute("d"); }
 }
 export const drawDrop = () => {
@@ -483,7 +507,7 @@ export const drawDrop = () => {
 function title(take) {
   const listening = S.transcription.job?.take === take && S.transcription.job.doing === "Listening";
   if (listening) return t("Recording");
-  return take.mic && take.voice === "Recording" && (!take.done || !take.text) ? t("Audio recording") : take.voice;
+  return take.mic && take.voice === "Recording" && (!take.done || !take.text || take.whole) ? t("Audio recording") : take.voice;
 }
 export const history = () => {
   const all = listed("transcription");
@@ -760,28 +784,33 @@ export function correct(el) {
 // Copies for other programs
 const stamp = (seconds, point) => new Date(Math.round(seconds * 1000)).toISOString().slice(11, 23).replace(".", point);
 export const transcriptLine = line => line.speaker ? `${line.speaker}: ${line.text}` : line.text;
-const turned = take => take.lines[0]?.start !== undefined && (NUMBERS.includes(take.model) || take.lines.some(line => line.speaker));
+const hasTimes = take => take.lines[0]?.start !== undefined;
+// What Save offers of a transcript: the formats that the model's catalog entry lists, where it has their times and
+// speakers. Speaker labels add RTTM, as for `multimodal run`.
+function formatsOf(take) {
+  const formats = S.manifests[take.model]?.outputs.formats ?? ["txt", "json", "srt", "vtt"]; // the model can be gone
+  const has = {txt: take.lines.length, srt: hasTimes(take), vtt: hasTimes(take), rttm: hasTimes(take), json: take.whole || take.lines.length};
+  return Object.keys(has).filter(kind => has[kind] && (formats.includes(kind) || kind === "json" && formats.includes("verbose_json") ||
+    kind === "rttm" && take.lines.some(line => line.speaker)));
+}
 const oneWord = text => text.replace(/[\s\x00-\x1f]/g, "_");
 export const FILES = {
   // Who spoke when, as `multimodal run ... -o x.rttm` writes it. A speaker model's lines are the names themselves.
-  rttm: take => take.lines.filter(line => line.speaker || NUMBERS.includes(take.model)).map(line =>
+  rttm: take => take.lines.filter(line => line.speaker || !take.set?.diarizer).map(line =>
     `SPEAKER ${oneWord(take.mic ? "recording" : take.voice.replace(/\.[^.]*$/, "")) || "audio"} 1 ${line.start.toFixed(3)} ${(line.end - line.start).toFixed(3)} <NA> <NA> ${oneWord(line.speaker || line.text)} <NA> <NA>\n`).join(""),
   txt: take => take.lines.map(transcriptLine).join("\n") + "\n",
   markers: take => take.lines.map(line => transcriptLine({...line, text: line.enrich_text || line.text})).join("\n") + "\n",
   srt: take => take.lines.map((line, i) => `${i + 1}\n${stamp(line.start, ",")} --> ${stamp(line.end, ",")}\n${transcriptLine(line)}\n`).join("\n"),
   vtt: take => "WEBVTT\n\n" + take.lines.map(line => `${stamp(line.start, ".")} --> ${stamp(line.end, ".")}\n${transcriptLine(line).replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n`).join("\n"),
-  json: take => JSON.stringify({text: take.text, segments: take.lines.map(({words, ...line}) => ({...line, ...words && {words: words.map(([start, end, word]) => ({start, end, word: word.trim()}))}}))}, null, 1) + "\n",
+  json: take => JSON.stringify({text: take.text, ...take.language && {language: take.language}, ...hasTimes(take) && {
+    segments: take.lines.map(({words, ...line}) => ({...line, ...words && {words: words.map(([start, end, word]) => ({start, end, word: word.trim()}))}}))}}, null, 1) + "\n",
 };
 export function saveMenu() {
-  const take = current(), timed = take.lines[0]?.start !== undefined;
-  const markers = take.lines.some(line => line.enrich_text);
-  const files = [];
-  if (take.lines.length) files.push(["txt", markers ? t("Clean text") : t("Text")]);
-  if (markers) files.push(["markers", t("Text with emotion markers"), "txt"]);
-  if (timed) files.push(["srt", t("Subtitles")], ["vtt", t("Subtitles for the web")]);
-  if (turned(take)) files.push(["rttm", t("Who spoke when")]);
-  if (take.whole) files.push(["json", t("Everything the model returned")]);
-  else if (timed) files.push(["json", markers ? t("Everything, with times and markers") : t("Everything, with times")]);
+  const take = current(), markers = take.lines.some(line => line.enrich_text);
+  const name = {txt: markers ? t("Clean text") : t("Text"), srt: t("Subtitles"), vtt: t("Subtitles for the web"), rttm: t("Who spoke when"),
+    json: take.whole ? t("Everything the model returned") : !hasTimes(take) ? t("Everything") : markers ? t("Everything, with times and markers") : t("Everything, with times")};
+  const files = formatsOf(take).map(kind => [kind, name[kind]]);
+  if (markers) files.splice(1, 0, ["markers", t("Text with emotion markers"), "txt"]);
   files.push(["sound", t("The sound"), take.format]);
   return files.map(([kind, name, format = kind]) => `<button type="button" data-save="${kind}"><b>${name}</b><small>${esc(format.toUpperCase())}</small></button>`).join("");
 }
@@ -802,5 +831,5 @@ export function transcriptCommand(take, m, view) {
   if (view === "Command") return ["multimodal run", take.key, ...(take.compared ? (_, options) => [...files.map(name => `--in audio=${quote(name)}`), ...options] : said)(file, [...sentDevice(take).device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", take.compared ? "scores.json" : take.numbers ? "speakers.verbose_json" : "transcript." + (take.set.align_text ? "verbose_json" : timed ? "srt" : "txt")])].join(" ");
   // curl reads "," and ";" in a file name as its own syntax, unless the name is quoted. --form-string takes a value as it is.
   const upload = file => `-F ${quote(/[,;"]/.test(file) ? `file=@"${file.replace(/["\\]/g, "\\$&")}"` : `file=@${file}`)}`;
-  return [`${curl()} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], ...files.map(upload), ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed || take.numbers ? "verbose_json" : "json"}`].join(" ");
+  return [`${curl()} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...sentDevice(take).device ? [`-F device=${take.device}`] : [], ...files.map(upload), ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed || !take.compared && saysMore(m) ? "verbose_json" : "json"}`].join(" ");
 }

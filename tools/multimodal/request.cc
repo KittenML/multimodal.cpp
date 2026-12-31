@@ -372,7 +372,8 @@ std::string numbered_output(const std::string& output, int index) {
 
 json live_session(const Model& model, const json& params) {
     // Turn by turn: the text comes after each pause, and silence gets none. --set vad=false changes that.
-    json session = {{"model", model.server_model}, {"vad", true}};
+    json session = {{"model", model.server_model}};
+    if (model.params.contains("vad")) session["vad"] = true;  // a diarizer has none: it must hear every pause
     if (const auto language = model.params.find("language"); language != model.params.end() && !language->second.def.is_null())
         session["language"] = language->second.def;
     const auto fields = server_params(model, params);

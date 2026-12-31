@@ -347,7 +347,8 @@ class RunnerPool {
         throw ServeError{503, key + " is not converted", conversion_hint(precision, device.backend, files), "model_not_pulled"};
       }
       if (SeenFiles seen; slot.weights.empty() && !convert && !cached(precision, files_dir_, seen)) {
-        throw ServeError{503, key + " is not pulled", pull_hint(model, precision, device), "model_not_pulled"};
+        const bool part = std::ranges::any_of(precision.files, [&](const auto& file) { return fs::exists(files_dir_ / file); });
+        throw ServeError{503, key + (part ? " is incomplete" : " is not pulled"), pull_hint(model, precision, device), "model_not_pulled"};
       }
       // A device holds one copy of a precision: an idle one with another text encoder makes way.
       unload_idle(lock, [&](const Slot& other) { return other.id == slot.id && other.device == slot.device; });
