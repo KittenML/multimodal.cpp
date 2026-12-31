@@ -4,11 +4,12 @@
 
 On Windows, first install the current [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). With an older one, Mithi does not run.
 
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
 ```sh
 multimodal pull mithi
+multimodal serve
 ```
-
-Then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
 ### Text to speech
 
