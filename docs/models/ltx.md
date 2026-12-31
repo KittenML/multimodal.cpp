@@ -37,8 +37,6 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 | Your own audio (WAV) and where to start in it, in seconds | `--in audio=beat.wav --set audio_start_time=0.25` | `audio_reference`, `audio_start_time` |
 | No sound | `--set audio=false` | `audio` |
 
-With `ltx-2.5`, your own audio works only on AMD: add `--device rocm:0`.
-
 Over HTTP, send files as base64:
 
 ```bash
@@ -108,7 +106,6 @@ Timings: [benchmarks](../benchmarks/ltx-2-5.md), [fast version](../benchmarks/lt
 
 ## Known gaps and switches
 
-- `ltx-2.5` does not take your own audio on NVIDIA cards.
 - At 9 frames, some seeds draw odd shapes, as the publisher's pipeline does.
 - With prompts over about 70 words, the sound of `ltx-2.5-distilled` is about 2 dB quieter than the publisher's.
 - On Windows and WSL2, close programs that keep the GPU busy. Otherwise a clip can switch to a slower path: supported, but not optimal (79 s instead of 46 s on an RTX 4090).

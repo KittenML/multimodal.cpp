@@ -18,7 +18,7 @@ Object.assign(globalThis, {
   grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, paintPreview, pickModel, pickSize, pictureCommand, resetPreview, sameDraftAfterDownload, setPreview, takeFiles, unref, usePicture} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, paintPreview, pickModel, pickSize, pictureCommand, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -388,36 +388,50 @@ const madeWith = (seed, model = klein.id, more) => {
   head.write("iTXt", 4);
   return new File([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), head, data, Buffer.alloc(4)], "made.png", {type: "image/png"});
 };
-// A saved picture can finish reading its settings after a newer picture restored its own.
-S.models.set(klein.id, klein);
-Object.assign(S, {kind: "image", image: {model: klein.id, refs: {}}, values: {}});
-element.value = "";
-let finishRead;
-const older = takeFiles([{arrayBuffer: () => new Promise(resolve => { finishRead = resolve; })}]);
-await takeFiles([madeWith(37)]);
-assert.equal(S.values[klein.id].seed, 37);
-finishRead(await madeWith(28).arrayBuffer());
-await older;
-assert.equal(S.values[klein.id].seed, 37);
-
-// The first picture may also be an ordinary input to a single-file slot.
-for (const decodeFirst of [true, false]) {
+// Such a picture is one to work from, also while the box is empty. Its button brings its settings back, and then it leaves.
+// Words that are already there stay, and so do the other pictures.
+for (const m of [klein, zimage]) S.models.set(m.id, m);
+{
+  const {choose} = globalThis, offers = () => { drawRefs(S.manifests[S.image.model]); return [...element.innerHTML.matchAll(/data-act="use-settings" data-i="(\d)"/g)].map(([, i]) => Number(i)); };
+  const plain = () => new File(["x"], "day.png", {type: "image/png"});
+  globalThis.choose = async id => { S.image.model = id; };
+  for (const [from, made, typed] of [[zimage.id, madeWith(37), " "], [klein.id, madeWith(37, klein.id, {width: 1024, height: 64}), "make it snow"]]) {
+    Object.assign(S, {kind: "image", image: {model: from, refs: {}}, values: {}, before: {}});
+    element.value = typed;
+    await addRefs([plain()]);
+    assert.deepEqual(offers(), []);
+    if (from === zimage.id) unref("image", "image", 0);
+    await addRefs([made]);
+    const at = S.image.refs.image.length - 1;
+    assert.deepEqual([S.image.model, offers(), element.value], [from, [at], typed]);
+    await useSettings(at);
+    assert.deepEqual([S.image.model, S.image.refs.image.map(ref => ref.name), S.values[klein.id].seed], [klein.id, from === zimage.id ? [] : ["day.png"], 37]);
+    assert.equal(element.value, typed.trim() || "a kite");
+    if (from === klein.id) assert.deepEqual([S.values[klein.id].width, S.values[klein.id].height], [1024, 64]); // not the size from before the picture
+  }
   S.image = {model: zimage.id, refs: {}};
-  S.values = {};
+  await addRefs([madeWith(37)], "mask");
+  assert.deepEqual([S.image.refs.mask.length, offers()], [1, []]); // it is no picture to work from
   element.value = "";
-  const decode = globalThis.createImageBitmap;
-  let finish;
-  globalThis.createImageBitmap = () => new Promise(resolve => { finish = resolve; });
-  const files = [new File(["x"], "first.png", {type: "image/png"})];
-  if (!decodeFirst) files.push(new File(["y"], "other.png", {type: "image/png"}));
-  const first = addRefs(files, "image");
-  globalThis.createImageBitmap = decode;
-  const second = takeFiles([madeWith(43)], "image");
-  if (!decodeFirst) await second;
-  finish({width: 200, height: 100});
-  await Promise.all([first, second]);
-  assert.equal(S.values[klein.id]?.seed, 43);
-  assert.equal(S.image.refs.image?.length ?? 0, 0);
+  globalThis.choose = choose;
+}
+// What a model has no place for is said, also when it has one place. A new picture alone replaces the one that is there.
+{
+  const ltx = manifest("ltx-2.5-dev"), files = count => Array.from({length: count}, (_, i) => new File([], `${i}.png`, {type: "image/png"}));
+  for (const [m, count, stay, says] of [[klein, 12, 10, "This model takes up to 10 pictures."], [zimage, 3, 1, "This model takes one file of this kind."], [ltx, 4, 2, "This model takes up to 2 pictures."], [ltx, 2, 2]]) {
+    const {kind} = m;
+    S.manifests[m.id] = m;
+    Object.assign(S, {kind, model: m.id, [kind]: {model: m.id, refs: {}}, values: {}, before: {}});
+    await addRefs(files(count));
+    assert.deepEqual([Object.values(S[kind].refs).flat().map(ref => ref.name), S[kind].problem?.message], [files(stay).map(file => file.name), says]);
+  }
+  Object.assign(S, {values: {[ltx.id]: {frames: 1}}, video: {model: ltx.id, refs: {}}}); // the page before the slider could keep this
+  assert.match(drawShapes(ltx), /id="frames"[^>]* min="9"[^>]* value="9"/);
+  assert.equal(S.values[ltx.id].frames, 9);
+  Object.assign(S, {kind: "image", model: zimage.id, image: {model: zimage.id, refs: {}}});
+  await addRefs(files(1));
+  await addRefs([new File([], "new.png", {type: "image/png"})]);
+  assert.deepEqual([S.image.refs.image.map(ref => ref.name), S.image.problem], [["new.png"], null]);
 }
 
 // A typed seed is text, a restored one a number; the page says when it clears one.
@@ -617,8 +631,8 @@ for (const [answer, said] of [
 // picture stay off the page.
 {
   assert.ok(!fixed(zimage.params.sigmas) && fixed(manifest("flux-3-image-klein").params.boxes));
-  const read = new Function("fixed", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
-  const typed = sigmas => { const set = read(fixed, zimage, S, (m, name) => name === "sigmas" ? sigmas : m.params[name].default ?? "", () => false, () => false, () => null, () => null); return [set.sigmas, set.steps]; };
+  const read = new Function("PICTURES", "needs", "fixed", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
+  const typed = sigmas => { const set = read({image: ""}, () => "", fixed, zimage, S, (m, name) => name === "sigmas" ? sigmas : m.params[name].default ?? "", () => false, () => false, () => null, () => null); return [set.sigmas, set.steps]; };
   const {steps} = zimage.params;
   for (const text of ["1, 0.6, 0.2", "[1,0.6,0.2]", "1، 0.6، 0.2", "1 0.6 0.2,"]) assert.deepEqual(typed(text), [[1, .6, .2], undefined], text);
   for (const text of ["", " , "]) assert.deepEqual(typed(text), [undefined, steps.default], text);
@@ -650,7 +664,8 @@ for (const [answer, said] of [
   for (const [saved, back] of [[[1, .6, .2], "1, 0.6, 0.2"], [["<b>"], undefined], ["1", undefined]]) {
     Object.assign(S, {kind: "image", values: {}, image: {model: zimage.id, refs: {}}});
     prompt.value = "";
-    await page.takeFiles([madeWith(5, zimage.id, {sigmas: saved})]);
+    await page.addRefs([madeWith(5, zimage.id, {sigmas: saved})]);
+    await page.useSettings(0);
     assert.deepEqual([S.values[zimage.id].seed, S.values[zimage.id].sigmas], [5, back]);
   }
 }

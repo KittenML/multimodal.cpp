@@ -7,7 +7,7 @@ import {micOpen} from "./transcribe.js";
 
 export const PICTURES = {image: t("Describe a picture and see it"), video: t("Describe a scene and watch it")};
 const SHAPES = [["Square", 1, t("Square")], ["Landscape", 4 / 3, t("Landscape")], ["Portrait", 3 / 4, t("Portrait")], ["Wide", 16 / 9, t("Wide")], ["Tall", 9 / 16, t("Tall")]];
-const STEP = 32, SECONDS = [1, 2, 3, 5, 10]; // the page's sides are multiples of 32, or of a model's larger step; lengths are one frame plus a multiple of 8
+const STEP = 32; // the page's sides are multiples of 32, or of a model's larger step
 const PIXELS = 160e6; // the most a video may have in all its frames
 const queue = [];
 // Keep only request settings and references to the already prepared Blobs in this tab.
@@ -39,6 +39,25 @@ const cannotUse = (m, [, ref]) => ({message: t("With these settings, {0} cannot 
 // Its size, length, frame rate and sound are kept, and the page asks for the part to change.
 const KEPT = ["width", "height", "frames", "fps", "strength", "audio", "audio_start_time"], PART = ["retake_start_time", "retake_end_time"];
 export const fromVideo = (m, name) => KEPT.includes(name) && m.kind === "video" && !!source(m);
+// What a setting waits for before it can change anything: until then the engine ignores it, or refuses the request.
+export function needs(m, name) {
+  const files = (...roles) => roles.some(role => S[m.kind].refs[role]?.length), qwen = m.id.startsWith("qwen-image");
+  switch (name) {
+    case "strength": return m.kind === "video" ? files("image", "end_image") ? "" : t("Needs a first or last frame.")
+      : m.id === "flux-2-klein-4b" ? files("mask") ? "" : t("Needs a mask.") : files("image") ? "" : t("Needs a picture.");
+    case "audio_start_time": return files("audio") ? "" : t("Needs a sound.");
+    case "snapback": return files("image") ? "" : t("Needs a picture.");
+    case "output_resolution": return files("image") || !value(m, "width") || !value(m, "height") ? "" : t("Needs a picture."); // it also sizes a picture that has no size
+    case "guidance_scale": return qwen && !value(m, "negative_prompt") ? t("Needs text under Leave out.") : "";
+    case "negative": case "negative_prompt": case "cfg_normalization": case "cfg_truncation": {
+      if (qwen && !value(m, "negative_prompt")) return ""; // Guidance waits for it
+      const guidance = "guidance" in m.params ? "guidance" : "guidance_scale", set = value(m, guidance), now = Number(set === "" ? m.params[guidance].default : set);
+      const off = m.id === "z-image-turbo" ? 0 : 1; // a clip follows any other guidance, also a smaller one
+      return (m.kind === "video" ? now !== off : now > off) ? "" : t("Needs Guidance above {0}.", off);
+    }
+  }
+  return "";
+}
 // A video of unknown length: the largest number stands for its end.
 const partOf = (m, {seconds}) => PART.map((name, end) => { const v = value(m, name), last = seconds ?? m.params[name].max; return v === "" ? end ? last : 0 : Math.min(v, last); });
 const MOST = 18 * 2 ** 20; // bytes of files in one request
@@ -50,7 +69,9 @@ function sizeFor(m, ratio, area = areaOf(m) || 1024 * 1024) { // no area: a mode
   const side = (v, p) => { const step = Math.max(STEP, p.step ?? STEP); return Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / step) * step)); };
   return [side(w, width), side(h, height)];
 }
-const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXELS / (w * h) - 1) / 8) + 1);
+// A clip is one frame plus a multiple of the model's step.
+const longest = (m, w, h) => { const {max, step = 1} = m.params.frames; return Math.min(max, step * Math.floor((PIXELS / (w * h) - 1) / step) + 1); };
+export const lengthOf = (m, frames) => t("{0} seconds", (frames / (value(m, "fps") || m.params.fps.default)).toFixed(1));
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
 const pictured = kind => Object.values(S[kind].refs).some(list => list.some(ref => ref.url && !ref.film));
 const canPreview = (m, there) => !there && m.kind === S.kind &&
@@ -79,16 +100,15 @@ export function drawShapes(m) {
     return `<h2>${t("Video to change")}</h2><div class="pair">${[t("From second"), t("To second")].map((name, i) => `<label>${name}<input type="number" id="f-${PART[i]}" data-param="${PART[i]}" step="any" min="0" max="${film.seconds ?? m.params[PART[i]].max}" value="${now[i]}"${i ? ` placeholder="${t("End")}"` : ""}></label>`).join("")}</div>
       <p class="dim">${t("Only this part changes. Describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.")}</p>`;
   }
-  const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), fps = frames && value(m, "fps"), now = frames && Math.min(value(m, "frames"), longest(m, w, h));
+  const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), now = frames && Math.min(Math.max(value(m, "frames"), 1 + (frames.step ?? 1)), longest(m, w, h));
   if (frames && now !== Number(value(m, "frames"))) set(m, {frames: now});
   const areas = [1, 2.25, 4].map(k => k * width.default * height.default).filter(area => area <= width.max * height.max);
   const sizes = [...new Set([[w, h], ...areas.map(area => sizeFor(m, w / h, area))].map(size => size.join(" x ")))].sort((a, b) => a.split(" x ")[0] - b.split(" x ")[0]);
-  const lengths = frames && [...new Set([now, frames.default, ...SECONDS.map(s => 8 * Math.round(fps * s / 8) + 1)])].filter(n => n <= longest(m, w, h)).sort((a, b) => a - b);
   const shape = ratio => { const [a, b] = ratio > 1 ? [20, 20 / ratio] : [20 * ratio, 20]; return `<svg class="shape" viewBox="0 0 24 24" aria-hidden="true"><rect x="${12 - a / 2}" y="${12 - b / 2}" width="${a}" height="${b}" rx="2.5"/></svg>`; };
   const preview = canPreview(m, inCloud(m.id))
     ? `<label class="check"><input type="checkbox" id="${S.kind}-preview" ${previews[S.kind].enabled ? "checked" : ""}> ${S.kind === "video" ? t("Show rough preview frame while generating") : t("Show rough preview while generating")}</label>` : "";
   return `<h2>${t("Shape")}</h2><div class="cards shapes">${SHAPES.map(([name, ratio, label]) => `<button type="button" id="s-${name}" title="${esc(label)}" aria-label="${esc(label)}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b dir="ltr">${({Square:"1:1",Landscape:"4:3",Portrait:"3:4",Wide:"16:9",Tall:"9:16"})[name]}</b></button>`).join("")}</div>
-    <div class="pair"><label>${t("Size")}<select id="size">${sizes.map(size => `<option value="${size.trim() === "x" ? "Automatic" : size}" ${size === `${w} x ${h}` ? "selected" : ""}>${size.trim() === "x" ? t("Automatic") : ltr(size)}</option>`).join("")}</select></label>${lengths ? `<label>${t("Length")}<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${t("{0} seconds", (n / fps).toFixed(1))}</option>`).join("")}</select></label>` : `<label>${t("How many")}<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>${preview}`;
+    <div class="pair"><label>${t("Size")}<select id="size">${sizes.map(size => `<option value="${size.trim() === "x" ? "Automatic" : size}" ${size === `${w} x ${h}` ? "selected" : ""}>${size.trim() === "x" ? t("Automatic") : ltr(size)}</option>`).join("")}</select></label>${frames ? `<label><span>${t("Length")} <output>${lengthOf(m, now)}</output></span><input type="range" id="frames" aria-label="${t("Length")}" aria-valuetext="${lengthOf(m, now)}" min="${1 + (frames.step ?? 1)}" max="${longest(m, w, h)}" step="${frames.step ?? 1}" value="${now}"></label>` : `<label>${t("How many")}<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>${preview}`;
 }
 export function pickSize(m, {shape, size, frames, count}) {
   if (frames) return set(m, {frames: Number(frames)});
@@ -131,7 +151,9 @@ export function drawRefs(m) {
     if (v === undefined) delete S.values[m.id]?.[name]; else set(m, {[name]: v});
   }
   if (film) film.of = m.id;
-  const shot = (role, ref, i, off = "") => `<div class="shot${off}">${ref.url ? `<img src="${ref.url}" alt="${esc(ref.name)}">` : `${icon(ref.film ? "video" : "speech")}<span>${esc(ref.name)}</span>`}<button type="button" data-unref="${role} ${i}" aria-label="${esc(t("Remove {0}", ref.name))}" title="${t("Remove")}">${icon("close")}</button></div>`;
+  const tile = (role, ref, i, off) => `<div class="shot${off}">${ref.url ? `<img src="${ref.url}" alt="${esc(ref.name)}">` : `${icon(ref.film ? "video" : "speech")}<span>${esc(ref.name)}</span>`}<button type="button" data-unref="${role} ${i}" aria-label="${esc(t("Remove {0}", ref.name))}" title="${t("Remove")}">${icon("close")}</button></div>`;
+  // A picture made here has its button beside it, also where the lines wrap.
+  const shot = (role, ref, i, off = "") => ref.saved ? `<div class="made">${tile(role, ref, i, off)}<button type="button" class="chip" id="use-settings-${i}" data-act="use-settings" data-i="${i}" aria-label="${esc(`${t("Use its settings")}: ${ref.name}`)}">${t("Use its settings")}</button></div>` : tile(role, ref, i, off);
   $("#refs").innerHTML = offered(m).map(([role, input]) => {
     const have = refs[role] ?? [], most = input.max_items ?? 1, name = slot(S.kind, role, input);
     return have.slice(0, most).map((ref, i) => shot(role, ref, i)).join("")
@@ -189,14 +211,13 @@ async function filmed(ref, m) {
   return Object.assign(ref, {film: true}, seen && {width: seen.width, height: seen.height, url: URL.createObjectURL(seen.thumb)}, seconds > 0 && seconds < Infinity && {seconds});
 }
 // With no role, the first free place takes the file.
-export async function addRefs(files, role, order = ++selection) {
-  const {kind} = S, at = S[kind], {refs} = at, m = S.manifests[at.model];
+export async function addRefs(files, role) {
+  const {kind} = S, at = S[kind], m = S.manifests[at.model], order = ++selection;
   let stale = () => false;
   at.problem = null;
   resetPreview(kind);
   try {
     for (const file of files) {
-      if (at.refs !== refs) return; // a saved picture restored a different form
       const film = /^video\//.test(file.type) || /\.mkv$/i.test(file.name), sound = /^audio\//.test(file.type);
       const fits = roles(m).filter(([, input]) => isFilm(input) === film && isSound(input) === sound);
       // A mask goes only where it was put: another picture replaces the first one.
@@ -209,6 +230,11 @@ export async function addRefs(files, role, order = ++selection) {
       if (change && file.size > MOST) throw {message: t("This video is too large."), hint: t("It can have up to 18 MB. Make it shorter or smaller, then add it again.")};
       const most = m.inputs[to].max_items ?? 1, ref = {name: file.name || t("Picture"), blob: file};
       const list = at.refs[to] ??= [];
+      // One new file may replace the one that is there. The rest of a drop may not.
+      if (list.length >= most && (most > 1 || file !== files[0])) {
+        const all = role ? most : fits.reduce((sum, [name, input]) => sum + (name === "mask" ? 0 : input.max_items ?? 1), 0);
+        throw {message: all > 1 ? t("This model takes up to {0} pictures.", all) : t("This model takes one file of this kind."), hint: t("The others were not added.")};
+      }
       if (most === 1 && latest.get(list) > order) continue;
       if (most === 1) latest.set(list, order);
       stale = () => at.refs[to] !== list || (most === 1 && latest.get(list) !== order);
@@ -224,11 +250,12 @@ export async function addRefs(files, role, order = ++selection) {
         image.close?.();
         if (stale()) continue;
         // A picture made here, worked from with the seed that made it, comes out almost unchanged.
-        const seed = S.values[m.id]?.seed; // text when typed, a number when restored
-        const saved = kind === "image" && seed >= 0 && seed !== "" && await settingsIn(file).catch(() => null);
+        const saved = kind === "image" && await settingsIn(file).catch(() => null); // a damaged one is an ordinary picture
         if (stale()) continue;
+        const seed = S.values[m.id]?.seed; // text when typed, a number when restored
+        if (to === "image" && typeof saved?.prompt === "string" && S.models.get(saved.model)?.kind === "image") ref.saved = saved;
         if (!pictured(kind)) takeShape(m, ratio);
-        if (saved?.settings?.seed === Number(seed) && S.values[m.id]?.seed === seed) {
+        if (seed !== undefined && seed !== "" && saved?.settings?.seed === Number(seed)) {
           delete S.values[m.id].seed;
           note(t("Seed cleared, so that the picture can change."));
         }
@@ -247,22 +274,11 @@ async function settingsIn(file) {
   for (let at = 8; at + 12 <= bytes.length; at += 12 + view.getUint32(at))
     if (text(at + 4, at + 19) === "iTXtmultimodal\0") return JSON.parse(text(at + 23, at + 8 + view.getUint32(at)));
 }
-// Dropped or chosen while the box holds no words and no pictures, such a picture brings its settings back.
-// With either there, it is a picture to work from, as any other.
-export async function takeFiles(files, role) {
-  const order = ++selection;
-  const canRestore = () => order === selection && S.kind === "image" && files.length === 1 &&
-    !$("#text").value.trim() && !Object.values(S.image.refs).some(list => list.length);
-  if (!canRestore()) return addRefs(files, role, order);
-  // Claim the slot before looking for saved settings. An older decode must not fill it meanwhile.
-  const {refs, model} = S.image, to = role ?? "image";
-  if (!(S.manifests[model].inputs[to]?.max_items > 1)) latest.set(refs[to] ??= [], order);
-  const saved = await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
-  if (S.kind !== "image" || refs !== S.image.refs) return;
-  if (typeof saved?.prompt !== "string" || S.models.get(saved.model)?.kind !== "image") return addRefs(files, role, order);
-  if (!canRestore()) return;
-  await choose(saved.model, canRestore);
-  if (!canRestore()) return;
+// Its button brings the settings back, and the prompt into an empty box. The picture leaves with that: working from it would make another one.
+export async function useSettings(i) {
+  const {refs} = S.image, ref = refs.image[i], {saved} = ref, here = () => S.kind === "image" && refs.image.includes(ref);
+  await choose(saved.model, here);
+  if (!here()) return;
   const m = S.manifests[saved.model], set = {};
   if (!m) return drawBox(); // choose() says why
   for (const [name, p] of Object.entries(m.params)) { // the file may come from anywhere: only values of the right type and range
@@ -272,9 +288,11 @@ export async function takeFiles(files, role) {
   }
   if (S.values[m.id]?.embed_settings === false) set.embed_settings = false;
   if (S.values[m.id]?.text_encoder) set.text_encoder = S.values[m.id].text_encoder;
-  S.image.refs = {}; // discard pending reads from the old form
+  unref("image", "image", refs.image.indexOf(ref));
   S.values[m.id] = set;
-  $("#text").value = saved.prompt;
+  delete S.before[m.id]; // or the size would go with the picture
+  if (!$("#text").value.trim()) $("#text").value = saved.prompt;
+  $("#text").focus();
   grow();
   drawBox();
   note(saved.images ? t("Settings are back. Add the pictures it was made from.") : t("Settings are back. Add it again to work from the picture."));
