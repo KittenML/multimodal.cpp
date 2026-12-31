@@ -13,6 +13,15 @@ endif()
 mm_target(mm_model_tinyasr)
 set_target_properties(mm_model_tinyasr PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
+# ggml does the math. The code around it is built for size, without its unused parts, to keep the download small.
+if(NOT MSVC)
+  set_source_files_properties(plugin.cc session.cc text.cc engine.cc context.cc PROPERTIES COMPILE_OPTIONS -Os)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_options(mm_model_tinyasr PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(mm_model_tinyasr INTERFACE -Wl,--gc-sections)
+endif()
+
 if(MM_BUILD_TESTS)
   add_executable(tinyasr_self_test test.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc)
   target_link_libraries(tinyasr_self_test PRIVATE mm_platform ggml::ggml)
