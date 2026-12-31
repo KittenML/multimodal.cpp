@@ -111,6 +111,17 @@ if(TARGET mm_model_nemotron_diar AND (MM_GPU STREQUAL "CUDA" OR APPLE))
   set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+find_package(ggml 1.2 CONFIG QUIET)
+if(ggml_FOUND)
+  # BiRefNet's own op and its direct convolution. The GPU part runs when the ggml and the machine have one.
+  find_package(Threads REQUIRED)
+  mm_add_test(mm_birefnet_sample_test SOURCES birefnet_sample_test.cc ../models/media/birefnet.cc
+    LIBS ggml::ggml Threads::Threads LABELS cpu)
+  if(GGML_BACKEND_DL)  # loadable backends sit in the ggml SDK's bin directory
+    set_property(TEST mm_birefnet_sample_test APPEND PROPERTY ENVIRONMENT "BIREFNET_GGML_DIR=${GGML_LIB_DIR}/../bin")
+  endif()
+endif()
+
 if(TARGET mm_model_wespeaker)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)

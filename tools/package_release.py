@@ -98,7 +98,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "cuda":
         patches += [ROOT / "tools" / name for name in (
             "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",
-            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_graph_part.patch", "ggml_cuda_mul_mat_f.patch")]
+            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_graph_part.patch", "ggml_cuda_mul_mat_f.patch",
+            "ggml_cuda_birefnet.patch")]
         if sys.platform.startswith("linux"):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it. Not
             # applied on Windows yet, where that model's exact attention runs as separate matrix multiplies.
@@ -131,6 +132,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_encoder_a19.patch")
         # A cancelled picture stops inside its denoising step, which takes up to minutes on a small Mac.
         patches.append(ROOT / "tools" / "ggml_metal_abort.patch")
+        # BiRefNet's sampling op.
+        patches.append(ROOT / "tools" / "ggml_metal_birefnet.patch")
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
