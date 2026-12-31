@@ -43,6 +43,7 @@ While a request is running, type the next text and choose **Queue speech**. Requ
 
 - Start two or more lines with a voice name, such as `Bella: Hello.`, to read a text with several voices.
 - `[pause:2s]` makes a pause, and **Add pause** puts one in the text.
+- **Open text file**, or dropping a `.txt` or `.md` file on the screen, puts its paragraphs in the text, one on each line.
 
 ### Cloned voices
 
