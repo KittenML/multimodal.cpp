@@ -819,10 +819,11 @@ static void dump_f32(const char* dir, long n, const char* what, const float* p, 
     if (FILE* f = std::fopen(path.c_str(), "wb")) { std::fwrite(p, 4, cnt, f); std::fclose(f); }
 }
 
-void bind_team(const std::vector<int>& cpus) {
+void bind_team(const std::vector<int>& cpus, bool pin) {
     if (cpus.empty()) return;
     const int team = (int)cpus.size();
     omp_set_num_threads(team);
+    if (!pin) return;
 #if defined(__linux__)
 #pragma omp parallel num_threads(team)
     {
@@ -930,7 +931,7 @@ std::vector<float> Model::synth_piece(const Piece& e, int spk, int lang, int voi
     const Impl& I = *impl_;
     auto check = [&] { if (cancel && cancel->load(std::memory_order_relaxed)) throw Cancelled{}; };
     const int threads = std::max(1, (int)cpus.size());
-    bind_team(cpus);   // every piece starts with the request's team pinned one thread per claimed CPU
+    bind_team(cpus, s.pin);   // every piece starts with the request's team pinned one thread per claimed CPU
     double ts[7];
     ts[0] = now_s();
     if (e.ids.size() < 2) throw std::runtime_error("empty phoneme sequence");
@@ -999,7 +1000,7 @@ std::vector<float> Model::synth_piece(const Piece& e, int spk, int lang, int voi
     check();
     // 6. source. Re-pin first (cheap: one empty region): any thread libgomp had to re-create since the last bind
     // inherited the master's single-CPU mask.
-    bind_team(cpus);
+    bind_team(cpus, s.pin);
     int F = 0;
     auto har = I.src.run(f0, rng, F);
     ts[5] = now_s();
@@ -1015,7 +1016,7 @@ std::vector<float> Model::synth_piece(const Piece& e, int spk, int lang, int voi
     in["n"] = ModelIOTensor(en.data(), {2 * T, 1});
     in["style_dec"] = ModelIOTensor(style.data(), std::vector<int>{1, 1, 128});
     in["har"] = ModelIOTensor(har.data(), {F, 22});
-    bind_team(cpus);
+    bind_team(cpus, s.pin);
     auto o = dec.forward(in);
     const ModelIOTensor& a = o.at("t_audio");
     std::vector<float> audio(a.begin(), a.end());

@@ -7,6 +7,7 @@
 #include "cpu_backend.h"
 #include "pack_file.h"
 #include "vc/ggml_finish.h"
+#include "vc/platform/usable_cpus.h"
 #include "word_timing.h"
 #include <ggml-alloc.h>
 #include <gguf.h>
@@ -657,7 +658,8 @@ Transcriber::Model::Model(const std::filesystem::path& path, std::optional<int> 
                           std::string_view checkpoint)
     : accelerator_(std::move(accelerator)) {
   const auto available = std::thread::hardware_concurrency();
-  threads_ = threads ? std::clamp(*threads, 1, 64) : static_cast<int>(std::clamp(available, 1u, 8u));
+  threads_ = threads ? std::clamp(*threads, 1, 64)
+                     : vc::platform::within_cpu_limit(static_cast<int>(std::clamp(available, 1u, 8u)));
   const bool tune_threads = !threads && !accelerator_ && use_m6_cpu_thread_defaults(available);
   if (!backend_) throw std::runtime_error("cannot initialize Cohere CPU backend. Install a matching ggml CPU module.");
   auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_.get()));

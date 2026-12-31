@@ -73,7 +73,7 @@
         "options": {"verify_sha256": false},
         "$cpu_platform": {
           "linux": {
-            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+            "options": {"threads": "$cpu_limit:burst:8", "instances": "$cpu_limit:burst:4"}
           },
           "darwin-arm64": {"mode": "desktop"}
         },
@@ -104,7 +104,7 @@
         "$backend": {"metal": {"plugin": "kokoro-ggml"}, "cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
         "$cpu_platform": {
           "linux": {
-            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+            "options": {"threads": "$cpu_limit:burst:8", "instances": "$cpu_limit:burst:4"}
           },
           "darwin-arm64": {"mode": "desktop"}
         }
@@ -130,7 +130,7 @@
         "$backend": {"metal": {"plugin": "kokoro-ggml"}, "cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
         "$cpu_platform": {
           "linux": {
-            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+            "options": {"threads": "$cpu_limit:burst:8", "instances": "$cpu_limit:burst:4"}
           },
           "darwin-arm64": {"mode": "desktop"}
         }
@@ -156,7 +156,7 @@
         "$backend": {"metal": {"plugin": "kokoro-ggml"}, "cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
         "$cpu_platform": {
           "linux": {
-            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+            "options": {"threads": "$cpu_limit:burst:8", "instances": "$cpu_limit:burst:4"}
           },
           "darwin-arm64": {"mode": "desktop"}
         }
@@ -182,7 +182,7 @@
         "$backend": {"metal": {"plugin": "kokoro-ggml"}, "cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
         "$cpu_platform": {
           "linux": {
-            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+            "options": {"threads": "$cpu_limit:burst:8", "instances": "$cpu_limit:burst:4"}
           },
           "darwin-arm64": {"mode": "desktop"}
         }

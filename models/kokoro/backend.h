@@ -16,12 +16,16 @@
 
 #include "marked_words.h"
 #include "vc/model.h"
+#include "vc/words.h"
 
 namespace mm_kokoro {
 
 constexpr int32_t kSampleRate = 24000;
 constexpr int kStyleRows = 510;  // voice pack rows (one per phoneme count), 256 floats each
 constexpr int kStyleDim = 256;
+
+// The engine's limit counts characters, as the server's does: Japanese, Chinese and Hindi take three bytes for each.
+inline bool too_long(std::string_view text, size_t max_chars) { return vc::utf8_chars(text) > max_chars; }
 
 // The model pack (a directory):
 //   kokoro.bin + kokoro.idx   weights (models/kokoro/python/export_weights.py), weight_norm folded

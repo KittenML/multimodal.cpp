@@ -42,6 +42,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../../../core/platform/include/vc/platform/usable_cpus.h"
 #include "../../../core/src/registry/json_lite.h"
 #include "backend.h"
 #include "codec/moss_codec.h"
@@ -491,7 +492,7 @@ class VieneuCpu final : public vc::ModelInstance {
     opt_.block = int(o.number_or("block", opt_.block));
     opt_.frame_cap = int(o.number_or("frame_cap", opt_.frame_cap));
     opt_.workers = int(o.number_or("workers", opt_.workers));
-    opt_.solo_codec_threads = int(o.number_or("solo_codec_threads", opt_.solo_codec_threads));
+    opt_.solo_codec_threads = int(o.number_or("solo_codec_threads", vc::platform::within_cpu_limit(opt_.solo_codec_threads)));
     opt_.max_chars = int(o.number_or("max_chars", opt_.max_chars));
     opt_.min_chunk_chars = int(o.number_or("min_chunk_chars", opt_.min_chunk_chars));
     opt_.watermark = o.bool_or("watermark", opt_.watermark);
@@ -572,7 +573,8 @@ class VieneuCpu final : public vc::ModelInstance {
     perth_ = Perth::load(o.string_or("perth", vcpk_file(dir, "perth")), &err);
     if (!perth_) return Status::Error(MM_ERR_INVALID_ARGUMENT, "perth: " + err, "pack");
     // LM (its scheduler + pool pin themselves to lm_cpus)
-    const std::vector<int> lm = parse_cpus(opt_.lm_cpus);
+    std::vector<int> lm = parse_cpus(opt_.lm_cpus);
+    if (const size_t allowed = vc::platform::within_cpu_limit(int(lm.size())); lm.size() > allowed) lm.resize(allowed);
     lm_ = vcvn_create(vcpk_file(dir, "vieneu-cpu").c_str(), lm.data(), int(lm.size()), opt_.max_rows, opt_.max_pos);
     if (!lm_) return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("LM: ") + vcvn_last_error(), "pack");
     const std::string acoustic = o.string_or("acoustic_pack", "");  // BF16 precision: the CUDA pack

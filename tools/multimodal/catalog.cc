@@ -1,6 +1,7 @@
 #include "catalog.h"
 #include "android.h"
 #include "vc/h264.h"
+#include "vc/platform/usable_cpus.h"
 #include "vc/voice_alias.h"
 
 #include <algorithm>
@@ -381,7 +382,7 @@ unsigned available_cpus() {
 }
 
 unsigned within_quota(unsigned cpus) {
-  if (!target_cpus) return cgroup_cpus(cpus, "/");
+  if (!target_cpus) return vc::platform::cpus_within_quota(cpus);
   return target_quota ? std::min(cpus, target_quota) : cpus;
 }
 
@@ -441,31 +442,40 @@ unsigned cpu_limit(std::string_view limit) {
   }
   if (limit == "half-hardware-16") {
     const auto logical = target_cpus ? target_cpus : std::thread::hardware_concurrency();
-    return std::clamp(logical / 2, 1u, 16u);
+    return within_quota(std::clamp(logical / 2, 1u, 16u));
+  }
+  // "within:16": 16 threads, also on a smaller computer, unless a CPU set or quota allows fewer.
+  if (limit.starts_with("within:")) {
+    const int count = std::stoi(std::string(limit.substr(7)));
+    if (!target_cpus) return unsigned(vc::platform::within_cpu_limit(count));
+    return target_quota ? std::min(unsigned(count), target_quota) : unsigned(count);
   }
   // "cores:8": one thread for each physical core, at most 8.
   if (limit.starts_with("cores:")) return std::min(cpu_limit("cores"), cpu_limit(limit.substr(6)));
   // "quota:4": one thread for each physical core, within a container's CPU quota, at most 4. Keep the two threads these
-  // runners start with when two CPUs can run them (a 2-core machine, or a quota that rounds down to one CPU).
-  if (limit.starts_with("quota:"))
-    return std::min(std::max(cpu_limit("cores"), cpu_limit("2")), cpu_limit(limit.substr(6)));
+  // runners start with when two CPUs can run them (a 2-core machine, or a quota of less than two CPUs).
+  if (limit.starts_with("quota:"))  // the two and the N are not cut by the quota, which "cores" already is
+    return std::min(std::max(cpu_limit("cores"), std::min(2u, available_cpus())),
+                    unsigned(std::stoul(std::string(limit.substr(6)))));
   unsigned cpus = available_cpus();
   // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
   constexpr unsigned max_threads = 128;
   if (limit == "cores") return std::min(max_threads, within_quota(available_cores()));
-  if (limit == "quota" || limit == "half-quota") {
-    cpus = within_quota(cpus);
-    return std::min(max_threads, limit == "half-quota" ? std::max(1u, cpus / 2) : cpus);
-  }
+  if (limit == "quota") return std::min(max_threads, within_quota(cpus));
+  if (limit == "half-quota") return std::min(max_threads, within_quota(std::max(1u, cpus / 2)));
+  // "burst:8": as "8", but a CPU quota does not cut it. For an engine whose threads finish within one time slice: the
+  // quota does not hold them back, and fewer of them were slower (Kokoro, 1.32 s for 1.17 s under a quota of 4).
+  const bool burst = limit.starts_with("burst:");
+  const auto number = limit.substr(burst ? 6 : 0);
   unsigned maximum;
-  const auto end = limit.data() + limit.size();
-  const auto [tail, error] = std::from_chars(limit.data(), end, maximum);
+  const auto end = number.data() + number.size();
+  const auto [tail, error] = std::from_chars(number.data(), end, maximum);
   if (error != std::errc{} || tail != end || maximum == 0)
     throw std::runtime_error("invalid CPU limit in catalog: " + std::string(limit));
 #if defined(__ANDROID__)
   cpus = phone;
 #endif
-  return std::min(cpus, maximum);
+  return std::min(burst ? cpus : within_quota(cpus), maximum);
 }
 
 // The catalog names a Python environment's interpreter bin/python. uv and venv put it at Scripts/python.exe on
@@ -781,33 +791,6 @@ void set_target_platform(std::string_view cpu_platform, unsigned cpus, unsigned 
   target_cpus = cpus;
   target_quota = quota;
   target_cores = cores;
-}
-
-unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root) {
-  std::ifstream groups(system_root / "proc/self/cgroup");
-  // "0::/group" is cgroup v2 and "4:cpu,cpuacct:/group" the CPU controller of v1. A container's own group is often the
-  // mount root, so the root is always read.
-  std::string line = "0::/";
-  do {
-    const auto controllers = line.find(':') + 1, group = line.find(':', controllers) + 1;
-    if (!controllers || !group) continue;
-    const bool v2 = group == controllers + 1;
-    if (!v2 && ("," + line.substr(controllers, group - 1 - controllers) + ",").find(",cpu,") == std::string::npos) continue;
-    const auto top = system_root / (v2 ? "sys/fs/cgroup" : "sys/fs/cgroup/cpu");
-    // The limits of the groups above also hold.
-    for (auto path = std::filesystem::path(line.substr(group)).relative_path();; path = path.parent_path()) {
-      long long quota = 0, period = 0;  // "max" and -1 mean no limit
-      if (v2) {
-        std::ifstream(top / path / "cpu.max") >> quota >> period;
-      } else {
-        std::ifstream(top / path / "cpu.cfs_quota_us") >> quota;
-        std::ifstream(top / path / "cpu.cfs_period_us") >> period;
-      }
-      if (quota > 0 && period > 0) cpus = unsigned(std::min<long long>(cpus, std::max(1LL, quota / period)));
-      if (path.empty()) break;
-    }
-  } while (std::getline(groups, line));
-  return cpus;
 }
 
 const Precision* with_text_encoder(const Precision& precision, std::string_view name) {

@@ -187,7 +187,14 @@
     "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
     "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf": "4e6dd4ce13307da7de7ac87012e6bf100ce2fea7",
     "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q8_0.gguf": "4e6dd4ce13307da7de7ac87012e6bf100ce2fea7",
-    "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac"
+    "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-bf16.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-f16.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf"
   },
   "sha256": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": "e964eeed3f8830082eb447afb4353a17969d3463da6c6cb8fad8737551957597",
@@ -540,7 +547,14 @@
     "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf": "dbd8318e2a63015c1ba9d03e6540ab97e195bdc2c8922dc8af8097156310dd38",
     "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf": "ede343638cdfec705962b0ab8df6b6ec9d5095ebc5b8ae3c326e1e04df26e986",
     "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf": "69627558dbadd6e789416de5be9335cc3e91930f3af660e2333513d50c3855da",
-    "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf": "5227be829493bd2dc8ecfb7f1766b0df68b6e1d7a123e8514970fad73ad4e67e"
+    "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf": "5227be829493bd2dc8ecfb7f1766b0df68b6e1d7a123e8514970fad73ad4e67e",
+    "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf": "3b0bad9bfcd70de8e5febb2ff881cdab58bbc04427c52011f58a2449e8e10f62",
+    "ZONOS3-Mini-GGUF/zonos3-mini-bf16.gguf": "f26bac719e3f8e3acfa5f067de90f1a09d9f980e9e4e4c2f4e8f693e6f41ddfd",
+    "ZONOS3-Mini-GGUF/zonos3-mini-f16.gguf": "4b01dfdf613601c2dd54975c93d33e2350445959bb049ec618fc3d463e353b4b",
+    "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": "8353c5d0ef562496613ff97b08ef9537da8eb5f5c4ce3c83dfde17514cf2c2b1",
+    "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "ee96ceada081b3670e974fc68b503cec79e371bd39d4bae7e3b32a2dd2b8d646",
+    "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "c7500054cf84f3d6902cfabfba6070a54a6ef5a078e1befb8749048c73c491b3",
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b"
   },
   "sizes": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
@@ -893,7 +907,14 @@
     "TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf": 129730752,
     "TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf": 129730752,
     "TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf": 72570016,
-    "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf": 54456224
+    "TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf": 54456224,
+    "ZONOS3-Mini-GGUF/zonos3-codec-f16.gguf": 290359968,
+    "ZONOS3-Mini-GGUF/zonos3-mini-bf16.gguf": 1772810176,
+    "ZONOS3-Mini-GGUF/zonos3-mini-f16.gguf": 1772810176,
+    "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": 3544971200,
+    "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": 662858176,
+    "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": 1029532096,
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": 44993760
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",

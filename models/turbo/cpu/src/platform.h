@@ -12,9 +12,11 @@
 #include <pthread/qos.h>
 #endif
 
+inline bool mm_pin_teams = true;  // cleared under a CPU quota: the system places the threads
+
 inline void mm_pin_thread(int cpu) {
 #if defined(__linux__)
-  if (cpu >= 0) {
+  if (cpu >= 0 && mm_pin_teams) {
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET(cpu, &set);

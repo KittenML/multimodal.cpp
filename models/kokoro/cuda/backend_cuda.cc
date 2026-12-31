@@ -180,7 +180,7 @@ class KokoroCuda final : public vc::ModelInstance {
   Status tts_submit(const vc::RequestHandle& h, const mm_tts_params& p) override {
     if (stopping_) return Status::Error(MM_ERR_NOT_READY, "model is unloading");
     if (!p.text || p.text_len == 0) return Status::Error(MM_ERR_INVALID_INPUT, "input must not be empty", "input");
-    if (p.text_len > max_chars_) return Status::Error(MM_ERR_REQUEST_TOO_LARGE, "input is too long", "input");
+    if (too_long({p.text, p.text_len}, max_chars_)) return Status::Error(MM_ERR_REQUEST_TOO_LARGE, "input is too long", "input");
     if (p.format != MM_FORMAT_PCM && p.format != MM_FORMAT_F32 && p.format != MM_FORMAT_WAV)
       return Status::Error(MM_ERR_INVALID_RESPONSE_FORMAT, "kokoro emits pcm, wav or f32", "response_format");
     if (p.sampler.present)
