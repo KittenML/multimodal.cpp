@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, letters, manifest, measure, meterOf, missing, note, onCard, params, path, placed, play, precisionOf, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, labelsLive, labelsWhen, letters, manifest, measure, meterOf, missing, note, onCard, params, path, placed, play, precisionOf, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -91,10 +91,25 @@ async function post(take, sounds, name) { // one recording, or several to compar
   }
   if (!last) throw {message: t("The model stopped before the end."), hint: t("Try again, or choose another model.")};
 }
+// Nemotron 3 Diarization has eight names. It gives a ninth voice one of them, and does not know that it did.
+const noMoreNames = (take, voices) => voices.size === 8 && (take.set.diarizer || take.model === "nemotron-3-diarization")
+  ? t("8 speakers, the most that can be told apart. Any other voice gets one of these names.") : "";
 // Returns true for the last event of a transcript.
 function hear(take, event) {
+  if (event.type === "speakers.unavailable") {
+    S.transcription.job.nameless = /memory/.test(event.error.message) ? t("Not enough memory to show speakers live, so they appear when the recording is finished.")
+      : t("Speakers cannot be shown live now, so they appear when the recording is finished.");
+    if (S.kind === "transcription") drawDock();
+    return;
+  }
   if (event.error) throw event.error;
-  if (event.type === "transcript.text.delta") take.text += event.delta;
+  if (event.speaker) {
+    const {job} = S.transcription, before = job.voices?.size;
+    (job.voices ??= new Set()).add(event.speaker);
+    if (job.voices.size !== before && noMoreNames(take, job.voices) && S.kind === "transcription") drawDock();
+  }
+  if (S.transcription.job?.named && ["delta", "snapshot", "segment"].some(kind => event.type === `transcript.text.${kind}`)) take.text = namedSoFar(event);
+  else if (event.type === "transcript.text.delta") take.text += event.delta;
   else if (event.type === "transcript.text.snapshot") take.text = event.text;
   else if (event.speaker) take.text = turnsSoFar(event);
   else if (event.transcripts) { take.lines = scores(event.transcripts, take.compared); take.text = take.lines.map(transcriptLine).join("\n"); return true; }
@@ -112,6 +127,18 @@ function hear(take, event) {
     paperFind?.refresh();
     if (low) box.scrollTop = box.scrollHeight;
   }
+}
+// Each finished sentence with its speaker, then the words that have none yet. The two may differ in their spaces.
+function namedSoFar({type, delta, text, speaker}) {
+  const {job} = S.transcription, letters = text => text.replace(/\s+/g, "").length;
+  if (type === "transcript.text.segment") {
+    job.named.push(transcriptLine({speaker, text: text.trim()}));
+    job.printed = (job.printed ?? 0) + letters(text);
+  } else job.heard = delta === undefined ? text : (job.heard ?? "") + delta;
+  const {named, heard = ""} = job;
+  let at = 0;
+  for (let left = job.printed ?? 0; left > 0 && at < heard.length; at++) left -= letters(heard[at]);
+  return [...named, heard.slice(at).trim()].filter(Boolean).join("\n");
 }
 // Who spoke when, while the microphone is on. ".partial" is where the turn of somebody who still talks stands.
 function turnsSoFar({type, start, end, speaker}) {
@@ -312,6 +339,8 @@ function listen(take, m) {
   catch { fallback(); return null; }
   const early = [];
   const whole = saysMore(m), {"timestamp_granularities[]": times = whole ? "segment" : undefined, diarizer, ...rest} = fields(m, take.set);
+  const named = diarizer && labelsLive(m);
+  if (named) S.transcription.job.named = [];
   const last = new Promise(done => {
     socket.onmessage = ({data}) => {
       const {type, ...reply} = JSON.parse(data);
@@ -324,7 +353,7 @@ function listen(take, m) {
     };
     socket.onclose = () => { fallback(); done(false); };
   });
-  socket.onopen = () => { for (const piece of [JSON.stringify({type: "session.config", session: {model: take.key, ...take.device && {device: take.device}, ...rest, ...times && {timestamp_granularities: [times]}}}), ...early]) socket.send(piece); };
+  socket.onopen = () => { for (const piece of [JSON.stringify({type: "session.config", session: {model: take.key, ...take.device && {device: take.device}, ...rest, ...named && {diarizer: speakersFrom(m, take)}, ...times && {timestamp_granularities: [times]}}}), ...early]) socket.send(piece); };
   const send = piece => { if (socket.readyState === 1) socket.send(piece); else if (!socket.readyState) early.push(piece); };
   return {send, close: () => socket.close(), async finish(signal) {
     signal.addEventListener("abort", () => socket.close());
@@ -466,9 +495,18 @@ export async function record() {
     return useFiles([new File([sound], `recording-${waiting().length + 1}.wav`)]);
   }
   try {
+    if (job.nameless) {
+      // What kept the speakers away may still do so, and then the words stay as they came.
+      const words = await session.finish(job.stop.signal);
+      try { await post(take, sound, "sound.wav"); }
+      catch (error) {
+        if (!words || job.stop.signal.aborted) throw error;
+        note(t("Speaker labels are unavailable on this device."));
+      }
+    }
     // Speakers are told apart best in the whole recording, so what was shown so far is a draft. The processor needs
     // too long to hear it all again for the turns alone.
-    if (take.set.diarizer || saysMore(m) && onCard(m.id)) { session?.close(); await post(take, sound, "sound.wav"); }
+    else if (take.set.diarizer || saysMore(m) && onCard(m.id)) { session?.close(); await post(take, sound, "sound.wav"); }
     else if (!(await session?.finish(job.stop.signal))) { take.text = ""; await post(take, sound, "sound.wav"); }
     await end(take, sound);
   } catch (error) { await end(take, sound, error); } // a recording is never thrown away
@@ -489,11 +527,12 @@ export function drawRecorder(m, loading) {
   const action = opening ? "cancel-record" : busy ? "stop" : "record";
   const html = `<button type="button" ${opening || busy || enabled ? 'id="go"' : "disabled"} data-act="${action}" aria-label="${esc(label)}" title="${esc(label)}" aria-describedby="mic-help">${opening ? t("Cancel") : icon(action)}</button>`;
   if (button.drawn !== html || !button.firstChild) button.innerHTML = button.drawn = html;
+  const about = busy && (job.nameless || job.voices && noMoreNames(job.take, job.voices));
   $("#mic-title").textContent = opening ? t("Starting microphone…") : busy ? t("Listening") : shows ? t("Live microphone") : t("Record audio");
   $("#mic-help").textContent = opening ? t("Allow access if asked. Wait for Listening before you speak.") :
-    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : shows && pauses ? t("Words appear after each pause. Click Stop to finish.") : t("Click Stop to finish.") : job ? job.doing === "Finishing" ? t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
+    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : (about ? about + " " : "") + (shows && pauses ? t("Words appear after each pause. Click Stop to finish.") : t("Click Stop to finish.")) : job ? job.doing === "Finishing" ? t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
     : switching ? t("Updating the device…") : !enabled ? available && !needs_conversion ? t("You can record when the model is downloaded.") : t("Choose a ready model to record.") :
-    shows ? saysMore(m) ? t("Click the mic to see who is speaking.") : (pauses ? t("Click the mic to see words after each pause.") : t("Click the mic to see words as you speak.")) + (params(m).diarizer ? " " + t("Speaker labels appear when the recording is finished.") : "") : t("Click the mic to record. Transcription starts when you stop.");
+    shows ? saysMore(m) ? t("Click the mic to see who is speaking.") : (pauses ? t("Click the mic to see words after each pause.") : t("Click the mic to see words as you speak.")) + (params(m).diarizer ? " " + labelsWhen(m) : "") : t("Click the mic to record. Transcription starts when you stop.");
   if (!busy) { $("#transcribe-time").textContent = "0:00"; $("#meter path").removeAttribute("d"); }
 }
 export const drawDrop = () => {
@@ -709,7 +748,7 @@ function paperHeading(take, timed, edit) {
   const accent = accents.size ? `<span class="asr-accent" tabindex="0" data-tip="${esc(t("The accent heard in the recording."))}">${esc(t("Accent · {0}", [...accents].join(", ").replaceAll("-", " ").replace(/\b[a-z]/g, c => c.toUpperCase())))}</span>` : "";
   if (take.seconds) info.push(clock(take.seconds));
   if (timed) info.push(take.lines.length === 1 ? t("1 segment") : t("{0} segments", take.lines.length));
-  if (speakers.size) info.push(speakers.size === 1 ? t("1 speaker") : t("{0} speakers", speakers.size));
+  if (speakers.size) info.push(noMoreNames(take, speakers) || (speakers.size === 1 ? t("1 speaker") : t("{0} speakers", speakers.size)));
   const tools = !take.done ? `<button type="button" id="copy-draft" class="chip" disabled>${icon("copy")}${t("Copy draft")}</button>`
     : timed && !edit && !take.failed ? `<div class="paper-view" role="group" aria-label="${esc(t("Transcript view"))}">
         <button type="button" aria-pressed="${!reading}" data-reading="false">${t("Timeline")}</button>

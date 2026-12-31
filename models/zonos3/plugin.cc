@@ -26,6 +26,7 @@
 
 #include "../cohere_asr/cpu_backend.h"
 #include "../nemotron_asr/host.h"
+#include "limit.h"
 #include "model.h"
 #include "vc/audio.h"
 #include "vc/platform/thread_pool.h"
@@ -97,7 +98,7 @@ struct Stream {
   std::mt19937_64 rng;
   std::vector<Codes> rows;
   Row last{};                        // the row the backbone reads next
-  int remaining = 0, countdown = -1;
+  int remaining = 0, room = 0, countdown = -1;  // room: rows the context had left for speech
   int eos_row = -1;                  // generated row of the aligned end of speech
   int eos = -1;                      // the end of speech as a frame of `rows`
   int decoded = 0;                   // frames the codec has decoded, the silence prefill included
@@ -449,6 +450,9 @@ class Instance final : public vc::ModelInstance {
     return std::max(n, 0);
   }
 
+  // Why a finished stream is not all of its speech: a limit stopped it before the last frame. Empty when complete.
+  static std::string cut(const Stream& s) { return cut_error(complete(s), s.eos, s.job->max_tokens, s.room); }
+
   // The codec network over frames [s.decoded, end). A codebook that has not arrived is left out.
   void analyze(Stream& s, int end) {
     std::vector<Codes> frames;
@@ -496,6 +500,7 @@ class Instance final : public vc::ModelInstance {
 
   // Output gain (-3 dB headroom) and the soft limiter with its knee at -1 dBFS, then the event.
   void emit(Stream& s, std::vector<float>& pcm, bool last) {
+    const bool cut_short = last && !cut(s).empty();  // ends in an error: no final chunk, no buffered audio
     const int64_t skip = std::min<int64_t>(s.drop, static_cast<int64_t>(pcm.size()));
     pcm.erase(pcm.begin(), pcm.begin() + skip);
     s.drop -= skip;
@@ -507,7 +512,7 @@ class Instance final : public vc::ModelInstance {
     }
     if (!s.job->streaming) {
       s.held.insert(s.held.end(), pcm.begin(), pcm.end());
-      if (!last) return;
+      if (!last || cut_short) return;
       pcm.swap(s.held);
     }
     if (pcm.empty()) return;
@@ -518,7 +523,7 @@ class Instance final : public vc::ModelInstance {
     ev.sample_begin = s.sent;
     ev.samples = static_cast<int32_t>(pcm.size());
     ev.chunk_index = s.chunks++;
-    ev.is_final = last;
+    ev.is_final = last && !cut_short;
     if (s.job->format == MM_FORMAT_F32) {
       ev.data.resize(pcm.size() * 4);
       std::memcpy(ev.data.data(), pcm.data(), ev.data.size());
@@ -568,6 +573,7 @@ class Instance final : public vc::ModelInstance {
     }
     const int room = backbone_->context() - prompt.length();
     if (room < 1) throw std::invalid_argument("the input is longer than the model context");
+    s->room = room;
     s->remaining = std::min(job->max_tokens, room);
     s->codec = codec_->open();
     Codes silence;
@@ -596,8 +602,12 @@ class Instance final : public vc::ModelInstance {
                       std::to_string((now - s.job->submitted_ns) / 1e6) + "}";
       sink_->publish(s.job->id, std::move(m));
     }
-    done(*s.job, s.sent ? Status::Ok()
-                        : Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, "ZONOS3 produced no audio"));
+    // Not a server error: the same request would stop at the same place again.
+    if (const std::string error = cut(s); !error.empty())
+      done(*s.job, Status::Error(MM_ERR_INVALID_INPUT, error, "max_new_tokens"));
+    else
+      done(*s.job, s.sent ? Status::Ok()
+                          : Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, "ZONOS3 produced no audio"));
   }
 
   // Removes stream i, moving the last stream into its slot.

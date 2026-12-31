@@ -570,17 +570,19 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     const char * demand = std::getenv("KITTEN_ASR_DEMAND_ENCODER");
     c->demand_encoder = config.demand_encoder >= 0 ? config.demand_encoder != 0 : demand && std::strcmp(demand, "1") == 0;
     // Lower-memory defaults. A KITTEN_ASR_* variable or a kasr_load_tuning field still overrides each of them.
-    // On ROCm only the reservation below is on: grouping changed a BF16 transcript there, and growing the decoder
-    // context made the first long request slower. On CUDA grouping is off by default for the same first reason (240 FLEURS
-    // clips, Small BF16: 9 texts differ with it, none without); KITTEN_ASR_CONV_GROUP_CHUNKS=8 turns it on for ~450 MiB less VRAM.
+    // ROCm groups one block at a time for Tiny and Small with a BF16 encoder: the whole-clip workspace was about 1 GiB of a 3.1 GiB peak.
+    // A few transcripts differ (other matrix shapes round differently) at the same word error rate, and
+    // KITTEN_ASR_CONV_GROUP_CHUNKS=0 restores them. Quantized encoders stay whole there: grouped, the INT4 one dropped
+    // half of a 55 s recording. On CUDA grouping is off by default (240 FLEURS clips, Small BF16: 9 texts differ with it,
+    // none without); KITTEN_ASR_CONV_GROUP_CHUNKS=8 turns it on for ~450 MiB less VRAM.
     const ggml_backend_dev_t gpu = p.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr;
     const bool rocm = gpu && std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(gpu)), "ROCm") == 0;
     const bool cuda = gpu && std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(gpu)), "CUDA") == 0;
     c->conv_group_chunks = config.conv_group_chunks;
     // The encoder's convolutions treat each 1 s block on its own; a few at a time give the same frames in less memory.
     if (config.conv_group_chunks < 0 && !std::getenv("KITTEN_ASR_CONV_GROUP_CHUNKS")) {
-        // -2: the accelerator default, set per encoder (Apple GPUs only; CUDA and ROCm run the convolutions whole).
-        c->conv_group_chunks = !p.use_gpu ? kDefaultCpuConvGroup : rocm || cuda ? 0 : -2;
+        // -2 (Apple GPUs) and -4 (ROCm) are set per encoder; CUDA runs the convolutions whole.
+        c->conv_group_chunks = !p.use_gpu ? kDefaultCpuConvGroup : rocm ? -4 : cuda ? 0 : -2;
     }
     if (p.use_gpu) {
         // Experimental GPU memory configuration. Each setting can be screened independently.
@@ -588,7 +590,7 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
         c->gpu_direct_load = direct && std::strcmp(direct, "1") == 0;
         // A 1024-token decoder context that grows to 2048 when a request needs it. Not on the CPU: there the one-time
         // rebuild made the first long request slower, and saved nothing at peak once long audio had been seen.
-        int32_t gpu_initial_ctx = !rocm && p.n_ctx == 2048 && p.n_batch <= 1024 ? 1024 : 0;
+        int32_t gpu_initial_ctx = p.n_ctx == 2048 && p.n_batch <= 1024 ? 1024 : 0;
         if (config.adaptive_ctx != -1) {
             gpu_initial_ctx = 0;
             if (config.adaptive_ctx != 0) {
@@ -715,6 +717,21 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
         c->prof_dec.acc = &c->prof_acc;
         c->prof_enc.phase = "encoder";
         c->prof_enc.acc = &c->prof_acc;
+    }
+    // ROCm's lower-memory defaults are for BF16 packs up to Small's size. Medium keeps the old ones: grouped, it lost
+    // more words on 90 s recordings. A cache that has grown leaves the card about 100 MiB above one that was full from
+    // the start; grouping gains that back, so a pack without it also starts with the full cache.
+    if (rocm) {
+        bool bf16 = false;
+        for (const auto & entry : llama_internal_get_tensor_map(c->model)) {
+            if (entry.first == "blk.0.attn_q.weight") bf16 = entry.second->type == GGML_TYPE_BF16;
+        }
+        if (!bf16 || llama_model_n_params(c->model) > 1000000000ULL) {
+            if (c->conv_group_chunks == -4) c->conv_group_chunks = 0;
+            if (config.adaptive_ctx == -1 && !std::getenv("KITTEN_ASR_GPU_ADAPTIVE_CTX")) {
+                c->adaptive_ctx = c->adaptive_stream_ctx = false;
+            }
+        }
     }
     // The optional stream variant can grow a live context, rebuilding its prefix on growth.
     c->lctx = make_context(c, c->adaptive_ctx ? c->adaptive_initial_ctx : p.n_ctx);

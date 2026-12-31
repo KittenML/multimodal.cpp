@@ -238,6 +238,16 @@ multimodal listen whisper-turbo --language de > notes.txt
 - With a redirect, the file gets the finished lines.
 - `multimodal listen nemotron-3-diarization` writes who speaks when, as subtitles, each turn when it ends.
 
+### Say who speaks
+
+With an NVIDIA or AMD graphics card, each finished sentence can say who speaks, for up to eight speakers:
+
+```sh
+multimodal listen whisper-turbo --set diarizer=nemotron-3-diarization
+```
+
+It works with models for which `multimodal show` lists `live_speakers`.
+
 ### Choose a microphone
 
 The default microphone is used. `multimodal listen --list-mics` lists the microphones, and `--mic` takes a name from that list.

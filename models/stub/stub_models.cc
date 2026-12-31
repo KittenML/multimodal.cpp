@@ -337,7 +337,9 @@ struct AsrJob {
   bool slow = false;    // the prompt "slow" takes half a second
   bool words = false;   // with the prompt "words", the transcript comes with three timed words
   bool zeros = false;   // with the prompt "zeros", the transcript says how many samples of live audio were zero
-  bool speakers = false;  // with the prompt "speakers", it is a diarizer: a turn that goes on, then two that ended
+  bool speakers = false;  // with the prompt "speakers", or a latency, it is a diarizer: a turn that goes on, then two
+                          // that ended
+  bool crowd = false;     // the prompt "crowd" is a diarizer that uses all of its eight names
   uint64_t silent_samples = 0;
   std::string read;     // the prompt "read ..." gives the rest of the prompt as the text
   uint64_t id = 0;
@@ -449,7 +451,9 @@ class StubAsr final : public vc::ModelInstance {
     job->slow = p.prompt && std::string_view(p.prompt) == "slow";
     job->words = p.prompt && std::string_view(p.prompt) == "words";
     job->zeros = p.prompt && std::string_view(p.prompt) == "zeros";
-    job->speakers = p.prompt && std::string_view(p.prompt) == "speakers";
+    job->crowd = p.prompt && std::string_view(p.prompt) == "crowd";
+    job->speakers = job->crowd || (p.prompt && std::string_view(p.prompt) == "speakers") ||
+                    (p.control_json && std::string_view(p.control_json).find("latency") != std::string_view::npos);
     if (p.prompt && std::string_view(p.prompt).starts_with("read ")) job->read = p.prompt + 5;
     if (p.prompt && std::string_view(p.prompt) == "language") job->read = p.language ? p.language : "none";
     std::lock_guard<std::mutex> lk(mu_);
@@ -490,6 +494,7 @@ class StubAsr final : public vc::ModelInstance {
     t.t1_ms = job->rate > 0 ? int64_t(samples * 1000 / uint64_t(job->rate)) : -1;
     if (job->speakers) {
       sink_->publish(job->id, turn("speaker_0", 0, 1500, true));
+      for (int i = 7; job->crowd && i > 1; --i) sink_->publish(job->id, turn("speaker_" + std::to_string(i), 0, 1500, true));
       t = turn("speaker_1", 1250, 62500, true);
     }
     if (job->chinese) {

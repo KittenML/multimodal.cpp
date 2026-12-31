@@ -553,6 +553,9 @@ function diarizers(m, device = S.runOn[m.id] ?? "") {
 // The downloaded precision that runs here, first the one that the server takes for the name alone.
 const downloaded = model => [model.precision, ...model.pulled_precisions].find(tag =>
   model.pulled_precisions.includes(tag) && model.precisions.some(p => p.id === tag && p.available));
+// When the names of the speakers come: after Stop, or during the talk too.
+const labelsLive = m => m.features.live_speakers === "now" && !inCloud(m.id) && onCard(m.id);
+const labelsWhen = m => labelsLive(m) ? t("Speaker labels appear beside finished sentences.") : t("Speaker labels appear when the recording is finished.");
 export function diarizerKey(m, id, device) {
   const tag = diarizers(m, device).filter(model => model.id === id).map(downloaded)[0];
   return tag ? `${id}:${tag}` : id;
@@ -596,7 +599,7 @@ function field(m, name) {
     if (v && !models.some(model => model.id === v)) options.push(`<option value="${esc(v)}" selected disabled>${t("Unavailable")}</option>`);
     const missing = models.filter(model => !downloaded(model)).map(model => model.name);
     return `<label>${t("Speaker labels")}<select ${at} aria-describedby="diarizer-help"><option value="">${t("Off")}</option>${options.join("")}</select></label>`
-      + `<p class="dim" id="diarizer-help">${missing.length ? esc(t("Download {0} from Models first.", missing.join(t(" or ")))) + " " : ""}${t("Speaker labels appear when the recording is finished.")}</p>`;
+      + `<p class="dim" id="diarizer-help">${missing.length ? esc(t("Download {0} from Models first.", missing.join(t(" or ")))) + " " : ""}${labelsWhen(m)}</p>`;
   }
   if (p.values?.length === 1) return "";
   if (name === "language" && speaks(m, value(m, "voice"))) {
@@ -3200,7 +3203,7 @@ await openSetup();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, letters, list, loadPictures, manifest, measure, missing, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who, needsWords};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, missing, meterOf, note, onCard, onDevice, params, path, play, precisionOf, problem, quote, said, ready, records, refRequired, refRole, renameVoice, select, sentDevice, soundOf, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who, needsWords};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {

@@ -6,10 +6,13 @@
 #include <ggml-backend.h>
 #include <ggml.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace vc::media {
 
@@ -33,6 +36,39 @@ inline void allow_float16_sums(ggml_tensor* node) {
                       weight->ne[0] % 64 == 0 && input->ne[1] > 1;
   if ((matmul || node->op == GGML_OP_FLASH_ATTN_EXT || node->op == GGML_OP_CONV_2D) && !ggml_prec_set_acc(node, GGML_PREC_F16))
     throw std::runtime_error("GGML refused F16 sums");
+}
+
+// For an attention over many tokens. Where the GPU has the kernel of tools/ggml_cuda_f16_sums.patch, ask for it: it adds
+// up in FP32 and takes FP16 keys and values (GeForce cards are asked with GGML_PREC_F16, data center cards pick it on
+// their own). Other GPUs keep GGML's kernels, which add up long attentions in FP32 on Turing and newer.
+inline void sum_attention_in_float32(ggml_backend* backend, ggml_tensor* attention) {
+  if (has_fast_f16_sums(backend))
+    allow_float16_sums(attention);
+  else if (!ggml_prec_set_acc(attention, GGML_PREC_F32))
+    throw std::runtime_error("GGML refused FP32 sums");
+}
+
+inline int64_t float32_attention_chunk(int64_t keys, int64_t heads) {
+  return std::max<int64_t>(1, (int64_t(1) << 29) / keys / heads);
+}
+
+// Attention with FP32 keys, values and sums where GGML's flash attention rounds FP32 keys and values to FP16 (CUDA and
+// ROCm): matmuls and softmax, a part of the queries at a time, so that no score matrix is over 2^29 values (2 GiB).
+// query, key [head, tokens, heads] and value [tokens, head, heads] -> [head, queries, heads].
+inline ggml_tensor* float32_attention(ggml_context* c, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value) {
+  const int64_t queries = query->ne[1], chunk = float32_attention_chunk(key->ne[1], key->ne[2]);
+  auto* scaled = ggml_scale(c, query, 1.0f / std::sqrt(float(query->ne[0])));
+  std::vector<ggml_tensor*> parts;
+  for (int64_t at = 0; at < queries; at += chunk) {
+    auto* rows = ggml_view_3d(c, scaled, scaled->ne[0], std::min(chunk, queries - at), scaled->ne[2], scaled->nb[1],
+                              scaled->nb[2], at * scaled->nb[1]);
+    auto* weights = ggml_soft_max_inplace(c, ggml_mul_mat(c, key, rows));  // [keys, part, heads]
+    parts.push_back(ggml_mul_mat(c, value, weights));
+  }
+  // joined in pairs: joining one after another would copy the growing result once per part
+  for (size_t step = 1; step < parts.size(); step *= 2)
+    for (size_t i = 0; i + step < parts.size(); i += 2 * step) parts[i] = ggml_concat(c, parts[i], parts[i + step], 1);
+  return parts.front();
 }
 
 // GGML runs the small operations around such products in the same kernels, if nothing else is placed on what a group reads
