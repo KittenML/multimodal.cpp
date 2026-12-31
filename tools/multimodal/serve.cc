@@ -2412,10 +2412,11 @@ public:
     std::shared_ptr<void> lease;
 };
 
+// One connection to a runner, given up after `limit_us`. `refused`: nothing listens on its port.
 #ifdef _WIN32
-// A runner listens on this machine, so a blocking connect completes at once. cpp-httplib connects without blocking and
-// waits in WSAPoll, which in the router reports the connection only at a later clock tick: about 10 ms a request.
-socket_t connect_local(int port) {
+// cpp-httplib waits for a connection in WSAPoll, which in the router reports it only at a later clock tick: about 10 ms
+// a request. This waits in select().
+socket_t connect_local(int port, int limit_us, bool& refused) {
     const socket_t socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
                                        WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
     if (socket == INVALID_SOCKET) return socket;
@@ -2428,13 +2429,53 @@ socket_t connect_local(int port) {
     to.sin_family = AF_INET;
     to.sin_port = htons(static_cast<u_short>(port));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    wire::set_nonblocking(socket, true);
     if (::connect(socket, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) != 0) {
-        closesocket(socket);
-        return INVALID_SOCKET;
+        const int error = WSAGetLastError();
+        fd_set open, failed;
+        FD_ZERO(&open);
+        FD_ZERO(&failed);
+        FD_SET(socket, &open);
+        FD_SET(socket, &failed);
+        timeval limit{limit_us / 1'000'000, limit_us % 1'000'000};
+        const bool waits = error == WSAEWOULDBLOCK;
+        const bool answered = waits && select(0, nullptr, &open, &failed, &limit) > 0;
+        if (!answered || !FD_ISSET(socket, &open)) {
+            refused = answered || error == WSAECONNREFUSED;
+            closesocket(socket);
+            return INVALID_SOCKET;
+        }
     }
+    wire::set_nonblocking(socket, false);
+    return socket;
+}
+#else
+socket_t connect_local(int port, int limit_us, bool& refused) {
+    auto error = httplib::Error::Unknown;
+    const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
+                                                   limit_us / 1'000'000, limit_us % 1'000'000, 30, 0, 30, 0, "", error);
+    refused = socket == INVALID_SOCKET && error == httplib::Error::Connection;
     return socket;
 }
 #endif
+
+struct RunnerSocket {
+    socket_t socket = INVALID_SOCKET;
+    bool gone = false;  // with no socket: the runner has ended, not only kept us waiting
+};
+
+// A runner listens on this machine, where an open port answers in a few milliseconds. One whose process is gone is not
+// tried, which Windows would do for 2 seconds. One that runs and does not answer at once, as on a busy computer, gets
+// those 2 seconds.
+RunnerSocket connect_runner(int port, const std::function<bool()>& alive) {
+    const auto gone = [&] { return alive && !alive(); };
+    if (gone()) return {INVALID_SOCKET, true};
+    bool refused = false;
+    if (const auto socket = connect_local(port, 300'000, refused); socket != INVALID_SOCKET) return {socket};
+    if (refused || gone()) return {INVALID_SOCKET, true};
+    if (const auto socket = connect_local(port, 2'000'000, refused); socket != INVALID_SOCKET) return {socket};
+    return {INVALID_SOCKET, gone()};
+}
 
 std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, const ForwardRequest& forward,
                                               int port, httplib::Response& response, bool websocket) {
@@ -2443,13 +2484,7 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 400, "Invalid request URL.", "Send a valid route and query string.", "invalid_request");
         return {};
     }
-#ifdef _WIN32
-    const auto socket = connect_local(port);
-#else
-    httplib::Error connect_error;
-    const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
-                                                  2, 0, 30, 0, 30, 0, "", connect_error);
-#endif
+    const auto socket = connect_runner(port, {}).socket;
     if (socket == INVALID_SOCKET) {
         error_response(response, 503, "Could not connect to the model runner.",
                        "Check the runner log and retry.", "runner_unavailable");
