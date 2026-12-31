@@ -15,7 +15,7 @@ set_target_properties(mm_model_tinyasr PROPERTIES CXX_VISIBILITY_PRESET hidden V
 
 # ggml does the math. The code around it is built for size, without its unused parts, to keep the download small.
 if(NOT MSVC)
-  set_source_files_properties(plugin.cc session.cc text.cc engine.cc context.cc lid.cc PROPERTIES COMPILE_OPTIONS -Os)
+  set_source_files_properties(plugin.cc session.cc text.cc engine.cc context.cc lid.cc paragraphs.cc PROPERTIES COMPILE_OPTIONS -Os)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_options(mm_model_tinyasr PRIVATE -ffunction-sections -fdata-sections)
