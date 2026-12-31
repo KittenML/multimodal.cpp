@@ -361,7 +361,8 @@ Model load_model(const std::filesystem::path& path) {
     model.precisions.emplace(tag, std::move(precision));
   }
   add_text_encoders(model, doc.value("text_encoders", json::object()));
-  for (const auto& [file, when] : doc.value("extra_files", json::object()).items()) {
+  const auto extras = doc.value("extra_files", json::object());  // items() does not keep a temporary alive
+  for (const auto& [file, when] : extras.items()) {
     if (!when.is_object() || when.size() != 1 || !model.params.contains(when.begin().key()))
       throw std::runtime_error("extra_files needs one param and its value for " + file);
     model.extras.push_back({file, when.begin().key(), when.begin().value()});
