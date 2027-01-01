@@ -1,0 +1,73 @@
+diff --git a/src/ggml-cpu/arch/x86/cpu-feats.cpp b/src/ggml-cpu/arch/x86/cpu-feats.cpp
+index d775a0363..9ef182690 100644
+--- a/src/ggml-cpu/arch/x86/cpu-feats.cpp
++++ b/src/ggml-cpu/arch/x86/cpu-feats.cpp
+@@ -1,4 +1,7 @@
+ #include "ggml-backend-impl.h"
++#ifdef _WIN32
++#include "windows-cpu-state.h"
++#endif
+ 
+ #if defined(__x86_64__) || (defined(_MSC_VER) && defined(_M_AMD64))
+ 
+@@ -261,10 +264,31 @@ void test_x86_is() {
+ #endif
+ 
+ static int ggml_backend_cpu_x86_score() {
+-    // FIXME: this does not check for OS support
+-
+     int score = 1;
+     cpuid_x86 is;
++#ifdef _WIN32
++    // XGETBV is legal only when the OS enabled XSAVE. Keep the baseline usable
++    // on older processors and systems which do not save YMM/ZMM state.
++    uint64_t xcr0 = 0;
++    if (is.XSAVE() && is.OSXSAVE()) {
++#if defined(_MSC_VER)
++        xcr0 = _xgetbv(0);
++#else
++        uint32_t lo, hi;
++        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
++        xcr0 = (uint64_t(hi) << 32) | lo;
++#endif
++    }
++#if defined(GGML_AVX) || defined(GGML_AVX2) || defined(GGML_AVX_VNNI) || defined(GGML_FMA) || defined(GGML_F16C)
++    if (!ggml_windows_cpu_state_supports(xcr0, false)) { return 0; }
++#endif
++#if defined(GGML_AVX512) || defined(GGML_AVX512_VBMI) || defined(GGML_AVX512_VNNI) || defined(GGML_AVX512_BF16)
++    if (!ggml_windows_cpu_state_supports(xcr0, true)) { return 0; }
++#endif
++#if defined(GGML_AMX_TILE) || defined(GGML_AMX_INT8)
++    if ((xcr0 & 0x60000) != 0x60000) { return 0; }
++#endif
++#endif
+ 
+ #ifdef GGML_FMA
+     if (!is.FMA()) { return 0; }
+diff --git a/src/ggml-cpu/arch/x86/windows-cpu-state.h b/src/ggml-cpu/arch/x86/windows-cpu-state.h
+new file mode 100644
+index 000000000..7520dfc2e
+--- /dev/null
++++ b/src/ggml-cpu/arch/x86/windows-cpu-state.h
+@@ -0,0 +1,8 @@
++#pragma once
++#include <stdint.h>
++
++// XMM/YMM, plus opmask and ZMM state for AVX-512.
++static inline bool ggml_windows_cpu_state_supports(uint64_t xcr0, bool avx512) {
++    const uint64_t required = avx512 ? 0xe6 : 0x06;
++    return (xcr0 & required) == required;
++}
+diff --git a/src/ggml-cpu/CMakeLists.txt b/src/ggml-cpu/CMakeLists.txt
+--- a/src/ggml-cpu/CMakeLists.txt
++++ b/src/ggml-cpu/CMakeLists.txt
+@@ -299,7 +299,7 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+                 # macros corresponding to the extensions.
+                 # Do it manually.
+                 list(APPEND ARCH_DEFINITIONS GGML_AVX512)
+                 if (GGML_AVX512_VBMI)
+-                    list(APPEND ARCH_DEFINITIONS __AVX512VBMI__)
++                    list(APPEND ARCH_DEFINITIONS __AVX512VBMI__ GGML_AVX512_VBMI)
+                     if (CMAKE_C_COMPILER_ID STREQUAL "Clang")
+                         list(APPEND ARCH_FLAGS -mavx512vbmi)
+                     endif()

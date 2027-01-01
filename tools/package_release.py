@@ -112,6 +112,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["platform"] == "linux-x64":
         # GCC 11/12 may eliminate stores needed by the AMX tile configuration.
         patches.append(ROOT / "tools" / "ggml_linux_amx_tile_config.patch")
+    if variables["platform"] in ("linux-x64", "windows-x64"):
         # ggml's AMX path for F16 weights is slower than its regular CPU matmul.
         patches.append(ROOT / "tools" / "ggml_amx_f16_dispatch.patch")
     if variables["backend"] == "metal":
@@ -146,6 +147,9 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
+        # Loadable CPU backends are found beside ggml.dll, which several runners share, and not in the current folder.
+        patches.append(ROOT / "tools" / "ggml_windows_backend_dir.patch")
+        patches.append(ROOT / "tools" / "ggml_windows_cpu_state.patch")
     # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
     patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     # A memory plan is reused only for a graph wired like the one it was made for.
