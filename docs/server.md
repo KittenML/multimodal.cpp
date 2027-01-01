@@ -360,6 +360,7 @@ curl -fsS http://127.0.0.1:8000/v1/generate \
 ## POST /v1/audio/speech
 
 Send JSON with `model` and `input`.
+`input` can hold 50,000 characters, and `--max-input-chars` changes that.
 
 | Optional field | Notes |
 | --- | --- |
