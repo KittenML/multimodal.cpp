@@ -77,6 +77,15 @@ def main(server):
             half_a_minute = 30 * RATE * 2  # more than a client may leave unread, which must not cut off an answer in one piece
             assert len(post(port, "a" * 600, stream=False)) == half_a_minute
             assert len(post(port, "a" * 600, response_format="wav")) == 44 + half_a_minute
+            long_text = "[pause:8s] Hello."
+            ndjson = post(port, long_text, sample_rate=RATE, channels=1, encoding="pcm_s16le", stream=True, settings={})
+            lines = ndjson.splitlines()
+            assert max(map(len, lines)) < 350_000, "large PCM must be sent in bounded NDJSON events"
+            metadata, *events, final = map(json.loads, lines)
+            assert len(events) > 1 and all(event["type"] == "audio" for event in events)
+            expected = silence(8) + hello
+            assert metadata["type"] == "metadata" and final["sample_count"] == len(expected) // 2
+            assert b"".join(base64.b64decode(event["pcm_b64"]) for event in events) == expected
             if Path("/usr/bin/ffmpeg").exists():
                 assert len(post(port, "a" * 600, response_format="mp3")) > 100_000
                 for text in ("Hello.", "Hello. [pause:1.5s] Bye now."):

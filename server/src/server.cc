@@ -1721,9 +1721,13 @@ void HttpSession::emit_audio(std::string&& b) {
     srv_.m.ttfb.at(vc::lbl({{"model", model_}, {"route", route_}})).observe((t_first_ - t0_) / 1e9);
   }
   bytes_ += int64_t(b.size());
-  if (benchmark_rate_ != 0)
-    enqueue(chunk(json{{"type", "audio"}, {"pcm_b64", vc::base64(b)}}.dump() + "\n"));
-  else if (sse_)
+  if (benchmark_rate_ != 0) {
+    // A non-streaming model may deliver hours of PCM in one callback. Keep NDJSON lines bounded for clients.
+    constexpr size_t event_bytes = 256 * 1024;
+    const std::string_view pcm(b);
+    for (size_t at = 0; at < pcm.size(); at += event_bytes)
+      enqueue(chunk(json{{"type", "audio"}, {"pcm_b64", vc::base64(pcm.substr(at, event_bytes))}}.dump() + "\n"));
+  } else if (sse_)
     enqueue(chunk("data: " + json{{"type", "speech.audio.delta"}, {"audio", vc::base64(b)}}.dump() + "\n\n"));
   else  // one write may take write_stall_s, so a slow reader gets a large answer in pieces
     for (size_t at = 0; at < b.size(); at += 1 << 20) enqueue(chunk(b.substr(at, 1 << 20)));
