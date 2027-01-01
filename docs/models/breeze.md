@@ -38,8 +38,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-A request returns at most 10 minutes of audio, or 10 minutes for each part when `[pause:]` or `[voice:]` tags split it.
-
 ### Languages
 
 The Linux CPU pack accepts English and Chinese in the same prompt.

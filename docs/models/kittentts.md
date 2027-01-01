@@ -251,10 +251,6 @@ Measured times:
 
 ## KittenTTS notes
 
-### Input length
-
-Send up to 8,192 UTF-8 bytes per request to compact packs.
-
 ### Languages
 
 The compact 0.8 and KittenTTS 2 packs here read English text. Times, prices, fractions, telephone numbers, years and house numbers are read the way they are said:

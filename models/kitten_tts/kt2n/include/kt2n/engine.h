@@ -105,7 +105,7 @@ typedef enum kt2n_status {
   KT2N_ERR_INVALID_VOICE = 102,           /* invalid_voice 400 */
   KT2N_ERR_INVALID_RESPONSE_FORMAT = 103, /* invalid_response_format 400 */
   KT2N_ERR_INVALID_STREAM_FORMAT = 104,   /* invalid_stream_format 400 */
-  KT2N_ERR_REQUEST_TOO_LARGE = 105,       /* request_too_large 413 (input > 40,000 chars,
+  KT2N_ERR_REQUEST_TOO_LARGE = 105,       /* request_too_large 413 (input > 50,000 chars,
                                              reference audio > 10 MiB decoded) */
   KT2N_ERR_CUSTOM_VOICE_REALTIME_NOT_SUPPORTED = 106, /* custom_voice_realtime_not_supported 400 */
   KT2N_ERR_INPUT_ALREADY_CLOSED = 107,    /* input_already_closed 400; WS close 1008 */

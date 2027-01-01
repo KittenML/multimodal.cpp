@@ -76,6 +76,7 @@
 #include "realtime.h"
 #include "video_input.h"
 #include "vc/ready.h"
+#include "vc/words.h"
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -124,9 +125,10 @@ struct Options {
   int port = 8000, threads = 4;
   std::vector<std::string> api_keys;
   bool allow_no_auth = false, metrics_auth = false;
-  size_t max_body = 25u << 20, max_speech_body = 1u << 20, max_input_chars = 40000;
+  size_t max_body = 25u << 20, max_speech_body = 1u << 20, max_input_chars = 50000;
   size_t max_buffered = 32u << 20;  // per-connection unsent bytes before a slow reader is dropped
   int request_timeout_s = 600, drain_timeout_s = 30, idle_timeout_s = 75, write_stall_s = 30;
+  bool request_timeout_explicit = false;
   int retry_after_s = 1;
   bool check_config = false;      // load every model, print /v1/models, exit (0 = the config is deployable)
   bool exit_on_device_lost = true;  // sticky device error -> unhealthy, drain, exit 75 (the supervisor restarts us)
@@ -149,6 +151,13 @@ struct Metrics {
                                            "histogram", {.0005, .001, .002, .005, .01, .02, .05, .1}};
   std::atomic<int64_t> connections{0}, ws_sessions{0}, active_http_audio{0};
 };
+
+// Give long text more time when the server is using its default deadline.
+int64_t speech_deadline(int64_t from_ns, const Options& opt, std::string_view input) {
+  int64_t seconds = opt.request_timeout_s;
+  if (!opt.request_timeout_explicit) seconds = std::max(seconds, int64_t(vc::utf8_chars(input) / 10));
+  return from_ns + seconds * 1000000000LL;
+}
 
 class Server;
 
@@ -1050,7 +1059,7 @@ void HttpSession::speech() {
   if (!srv_.host->has_model(p.model))
     return send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + p.model + " is not served here", "model"));
   p.request_id = rid_;
-  p.deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
+  p.deadline_ns = speech_deadline(t0_, srv_.opt, p.input);
   voice_ = p.voice;
   format_ = p.response_format;
   sse_ = p.stream_format == "sse";
@@ -1604,7 +1613,8 @@ void HttpSession::deliver_headers(const json& h) {
                                       "response_format " + format_ + " needs FFmpeg, which failed; install it on the server or use wav"),
                       false);
   }
-  begin_stream(ctype_);
+  // The WAV header needs the final sample count, and no audio is sent before it is ready.
+  if (encode_ != "wav" || sse_) begin_stream(ctype_);
 }
 
 bool HttpSession::start_encoder(const json& h) {
@@ -1718,9 +1728,13 @@ void HttpSession::emit_audio(std::string&& b) {
     srv_.m.ttfb.at(vc::lbl({{"model", model_}, {"route", route_}})).observe((t_first_ - t0_) / 1e9);
   }
   bytes_ += int64_t(b.size());
-  if (benchmark_rate_ != 0)
-    enqueue(chunk(json{{"type", "audio"}, {"pcm_b64", vc::base64(b)}}.dump() + "\n"));
-  else if (sse_)
+  if (benchmark_rate_ != 0) {
+    // A non-streaming model may deliver hours of PCM in one callback. Keep NDJSON lines bounded for clients.
+    constexpr size_t event_bytes = 256 * 1024;
+    const std::string_view pcm(b);
+    for (size_t at = 0; at < pcm.size(); at += event_bytes)
+      enqueue(chunk(json{{"type", "audio"}, {"pcm_b64", vc::base64(pcm.substr(at, event_bytes))}}.dump() + "\n"));
+  } else if (sse_)
     enqueue(chunk("data: " + json{{"type", "speech.audio.delta"}, {"audio", vc::base64(b)}}.dump() + "\n\n"));
   else  // one write may take write_stall_s, so a slow reader gets a large answer in pieces
     for (size_t at = 0; at < b.size(); at += 1 << 20) enqueue(chunk(b.substr(at, 1 << 20)));
@@ -1942,6 +1956,7 @@ void HttpSession::deliver_done(int status, json info) {
   }
   // Failure.
   if (status == MM_ERR_CANCELLED && closed_) return;
+  if (encode_ == "wav") std::exchange(wav_pcm_, {});
   stop_encoder(true);
   fail_after_done(status, info);
 }
@@ -2288,7 +2303,7 @@ void WsSession::on_message() {
       return fail(e, websocket::close_code::policy_error);
     p.stream_asked = p.stream;  // a socket takes the audio as it comes unless told otherwise
     p.request_id = rid_;
-    p.deadline_ns = vc::now_ns() + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
+    p.deadline_ns = speech_deadline(vc::now_ns(), srv_.opt, p.input);
     oneshot_ = true;
     auto sink = std::make_shared<WsSink>(weak_from_this(), ws_.get_executor());
     vc::Error e = srv_.host->submit_tts(p, sink, &id_);
@@ -2686,7 +2701,7 @@ int usage() {
   std::cerr << "usage: multimodal-server (--config models.json | --model NAME [--backend cpu|cuda|rocm|metal|vulkan])\n"
                "  [--check-config] [--host 127.0.0.1] [--port 8000] [--threads 4]\n"
                "  [--api-keys-file FILE | env MM_API_KEYS=k1,k2] [--allow-no-auth] [--metrics-auth]\n"
-               "  [--max-body-mb 25] [--max-speech-body-mb 1] [--max-input-chars 40000] [--request-timeout-s 600] [--drain-timeout-s 30]\n"
+               "  [--max-body-mb 25] [--max-speech-body-mb 1] [--max-input-chars 50000] [--request-timeout-s 600] [--drain-timeout-s 30]\n"
                "  [--max-buffered-mb 32] [--ffmpeg /usr/bin/ffmpeg] [--no-exit-on-device-lost] [--lanes-json PATH|none]\n"
                "  --lanes-json: lanes.json for engines whose config has none; default: <bin>/../share/multimodal/lanes.json\n"
                "    or <bin>/../../config/lanes.json (source tree) when present, else the core's built-in table\n"
@@ -2748,8 +2763,10 @@ int main(int argc, char** argv) {
           throw std::runtime_error("--max-speech-body-mb expects a positive integer in range");
         o.max_speech_body = amount * mib;
       } else if (a == "--max-input-chars") o.max_input_chars = std::stoul(next());
-      else if (a == "--request-timeout-s") o.request_timeout_s = std::stoi(next());
-      else if (a == "--drain-timeout-s") o.drain_timeout_s = std::stoi(next());
+      else if (a == "--request-timeout-s") {
+        o.request_timeout_s = std::stoi(next());
+        o.request_timeout_explicit = true;
+      } else if (a == "--drain-timeout-s") o.drain_timeout_s = std::stoi(next());
       else if (a == "--max-buffered-mb") o.max_buffered = size_t(std::stoul(next())) << 20;
       else if (a == "--ffmpeg") o.ffmpeg = next();
       else if (a == "--check-config") o.check_config = true;

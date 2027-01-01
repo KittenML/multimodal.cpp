@@ -1,6 +1,7 @@
 """[pause:1.5s] in a text for speech leaves that much silence, and [voice:NAME] changes the voice, in every way to ask."""
 
 import base64
+from contextlib import contextmanager
 import http.client
 import json
 from pathlib import Path
@@ -10,13 +11,18 @@ import sys
 import tempfile
 import time
 
+from asr_stream_times import frame
+
 RATE = 24000
 
 
-def post(port, text, status=200, **fields):
+def post(port, text, status=200, *, accept=None, **fields):
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     body = dict({"model": "stub-tts", "input": text, "response_format": "pcm", "seed": 7}, **fields)
-    client.request("POST", "/v1/audio/speech", json.dumps(body), {"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    if accept:
+        headers["Accept"] = accept
+    client.request("POST", "/v1/audio/speech", json.dumps(body), headers)
     response = client.getresponse()
     raw = response.read()
     assert response.status == status, raw[:500]
@@ -27,31 +33,68 @@ def silence(seconds):
     return bytes(2 * round(seconds * RATE))
 
 
+@contextmanager
+def listening(server, config, port, *options):
+    process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port), *options])
+    try:
+        for _ in range(100):
+            assert process.poll() is None, "the server did not start"
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise AssertionError("the server did not listen")
+        yield
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
+def speech_socket(port, text, **fields):
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn, conn.makefile("rb") as stream:
+        conn.sendall(b"GET /v1/audio/speech/stream HTTP/1.1\r\nHost: localhost\r\n"
+                     b"Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                     b"Sec-WebSocket-Key: c2VydmUtdGVzdC1rZXkhIQ==\r\n\r\n")
+        assert b"101" in stream.readline()
+        while stream.readline() not in (b"\r\n", b""):
+            pass
+        body = json.dumps(dict({"type": "speech.create", "model": "stub-tts", "input": text, "stream": False}, **fields)).encode()
+        header = b"\x81" + (bytes([0x80 | len(body)]) if len(body) < 126 else b"\xfe" + len(body).to_bytes(2, "big"))
+        conn.sendall(header + bytes(4) + body)
+        while True:
+            opcode, payload = frame(stream)
+            if opcode == 1:
+                event = json.loads(payload)
+                if event["type"] in ("error", "speech.done"):
+                    return event
+
+
 def main(server):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "server.json"
-        config.write_text(json.dumps({"engines": {name: {"device_kind": "cpu"} for name in ("default", "second", "third", "fourth")},
+        config.write_text(json.dumps({"engines": {name: {"device_kind": "cpu"} for name in ("default", "second", "third", "fourth", "fifth")},
                                       "models": [{"name": "stub-tts", "backend": "multimodal", "max_inflight": 1},
                                                  {"name": "brief", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "third", "max_chunk_chars": 12},
                                                  {"name": "moody", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "fourth", "expression_tags": True},
+                                                 {"name": "designed", "plugin": "stub-tts", "backend": "multimodal",
+                                                  "engine": "fifth", "max_chunk_chars": 12, "parts_go_on": True},
                                                  {"name": "slow", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "second", "options": {"chunk_delay_ms": 1200}}]}))
-        process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port),
-                                    "--request-timeout-s", "2", "--max-buffered-mb", "1"])
-        try:
-            for _ in range(100):
-                assert process.poll() is None, "the server did not start"
-                try:
-                    socket.create_connection(("127.0.0.1", port), timeout=1).close()
-                    break
-                except OSError:
-                    time.sleep(0.1)
+        with listening(server, config, port, "--request-timeout-s", "2", "--max-buffered-mb", "1"):
             hello, bye = post(port, "Hello."), post(port, "Bye now.")
+            # Even stream=true buffers a complete WAV. If the engine fails after PCM, send its JSON error.
+            for stream in (False, True):
+                wav = post(port, "Hello.", response_format="wav", stream=stream)
+                assert wav[:4] == b"RIFF" and wav[44:] == hello, stream
+                failed = post(port, "break after this sound", status=400, response_format="wav", stream=stream)
+                assert "raise max_new_tokens" in json.loads(failed)["error"]["message"], failed
             other = post(port, "Bye now.", voice="beta")
             assert other != bye, "the stub's voices differ"
             assert hello != bye and any(hello), "the stub makes sound"
@@ -75,6 +118,16 @@ def main(server):
             half_a_minute = 30 * RATE * 2  # more than a client may leave unread, which must not cut off an answer in one piece
             assert len(post(port, "a" * 600, stream=False)) == half_a_minute
             assert len(post(port, "a" * 600, response_format="wav")) == 44 + half_a_minute
+            long_text = "[pause:8s] Hello."
+            ndjson = post(port, long_text, accept="application/x-ndjson", sample_rate=RATE, channels=1,
+                          encoding="pcm_s16le", stream=True, settings={})
+            lines = ndjson.splitlines()
+            assert max(map(len, lines)) < 350_000, "large PCM must be sent in bounded NDJSON events"
+            metadata, *events, final = map(json.loads, lines)
+            assert len(events) > 1 and all(event["type"] == "audio" for event in events)
+            expected = silence(8) + hello
+            assert metadata["type"] == "metadata" and final["sample_count"] == len(expected) // 2
+            assert b"".join(base64.b64decode(event["pcm_b64"]) for event in events) == expected
             if Path("/usr/bin/ffmpeg").exists():
                 assert len(post(port, "a" * 600, response_format="mp3")) > 100_000
                 for text in ("Hello.", "Hello. [pause:1.5s] Bye now."):
@@ -96,6 +149,12 @@ def main(server):
                 sound = b"".join(silence(1) if piece is None else post(port, piece) for piece in pieces)
                 assert post(port, text, model="brief", stream=False) == sound, text
             assert post(port, "Hello.", model="brief") == hello
+            # VoiceDesign makes its voice up for each text: every later part goes on from the first.
+            on = {"continue_audio_b64": "UklGR", "continue_text": "Hello."}
+            later = [post(port, piece, control=on) for piece in ("Bye now.", "See you.")]
+            assert later[0] != bye, "the stub ignores the control"
+            for stream in (True, False):
+                assert post(port, "Hello. Bye now. See you.", model="designed", stream=stream) == hello + b"".join(later), stream
             assert post(port, "Hello. [voice:alpha] Bye now.", voice="beta") == post(port, "Hello.", voice="beta") + bye
             # KittenTTS 2: a tag anywhere counts for every part of the text, and a feeling alone is nothing to say.
             def part(text, emotion=True, **fields):
@@ -122,11 +181,22 @@ def main(server):
             # OpenAI's voice names, which apps send unasked, get the default voice of a model without them.
             assert post(port, "Bye now.", voice="alloy") == post(port, "Bye now.", voice="onyx") == bye
             assert b"deadline" in post(port, "a[pause:1s]b", status=504, model="slow", stream=False), "the second part takes too long"
+            # Long text does not override an explicitly configured request limit.
+            slow_text = "a" * 25 + "[pause:1s]" + "b" * 25
+            assert b"deadline" in post(port, slow_text, status=504, model="slow", stream=False)
+            assert speech_socket(port, slow_text, control={"require_short_deadline": True})["type"] == "speech.done"
+            # Every model takes 50,000 characters unless --max-input-chars says otherwise.
+            assert len(post(port, "a " * 25_000, stream=False)) == half_a_minute
+            assert b"longer than 50000" in post(port, "a " * 25_000 + "a", status=413)
             for text in ("a[pause:61s]b", "a[pause:40s][pause:40s]b", "a[pause:60s]" * 11):
                 assert b"10 minutes" in post(port, text, status=400), text
-        finally:
-            process.terminate()
-            process.wait(timeout=10)
+        with listening(server, config, port):
+            control = {"require_extended_deadline": True}
+            assert b"not extended" in post(port, "short text", status=400, control=control, stream=False)
+            assert len(post(port, "a " * 10_000, control=control, stream=False)) == half_a_minute
+            assert speech_socket(port, "a " * 10_000, control=control)["type"] == "speech.done"
+        with listening(server, config, port, "--request-timeout-s", "600"):
+            assert b"not extended" in post(port, "a " * 10_000, status=400, control=control, stream=False)
 
 
 if __name__ == "__main__":

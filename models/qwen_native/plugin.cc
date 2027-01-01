@@ -267,14 +267,19 @@ class Instance final : public vc::ModelInstance {
  private:
   Status parse_controls(const char* json, Job& job) {
     const auto controls = parse_object(json ? json : "{}");
-    const auto* wav = controls.get("reference_audio_b64");
-    const auto* text = controls.get("reference_text");
+    // VoiceDesign takes no recording from a client. The server sends a long text in parts, and each later part goes on
+    // from the sound and the words of the first, so that it keeps the voice.
+    const bool design = type_ == "voice_design";
+    const char* wav_key = design ? "continue_audio_b64" : "reference_audio_b64";
+    const char* text_key = design ? "continue_text" : "reference_text";
+    const auto* wav = controls.get(wav_key);
+    const auto* text = controls.get(text_key);
     const auto* instruction = controls.get("instructions");
     const auto* embedding = controls.get("x_vector_only_mode");
     const auto* token_limit = controls.get("max_tokens");
     const auto* subtalker_do_sample = controls.get("subtalker_do_sample");
     for (const auto& [key, value] : controls.obj)
-      if (key != "reference_audio_b64" && key != "reference_text" && key != "instructions" &&
+      if (key != wav_key && key != text_key && key != "instructions" &&
           key != "x_vector_only_mode" && key != "max_tokens" && key != "subtalker_do_sample")
         return invalid("unsupported Qwen TTS control", key.c_str());
     if (subtalker_do_sample) {
@@ -292,26 +297,29 @@ class Instance final : public vc::ModelInstance {
         return invalid("style instructions require CustomVoice or VoiceDesign", "instructions");
       job.instructions = instruction->str;
     }
-    if (!wav && !text && !embedding) {
-      if (type_ == "voice_design" && job.instructions.empty()) return invalid("VoiceDesign requires instructions", "instructions");
-      return Status::Ok();
-    }
-    if (type_ != "base" || !wav || !wav->is_string())
-      return invalid("a WAV reference is required for Base-model voice cloning", "reference_audio_b64");
+    if (design && job.instructions.empty()) return invalid("VoiceDesign requires instructions", "instructions");
+    if (!wav && !text && !embedding) return Status::Ok();
+    if ((type_ != "base" && !design) || !wav || !wav->is_string())
+      return invalid(design ? "VoiceDesign continuation requires WAV audio" : "a WAV reference is required for Base-model voice cloning",
+                     wav_key);
+    if (design && embedding) return invalid("VoiceDesign continuation requires a transcript", "x_vector_only_mode");
     if (embedding && !embedding->is_bool()) return invalid("expected a boolean", "x_vector_only_mode");
     const bool embedding_only = embedding && embedding->b;
     if (!embedding_only && (!text || !text->is_string() || text->str.empty()))
-      return invalid("a reference transcript is required for in-context cloning", "reference_text");
+      return invalid(design ? "VoiceDesign continuation requires a transcript"
+                            : "a reference transcript is required for in-context cloning", text_key);
     std::string raw;
     std::string error;
     int rate = 0;
     std::vector<float> pcm;
+    const size_t seconds = design ? 180 : 60;  // a first part is this long at most
     if (!vc::decode_reference_base64(wav->str, raw) || !vc::decode_wav(raw, &pcm, &rate, &error) ||
-        pcm.empty() || rate <= 0 || pcm.size() > static_cast<size_t>(rate) * 60)
-      return invalid("reference must be a valid PCM WAV of at most 60 seconds", "reference_audio_b64");
+        pcm.empty() || rate <= 0 || pcm.size() > static_cast<size_t>(rate) * seconds)
+      return invalid(design ? "continuation must be a valid PCM WAV of at most 180 seconds"
+                            : "reference must be a valid PCM WAV of at most 60 seconds", wav_key);
     job.reference = vc::resample(pcm, rate, kSampleRate);
     // 1920 samples are one codec frame (80 ms); on much shorter clips the speaker encoder's padding aborts the process.
-    if (job.reference.size() < kSamplesPerToken) return invalid("reference must be at least 80 ms of audio", "reference_audio_b64");
+    if (job.reference.size() < kSamplesPerToken) return invalid("reference must be at least 80 ms of audio", wav_key);
     if (!embedding_only) job.transcript = text->str;
     return Status::Ok();
   }
@@ -382,7 +390,8 @@ class Instance final : public vc::ModelInstance {
     if (!job.speaker.empty()) options.speaker = job.speaker.c_str();
     if (!job.instructions.empty()) options.instruct = job.instructions.c_str();
     std::shared_ptr<qt_voice_ref> encoded;
-    if (!job.reference.empty() && (encoded = voice_ref(job.reference))) {
+    // qt_extract_voice_ref also wants the speaker encoder, which VoiceDesign lacks: its part is encoded inline.
+    if (!job.reference.empty() && type_ != "voice_design" && (encoded = voice_ref(job.reference))) {
       options.ref_spk_emb = encoded->ref_spk_emb;
       options.ref_spk_dim = encoded->ref_spk_dim;
       if (!job.transcript.empty()) {
@@ -440,13 +449,11 @@ class Instance final : public vc::ModelInstance {
     if (const auto cancellation = job.cancelled.load()) return Status::Error(cancellation, "Qwen TTS synthesis cancelled");
     if (rc != QT_STATUS_OK) return Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, qt_last_error());
     const size_t made = job.streaming ? stream.offset : !offline_decode_ ? stream.pcm.size() : static_cast<size_t>(audio.n_samples);
-    // Not a server error: the same request would stop at the same place again. VoiceDesign cannot read much
-    // longer texts with a higher limit: the model has no room for them.
+    // Not a server error: the same request would stop at the same place again.
     if (made >= static_cast<size_t>(options.max_new_tokens) * kSamplesPerToken)
       return Status::Error(MM_ERR_INVALID_INPUT,
                            "the speech reached max_tokens (" + std::to_string(options.max_new_tokens) +
-                               ") before it ended, so it is not complete; use a shorter text" +
-                               (type_ == "voice_design" ? "" : " or raise max_tokens"),
+                               ") before it ended, so it is not complete; use a shorter text or raise max_tokens",
                            "max_tokens");
     if (job.streaming) {
       if (!stream.offset) return Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, "Qwen TTS produced no audio");

@@ -47,7 +47,8 @@ constexpr int kRate = 24000;
 constexpr size_t kStyleSize = 256;
 constexpr size_t kMaxTokens = 512;
 constexpr const char* kNothingToSay = "KittenTTS has no text to speak";
-constexpr size_t kMaxTextBytes = 8192;
+// Room for the server's 50,000 characters in any script. It also bounds the audio of one request: a few hours.
+constexpr size_t kMaxTextBytes = 256 * 1024;
 
 Value object(const std::string& input) {
   Value value;
@@ -389,7 +390,7 @@ class Instance final : public vc::ModelInstance {
       }
       if (frontend_) {
         if (request.text_len > kMaxTextBytes)
-          return Status::Error(MM_ERR_INVALID_REQUEST, "KittenTTS text exceeds 8192 UTF-8 bytes", "input");
+          return Status::Error(MM_ERR_INVALID_REQUEST, "KittenTTS text exceeds 262144 UTF-8 bytes", "input");
         if (std::memchr(request.text, '\0', request.text_len))
           return Status::Error(MM_ERR_INVALID_REQUEST, "KittenTTS text contains a NUL byte", "input");
         job.text.assign(request.text, request.text_len);
@@ -508,9 +509,6 @@ class Instance final : public vc::ModelInstance {
       if (stopped()) return std::nullopt;
       auto chunk = synth_chunk(job, job.chunks[i], i == 0, worker);
       const int pause = pack_.tiny && i > 0 ? 3600 : 0;
-      if (result.samples + chunk.samples + pause > kRate * 250)
-        throw std::length_error("the text is too long: one request makes at most about 4 minutes of speech; "
-                                "split it into shorter texts");
       const int chunk_samples = chunk.samples + pause;
       if (job.stream) {
         chunk.sample_begin = result.samples;
@@ -600,7 +598,6 @@ class Instance final : public vc::ModelInstance {
         }
         if (status.ok() && !expired()) {
           try { event = synth(job, worker_index); }
-          catch (const std::length_error& error) { status = Status::Error(MM_ERR_REQUEST_TOO_LARGE, error.what(), "input"); }
           catch (const std::invalid_argument& error) { status = Status::Error(MM_ERR_INVALID_REQUEST, error.what(), "input"); }
           catch (const std::exception& error) { status = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
         }
