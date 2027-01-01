@@ -24,5 +24,5 @@
 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **195 ms**<br>223 ms | **231 MiB**<br>336 MiB | – | 1.9 s<br>**1.8 s** |
 | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | **162 ms**<br>179 ms | **163 MiB**<br>356 MiB | – | 1.8 s<br>1.8 s |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **149 ms**<br>165 ms<br>502 ms | **137 MiB**<br>247 MiB<br>551 MiB | – | 1.8 s<br>1.8 s<br>– |
-| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **74.3 ms**<br>99.5 ms<br>134 ms | **248 MiB**<br>508 MiB<br>635 MiB | – | **0.2 s**<br>0.3 s<br>3.3 s |
-| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **85.7 ms**<br>101 ms<br>102 ms | **257 MiB**<br>426 MiB<br>1.48 GiB | – | **0.2 s**<br>0.3 s<br>3.4 s |
+| Apple M6 Mac CPU | 32-bit, footprint / resident | Multimodal.cpp<br>audio.cpp<br>PyTorch | **74.3 ms**<br>99.5 ms<br>134 ms | **96 / 265 MiB**<br>432 / 633 MiB<br>457 / 665 MiB | – | **0.2 s**<br>0.3 s<br>3.3 s |
+| Apple M6 Mac GPU | 32-bit, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>PyTorch | **85.7 ms**<br>101 ms<br>102 ms | **235 / 394 MiB**<br>359 / 513 MiB<br>1.47 / 1.47 GiB | – | **0.2 s**<br>0.3 s<br>3.4 s |

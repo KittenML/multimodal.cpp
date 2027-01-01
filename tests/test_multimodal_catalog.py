@@ -49,6 +49,24 @@ def check_kitten_voices(manifests, root):
             raise ValueError(f"kitten-tts-2-gguf:{tag}: the catalog's voices differ from the ggml_tts plugin's")
 
 
+def check_tinyasr_packs(manifest, root):
+    """The engine picks a language's file from its own table (models/tinyasr/packs.h): the catalog must download the
+    same file for the same language."""
+    text = (root / "models/tinyasr/packs.h").read_text(encoding="utf-8")
+    packs = {name: codes.split() for name, codes in re.findall(r'\{"([a-z-]+)", "([^"]*)"\},', text)}
+    without = {tag: " ".join(re.findall(r'"([^"]*)"', re.search(rf"{name} =(.*?);", text, re.S)[1])).split()
+               for tag, name in (("int4", "kNoInt4"), ("q4_k", "kNoQ4K"))}
+    listed = manifest["params"]["language"]["values"]
+    if unknown := sorted(set(listed) - {code for codes in packs.values() for code in codes}):
+        raise ValueError(f"tinyasr: languages {unknown} have no file in packs.h")
+    for tag, precision in manifest["precisions"].items():
+        want = {f"TinyASR-GGUF/tinyasr-{name}-{tag}.gguf": {"language": codes} if codes else {"pack": name}
+                for name, codes in packs.items() if f"TinyASR-GGUF/tinyasr-{name}-{tag}.gguf" not in precision["files"]
+                and name not in without.get(tag, ())}
+        if precision.get("extra_files") != want:
+            raise ValueError(f"tinyasr:{tag}: the catalog's extra_files differ from models/tinyasr/packs.h")
+
+
 def check_kitten_tags(manifest, root):
     """The page and the CLI name the tags of the catalog, so both runners and the server must know exactly those."""
     listed = sorted(tag[1:-1] for tag in manifest["text_tags"] if tag != "(((word)))")
@@ -505,6 +523,7 @@ def main():
             check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
             check_mac_memory({manifest["id"]: manifest for manifest in manifests.values()}, sizes)
             check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)
+            check_tinyasr_packs(next(manifest for manifest in manifests.values() if manifest["id"] == "tinyasr"), root)
             check_kitten_tags(next(manifest for manifest in manifests.values() if manifest["id"] == "kitten-tts-2-gguf"), root)
         else:
             check_runner_configs(root, args.config.resolve(), manifests, checksums)
