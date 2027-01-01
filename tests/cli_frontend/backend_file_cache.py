@@ -60,7 +60,40 @@ def main(executable):
         assert not selected.exists() and not cuda_record.exists() and not old.exists()
         assert not (files / CPU).exists() and not (files / CUDA).exists()
         assert (files / SHARED).read_bytes() == LICENSE and other.exists()
-    print('PASS selected CPU claim, old combined cache and shared-file deletion')
+
+        # Old releases wrote a combined reference and verification stamps. A run may reuse that record
+        # without creating any new per-backend lock or reference; explicit pulls still claim their set.
+        sets = precision.pop('backend_file_sets')
+        for scenario in ('legacy-run', 'other-variant-record', 'explicit-pull'):
+            env['MULTIMODAL_HOME'] = str(root / scenario)
+            legacy_files = Path(env['MULTIMODAL_HOME']) / 'models' / RELEASE['repository'] / RELEASE['revision']
+            for name, contents in ((CPU, PAYLOAD), (CUDA, LICENSE), (SHARED, LICENSE)):
+                target = legacy_files / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(contents)
+            (catalog / 'sano-fixture.json').write_text(json.dumps(manifest))
+            call('pull', 'sano-amy-fixture:q8_0', '--device', 'cpu')  # old combined record and stamps
+            legacy_refs = legacy_files / '.refs'
+            legacy_marker = legacy_refs / 'sano-fixture--q8_0.json'
+            assert set(json.loads(legacy_marker.read_text())) == {CPU, CUDA, SHARED}
+            if scenario == 'other-variant-record':
+                legacy_marker.write_text(json.dumps([CUDA, SHARED]) + '\n')
+            precision['backend_file_sets'] = sets
+            (catalog / 'sano-fixture.json').write_text(json.dumps(manifest))
+            before = {path.name for path in legacy_refs.iterdir()}
+            variant = legacy_refs / 'sano-fixture--q8_0.backend-cpu-family.json'
+            variant_lock = legacy_refs / 'sano-fixture--q8_0.backend-cpu-family.lock'
+            if scenario == 'explicit-pull':
+                call('pull', 'sano-amy-fixture:q8_0', '--device', 'cpu')
+                assert variant.exists(), 'explicit pull must still record its own claim'
+            else:
+                run = call('run', 'sano-amy-fixture:q8_0', 'hello', '--device', 'cpu', code=4)
+                assert 'runner' in run.stderr.lower() and 'incomplete' not in run.stderr.lower(), run.stderr
+                if scenario == 'legacy-run':
+                    assert {path.name for path in legacy_refs.iterdir()} == before
+                    assert not variant.exists() and not variant_lock.exists(), 'legacy run wrote a new claim'
+                else:
+                    assert variant.exists(), 'a different variant record must not satisfy CPU readiness'
+            precision.pop('backend_file_sets')
+    print('PASS selected cache claims, legacy reuse and shared-file deletion')
 
 
 if __name__ == '__main__': main(sys.argv[1])

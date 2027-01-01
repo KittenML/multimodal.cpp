@@ -1582,7 +1582,10 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
     options.label += " --voice " + precision.voice;
     options.cache_key += ".voice-" + precision.voice;
   }
-  if (!precision.backend_file_set.empty()) options.cache_key += ".backend-" + precision.backend_file_set;
+  if (!precision.backend_file_set.empty()) {
+    options.legacy_cache_key = options.cache_key;
+    options.cache_key += ".backend-" + precision.backend_file_set;
+  }
   options.sha256_sidecars = precision.sha256_sidecars;
   options.gated = model.gated;
   return options;
@@ -1594,6 +1597,7 @@ DownloadOptions extra_options(const Model& model, const Extra& extra, DownloadOp
   std::ranges::replace(name, '/', '-');
   // Its own record for each precision that lists the file, or removing one would take it from the others.
   options.cache_key = model.id + "--extra-" + (extra.precision.empty() ? name : extra.precision + "-" + name);
+  options.legacy_cache_key.clear();  // an extra owns a separate record
   options.sha256_sidecars.clear();
   return options;
 }
@@ -1657,6 +1661,17 @@ std::vector<std::string> reference_files(const fs::path& marker) {
     names.push_back(entry.get<std::string>());
   }
   return names;
+}
+
+// An old combined record can establish a selected set without writing a new claim, provided it still names every
+// selected file and the selected files and sidecars pass the same checks as the ordinary verified fast path.
+bool legacy_ready(const fs::path& files_dir, const fs::path& marker, const std::vector<std::string>& files,
+                  const std::vector<std::string>& sidecars) {
+  const auto names = reference_files(marker);
+  if (names.empty() || !std::ranges::all_of(files, [&](const auto& file) {
+        return std::ranges::find(names, file) != names.end();
+      })) return false;
+  return ready(files_dir, marker, json(names).dump() + '\n', files, sidecars);
 }
 
 // The files that other references name: finished pulls of other models, pulls that are running and, when `stopped`,
@@ -1755,6 +1770,8 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     const auto names = json(files).dump() + '\n';
     // `run` of a model that is ready does not wait for the download of another one.
     if (options.reuse_verification && ready(files_dir, marker, names, files, options.sha256_sidecars)) return {};
+    if (options.reuse_verification && !options.legacy_cache_key.empty() &&
+        legacy_ready(files_dir, marker_path(files_dir, options.legacy_cache_key), files, options.sha256_sidecars)) return {};
     // Nor does one whose files all came with other models: it only has to be recorded. A GGUF that a stopped pull left
     // after taking its files out is removed in turn below: another pull can be writing it now.
     const bool pack_left = std::ranges::any_of(files, [&](const auto& file) {
