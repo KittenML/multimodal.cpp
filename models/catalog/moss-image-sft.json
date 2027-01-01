@@ -182,6 +182,7 @@
       },
       "cpu_platforms": [
         "linux-x86_64",
+        "linux-arm64",
         "windows"
       ],
       "cpu_memory_by_platform": {
@@ -190,6 +191,12 @@
           "memory_gb_source": "measured",
           "memory_gb_scope": "host RSS, 1024x1024",
           "minimum_gb": 24.6
+        },
+        "linux-arm64": {
+          "memory_gb": 23.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 23.1
         }
       }
     },
@@ -250,7 +257,9 @@
         }
       },
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "linux-arm64",
+        "windows"
       ],
       "cpu_memory_by_platform": {
         "linux-x86_64": {
@@ -258,6 +267,12 @@
           "memory_gb_source": "measured",
           "memory_gb_scope": "host RSS, 512x512",
           "minimum_gb": 32.5
+        },
+        "linux-arm64": {
+          "memory_gb": 32.6,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 32.6
         }
       }
     },
@@ -318,10 +333,18 @@
         }
       },
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "linux-arm64",
+        "windows"
       ],
       "cpu_memory_by_platform": {
         "linux-x86_64": {
+          "memory_gb": 23.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 23.1
+        },
+        "linux-arm64": {
           "memory_gb": 23.1,
           "memory_gb_source": "measured",
           "memory_gb_scope": "host RSS, 512x512",
@@ -397,7 +420,9 @@
         }
       },
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "linux-arm64",
+        "windows"
       ],
       "cpu_memory_by_platform": {
         "linux-x86_64": {
@@ -405,6 +430,12 @@
           "memory_gb_source": "measured",
           "memory_gb_scope": "host RSS, 512x512",
           "minimum_gb": 12.7
+        },
+        "linux-arm64": {
+          "memory_gb": 12.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 12.8
         }
       }
     },
@@ -477,11 +508,18 @@
       },
       "cpu_platforms": [
         "linux-x86_64",
+        "linux-arm64",
         "darwin-arm64",
         "windows"
       ],
       "cpu_memory_by_platform": {
         "linux-x86_64": {
+          "memory_gb": 7.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 7.2
+        },
+        "linux-arm64": {
           "memory_gb": 7.2,
           "memory_gb_source": "measured",
           "memory_gb_scope": "host RSS, 512x512",
