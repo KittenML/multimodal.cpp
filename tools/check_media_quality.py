@@ -326,6 +326,10 @@ def report(captures, output, args):
     candidate_id = captures[-1].record["evidence_id"]
     policy_args, policy = quality_policy(args, record)
     review = json.loads(args.review.read_text()) if args.review else {}
+    gates = json.loads(args.candidate_gates.read_text()) if args.candidate_gates else None
+    if gates and (kind != "clip_benchmark" or gates.get("kind") != "clip_gates"
+                  or gates.get("data", {}).get("bench_evidence") != candidate_id):
+        raise ValueError("Clip gates must name this candidate's benchmark evidence ID")
     combined_keys = {f"r{key[1]}/{key[0]}" for key, _, _, comparable in pairs if comparable}
     review_keys = review.get("clips")
     review_bound = (review.get("candidate_evidence_id") == candidate_id
@@ -381,8 +385,15 @@ def report(captures, output, args):
     quality = score(output, pairs, kind, args.metrics_python, policy_args, model)
     scored = {(row["id"], row["round"]): row
                for row in quality.get("engines", {}).get("candidate", {}).get("per_clip", []) }
-    failed = quality["verdict"] == "FAIL" or review.get("verdict") == "not_acceptable"
+    validity = [arm.record.get("data", {}).get("claim_validity", {}).get("violations", []) for arm in captures]
+    gate_verdict = gates.get("data", {}).get("verdict") if gates else None
+    failed = (quality["verdict"] == "FAIL" or review.get("verdict") == "not_acceptable"
+              or gate_verdict == "FAIL" or bool(validity[-1]))
     missing = []
+    if any(validity[:-1]):
+        missing.append("InferenceKit reported a violation in the reference or its repeat")
+    if kind == "clip_benchmark" and gate_verdict != "PASS":
+        missing.append("No passing InferenceKit clip gates for the candidate capture")
     if not policy:
         missing.append("No registered model policy")
     if not review_bound or review.get("verdict") != "acceptable":
@@ -435,6 +446,7 @@ def report(captures, output, args):
     comparison = {"model": model, "kind": kind, "track": args.track, "quality": verdict, "captures": identities,
                   "inferencekit_commit": INFERENCEKIT_COMMIT, "inferencekit_quality": quality,
                   "missing": sorted(set(missing)), "policy": policy, "review": review or None,
+                  "candidate_gates": gates, "capture_violations": dict(zip(LABELS, validity)),
                   "semantic_screen_error": semantic_error, "cases": items}
     write_json(output / "comparison.json", comparison)
     escaped = html.escape
@@ -474,7 +486,12 @@ def report(captures, output, args):
         caption = escaped(case["prompt"] or "")
         blocks.append(f'<section><h2>{title}</h2><p>{caption}</p><p>{metric_text}</p><div>{"".join(cells)}</div></section>')
     title = escaped(comparison["model"])
-    findings = "".join(f"<li>{escaped(reason)}</li>" for reason in comparison["missing"])
+    messages = comparison["missing"] + [f"InferenceKit capture violation: {reason}" for reason in validity[-1]]
+    if gate_verdict == "FAIL":
+        messages.append("InferenceKit clip gates failed")
+    if semantic_error:
+        messages.append("The optional CLIP screen could not run. See comparison details.")
+    findings = "".join(f"<li>{escaped(reason)}</li>" for reason in messages)
     if quality.get("error"):
         findings += f'<li>{escaped(quality["error"])}</li>'
     diagnostics = f"<ul>{findings}</ul>" if findings else ""
@@ -510,6 +527,7 @@ def main():
     parser.add_argument("--track", choices=("regression", "precision"), default="regression")
     parser.add_argument("--metrics-python", required=True, help="Python with PyAV, NumPy, Torch and LPIPS")
     parser.add_argument("--policy", type=Path, help="Versioned per-model quality budgets or margins")
+    parser.add_argument("--candidate-gates", type=Path, help="InferenceKit clip gates evidence for the candidate")
     parser.add_argument("--review", type=Path, help="Human spot check tagged with reference and candidate evidence IDs")
     parser.add_argument("--clip-revision", help="Optional pinned, locally cached CLIP checkpoint SHA")
     args = parser.parse_args()

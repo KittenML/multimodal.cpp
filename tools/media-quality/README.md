@@ -15,7 +15,7 @@ ik bench image --base-url http://127.0.0.1:8125 --model flux-2-klein-4b \
   --label "$LABEL" --engine-version "$BUILD" --gpu-name "$GPU" --rounds 3 --seed-base 9183
 ```
 
-For video, use `ik bench clip --clips tools/media-quality/wan2.2-ti2v-5b.jsonl` with the matching `--model`, label, build and seed settings. If the native endpoint needs a model selector with a precision suffix, run `python3 tools/media-quality/route.py "$SELECTOR" --backend-port 8124 --port 8125` alongside the server for each capture.
+For video, use `ik bench clip --clips tools/media-quality/wan2.2-ti2v-5b.jsonl` with the matching `--model`, label, build and seed settings. Run `ik gates clip --bench-evidence "$CANDIDATE_ID"` with the candidate still serving and the same fixture. Pass its evidence record as `--candidate-gates`. If the native endpoint needs a model selector with a precision suffix, run `python3 tools/media-quality/route.py "$SELECTOR" --backend-port 8124 --port 8125` alongside the server for each capture.
 
 Compare the three evidence records using Python with PyAV, NumPy, Torch and LPIPS. FFmpeg decodes motion and wraps each PNG as a lossless one-frame video for InferenceKit.
 
