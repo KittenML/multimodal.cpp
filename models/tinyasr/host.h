@@ -1300,6 +1300,13 @@ inline bool sme_usable() {
   return yes;
 }
 
+inline bool sme_state_idle() {
+  // A private-ZA caller can leave a lazy save in progress. Only enter streaming mode when both SM and ZA are off.
+  uint64_t svcr = 0;
+  __asm__ volatile(".arch_extension sme\n mrs %0, SVCR" : "=r"(svcr) : : "memory");
+  return (svcr & 3) == 0;
+}
+
 // The matrix unit is shared by the cores of a cluster: with more than one product in it at a time, requests wait for
 // each other while their cores idle. So one thread of the process holds it, with the one set of buffers for the codes;
 // the others multiply on their own cores (NEON).
@@ -1486,9 +1493,9 @@ __attribute__((noinline)) inline void smopa_int4(const SmeJob* job) {
 
 inline size_t QMat::sme_mm(const float* x, size_t xstride, size_t n, float* y, size_t ystride) const {
   // whole blocks of 32 outputs and rows only; from 12 rows a last block is padded, fewer are left to mm
-  if (!int4 || group != 64 || panels() % 4 != 0 || rows != panels() * 8 || !sme_usable()) return 0;
+  if (!int4 || group != 64 || panels() % 4 != 0 || rows != panels() * 8) return 0;
   const size_t done = n / 32 * 32 + (n % 32 >= 12 ? n % 32 : 0);
-  if (done == 0) return 0;
+  if (done == 0 || !sme_usable() || !sme_state_idle()) return 0;
   const SmeClaim claim;
   if (!claim.unit) return 0;
   constexpr size_t kRows = 64;  // packed at a time: 64 x cols bytes of codes
@@ -1640,9 +1647,9 @@ __attribute__((noinline)) inline void smopa_wide(const SmeWideJob* job) {
 inline size_t Wide8::sme_mm(const float* x, size_t xstride, size_t n, float* y, size_t ystride) const {
   // whole blocks of 32 outputs only; from 6 rows a last block of 16 is padded, fewer are left to mm
   const size_t panels = scale.size() / 8;
-  if (panels % 4 != 0 || rows != panels * 8 || cols % 8 != 0 || !sme_usable()) return 0;
+  if (panels % 4 != 0 || rows != panels * 8 || cols % 8 != 0) return 0;
   const size_t done = n / 16 * 16 + (n % 16 >= 6 ? n % 16 : 0);
-  if (done == 0) return 0;
+  if (done == 0 || !sme_usable() || !sme_state_idle()) return 0;
   const SmeClaim claim;
   if (!claim.unit) return 0;
   constexpr size_t kRows = 32;  // packed at a time: 64 x cols bytes of codes
