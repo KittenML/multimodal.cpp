@@ -23,9 +23,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-Whole and decimal numbers, ordinals, years, dates, times, percentages, phone numbers, amounts such as $3.50 or £1.2 billion and common units such as km, kg or mph are read out. Write these in words: amounts such as $5k or $1.5M, abbreviations such as Prof., Jr., e.g. or etc., initialisms with full stops, the `#` sign, ranges with a dash, and email and web addresses.
+Whole and decimal numbers, ordinals, years, dates, times, percentages, phone numbers, amounts such as $3.50 or £1.2 billion, common units such as km, kg or mph and words with digits such as 5G, B12 or MP3 are read out. Write these in words: amounts such as $5k or $1.5M, abbreviations such as Prof., Jr., e.g. or etc., initialisms with full stops, the `#` sign, ranges with a dash, and email and web addresses.
 
-A word written as `[word](/IPA/)` is said as given. Long text is spoken in pieces, cut after a sentence, else after a clause, else between words, and never inside a number written in digits. If the speech of a piece reaches the length limit before it ends, the request fails; use a shorter text.
+A word written as `[word](/IPA/)` is said as given. Long text is spoken in pieces, cut after a sentence, else after a clause, else between words, and never inside a number written in digits. A word or number longer than about 240 characters as spoken is refused; break it up with spaces or commas. If the speech of a piece reaches the length limit before it ends, the request fails; use a shorter text.
 
 ### Preset voices
 
