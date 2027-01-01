@@ -1,10 +1,10 @@
 # Audio.cpp Linux x86-64 CPU ggml. Waiting workers give up their CPUs under contention.
 # The backend keeps workers across direct and planned graphs that have no caller-supplied pool.
 diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
-index 56943f0..dc5d486 100644
+index d30ccb3..aa71061 100644
 --- a/src/ggml-cpu/ggml-cpu.c
 +++ b/src/ggml-cpu/ggml-cpu.c
-@@ -192,6 +192,12 @@ static int sched_yield (void) {
+@@ -189,6 +189,12 @@ static int sched_yield (void) {
  #include <pthread.h>
  #include <stdatomic.h>
  #include <sched.h>
@@ -17,7 +17,7 @@ index 56943f0..dc5d486 100644
  #if defined(__FreeBSD__)
  #include <pthread_np.h>
  #endif
-@@ -487,6 +493,14 @@ typedef pthread_mutex_t    ggml_mutex_t;
+@@ -478,6 +484,14 @@ typedef pthread_mutex_t    ggml_mutex_t;
  #endif
  
  // Threadpool def
@@ -32,8 +32,12 @@ index 56943f0..dc5d486 100644
  struct ggml_threadpool {
      ggml_mutex_t mutex;       // mutex for cond.var
      ggml_cond_t  cond;        // cond.var for waiting for new work
-@@ -498,6 +512,11 @@ struct ggml_threadpool {
-     atomic_int n_graph;       // updated when there is work to be done (i.e each graph) holds graph and active thread counts.
+@@ -486,9 +500,14 @@ struct ggml_threadpool {
+     struct ggml_cplan  * cplan;
+
+     // synchronization primitives
+-    atomic_int n_graph;       // updated when there is work to be done (i.e each graph) holds graph and active thread counts.
++    atomic_uint n_graph;       // updated when there is work to be done (i.e each graph) holds graph and active thread counts.
      atomic_int GGML_CACHE_ALIGN n_barrier;
      atomic_int GGML_CACHE_ALIGN n_barrier_passed;
 +    atomic_int n_barrier_asleep; // kitten: threads that sleep in ggml_barrier
@@ -44,7 +48,14 @@ index 56943f0..dc5d486 100644
      atomic_int GGML_CACHE_ALIGN current_chunk; // currently processing chunk during Mat_Mul, shared between all the threads.
  
      // these are atomic as an annotation for thread-sanitizer
-@@ -523,6 +542,10 @@ struct ggml_compute_state {
+@@ -508,12 +527,16 @@ struct ggml_threadpool {
+ struct ggml_compute_state {
+ #ifndef GGML_USE_OPENMP
+     ggml_thread_t thrd;
+-    int  last_graph;
++    unsigned last_graph;
+     bool pending;
+ #endif
      bool cpumask[GGML_MAX_N_THREADS];
      struct ggml_threadpool * threadpool;
      int ith;
@@ -55,7 +66,7 @@ index 56943f0..dc5d486 100644
  };
  
  // Helpers for polling loops
-@@ -547,6 +570,206 @@ static inline void ggml_thread_cpu_relax(void) {
+@@ -544,6 +567,206 @@ static inline void ggml_thread_cpu_relax(void) {
  static inline void ggml_thread_cpu_relax(void) {;}
  #endif
  
@@ -262,7 +273,7 @@ index 56943f0..dc5d486 100644
  //
  // NUMA support
  //
-@@ -582,16 +805,48 @@ struct ggml_state {
+@@ -579,16 +802,48 @@ struct ggml_state {
  
  static struct ggml_state g_state = {0};
  
@@ -312,7 +323,7 @@ index 56943f0..dc5d486 100644
  
      // enter barrier (full seq-cst fence)
      int n_barrier = atomic_fetch_add_explicit(&tp->n_barrier, 1, memory_order_seq_cst);
-@@ -599,15 +854,35 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+@@ -596,15 +851,35 @@ void ggml_barrier(struct ggml_threadpool * tp) {
      if (n_barrier == (n_threads - 1)) {
          // last thread
          atomic_store_explicit(&tp->n_barrier, 0, memory_order_relaxed);
@@ -350,7 +361,7 @@ index 56943f0..dc5d486 100644
      }
  
      // exit barrier (full seq-cst fence)
-@@ -620,6 +895,10 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+@@ -617,6 +892,10 @@ void ggml_barrier(struct ggml_threadpool * tp) {
  #endif
  }
  
@@ -361,7 +372,7 @@ index 56943f0..dc5d486 100644
  void ggml_threadpool_chunk_set(struct ggml_threadpool * tp, int value) {
      atomic_store_explicit(&tp->current_chunk, value, memory_order_relaxed);
  }
-@@ -2918,6 +3197,7 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
+@@ -2913,6 +3192,7 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
  
      ggml_mutex_destroy(&threadpool->mutex);
      ggml_cond_destroy(&threadpool->cond);
@@ -369,7 +380,7 @@ index 56943f0..dc5d486 100644
  #endif // GGML_USE_OPENMP
  
      const size_t workers_size = sizeof(struct ggml_compute_state) * n_threads;
-@@ -3268,6 +3548,12 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+@@ -3262,6 +3542,12 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
      set_numa_thread_affinity(state->ith);
  #endif
  
@@ -382,8 +393,21 @@ index 56943f0..dc5d486 100644
      struct ggml_compute_params params = {
          /*.ith        =*/ state->ith,
          /*.nth        =*/ atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK,
-@@ -3321,7 +3607,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
-     GGML_PRINT_DEBUG("thread #%d compute-done cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
+@@ -3274,7 +3560,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ #ifdef GGML_USE_OPENMP
+     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p\n", state->ith, (const void *)cplan);
+ #else
+-    GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
++    GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %u\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+
+     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
+@@ -3312,10 +3598,13 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ #ifdef GGML_USE_OPENMP
+     GGML_PRINT_DEBUG("thread #%d compute-done cplan %p\n", state->ith, (const void *)cplan);
+ #else
+-    GGML_PRINT_DEBUG("thread #%d compute-done cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
++    GGML_PRINT_DEBUG("thread #%d compute-done cplan %p last-graph %u\n", state->ith, (const void *)cplan, state->last_graph);
  #endif
  
 -    ggml_barrier(state->threadpool);
@@ -394,7 +418,12 @@ index 56943f0..dc5d486 100644
  
  #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
      ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
-@@ -3344,6 +3633,10 @@ static inline bool ggml_graph_compute_thread_ready(struct ggml_compute_state * s
+@@ -3334,10 +3623,14 @@ static inline bool ggml_graph_compute_thread_ready(struct ggml_compute_state * s
+     if (state->pending || threadpool->stop || threadpool->pause) { return true; }
+
+     // check for new graph/work
+-    int n_graph   = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed);
++    const unsigned n_graph = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed);
      int n_threads = n_graph & GGML_THREADPOOL_N_THREADS_MASK;
      if (n_graph != state->last_graph) {
          state->pending    = (state->ith < n_threads);
@@ -405,7 +434,7 @@ index 56943f0..dc5d486 100644
          state->last_graph = n_graph;
          return true;
      }
-@@ -3365,13 +3658,14 @@ static inline void ggml_graph_compute_thread_sync(struct ggml_compute_state * st
+@@ -3359,13 +3652,14 @@ static inline void ggml_graph_compute_thread_sync(struct ggml_compute_state * st
  static inline bool ggml_graph_compute_poll_for_work(struct ggml_compute_state * state) {
      struct ggml_threadpool * threadpool = state->threadpool;
  
@@ -427,7 +456,7 @@ index 56943f0..dc5d486 100644
      }
  
      return state->pending;
-@@ -3385,6 +3679,9 @@ static inline bool ggml_graph_compute_check_for_work(struct ggml_compute_state *
+@@ -3379,6 +3673,9 @@ static inline bool ggml_graph_compute_check_for_work(struct ggml_compute_state *
          return state->pending;
      }
  
@@ -437,7 +466,23 @@ index 56943f0..dc5d486 100644
      ggml_mutex_lock_shared(&threadpool->mutex);
      while (!ggml_graph_compute_thread_ready(state)) {
          // No new work. Wait for the signal.
-@@ -3481,6 +3778,11 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+@@ -3435,10 +3732,12 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
+     ggml_mutex_lock(&threadpool->mutex);
+
+     // Update the number of active threads and the graph count
+-    int n_graph = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed) >> GGML_THREADPOOL_N_THREADS_BITS;
+-    n_graph = ((n_graph + 1) << GGML_THREADPOOL_N_THREADS_BITS) | (n_threads & GGML_THREADPOOL_N_THREADS_MASK);
++    const unsigned generation = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed) >> GGML_THREADPOOL_N_THREADS_BITS;
++    // The packed generation wraps; workers only compare it for equality.
++    const unsigned n_graph = ((generation + 1U) << GGML_THREADPOOL_N_THREADS_BITS) |
++        ((unsigned) n_threads & GGML_THREADPOOL_N_THREADS_MASK);
+
+-    GGML_PRINT_DEBUG("compute-kickoff: n_threads %d n_graph %d\n", n_threads, n_graph);
++    GGML_PRINT_DEBUG("compute-kickoff: n_threads %d n_graph %u\n", n_threads, n_graph);
+
+     // Indicate the graph is ready to be processed
+     // We need the full seq-cst fence here because of the polling threads (used in thread_sync)
+@@ -3475,6 +3774,11 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
          threadpool->n_graph          = 0;
          threadpool->n_barrier        = 0;
          threadpool->n_barrier_passed = 0;
@@ -449,7 +494,7 @@ index 56943f0..dc5d486 100644
          threadpool->current_chunk    = 0;
          threadpool->stop             = false;
          threadpool->pause            = tpp->paused;
-@@ -3500,6 +3802,9 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+@@ -3494,6 +3798,9 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
      for (int j = 0; j < tpp->n_threads; j++) {
          workers[j].threadpool = threadpool;
          workers[j].ith        = j;
@@ -459,7 +504,7 @@ index 56943f0..dc5d486 100644
      }
  
      threadpool->workers = workers;
-@@ -3603,6 +3908,12 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+@@ -3597,6 +3904,12 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
          n_threads = threadpool->n_threads;
      }
  
@@ -472,7 +517,7 @@ index 56943f0..dc5d486 100644
      // Kick all threads to start the new graph
      ggml_graph_compute_kickoff(threadpool, n_threads);
  
-@@ -4032,6 +4343,15 @@ void ggml_cpu_init(void) {
+@@ -4012,6 +4325,15 @@ void ggml_cpu_init(void) {
      static bool is_first_call = true;
  
      if (is_first_call) {

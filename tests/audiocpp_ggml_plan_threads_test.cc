@@ -46,7 +46,10 @@ int main() {
   require(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS, "direct graph failed");
   const WorkerIds direct = workers;
   require(direct[0] > 0 && direct[1] > 0 && direct[0] != direct[1], "the direct graph did not use two workers");
-  for (int run = 0; run < 2; ++run) {
+  // The backend packs a 16-bit graph generation above the active worker count.
+  // Keep the same workers across its high-bit transition, wrap and next graph.
+  constexpr unsigned planned_runs = (1U << 16) + 1;
+  for (unsigned run = 0; run < planned_runs; ++run) {
     workers = {};
     require(ggml_backend_graph_plan_compute(backend, plan) == GGML_STATUS_SUCCESS, "planned graph failed");
     require(workers == direct, "a planned graph does not run on the kept threads");
