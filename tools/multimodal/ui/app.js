@@ -1999,6 +1999,9 @@ function drawDock() {
   $("#upscale-back").hidden = !(S.kind === "upscale" && list(S.screen).length || bare() && writer());
   $("#upscale-back").href = "#" + S.page;
   const model = S.models.get(m.id), elsewhere = otherDevice(model);
+  const voiceLicense = selectedSanoLicense(model, remote);
+  const license = voiceLicense || (!remote && model.license_terms !== "open" && model.license_use && !has(m.id, p.id)
+    ? esc(t(model.license_use)) : "");
   const hint = elsewhere ? t("Choose {0} under Run on, in Settings.", deviceName(elsewhere)) : t("See: multimodal show {0}", m.id);
   const setup = media && !remote && !S.job && !active(job) && !ready(m.id) &&
     (!p.available || p.needs_conversion || p.prepared === false);
@@ -2023,7 +2026,7 @@ function drawDock() {
       : setup ? `<button type="button" class="get end" id="go" data-how-model="${esc(m.id)}" aria-haspopup="dialog" aria-controls="how-model" aria-describedby="media-setup" title="${esc(t("How to run {0}", m.name))}">${icon("info")}${verb}</button>`
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="get end" id="go" data-act="${{speech: "speak", music: "compose"}[S.kind] ?? "create"}">${icon("send")}${verb}${matchMedia("(pointer:fine)").matches ? ` <kbd aria-hidden="true">${t("Enter")}</kbd>` : ""}</button>` : ""
       : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go"${sanoBlocked ? " disabled" : ""}>${icon("save")}<span>${esc(m.id === "sano" ? t("Download {0}", sanoVoice(sanoInventory ?? [], sanoChosen())?.name ?? sanoChosen()) : load(p, m.name))}${media ? `<span id="after-download"${asked() ? "" : " hidden"}> ${S.kind === "upscale" ? t("and upscale") : t("and generate")}</span>` : ""}</span></button>` : "")
-    + (!remote && model.license_terms !== "open" && model.license_use && !has(m.id, p.id) ? `<span id="license-line">${esc(t(licenseText(model)))}</span>` : "")
+    + (license ? `<span id="license-line">${license}</span>` : "")
     + (setup ? `<span id="media-setup">${esc(m.name)} · ${esc(reason)} ${S.kind === "upscale" ? t("Upscale opens setup.") : t("Generate opens setup.")}</span>` : ""));
   if (S.kind === "transcription") drawRecorder(m, active(job));
   if (changingDevice(m.id)) {
@@ -2120,7 +2123,7 @@ const voicePreviewButton = voice => {
 function sanoVoiceCard(row, i) {
   const device = S.runOn.sano ?? "", supported = row.status === "available" && sanoSupports(row, sanoDevice());
   const key = sanoVoiceKey(`sano:${tagOf("sano")}`, row.id), sameDevice = (S.sanoPullDevices[key] ?? "") === device, job = sameDevice && S.pulls[key];
-  const label = row.name || row.id, license = row.license ? (/^https:\/\//.test(row.license_url ?? "") ? `<a href="${esc(row.license_url)}" target="_blank" rel="noopener noreferrer">${esc(row.license)}</a>` : esc(row.license)) : esc(t("License unverified"));
+  const label = row.name || row.id, license = row.license ? licenseLabel(row) : esc(t("License unverified"));
   const detail = [row.language, ...(row.devices ?? [])].filter(Boolean).map(esc).join(" · ");
   const state = row.status === "pending" ? esc(row.blocker || t("Not for this device")) : !supported ? esc(row.blocker || t("Not for this device")) : "";
   const hear = supported && row.pulled ? voicePreviewButton(row.id) : "";
@@ -2654,7 +2657,7 @@ async function showHow(id, remote) {
     : installed ? t("Ready") : prepare ? t("Follow the setup instructions from pull before running.")
     : t("{0} before running.", load(p));
   const facts = [!other && p.id, deviceName(device), !other && p.memory_gb && t("about {0} GB of memory", gbFigure(p.memory_gb))].filter(Boolean);
-  const license = /^https:\/\//.test(m.license_url) ? `<a href="${esc(m.license_url)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
+  const voiceLicense = selectedSanoLicense(entry, remote), license = voiceLicense || licenseLabel(m);
   const canUse = m.kind in FIRST_MODEL && (remote ? cloud.opened && cloud.models.has(id) : installed)
     && !(m.kind === "transcription" && S.files.length);
   const screen = m.kind in PICTURES || m.kind === "music" ? PAGES[pageOf(m.kind)][0] : t("Playground");
@@ -2665,7 +2668,7 @@ async function showHow(id, remote) {
         <li>${t("Install a package for your device that includes this engine. Restart the server and reopen the app.")}</li>
         <li>${prepare ? t("Run the pull command below for conversion instructions.") : esc(t("Choose {0} in Models. If the files are missing, choose {1}.", m.name, load(p)))}</li>
         </ol></details>` : "")
-    + `${tip ? `<p>${remote || installed ? "" : `<strong>${t("Once it’s ready")}</strong> · `}${esc(tip)}</p>` : ""}<small>${t("License")} · ${license}</small>` + licenseUse(entry)
+    + `${tip ? `<p>${remote || installed ? "" : `<strong>${t("Once it’s ready")}</strong> · `}${esc(tip)}</p>` : ""}<small>${t("License")} · ${license}</small>` + (voiceLicense ? "" : licenseUse(entry))
     + `<h3>${t("Local commands")}</h3><small>${esc(facts.join(" · "))}</small>`
     + (remote || installed ? `<p>${esc(state)}</p>` : "")
     + ((p.available || other || p.missing_runner) && fileHint ? `<p>${esc(fileHint)}</p>` : "")
@@ -2870,15 +2873,18 @@ function setupModel() {
   const one = suggestion("speech");
   return one && one.fit !== "no" ? one.m : undefined;
 }
-// What the model's license allows, as the server says it, and the mark of one that is not for business use.
-const licenseText = m => {
-  const unknownVoice = m.id === "sano" && !inCloud(m.id) && sanoChosen() !== "amy" && !sanoVoice(sanoInventory ?? [], sanoChosen())?.license;
-  return unknownVoice ? "License unverified" : m.license_use;
+const licenseLabel = row => /^https:\/\//.test(row.license_url ?? "")
+  ? `<a href="${esc(row.license_url)}" target="_blank" rel="noopener noreferrer">${esc(row.license)}</a>`
+  : esc(row.license);
+const selectedSanoLicense = (m, remote = inCloud(m.id)) => {
+  if (m.id !== "sano" || remote) return "";
+  const voice = sanoChosen();
+  if (voice === "amy") return "";
+  const row = sanoVoice(sanoInventory ?? [], voice);
+  if (!row?.license) return esc(t("License unverified"));
+  return licenseLabel(row) + (row.license_scope ? ` · ${esc(row.license_scope)}` : "");
 };
-const licenseUse = (m, look = "dim") => {
-  const use = licenseText(m);
-  return use ? `<p class="${look}">${esc(t(use))}</p>` : "";
-};
+const licenseUse = (m, look = "dim") => m.license_use ? `<p class="${look}">${esc(t(m.license_use))}</p>` : "";
 const nonCommercialTag = m => m.license_terms === "noncommercial" ? ` <em class="tag">${t("Non-commercial")}</em>` : "";
 let setup = ""; // "first" while the screen of a new install is up, "asked" when it was opened from the hardware menu
 const anyHere = () => [...S.models.values()].some(m => m.pulled);
@@ -2946,14 +2952,15 @@ function setupChoice(one) {
   const {kind, m, p, fit} = one, key = jobOf(m.id, p), job = S.pulls[key], link = S.manifests[m.id]?.license_url;
   const task = `<p class="eyebrow">${TITLE[kind][0]}</p>`;
   if (fit === "no") return `<div class="card" data-kind="${kind}">${task}<p class="warn">${esc(verdict(one))}</p></div>`;
-  const license = link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
+  const voiceLicense = selectedSanoLicense(m);
+  const license = voiceLicense || (link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license));
   const action = active(job) ? `<p><b>${esc(t("Downloading {0}…", m.name))}</b></p><progress data-pull-of="${esc(key)}" value="${share(job)}" aria-label="${t("Download")}"></progress><p><span data-pull-of="${esc(key)}" data-percent>${percent(job)}</span> · <span data-pull-of="${esc(key)}">${got(job)}</span></p>
       <div class="chips"><button type="button" class="chip" id="setup-cancel-${kind}" data-cancel="${esc(key)}">${t("Cancel")}</button></div>`
     : has(m.id, p.id) ? `<p>${t("Downloaded")}</p><div class="chips">${setupButton("use", t("Use it"), "get", kind)}</div>`
     : `${job?.state === "failed" ? problem(pullProblem(job)) : ""}${short(m, p) ? `<p class="warn">${esc(short(m, p))}</p>` : ""}<div class="chips">${setupButton("download", esc(load(p, m.name)), "get", kind)}</div>`;
   return `<div class="card" data-kind="${kind}">${task}<h2>${esc(m.name)}</h2>
     ${p.download_bytes ? `<p class="dim">${t("Download size: {0}", size(p.download_bytes))}</p>` : ""}
-    <p>${t("License")}: ${license}</p>${licenseUse(m)}<p class="${fit === "fits" ? "fit" : "warn"}">${esc(verdict(one))}</p>${action}</div>`;
+    <p>${t("License")}: ${license}</p>${voiceLicense ? "" : licenseUse(m)}<p class="${fit === "fits" ? "fit" : "warn"}">${esc(verdict(one))}</p>${action}</div>`;
 }
 // One button for every suggestion that fits and is not too slow, against the free disk space.
 function setupAll(picks) {

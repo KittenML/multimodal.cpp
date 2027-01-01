@@ -255,10 +255,11 @@ console.log("PASS Sano inventory discards stale device responses");
 }
 
 // Sano cards expose pending reasons and allow only a supported voice to be selected or pulled.
+const licenseLabelSource = source.slice(source.indexOf("const licenseLabel ="), source.indexOf("const selectedSanoLicense ="));
 {
   const code = source.slice(source.indexOf("function sanoVoiceCard("), source.indexOf("// Preserve the open sheet", source.indexOf("function sanoVoiceCard(")));
   const S = {runOn: {sano: "cpu"}, sanoPullDevices: {}, pulls: {}};
-  const render = new Function("S", "sanoDevice", "sanoSupports", "sanoVoiceKey", "tagOf", "sanoChosen", "voicePreviewButton", "pulling", "active", "problem", "pullProblem", "glyph", "esc", "t", "TONES", code + "\nreturn sanoVoiceCard;")(
+  const render = new Function("S", "sanoDevice", "sanoSupports", "sanoVoiceKey", "tagOf", "sanoChosen", "voicePreviewButton", "pulling", "active", "problem", "pullProblem", "glyph", "esc", "t", "TONES", licenseLabelSource + code + "\nreturn sanoVoiceCard;")(
     S, () => "cpu", (row, device) => !device || row.devices?.includes(device.split(":")[0]), (key, voice) => voice === "amy" ? key : `${key} --voice ${voice}`, () => "f32", () => "amy", () => "PLAY", () => "PROGRESS", j => j?.state === "downloading", e => e.message, j => j.error, () => "GLYPH", String, (text, name) => text.replace("{0}", name), 5);
   const pending = render({id: "later", name: "Later", status: "pending", blocker: "Approval pending", devices: ["cpu"]}, 0);
   assert.match(pending, / disabled/); assert.match(pending, /Approval pending/); assert.doesNotMatch(pending, /data-sano-pull/);
@@ -288,27 +289,42 @@ console.log("PASS Sano voice cards gate pending and unsupported voices");
 }
 console.log("PASS Sano script voice and rate planning");
 
-// A selected Sano voice with unknown terms must not inherit the base model's commercial-use statement.
+// Selected alternate terms use the publisher's label, link and scope. Amy and Cloud use the base terms.
 {
-  const block = source.slice(source.indexOf('const licenseText ='), source.indexOf('const nonCommercialTag ='));
-  const render = new Function('inCloud', 'sanoChosen', 'sanoVoice', 'sanoInventory', 'esc', 't', `${block}\nreturn licenseUse;`);
-  const base = {id: 'sano', license_use: 'Free to use, also for business.'};
-  const run = (selected, rows, remote = false) => render(() => remote, () => selected, (all, id) => all.find(row => row.id === id), rows, x => x, x => x)(base);
-  assert.match(run('hfc', [{id: 'hfc', license: ''}]), /License unverified/);
-  assert.doesNotMatch(run('hfc', [{id: 'hfc', license: ''}]), /Free to use/);
-  assert.match(run('amy', []), /Free to use/);
-  assert.match(run('other', [{id: 'other', license: 'MIT'}]), /Free to use/);
-  assert.match(run('hfc', [], true), /Free to use/);
-}
+  const block = source.slice(source.indexOf("const licenseLabel ="), source.indexOf("const nonCommercialTag ="));
+  const render = new Function("inCloud", "sanoChosen", "sanoVoice", "sanoInventory", "esc", "t", `${block}\nreturn {selectedSanoLicense, licenseUse};`);
+  const base = {id: "sano", license_terms: "conditions", license_use: "Free to use, also for business."};
+  const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  const run = (selected, rows, remote = false) => render(() => remote, () => selected, (all, id) => all.find(row => row.id === id), rows, esc, x => x);
+  const voices = JSON.parse(readFileSync(new URL("../../models/catalog/sano.json", import.meta.url), "utf8")).voice_catalog;
+  for (const id of ["hfc", "id", "vi"]) assert.equal(run(id, voices).selectedSanoLicense(base), "License unverified");
+  assert.equal(run("id", null).selectedSanoLicense(base), "License unverified");
+  assert.equal(run("amy", voices).selectedSanoLicense(base), "");
+  assert.equal(run("hfc", voices, true).selectedSanoLicense(base), "");
+  assert.equal(run("amy", voices).licenseUse(base), `<p class="dim">${base.license_use}</p>`);
 
-// The dock uses the same selected-voice terms when only HFC is installed and the base is absent.
-{
-  const block = source.slice(source.indexOf('const licenseText ='), source.indexOf('const licenseUse ='));
-  const terms = new Function('inCloud', 'sanoChosen', 'sanoVoice', 'sanoInventory', `${block}\nreturn licenseText;`)(() => false, () => 'hfc', rows => rows[0], [{id:'hfc', license:''}]);
-  const dock = source.slice(source.indexOf('function drawDock('), source.indexOf('function sanoVoiceCard('));
-  assert.match(dock, /!has\(m\.id, p\.id\).*licenseText\(model\)/);
-  assert.equal(terms({id:'sano', license_use:'Free to use, also for business.'}), 'License unverified');
+  const ace = voices.find(row => row.id === "ace-nano"), terms = run("ace-nano", voices).selectedSanoLicense(base);
+  assert.equal(terms, `<a href="${ace.license_url}" target="_blank" rel="noopener noreferrer">${ace.license}</a>`);
+  const scoped = {...ace, license_url: "javascript:unsafe()", license_scope: "Teacher & <distilled> attribution"};
+  assert.equal(run("ace-nano", [scoped]).selectedSanoLicense(base), `${ace.license} · Teacher &#38; &#60;distilled&#62; attribution`);
+
+  const start = source.indexOf("  const voiceLicense = selectedSanoLicense(model, remote);");
+  const dock = source.slice(start, source.indexOf("  const hint =", start));
+  const notice = new Function("model", "m", "p", "remote", "has", "selectedSanoLicense", "esc", "t", `${dock}\nreturn license;`);
+  const dockNotice = (id, selectedPulled, basePulled, remote = false) => {
+    const inventory = voices.map(row => row.id === id ? {...row, pulled: selectedPulled} : row);
+    return notice(base, base, {id: "f32"}, remote, () => basePulled,
+      run(id, inventory, remote).selectedSanoLicense, esc, x => x);
+  };
+  assert.equal(dockNotice("hfc", true, false), "License unverified");
+  assert.equal(dockNotice("hfc", false, true), "License unverified");
+  assert.equal(dockNotice("hfc", true, true), "License unverified");
+  assert.equal(dockNotice("ace-nano", false, true), terms);
+  assert.equal(dockNotice("amy", false, false), base.license_use);
+  assert.equal(dockNotice("amy", true, true), "");
+  assert.equal(dockNotice("hfc", false, false, true), "");
 }
+console.log("PASS Selected Sano license labels, links, and scopes");
 
 // A cold Sano model can enter the existing voice picker without pulling Amy.
 {
