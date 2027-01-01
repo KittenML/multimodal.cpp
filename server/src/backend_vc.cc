@@ -331,6 +331,12 @@ class VcBackend final : public Backend {
   }
 
   Error start_tts(const TtsParams& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    // VoxCPM2 can only redo a runaway answer that it has not sent, so it streams when the request asks for that.
+    if (plugin_ == "voxcpm2" && p.stream && !p.stream_asked && p.stream_format != "sse") {
+      TtsParams whole = p;
+      whole.stream = false;
+      return start_tts(whole, std::move(sink), handle);
+    }
     Error e = start_speech(p, std::move(sink), handle);
     if (e.http == 400) e.param = speech_refused_field(e.param, e.message, p.sampler, p.control);
     return e;

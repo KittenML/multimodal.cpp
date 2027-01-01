@@ -305,7 +305,7 @@ class Instance final : public vc::ModelInstance {
             rate > 192000 || pcm.size() > static_cast<size_t>(rate) * kMaxReferenceSeconds)
           return Status::Error(MM_ERR_INVALID_INPUT, "the reference must be a PCM WAV of at most 60 seconds and 6 MB",
                                "reference_audio_b64");
-        job.reference = vc::resample(pcm, rate, kEncodeRate);
+        job.reference = vc::resample_hq(pcm, rate, kEncodeRate);
         if (job.reference.size() < kEncodeRate / 10)
           return Status::Error(MM_ERR_INVALID_INPUT, "the reference must be at least 0.1 s", "reference_audio_b64");
         audio = true;
@@ -549,7 +549,9 @@ class Instance final : public vc::ModelInstance {
     }
     // Not a server error: the same request would stop at the same place again.
     if (const std::string error = cut(s); !error.empty())
-      done(*s.job, Status::Error(MM_ERR_INVALID_INPUT, error, "max_new_tokens"));
+      done(*s.job, Status::Error(MM_ERR_INVALID_INPUT, error,
+                                 error.find("ratio_threshold") != std::string::npos ? "retry_badcase_ratio_threshold"
+                                 : error.find("model context") != std::string::npos ? "input" : "max_new_tokens"));
     else
       done(*s.job, Status::Ok());
   }
