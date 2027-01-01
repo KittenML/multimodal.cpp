@@ -303,6 +303,16 @@ def read_png(path):
     return width, height, rows
 
 
+def write_png(path, width, height, pixel):
+    """An 8-bit RGB PNG; `pixel(x, y)` gives the three bytes of one point."""
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    rows = b"".join(b"\0" + bytes(v for x in range(width) for v in pixel(x, y)) for y in range(height))
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def is_red(r, g, b):
     return r > 60 and r > 1.3 * g and r > 1.3 * b
 
@@ -1056,6 +1066,17 @@ class Checker:
                 check(len(said["a"]) == 1 and len(said["b"]) == 1 and said["a"] != said["b"],
                       f"two voices were told apart as {said}")
             return "two speakers, each turn right", measured
+        if kind == "upscale":  # a shaded red ball on white, small enough that a processor upscales it in seconds
+            photo = self.out / "upscale-input.png"
+            write_png(photo, 160, 120, lambda x, y: (230 - x // 4, 30, 30) if (x - 80) ** 2 + (y - 60) ** 2 < 1600
+                      else (240, 240, 240))
+            output, measured = self.request(model, precision, device, [str(photo)], self.output_name("png"))
+            with keeping(measured):
+                width, height, rows = read_png(output)
+                scale = 2 if "x2" in model else 4
+                detail = check_picture(width, height, rows)
+                check((width, height) == (160 * scale, 120 * scale), f"{width}x{height} from 160x120")
+                return detail, measured
         options = self.options.image_args if kind == "image" else self.options.video_args
         extra = shlex.split(options) if options is not None else \
             ([] if device != "cpu" else ["--size", "512x512"] if kind == "image" else

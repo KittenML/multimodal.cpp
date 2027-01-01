@@ -29,6 +29,7 @@ jobs:
           name: cpu-release
       - run: cmake --preset cpu
       - run: cmake --build --preset cpu --parallel 4
+      - run: ccache --show-stats --verbose
       - run: python3 -m unittest tests.test_sano_pack_to_gguf
       - run: python3 verify/models.py --selftest
       - run: ctest --preset cpu -j 4 -E "$SKIP_TESTS"
@@ -49,7 +50,7 @@ jobs:
       - run: |
           for program in mm_serve_fake_runner mm_cpu_tests; do cmp build/{cpu,stub}/bin/$program; done
           ctest --test-dir build/stub --output-on-failure -j 4 \
-            -E '^(mm_cpu_tests_|mm_serve_|multimodal_(download|list|routes)$)'
+            -E '^(mm_cpu_tests_|mm_serve_|multimodal_(download|download_retries|list|routes)$)'
 
   windows-cpu:
     runs-on: windows-2022
@@ -58,6 +59,12 @@ jobs:
         with: {fetch-depth: 2}  # for kernel-tests
       - uses: ./.github/actions/kernel-tests
       - uses: ./.github/actions/windows-vcpkg
-      - run: cmake --preset windows-cpu -DCMAKE_TOOLCHAIN_FILE="$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"
-      - run: cmake --build --preset windows-cpu --parallel 2
+      - uses: ./.github/actions/ccache
+        with:
+          name: windows-cpu
+      - run: >-
+          cmake --preset windows-cpu -DCMAKE_TOOLCHAIN_FILE="$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"
+          -DCMAKE_VS_GLOBALS="$env:MM_VS_CCACHE"
+      - run: cmake --build --preset windows-cpu --parallel 4
+      - run: ccache --show-stats --verbose
       - run: ctest --preset windows-cpu -j 4 -E "$env:SKIP_TESTS"

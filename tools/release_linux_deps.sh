@@ -24,10 +24,6 @@ apt=("${elevate[@]}" apt-get)
 # The GPU libraries come from the vendor's apt repository: the build images have it, a computer with only the toolkit
 # may not. Say so before anything is installed.
 case "${MULTIMODAL_BACKEND:-cpu}" in
-  cuda)
-    vendor_package=libcudnn9-dev-cuda-12=9.8.0.87-1
-    vendor_hint="add NVIDIA's CUDA apt repository (\"deb (network)\" at https://developer.nvidia.com/cuda-downloads); only the turbo engine needs cuDNN, so for the others leave MULTIMODAL_BACKEND unset"
-    ;;
   rocm)
     vendor_package=rocblas-dev=5.2.0.70204-93~24.04
     vendor_hint="add AMD's ROCm 7.2.4 apt repository (https://rocm.docs.amd.com)"
@@ -72,10 +68,6 @@ case "${MULTIMODAL_BACKEND:-cpu}" in
   rocm)
     "${apt[@]}" install -y --no-install-recommends \
       hipblas-dev hipblaslt-dev rocblas-dev=5.2.0.70204-93~24.04 rocrand-dev hipcub-dev rocm-cmake
-    ;;
-  cuda)
-    "${apt[@]}" install -y --no-install-recommends \
-      libcudnn9-cuda-12=9.8.0.87-1 libcudnn9-dev-cuda-12=9.8.0.87-1
     ;;
 esac
 "${apt[@]}" clean

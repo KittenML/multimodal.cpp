@@ -252,15 +252,15 @@ __device__ __forceinline__ void norm_rope64(const bf16_t* src, const bf16_t* nw,
 
 template <int MODE>
 __global__ void __launch_bounds__(128) k_attn_bb(bf16_t* qkv, const int* slot_of, const int* pos_of, int layer,
-                                                 const bf16_t* qn, const bf16_t* kn, bf16_t* kc, bf16_t* vc,
+                                                 const bf16_t* qn, const bf16_t* kn, uint8_t* const* history,
                                                  int max_pos, bf16_t* out, const float* cst, float eps) {
   const int m = blockIdx.x, g = blockIdx.y;
   const int lane = threadIdx.x & 31, wv = threadIdx.x >> 5;
   const int slot = slot_of[m], pos = pos_of[m];
   bf16_t* row = qkv + static_cast<size_t>(m) * kQKV;
-  const size_t head_base = ((static_cast<size_t>(slot) * kL + layer) * kNKV + g) * static_cast<size_t>(max_pos) * kHD;
-  bf16_t* kh = kc + head_base;
-  bf16_t* vh = vc + head_base;
+  const size_t head_base = (static_cast<size_t>(layer) * kNKV + g) * max_pos * kHD;
+  bf16_t* kh = reinterpret_cast<bf16_t*>(history[slot]) + head_base;
+  bf16_t* vh = kh + static_cast<size_t>(kL) * kNKV * max_pos * kHD;
   __shared__ float qs[3][kHD];
   __shared__ float wm[4][3], wl[4][3], wo[4][3][kHD];
   if constexpr (MODE != 2) {
@@ -666,17 +666,17 @@ hipError_t rmsnorm(hipStream_t s, const bf16_t* x, int ldx, const bf16_t* w, bf1
 }
 
 hipError_t attn_backbone(hipStream_t s, bf16_t* qkv, int m, const int* slot_of, const int* pos_of, int layer,
-                         const bf16_t* qn, const bf16_t* kn, bf16_t* kc, bf16_t* vc, int max_pos, bf16_t* out,
+                         const bf16_t* qn, const bf16_t* kn, uint8_t* const* history, int max_pos, bf16_t* out,
                          const float* cs, int mode, float eps) {
   dim3 grid(m, kNKV), block(128);
   if (mode == 0)
-    hipLaunchKernelGGL(k_attn_bb<0>, grid, block, 0, s, qkv, slot_of, pos_of, layer, qn, kn, kc, vc, max_pos, out,
+    hipLaunchKernelGGL(k_attn_bb<0>, grid, block, 0, s, qkv, slot_of, pos_of, layer, qn, kn, history, max_pos, out,
                        cs, eps);
   else if (mode == 1)
-    hipLaunchKernelGGL(k_attn_bb<1>, grid, block, 0, s, qkv, slot_of, pos_of, layer, qn, kn, kc, vc, max_pos, out,
+    hipLaunchKernelGGL(k_attn_bb<1>, grid, block, 0, s, qkv, slot_of, pos_of, layer, qn, kn, history, max_pos, out,
                        cs, eps);
   else
-    hipLaunchKernelGGL(k_attn_bb<2>, grid, block, 0, s, qkv, slot_of, pos_of, layer, qn, kn, kc, vc, max_pos, out,
+    hipLaunchKernelGGL(k_attn_bb<2>, grid, block, 0, s, qkv, slot_of, pos_of, layer, qn, kn, history, max_pos, out,
                        cs, eps);
   return hipGetLastError();
 }

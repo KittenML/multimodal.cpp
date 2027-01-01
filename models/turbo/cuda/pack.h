@@ -37,6 +37,8 @@ class Pack {
   const float* dev(const std::string& name) const;
   // Device copy of the raw bytes of any tensor (e.g. the GGUF's Q8_0 blocks, "t3.h.N.<w>.q8"); thread-safe.
   const uint8_t* dev_raw(const std::string& name) const;
+  // Free a tensor's materialised host copy once the caller has uploaded it (dev() does this itself).
+  void drop_host(const std::string& name) const;
   size_t device_bytes() const { return dev_bytes_; }
   const std::string& meta_json() const { return meta_; }
   const std::string& path() const { return path_; }
@@ -57,7 +59,6 @@ class Pack {
   mutable std::map<std::string, std::vector<uint8_t>> owned_;
   mutable std::recursive_mutex lazy_mu_;
   void load_gguf();
-  void drop_owned(const std::string& name) const;
   mutable std::mutex mu_;
   mutable std::map<std::string, float*> dev_;
   mutable size_t dev_bytes_ = 0;
