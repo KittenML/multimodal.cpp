@@ -167,7 +167,7 @@ multimodal run kokoro "Hello" -o hello.wav
 | `kitten-asr` | Kitten ASR |
 | `kokoro` | Kokoro |
 | `whisper` | Whisper base, small, large-v3 and large-v3 turbo |
-| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux, macOS, Android and Windows packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization, pyannote Community-1 and WeSpeaker ResNet34-LM (Linux, macOS, Android and Windows packages and the iPhone framework) |
+| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux, macOS, Android and Windows packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization, pyannote Community-1 and WeSpeaker ResNet34-LM (Linux, macOS, Android and Windows packages and the iPhone framework). Qwen3-ForcedAligner (the same packages; on a GPU, Metal, and CUDA and ROCm under Linux x86-64) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
 | `image` | Qwen Image 2.1, FLUX.3 Image Klein, Ideogram 4.6 dev, MiniMax-H3-Image; FLUX.2 Klein, Z-Image Turbo and Qwen Image 2.1 Turbo (Linux, Windows, Android and macOS packages); Real-ESRGAN (Linux, Windows CPU, Android and macOS packages) |
@@ -314,9 +314,10 @@ uv pip install -p qwentts.cpp/.venv gguf==0.19.0 safetensors numpy==1.26.4 huggi
 # The converter drops the merge rules that begin with "#", so text with "#" is tokenized unlike the publisher.
 sed -i.bak 's/if ln and not ln.startswith("#")\]/if ln and not ln.startswith("#version")]/' qwentts.cpp/convert.py
 qwentts.cpp/.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-Base --revision fd4b254389122332181a7c3db7f27e918eec64e3 --local-dir qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-Base
+qwentts.cpp/.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice --revision 0c0e3051f131929182e2c023b9537f8b1c68adfe --local-dir qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-CustomVoice
 qwentts.cpp/.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign --revision 5ecdb67327fd37bb2e042aab12ff7391903235d3 --local-dir qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-VoiceDesign
 (cd qwentts.cpp && .venv/bin/python convert.py)
-for model in base voicedesign; do
+for model in base customvoice voicedesign; do
   f32=qwentts.cpp/models/qwen-talker-1.7b-$model-F32.gguf
   name=qwen3-tts-12hz-1.7b-$model-talker
   cp $f32 $name-f32.gguf

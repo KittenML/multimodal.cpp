@@ -373,7 +373,7 @@ cohere-asr|kitten2|tinyasr)
   cmake -S "$S/cohere-ggml" -B "$out/b-cohere-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/cohere-ggml"
   cmake --build "$out/b-cohere-ggml" --target install --parallel "$J"
-  models='stub;cohere_asr;moonshine_asr;nemotron_asr;ast_audioset;wespeaker;nemotron_diar;pyannote;zonos3;pokka_mini'; args=("-DCMAKE_PREFIX_PATH=$out/sdk/cohere-ggml"); libs=()
+  models='stub;cohere_asr;moonshine_asr;nemotron_asr;ast_audioset;wespeaker;nemotron_diar;pyannote;zonos3;pokka_mini;qwen3_aligner'; args=("-DCMAKE_PREFIX_PATH=$out/sdk/cohere-ggml"); libs=()
   if [[ $route == tinyasr ]]; then models='stub;tinyasr'; fi
   if [[ $route == kitten2 ]]; then
     cmake -S "$repo/models/kitten_tts/kt2n/text_deps" -B "$out/b-kt2n-text" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release \
