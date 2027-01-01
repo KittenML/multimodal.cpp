@@ -3530,6 +3530,13 @@ def ws_frame(stream):
     return head[0] & 0x0F, payload
 
 
+def ws_reply(stream):
+    """The next message of a session, past the note that its model is busy: the session before it may not have left yet."""
+    while (message := json.loads(ws_frame(stream)[1])).get("type") == "session.waiting":
+        pass
+    return message
+
+
 def ws_send(conn, opcode, payload):
     mask, size = b"test", len(payload)
     masked = bytes(byte ^ mask[i % len(mask)] for i, byte in enumerate(payload))
@@ -3575,8 +3582,8 @@ def websocket_deferred(router):
             assert not router.starts(model), "WebSocket handshake started an unselected runner"
             ws_send(conn, 1, json.dumps(message).encode())
             message.get("session", message)["model"] = RUNNERS[model]
-            opcode, payload = ws_frame(stream)
-            assert opcode == 1 and json.loads(payload) == message, (opcode, payload)
+            echoed = ws_reply(stream)
+            assert echoed == message, echoed
     with ws_connect(router, f"{ASR}/stream") as (conn, stream):
         ws_frame(stream)
         ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "nope"}}).encode())
@@ -3588,7 +3595,7 @@ def websocket_deferred(router):
         with ws_connect(router, f"{ASR}/stream") as (conn, stream):
             ws_frame(stream)
             ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "indic-conformer-nemo-hi", **named}}).encode())
-            session = json.loads(ws_frame(stream)[1])["session"]
+            session = ws_reply(stream)["session"]
             assert session == {"model": RUNNERS["whisper"], "language": language}, session
     # An OpenAI Realtime client names the model deep in its session settings, and its message goes on unchanged.
     update = {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
@@ -3599,7 +3606,7 @@ def websocket_deferred(router):
             created = json.loads(ws_frame(stream)[1])
             assert (created["type"], created["session"]["type"]) == ("session.created", "transcription"), created
             ws_send(conn, 1, json.dumps(message).encode())
-            assert json.loads(ws_frame(stream)[1]) == message
+            assert ws_reply(stream) == message
     with ws_connect(router, "/v1/realtime") as (conn, stream):
         ws_frame(stream)
         ws_send(conn, 1, json.dumps({"type": "session.update", "session": {"type": "transcription"}}).encode())
@@ -4211,9 +4218,9 @@ def devices(router):
     with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
         ws_frame(stream)
         ws_send(conn, 1, json.dumps({"type": "speech.create", "model": VOICE, "device": "cpu"}).encode())
-        assert json.loads(ws_frame(stream)[1]) == {"type": "speech.create", "model": RUNNERS[VOICE]}
+        assert ws_reply(stream) == {"type": "speech.create", "model": RUNNERS[VOICE]}
     with ws_connect(router, f"{SPEECH}/stream?model=test-voice&device=cpu") as (conn, stream):
-        assert "device" not in json.loads(ws_frame(stream)[1])["target"]
+        assert "device" not in ws_reply(stream)["target"]
     assert len(router.starts(VOICE)) == 3, "a request loaded another copy"
 
     for unknown in ("cuda:7", "rocm:0", "iphone", "gpu", 1):
@@ -6114,12 +6121,12 @@ def speech_fields(router):
     with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
         ws_frame(stream)
         ws_send(conn, 1, json.dumps({"type": "speech.create", "model": "omnivoice", "input": "Hi.", "instructions": "female"}).encode())
-        message = json.loads(ws_frame(stream)[1])
+        message = ws_reply(stream)
         assert message["control"] == {"instruct": "female"} and "instructions" not in message, message
     with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
         ws_frame(stream)
         ws_send(conn, 1, json.dumps({"type": "speech.create", "model": "omnivoice", "input": "Hi.", "instructions": 5}).encode())
-        error = json.loads(ws_frame(stream)[1])["error"]
+        error = ws_reply(stream)["error"]
         assert error["param"] == "instructions", error
 
 
