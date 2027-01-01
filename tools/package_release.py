@@ -94,11 +94,13 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["backend"] == "rocm":
         patches += [ROOT / "tools" / name for name in (
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
-            "image_ggml_hip_wmma.patch", "ggml_cuda_sr_ops.patch")]
+            "image_ggml_hip_wmma.patch", "ggml_cuda_sr_ops.patch",
+            "ggml_cuda_birefnet.patch")]
     if variables["backend"] == "cuda":
         patches += [ROOT / "tools" / name for name in (
             "ggml_cuda_f16_sums.patch", "ggml_cuda_conv2d_f32.patch", "ggml_cuda_attention_f32.patch",
-            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_graph_part.patch", "ggml_cuda_mul_mat_f.patch", "ggml_cuda_sr_ops.patch")]
+            "ggml_cuda_exact_q.patch", "ggml_cuda_dit_ops.patch", "ggml_cuda_graph_part.patch", "ggml_cuda_mul_mat_f.patch", "ggml_cuda_sr_ops.patch",
+            "ggml_cuda_birefnet.patch")]
         if sys.platform.startswith("linux"):
             # An opt-in F32 fused attention kernel that takes a mask; only the diarization model asks for it. Not
             # applied on Windows yet, where that model's exact attention runs as separate matrix multiplies.
@@ -139,6 +141,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_bf16_linear.patch")
         # Short Q4_K and Q8_0 projections in the denoiser can use smaller tensor tiles.
         patches.append(ROOT / "tools" / "ggml_metal_half_tile.patch")
+        # BiRefNet's sampling op.
+        patches.append(ROOT / "tools" / "ggml_metal_birefnet.patch")
     if sys.platform == "win32":
         # Clang builds ggml-cpu.dll: its matrix kernels align their stack.
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
@@ -1173,13 +1177,15 @@ def package(args):
         silero.mkdir(parents=True)
         shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
         # Header libraries compiled into the CLI and the runners, and code translated from umap-learn and hdbscan
-        # (and, in Metal's attention kernel, adapted from PyTorch and MLX).
+        # (and, in Metal's attention kernel, adapted from PyTorch and MLX), BiRefNet and the part of Eigen it uses.
         for name, notice in (("umap-learn", ROOT / "packaging" / "licenses" / "umap-learn.txt"),
                              ("hdbscan", ROOT / "packaging" / "licenses" / "hdbscan.txt"),
                              ("pyannote", ROOT / "packaging" / "licenses" / "pyannote.txt"),
                              ("pytorch", ROOT / "packaging" / "licenses" / "pytorch.txt"),
                              ("mlx", ROOT / "packaging" / "licenses" / "mlx.txt"),
                              ("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
+                             ("birefnet", ROOT / "packaging" / "licenses" / "birefnet.txt"),
+                             ("eigen", ROOT / "packaging" / "licenses" / "eigen.txt"),
                              ("cpp-httplib", ROOT / "models" / "sano" / "hip" / "third_party" / "httplib" / "LICENSE")):
             (stage / "share" / "licenses" / name).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(notice, stage / "share" / "licenses" / name / "LICENSE")

@@ -36,6 +36,7 @@ These models run on Metal.
 | Speaker embedding | WeSpeaker ResNet34-LM |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
+| Background removal | BiRefNet Lite |
 | Upscaling | Real-ESRGAN |
 | Sound classification | AST AudioSet |
 

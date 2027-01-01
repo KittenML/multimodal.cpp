@@ -381,6 +381,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #stage>button{display:block;padding:0;max-width:100%;border-radius:9px;cursor:zoom-in}
 #stage :is(img,video,canvas){display:block;max-width:100%;max-height:clamp(260px,calc(100dvh - 440px),580px);border-radius:9px}
 #stage video{background:#000}
+:is(#stage,#tiles) img.clear{background:repeating-conic-gradient(#8885 0 25%,#fff0 0 50%) 0 0/16px 16px}
 #stage .clip-controls{display:flex;flex-wrap:wrap;align-items:center;gap:4px;width:100%;max-width:720px;font-size:13px;font-variant-numeric:tabular-nums}
 #stage .clip-controls input{flex-basis:100%;cursor:pointer}
 #stage .clip-controls button{display:grid;place-items:center;flex:0 0 36px;border-radius:9px}

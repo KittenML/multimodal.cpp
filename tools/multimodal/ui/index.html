@@ -72,8 +72,11 @@
 <div id="transcribe-microphone"></div>
 </section>
 <div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div class="chips" id="held" data-for="transcription" hidden></div><div id="refs" data-for="image video upscale" hidden></div><textarea id="text" data-for="speech image video" rows="3" autocomplete="off"></textarea></div>
+<div class="chips">
+<label class="chip upscaling" id="cutout-add" hidden><span data-i18n>Remove a background</span><input type="file" id="cutout-files" accept="image/*" multiple></label>
 <label class="chip upscaling" id="upscale-add" hidden><span data-i18n>Upscale a file</span><input type="file" id="upscale-files" accept="image/*,video/*,.mkv,.ts,.flv,.avi,.m4v,.tif,.tiff" multiple></label>
 <a class="chip upscaling" id="upscale-back" href="#images" hidden data-i18n>Back to the prompt</a>
+</div>
 <p class="words" id="cast" hidden></p>
 <details class="words" id="tags" hidden><summary data-i18n>Emotions and sounds</summary><div class="chips"></div></details>
 <p class="words" id="unknown-tags" role="status" hidden></p>

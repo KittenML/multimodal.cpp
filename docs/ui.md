@@ -165,6 +165,12 @@ On **Images** or **Video**, press **Upscale** under a finished result, or add yo
 - [Real-ESRGAN](models/real-esrgan.md) explains the models and the settings.
 - **File type**, in the settings, chooses the format of a picture. A video comes out as MP4.
 
+## Remove a background
+
+On **Images**, press **Remove background** under a finished picture, or add your own with **Remove a background**. Then press **Generate**. Each picture gets its own result, and **Back to the prompt** returns to the model you had.
+
+- [BiRefNet Lite](models/birefnet.md) is the model that does it.
+
 ## Models
 
 ![The Models screen with downloaded models, their sizes and licences](ui/models.png)

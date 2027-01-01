@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, fileName, giveBack, grow, has, hashOf, icon, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, list, loadPictures, manifest, moveToCloud, missing, note, onDevice, openHash, params, placed, precisionOf, problem, quote, said, screenOf, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, WORDLESS, amend, S, TONES, api, base64, choose, clock, curl, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, fileName, giveBack, grow, has, hashOf, icon, imagesWith, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, list, loadPictures, manifest, moveToCloud, missing, note, onDevice, openHash, params, placed, precisionOf, problem, quote, said, screenOf, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -35,15 +35,17 @@ const ORDER = ["image", "mask", "end_image", "audio", "video"]; // the server li
 const isSound = input => input.types.includes("wav"), isFilm = input => input.types.includes("mp4");
 // The server says where its engine can change a part of a video.
 const changesVideo = m => !inCloud(m.id) && !!precisionOf(m.id)?.changes_video;
-const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main && (!isFilm(input) || changesVideo(m))).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
+// Background removal takes no words. Its picture is the main input, and each added picture is cut out on its own.
+export const cutsOut = m => !!m?.features?.background_removal;
+const most = (m, role) => cutsOut(m) ? Infinity : m.inputs[role].max_items ?? 1;
+const roles = m => Object.entries(m.inputs).filter(([, input]) => (!input.main || cutsOut(m)) && (!isFilm(input) || changesVideo(m))).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
 // A video to change is used alone: it hides the other places, and they hide its place.
 const filled = (m, film) => roles(m).find(([role, input]) => isFilm(input) === film && S[S.kind].refs[role]?.length)?.[0];
 export const source = m => S[S.kind].refs[filled(m, true)]?.[0];
 const offered = m => { const film = filled(m, true); return roles(m).filter(([, input]) => isFilm(input) ? film || !filled(m, false) : !film); };
 // Attached files that this model does not take where it runs. They stay in sight, and no request leaves one out.
 const unused = m => Object.entries(S[S.kind].refs).flatMap(([role, list]) => {
-  const most = offered(m).some(([name]) => name === role) ? m.inputs[role].max_items ?? 1 : 0;
-  return list.map((ref, i) => [role, ref, i]).slice(most);
+  return list.map((ref, i) => [role, ref, i]).slice(offered(m).some(([name]) => name === role) ? most(m, role) : 0);
 });
 const cannotUse = (m, [, ref]) => ({message: t("With these settings, {0} cannot be used.", ref.name),
   hint: source(m) ? t("A video to change is used without other files.") : ref.film && Object.values(m.inputs).some(isFilm) ? t("Changing a video needs an NVIDIA graphics card and Linux.") : t("Remove it, or choose another model.")});
@@ -96,7 +98,7 @@ const canPreview = (m, there) => !there && m.kind === S.kind &&
     : ["flux-2-klein-4b", "flux-3-image-klein", "z-image-turbo", "qwen-image-2.1", "qwen-image-2.1-turbo"]).includes(m.id)
   && !Object.values(S[S.kind].refs).some(list => list.length);
 function takeShape(m, ratio) { // of a picture; S.before keeps what the model had
-  if (m.params.width.default === undefined && !value(m, "width")) return; // the model takes its size from the picture
+  if (!m.params.width || m.params.width.default === undefined && !value(m, "width")) return; // the model takes its size from the picture
   const was = sizedBy(m) ?? {width: S.values[m.id]?.width, height: S.values[m.id]?.height};
   const [width, height] = sizeFor(m, ratio);
   set(m, {width, height});
@@ -110,6 +112,7 @@ function giveShapeBack(m) { // no picture is left, also after a reload: unless a
 export const ltr = text => `\u2066${text}\u2069`; // or Arabic shows 768 x 448 as 448 x 768
 const howMany = m => S.values[m.id]?.count ?? 1; // pictures from one press
 export function drawShapes(m) {
+  if (cutsOut(m)) return ""; // what comes out has the size of what went in
   if (m.kind === "upscale") return ""; // the input gives the shape
   const film = source(m);
   if (film) {
@@ -144,6 +147,11 @@ export async function pickModel(id) {
   const at = S[S.models.get(id).kind], before = S.manifests[at.model];
   const ratio = pictured(S.models.get(id).kind) && value(before, "width") / value(before, "height");
   await choose(id);
+  // Back from a remover to a model with words: its pictures are back, and the remover's go.
+  if (at.kept && at.model === id && !WORDLESS.includes(id)) {
+    for (const ref of Object.values(at.refs).flat()) if (ref.url) URL.revokeObjectURL(ref.url);
+    [at.refs, at.kept] = [at.kept, null];
+  }
   if (ratio && at.model === id) { takeShape(S.manifests[id], ratio); drawBox(); }
 }
 export function setPreview(enabled) { previews[S.kind].enabled = Boolean(enabled); }
@@ -176,9 +184,9 @@ export function drawRefs(m) {
   // A picture made here has its button beside it, also where the lines wrap.
   const shot = (role, ref, i, off = "") => ref.saved ? `<div class="made">${tile(role, ref, i, off)}<button type="button" class="chip" id="use-settings-${i}" data-act="use-settings" data-i="${i}" aria-label="${esc(`${t("Use its settings")}: ${ref.name}`)}">${t("Use its settings")}</button></div>` : tile(role, ref, i, off);
   $("#refs").innerHTML = offered(m).map(([role, input]) => {
-    const have = refs[role] ?? [], most = input.max_items ?? 1, name = slot(S.kind, role, input);
-    return have.slice(0, most).map((ref, i) => shot(role, ref, i)).join("")
-      + (have.length < most ? `<label class="shot">${icon(isFilm(input) ? "video" : isSound(input) ? "speech" : "image")}<span>${name}</span><input type="file" data-ref="${role}" aria-label="${name}" accept="${isFilm(input) ? "video/*,.mkv" : isSound(input) ? "audio/*,video/*" : "image/*"}" ${most > 1 ? "multiple" : ""}></label>` : "");
+    const have = refs[role] ?? [], room = most(m, role), name = slot(S.kind, role, input);
+    return have.slice(0, room).map((ref, i) => shot(role, ref, i)).join("")
+      + (have.length < room ? `<label class="shot">${icon(isFilm(input) ? "video" : isSound(input) ? "speech" : "image")}<span>${name}</span><input type="file" data-ref="${role}" aria-label="${name}" accept="${isFilm(input) ? "video/*,.mkv" : isSound(input) ? "audio/*,video/*" : "image/*"}" ${room > 1 ? "multiple" : ""}></label>` : "");
   }).join("") + left.map(([role, ref, i]) => shot(role, ref, i, " off")).join("")
     + left.slice(0, 1).map(file => { const {message, hint} = cannotUse(m, file); return `<p class="dim">${esc(message)} ${esc(hint)}</p>`; }).join("");
 }
@@ -339,17 +347,17 @@ export async function addRefs(files, role) {
       const change = isFilm(m.inputs[to]);
       if (filled(m, !change)) throw {message: t("A video to change is used without other files."), hint: t("Remove what is there, then add the file again.")};
       if (change && file.size > MOST) throw {message: t("This video is too large."), hint: t("It can have up to 18 MB. Make it shorter or smaller, then add it again.")};
-      const most = m.inputs[to].max_items ?? 1, ref = {name: file.name || t("Picture"), blob: file};
+      const room = most(m, to), ref = {name: file.name || t("Picture"), blob: file};
       const list = at.refs[to] ??= [];
       // One new file may replace the one that is there. The rest of a drop may not.
-      if (list.length >= most && (most > 1 || file !== files[0])) {
-        const all = role ? most : fits.reduce((sum, [name, input]) => sum + (name === "mask" ? 0 : input.max_items ?? 1), 0);
+      if (list.length >= room && (room > 1 || file !== files[0])) {
+        const all = role ? room : fits.reduce((sum, [name, input]) => sum + (name === "mask" ? 0 : input.max_items ?? 1), 0);
         if (!stale()) at.problem = {message: all > 1 ? t("This model takes up to {0} pictures.", all) : t("This model takes one file of this kind."), hint: t("The others were not added.")};
         continue; // a file of another kind may still have its place
       }
-      if (most === 1 && latest.get(list) > order) continue;
-      if (most === 1) latest.set(list, order);
-      stale = () => at.refs[to] !== list || (most === 1 && latest.get(list) !== order);
+      if (room === 1 && latest.get(list) > order) continue;
+      if (room === 1) latest.set(list, order);
+      stale = () => at.refs[to] !== list || (room === 1 && latest.get(list) !== order);
       if (change) {
         await filmed(ref, m);
         if (stale()) { if (ref.url) URL.revokeObjectURL(ref.url); continue; }
@@ -359,6 +367,7 @@ export async function addRefs(files, role) {
         if (stale()) continue;
       } else {
         const image = await drawn(file), ratio = image.width / image.height;
+        Object.assign(ref, {width: image.width, height: image.height});
         image.close?.();
         if (stale()) continue;
         // A picture made here, worked from with the seed that made it, comes out almost unchanged.
@@ -373,7 +382,7 @@ export async function addRefs(files, role) {
         }
         ref.url = URL.createObjectURL(file);
       }
-      if (list.length >= most) unref(kind, to, most - 1);
+      if (list.length >= room) unref(kind, to, room - 1);
       list.push(ref);
     }
   } catch (error) { if (!stale()) at.problem = error.message ? error : {message: String(error), hint: ""}; }
@@ -448,9 +457,37 @@ export function sameDraftAfterDownload() {
 }
 const sentEncoder = take => take.text_encoder ? {text_encoder: take.text_encoder} : {};
 const chance = () => Math.floor(Math.random() * 2 ** 31);
+// Every picture is a result of its own.
+function cutOut(m) {
+  const at = S.image, pictures = at.refs.image ?? [], [left] = unused(m);
+  if (!pictures.length) return $("#refs input")?.click();
+  at.problem = null;
+  if (left) {
+    at.problem = cannotUse(m, left);
+    drawBox();
+    return $("#refs .off button").focus();
+  }
+  const there = inCloud(m.id), set = params(m);
+  for (const ref of pictures)
+    add({kind: "image", cutout: true, text: ref.name, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...set}, there), values: {...S.values[m.id]}, refs: {image: [ref]}, format: "png", width: ref.width, height: ref.height});
+}
+// The route of the model takes the file itself: a PNG or a JPEG goes unchanged, and may be as large as curl may send.
+// It reads no other kind, so what else the browser reads goes as a PNG of the same size.
+async function upload(take) {
+  const form = new FormData(), [{blob, name}] = take.refs.image;
+  for (const [field, v] of Object.entries({model: take.key, ...sentDevice(take), ...take.set, stream: true})) form.append(field, v);
+  let picture = blob;
+  if (!/^image\/(png|jpeg)$/.test(blob.type)) {
+    const image = await drawn(blob);
+    picture = await cut(image, image.width, image.height, image.width, image.height).convertToBlob({type: "image/png"});
+  }
+  form.append("image", picture, name);
+  return form;
+}
 export async function create() {
   if (S.kind === "upscale") return upscaleAll();
   const {kind} = S, at = S[kind], text = $("#text").value.trim(), m = S.manifests[at.model];
+  if (cutsOut(m)) return cutOut(m);
   if (!text) return $("#text").focus();
   at.problem = null;
   const there = inCloud(m.id); // before the pictures are prepared: the model may be moved meanwhile
@@ -530,9 +567,10 @@ async function work() {
   let snapshot = replay, response, terminal, last;
   try {
     const m = replay && !take.cloud ? null : await manifest(take.model); // Cloud's request is built from the model each time
-    const fields = replay || made ? null
+    const fields = replay || made || take.cutout ? null
       : {model: take.key, ...sentDevice(take), ...sentEncoder(take), prompt: take.text, params: {...take.set, stream: true}};
-    const roles = made ? [] : replay?.roles ?? Object.entries(take.refs).map(([role, list]) =>
+    const own = take.cutout && !take.cloud; // its request is made of the take
+    const roles = own || made ? [] : replay?.roles ?? Object.entries(take.refs).map(([role, list]) =>
       ({role, multiple: m.inputs[role].max_items > 1, blobs: list.map(ref => ref.blob)}));
     if (!replay && !made && (take.kind === "image" || !take.cloud)) snapshot = {settings: JSON.stringify(fields), roles};
     const inputs = {};
@@ -542,9 +580,10 @@ async function work() {
     }
     if (made) await asked, response = await upscaleRequest(take, m, job.stop.signal);
     else if (take.cloud) {
-      const [path, body] = cloudRequest(m, {prompt: take.text, params: {...take.set, stream: true}, inputs});
+      const [path, body] = cloudRequest(m, {prompt: take.cutout ? undefined : take.text, params: {...take.set, stream: true}, inputs});
       response = await cloudFetch(path, {body, signal: job.stop.signal, take});
-    } else await asked, response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
+    } else if (own) await asked, response = await api("/v1/images/edits", {body: await upload(take), signal: job.stop.signal});
+    else await asked, response = await api("/v1/generate", {body: {...(snapshot ? JSON.parse(snapshot.settings) : fields), ...previewTakes.has(take) && {preview: true}, inputs}, signal: job.stop.signal});
     for await (const event of eventsOf(response)) {
       if (event.error) {
         if (event.type === "error") terminal = event.error;
@@ -588,7 +627,7 @@ async function work() {
       if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
       drop(take);
     }
-    if (!made) giveBack(take.kind, take.text);
+    if (!take.cutout && !made) giveBack(take.kind, take.text);
     if (!cancelled) S[take.kind].problem = take.kind === "image" && response && !terminal && !last?.b64_json && !["runner_unavailable", "runner_out_of_memory"].includes(error.code)
       ? {message: t("The picture outcome is unknown."), hint: t("The connection ended without a result or a confirmed generation error.")}
       : take.refs.video && /too large|longer than/.test(error.message) ? tooLong() // the engine names settings that a video to change hides
@@ -665,6 +704,7 @@ function state(take) {
   if (!now.steps) {
     if (take.cloud) return cloud.status?.state === "starting" ? t("Cloud is starting, {0}", elapsed) : t("Waiting for a free GPU, {0}", elapsed);
     if (isLoading(now)) return t("Loading the model, {0}", elapsed);
+    if (take.cutout) return t("Removing the background, {0}", elapsed);
     if (take.kind === "upscale") return t("Upscaling, {0}", elapsed);
     if (now.cold === undefined) return t("Starting, {0}", elapsed);
     return Object.keys(take.refs).length ? t("Reading the prompt and your files, {0}", elapsed) : t("Reading the prompt, {0}", elapsed);
@@ -683,7 +723,8 @@ function tell() {
   for (const other of queue) for (const el of document.querySelectorAll(`[data-of="${other.id}"]:not(progress)`)) el.textContent = state(other);
 }
 const waiting = take => `<progress data-of="${take.id}" value="${now?.take === take ? now.step / (now.steps ?? 1) : 0}" aria-label="${t("Progress")}"></progress>`;
-const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : failed.has(take) ? t("Failed") : waiting(take);
+const squares = take => take.cutout && !take.set.mask_only ? ' class="clear"' : "";
+const inside = take => take.thumb ? `<img${squares(take)} src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : failed.has(take) ? t("Failed") : waiting(take);
 function tile(take) {
   const el = document.createElement("li");
   el.id = "t-" + take.id;
@@ -924,7 +965,7 @@ function showExample(el, kind, position) {
 }
 export async function drawStage(fresh) {
   const take = current(), el = $("#stage"), url = shown, focus = el.contains(document.activeElement);
-  if (!take) { if (examples[S.kind]) showExample(el, S.kind); else el.replaceChildren(); }
+  if (!take) { if (examples[S.kind] && !(S.kind === "image" && cutsOut(S.manifests[S.model]))) showExample(el, S.kind); else el.replaceChildren(); }
   else if (failed.has(take)) el.innerHTML = `<p id="picture-failure" role="status" tabindex="-1">${esc(failed.get(take).message)}</p><p>${esc(take.text)}</p><div class="chips"><button type="button" class="chip" data-tool="retry" aria-describedby="picture-failure">${t("Retry")}</button><button type="button" class="chip" data-tool="dismiss-failure">${t("Dismiss")}</button></div>`;
   else if (!take.done) {
     const side = previewTakes.has(take) ? 1024 : undefined; // FLUX.2 with automatic size and no reference
@@ -936,7 +977,7 @@ export async function drawStage(fresh) {
     if (!file) { revealRetry.delete(take); el.innerHTML = `<p>${t("This one is no longer in the browser.")}</p>`; missing(take, t("This one is no longer in the browser.")); }
     else {
       shown = data ? "" : URL.createObjectURL(file);
-      el.innerHTML = isClip(take) ? `<video controls loop playsinline></video>` : take.format === "tiff" ? `<p>${t("This browser cannot show a TIFF. Save the file instead.")}</p>` : `<button type="button" data-tool="large" title="${t("Full screen")}"><img src="${shown}" alt="${esc(take.text)}"></button>`;
+      el.innerHTML = isClip(take) ? `<video controls loop playsinline></video>` : take.format === "tiff" ? `<p>${t("This browser cannot show a TIFF. Save the file instead.")}</p>` : `<button type="button" data-tool="large" title="${t("Full screen")}"><img${squares(take)} src="${shown}" alt="${esc(take.text)}"></button>`;
       const film = $("video", el);
       if (revealRetry.delete(take)) (film ?? $("img", el))?.addEventListener(film ? "loadedmetadata" : "load", () => revealRetryFocus(take), {once: true});
       if (film) {
@@ -950,16 +991,24 @@ export async function drawStage(fresh) {
   if (focus) $("#picture-failure,button:not([hidden]),video", el)?.focus({preventScroll: true}); // never from Cancel onto Retry
   if (url && url !== shown) URL.revokeObjectURL(url);
 }
-export const pictureTools = take => (take.kind === "upscale" ? tool("again", t("Upscale again")) + tool("edit", t("Change the settings")) : tool("again", t("Make another")) + tool("edit", t("Change the prompt")))
+// A cutout made again would be the same, so it offers its settings in place of another one.
+export const pictureTools = take => take.cutout
+  ? tool("edit", t("Change the settings")) + (take.set.mask_only ? "" : tool("video", t("Make a video from it")))
+    + tool("save", esc(t("Save {0}", take.format.toUpperCase())))
+  : (take.kind === "upscale" ? tool("again", t("Upscale again")) + tool("edit", t("Change the settings")) : tool("again", t("Make another")) + tool("edit", t("Change the prompt")))
   + (take.kind === "image" || take.kind === "upscale" && !take.film ? tool("image", t("Use as a reference")) + tool("video", t("Make a video from it")) : take.kind === "video" ? tool("next", t("Continue from the last frame")) : "")
+  + (canCut(take) ? `<button type="button" class="chip" id="tool-cutout" data-tool="cutout">${icon("cutout")}<span>${t("Remove background")}</span></button>` : "")
   + (list("upscale").length ? `<button type="button" class="chip" id="tool-upscale" data-tool="upscale">${icon("upscale")}<span>${t("Upscale")}</span></button>` : "") + tool("save", esc(t("Save {0}", take.format.toUpperCase())));
 export const pictureFacts = take => [take.name, take.kind === "video" && silentVideo(take) && t("No audio"), take.width && ltr(`${take.width} x ${take.height}`), take.seconds && t("{0} s long", take.seconds.toFixed(1)), take.set.steps && t("{0} steps", take.set.steps), take.set.seed !== undefined && t("seed {0}", take.set.seed), take.took && t("made in {0} s", (take.took / 1000).toFixed(1))].filter(Boolean).join(", ");
+
+// Whether background removal is offered under a result: a still picture, and a model that removes backgrounds.
+const canCut = take => (take.kind === "image" || take.kind === "upscale" && !take.film) && list("image").some(m => WORDLESS.includes(m.id));
 
 // Returns nothing where the common tools of every result do the work.
 const start = (kind, blob, name, media) => { // from a result
   for (const role of ["image", "video"]) S[kind].refs[role]?.slice().forEach(() => unref(kind, role, 0));
   openHash(hashOf(kind, media));
-  return addRefs([new File([blob], name, {type: blob.type || "image/png"})], "image").then(() => $(kind === "upscale" ? "#go" : "#text")?.focus());
+  return addRefs([new File([blob], name, {type: blob.type || "image/png"})], "image").then(() => $($("#text").hidden ? "#go" : "#text")?.focus());
 };
 export function usePicture(take, name) {
   if (name === "select" && failed.has(take)) {
@@ -988,17 +1037,18 @@ export function usePicture(take, name) {
   } else if (name === "cancel") {
     if (failed.has(take)) return true;
     retrying.delete(take);
-    if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); if (take.kind !== "upscale") giveBack(take.kind, take.text); drawQueue(); }
+    if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); if (!take.cutout && take.kind !== "upscale") giveBack(take.kind, take.text); drawQueue(); }
   } else if (name === "again") {
     if (take.cloud && !cloud.opened) note(t("Open KittenML Cloud from the model list first."));
     else if (!S.models.has(take.model) || !take.cloud && !has(take.model, take.key.split(":")[1], take.text_encoder ?? "")) note(t("Download that model again first."));
     else { moveToCloud(take); add({...take, thumb: null, took: 0, set: take.kind === "upscale" ? {...take.set} : {...take.set, seed: chance()}}); }
   } else if (name === "edit") edit(take);
   else if (name === "large") { if (document.fullscreenElement) document.exitFullscreen(); else $("#stage").requestFullscreen?.(); }
-  else if (["image", "video", "next", "upscale", "save"].includes(name)) soundOf(take).then(async file => {
-    if (name === "save") download(file, take.kind === "upscale" ? `${take.text.replace(/\.[^.]*$/, "").slice(0, 40)}-upscaled` : take.text.slice(0, 40), take.format);
+  else if (["image", "video", "next", "upscale", "cutout", "save"].includes(name)) soundOf(take).then(async file => {
+    if (name === "save") download(file, take.cutout ? `${take.text.replace(/\.[^.]*$/, "").slice(0, 40)}-${take.set.mask_only ? "mask" : "cutout"}` : take.kind === "upscale" ? `${take.text.replace(/\.[^.]*$/, "").slice(0, 40)}-upscaled` : take.text.slice(0, 40), take.format);
     else if (name === "upscale") await start("upscale", file, fileName((take.kind === "upscale" ? take.text.replace(/\.[^.]*$/, "") : take.text).slice(0, 40), take.format), screenOf(take));
     else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
+    else if (name === "cutout") await imagesWith(list("image").find(m => WORDLESS.includes(m.id)).id, [new File([file], fileName((take.kind === "upscale" ? take.text.replace(/\.[^.]*$/, "") : take.text).slice(0, 40), take.format), {type: file.type || "image/png"})]);
     else await start(name, file, "picture.png");
   }).catch(() => missing(take, t("This one is no longer in the browser.")));
   else return;
@@ -1016,6 +1066,7 @@ async function edit(take) {
   // A size that came from a picture goes back when the picture does, as it did when the result was made.
   if (take.before) S.before[take.model] = {now: `${take.set.width}x${take.set.height}`, was: take.before}; else delete S.before[take.model];
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
+  if (!take.cutout) at.kept = null; // this result's own files stand, not ones that waited
   await loadPictures(take); // the form must not hold a stored picture: writing the record again takes it away
   // The files to upscale are added as before: that gives each its look, where a browser has one.
   if (take.kind === "upscale") await addSources(take.refs.image.map(ref => new File([ref.blob], ref.name, {type: ref.blob.type})));
@@ -1023,12 +1074,20 @@ async function edit(take) {
     : take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
   where(take.model, !!take.cloud);
   if (await choose(take.model) === false) return;
-  if (take.kind !== "upscale") $("#text").value = take.text;
+  if (!take.cutout && take.kind !== "upscale") $("#text").value = take.text;
   grow();
   drawBox();
-  $(take.kind === "upscale" ? "#go" : "#text")?.focus();
+  $(take.cutout || take.kind === "upscale" ? "#go" : "#text")?.focus();
+}
+function cutoutCommand(take, view) {
+  const [{name}] = take.refs.image, {device} = sentDevice(take), out = `${name.replace(/\.[^.]*$/, "")}-${take.set.mask_only ? "mask" : "cutout"}.png`;
+  const settings = Object.entries(take.set);
+  if (view === "Command") return ["multimodal run", take.key, quote(name), ...device ? [`--device ${device}`] : [], ...take.offload ? [`--offload ${take.offload}`] : [], ...settings.map(([field, v]) => `--set ${field}=${v}`), "-o", quote(out)].join(" ");
+  const file = /[,;"]/.test(name) ? `image=@"${name.replace(/["\\]/g, "\\$&")}"` : `image=@${name}`; // as curl reads a form
+  return [`${curl()} ${location.origin}/v1/images/edits`, `-F model=${quote(take.key)}`, ...device ? [`-F device=${device}`] : [], ...settings.map(([field, v]) => `-F ${field}=${v}`), `-F ${quote(file)}`].join(" ");
 }
 export function pictureCommand(take, m, view) {
+  if (take.cutout) return cutoutCommand(take, view);
   if (take.kind === "upscale") return upscaleCommand(take, m, view);
   // The terminal fills in what is left out: some defaults go by its hardware, and with output_resolution it leaves out the size.
   const usual = (name, v = take.set[name]) => name !== "seed" && v === m.params[name].default && !Object.values(m.params[name].$backend ?? {}).some(own => "default" in own);

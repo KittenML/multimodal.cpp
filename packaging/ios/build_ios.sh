@@ -398,6 +398,9 @@ image)
   # Real-ESRGAN's convolutions, as internal ops.
   git -C "$S/media-ggml" apply --reverse --check "$repo/tools/ggml_metal_sr_ops.patch" 2>/dev/null ||
     git -C "$S/media-ggml" apply "$repo/tools/ggml_metal_sr_ops.patch"
+  # BiRefNet's sampling op.
+  grep -q birefnet_sample "$S/media-ggml/src/ggml-metal/ggml-metal-device.m" ||
+    git -C "$S/media-ggml" apply "$repo/tools/ggml_metal_birefnet.patch"
   P="$out/sdk/media"
   cmake -S "$S/media-ggml" -B "$out/b-media-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$P"

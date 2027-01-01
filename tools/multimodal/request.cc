@@ -295,6 +295,8 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     }
 
     const bool speech = model.kind == "speech";
+    // An image model without a prompt input (background removal) has its picture as the main input, sent as a file.
+    const bool wordless = model.kind == "image" && !model.inputs.contains("prompt");
     const bool upscale = model.route == "/v1/images/upscale";  // its main input is a picture or a video; no prompt
     if (upscale) {
         const auto path = inputs.at(main).get<std::string>();
@@ -303,7 +305,10 @@ httplib::Request build_request(const Model& model, const json& params, const jso
         fields[video ? "video" : "image"] = vc::base64(read_input_file(path, video ? max_recording_mb : max_request_mb));
         fields["output_format"] = format;
     }
-    else fields[speech ? "input" : "prompt"] = main.empty() ? prompt : read_input_file(inputs.at(main).get<std::string>());
+    else if (!wordless)
+        fields[speech ? "input" : "prompt"] = main.empty() ? prompt : read_input_file(inputs.at(main).get<std::string>());
+    else if (!prompt.empty())
+        fields["prompt"] = prompt;  // refused by the server, not dropped
     fields["response_format"] = speech ? format : "b64_json";
     if (speech) {
         const auto& input = fields["input"].get_ref<const std::string&>();
@@ -318,7 +323,7 @@ httplib::Request build_request(const Model& model, const json& params, const jso
         if (count > 1) fields["n"] = count;
     }
     for (const auto& [role, path] : inputs.items()) {
-        if (role == main) continue;
+        if (role == main && !wordless) continue;
         const auto field = input_field(model, role);
         if (path.is_array() && field == "image" && model.kind == "image") {
             fields[field] = json::array();

@@ -634,6 +634,16 @@ std::string Host::sole_media_model(std::string_view task) const {
   return name;
 }
 
+bool Host::takes_prompt(const std::string& model) const {
+  const auto it = models_.find(model);
+  return it == models_.end() || it->second->backend->takes_prompt();
+}
+
+bool Host::keeps_picture(const std::string& model) const {
+  const auto it = models_.find(model);
+  return it != models_.end() && it->second->backend->keeps_picture();
+}
+
 Error Host::submit_media(MediaParams&& p, std::string_view task, std::shared_ptr<Sink> sink, uint64_t* id) {
   auto it = models_.find(p.model);
   if (it != models_.end() && it->second->backend->kind() != task)

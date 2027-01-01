@@ -31,6 +31,7 @@ QwenImage21Reference decode_rgba(const std::string& bytes) {
   const std::unique_ptr<png_image, decltype(&png_image_free)> release(&image, &png_image_free);
   // Pillow's convert("RGB") drops alpha without compositing, so read straight RGBA and ignore A.
   image.format = PNG_FORMAT_RGBA;
+  image.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;  // 16-bit with no gamma chunk is sRGB, not linear light
   QwenImage21Reference result{{int(image.width), int(image.height)}, std::vector<uint8_t>(PNG_IMAGE_SIZE(image))};
   if (!png_image_finish_read(&image, nullptr, result.rgba.data(), 0, nullptr)) throw std::invalid_argument(image.message);
   for (size_t i = 3; i < result.rgba.size(); i += 4) result.rgba[i] = 255;

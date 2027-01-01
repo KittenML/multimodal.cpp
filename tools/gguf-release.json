@@ -7,6 +7,8 @@
     "AST-AudioSet-GGUF/ast-audioset-f16.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
     "AST-AudioSet-GGUF/ast-audioset-f32.gguf": "ea380ffa163a4e86704ecb910c92f81ddd49f55c",
     "AST-AudioSet-GGUF/ast-audioset-q8_0.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
+    "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": "a262667f06c87054b0c3f6df8b58dc9468ef1140",
+    "BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf": "a262667f06c87054b0c3f6df8b58dc9468ef1140",
     "Chatterbox-Turbo-GGUF/LICENSE.perth": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
     "Chatterbox-Turbo-GGUF/chatterbox-turbo-clone-f32.gguf": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf": "0bb06f5ae252388b1efd17fd6a532d2d289924ea",
@@ -252,6 +254,8 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf"
   },
   "sha256": {
+    "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": "298b367af4687b3067a7b47e8ff9c61ffe0839aa58a451a3b060f55866ca0594",
+    "BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf": "825b8f186b5ad8a35ffea00692053a4062ad98c72548c73b649040c4c569856d",
     "Ideogram-4.6-dev-GGUF/LICENSE.md": "e964eeed3f8830082eb447afb4353a17969d3463da6c6cb8fad8737551957597",
     "Ideogram-4.6-dev-GGUF/NOTICE-text-encoder.txt": "3921e69b5604451753c76524072c26f869fdd96f19b023df3cf947498928bdec",
     "Ideogram-4.6-dev-GGUF/Notice": "e60774727ccf92a4e075c28fbb60cc3f8ef661216d81596a4eea18b1d8580b2e",
@@ -667,6 +671,8 @@
     "Pyannote-Community-1-GGUF/pyannote-community-1-f32.gguf": "b7f46baabcb3548849b3b35c14d0f1be0d7af01ecca011031976b42f5eb7d2d4"
   },
   "sizes": {
+    "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": 90506048,
+    "BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf": 179352064,
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
     "Ideogram-4.6-dev-GGUF/NOTICE-text-encoder.txt": 273,
     "Ideogram-4.6-dev-GGUF/Notice": 433,

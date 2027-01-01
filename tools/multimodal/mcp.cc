@@ -58,6 +58,11 @@ const std::vector<Tool>& tools() {
   return list;
 }
 
+// make_image starts from a description, so a model that takes none (background removal) is not one of its models.
+bool serves(const Tool& tool, const Model& model) {
+  return std::string_view(tool.kind) != "image" || model.inputs.contains("prompt");
+}
+
 // The downloaded models of one kind, or of all, each with its downloaded precisions.
 std::vector<std::pair<const Model*, std::vector<std::string>>> downloaded(const Catalog& catalog, const fs::path& home,
                                                                           const fs::path& files, std::string_view kind) {
@@ -78,7 +83,8 @@ json tool_list(const Catalog& catalog, const fs::path& home, const fs::path& fil
                             {"inputSchema", {{"type", "object"}, {"properties", json::object()}}}}});
   for (const auto& tool : tools()) {
     json fields = tool.fields, names = json::array();
-    for (const auto& [model, tags] : downloaded(catalog, home, files, tool.kind)) names.push_back(model->id);
+    for (const auto& [model, tags] : downloaded(catalog, home, files, tool.kind))
+      if (serves(tool, *model)) names.push_back(model->id);
     fields["model"] = field("string", "The model to use. Leave it out for the first downloaded one that can do this.");
     if (!names.empty()) fields["model"]["enum"] = std::move(names);
     fields["settings"] = field("object", "Settings of the model, such as {\"seed\": 1}. list_models shows their names.");
@@ -144,6 +150,7 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   const auto* chosen_model = catalog.find(name.substr(0, colon));
   const auto pull = "the user can download it with: multimodal pull " + name;
   const auto found = std::find_if(ready.begin(), ready.end(), [&](const auto& entry) {
+    if (!serves(tool, *entry.first)) return false;
     if (!name.empty()) return entry.first == chosen_model;
     // A sound classifier, a speaker embedding and a diarizer write down no words.
     const auto& features = entry.first->features;
@@ -157,6 +164,9 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   if (found == ready.end()) {
     if (chosen_model && chosen_model->kind != tool.kind)
       throw CliError(1, name + " is a model for " + chosen_model->kind, "list_models shows what each model is for");
+    if (chosen_model && !serves(tool, *chosen_model))
+      throw CliError(1, chosen_model->id + " takes no description, so " + tool.name + " cannot run it",
+                     "the user can run it with: multimodal run " + chosen_model->id + " photo.jpg");
     if (chosen_model) throw CliError(1, name + " is not a downloaded model for " + tool.name, pull);
     throw CliError(1, name.empty() ? std::string("no model for ") + tool.name + " is downloaded" : "no model named '" + name + "'",
                    "the user can see all models with: multimodal list --all");

@@ -42,6 +42,8 @@ inline media::QwenImage21Reference decode_picture(const std::string& bytes) {
   const std::unique_ptr<png_image, decltype(&png_image_free)> release(&image, &png_image_free);
   if (image.width == 0 || image.height == 0 || uint64_t(image.width) * image.height > 64'000'000)
     throw std::invalid_argument("expected a picture of at most 64 megapixels");
+  // A 16-bit PNG that names no gamma holds sRGB values. libpng alone takes them for linear light and brightens them.
+  image.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;
   image.format = PNG_FORMAT_RGBA;
   media::QwenImage21Reference picture{{int(image.width), int(image.height)}, std::vector<uint8_t>(PNG_IMAGE_SIZE(image))};
   if (!png_image_finish_read(&image, nullptr, picture.rgba.data(), 0, nullptr)) throw std::invalid_argument(image.message);

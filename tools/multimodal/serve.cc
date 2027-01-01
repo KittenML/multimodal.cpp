@@ -1558,7 +1558,7 @@ json image_form(const httplib::Request& request, bool masks) {
                                           "min_generation_area", "output_resolution", "prompt_upsampling", "boxes",
                                           "flow_shift", "sigmas", "stream", "output_compression",
                                           "max_sequence_length", "embed_settings", "strength",
-                                          "mu", "std", "alpha", "snapback"};
+                                          "mu", "std", "alpha", "snapback", "mask_only"};
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
@@ -2096,6 +2096,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         forward.load = load_options(model, fields);
         return forward;
     }
+    const bool wordless = model.kind == "image" && !model.inputs.contains("prompt");
     if (model.kind == "upscale") {  // a picture or a video, and no prompt
         if (!fields.contains("image")) invalid_proxy_input("a picture or video is required", "send inputs.image", "inputs");
         if (video_bytes(fields["image"].get_ref<const std::string&>())) {
@@ -2105,7 +2106,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             target = "/v1/videos/upscale";
         }
     }
-    else if (!fields.contains(text_field) || fields[text_field] == "")
+    else if (!wordless && (!fields.contains(text_field) || fields[text_field] == ""))
         invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input", "prompt");
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
