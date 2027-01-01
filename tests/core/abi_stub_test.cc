@@ -361,10 +361,13 @@ TEST(sessions) {
   CHECK(mm_tts_session_commit(e, s, &err) == MM_OK);
   CHECK(mm_tts_session_append(e, s, "two", 3, &err) == MM_OK);
   CHECK(mm_tts_session_done(e, s, &err) == MM_OK);
-  CHECK(mm_tts_session_append(e, s, "x", 1, &err) == MM_ERR_INPUT_ALREADY_CLOSED);
+  // The stub can finish and retire the session before this append reaches it.
+  const int32_t after_close = mm_tts_session_append(e, s, "x", 1, &err);
+  CHECK(after_close == MM_ERR_INPUT_ALREADY_CLOSED || after_close == MM_ERR_INVALID_HANDLE);
   CHECK(mm_tts_session_commit(e, 12345, &err) == MM_ERR_INVALID_HANDLE);
   Result r = wait_poll(e, s);
   CHECK(r.status == MM_OK && r.phrase_done == 2 && r.bytes.size() == 7 * 1200 * 2 && r.seq_ok);
+  CHECK(mm_tts_session_append(e, s, "x", 1, &err) == MM_ERR_INVALID_HANDLE);
   mm_engine_destroy(e);
 }
 
