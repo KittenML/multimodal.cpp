@@ -1,4 +1,5 @@
-"""A client that asks for speech over a WebSocket and stops reading is turned away, and the server goes on."""
+"""Verify that the server drops slow speech readers and lets an active HTTP reader finish a large response."""
+import http.client
 import json
 import socket
 import subprocess
@@ -16,7 +17,9 @@ def main(server):
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "server.json"
         config.write_text(json.dumps({"engines": {"default": {"device_kind": "cpu"}},
-                                      "models": [{"name": "stub-tts", "backend": "multimodal"}]}))
+                                      "models": [{"name": "stub-tts", "backend": "multimodal"},
+                                                 {"name": "burst", "backend": "tone", "rtf": 0,
+                                                  "chunk_ms": 180_000, "ms_per_char": 182_000}]}))
         process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port),
                                     "--max-buffered-mb", "1"])
         try:
@@ -29,6 +32,7 @@ def main(server):
             for _ in range(3):
                 check(port)
                 assert process.poll() is None, "the server ended"
+            check_http(port)
         finally:
             process.terminate()
             process.wait(timeout=10)
@@ -37,6 +41,37 @@ def main(server):
 def turned_away(port):
     lines = urlopen(f"http://127.0.0.1:{port}/metrics", timeout=10).read().decode().splitlines()
     return sum(float(line.split()[-1]) for line in lines if 'reason="slow_reader"' in line)
+
+
+def check_http(port):
+    before = turned_away(port)
+    body = {"model": "burst", "input": "a", "response_format": "pcm", "stream": True}
+    headers = {"Content-Type": "application/json"}
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    try:
+        client.connect()
+        client.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65_536)
+        client.request("POST", "/v1/audio/speech", json.dumps(body), headers)
+        response = client.getresponse()
+        assert response.status == 200
+        assert len(response.read()) == 182 * 24_000 * 2  # a large callback followed by a short one
+        assert turned_away(port) == before
+    finally:
+        client.close()
+
+    stalled = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    try:
+        stalled.connect()
+        stalled.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65_536)
+        stalled.request("POST", "/v1/audio/speech", json.dumps({**body, "input": "aaa"}), headers)
+        for _ in range(200):
+            if turned_away(port) > before:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("the stalled HTTP reader was not dropped")
+    finally:
+        stalled.close()
 
 
 def check(port):

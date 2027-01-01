@@ -247,6 +247,8 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   double audio_s_ = 0;
   std::deque<std::string> outq_;
   size_t outq_bytes_ = 0;
+  // Positions in outq_ (in bytes) of the one large audio callback exempt from the slow-reader limit.
+  size_t large_audio_start_ = 0, large_audio_end_ = 0;
   std::array<char, 1024> watch_buf_{};
   net::steady_timer stall_;
   net::steady_timer deadline_;
@@ -1714,8 +1716,9 @@ void HttpSession::emit_audio(std::string&& b) {
     return deliver_done(MM_ERR_INTERNAL, vc::Error::make(MM_ERR_INTERNAL, 500, "invalid_pcm",
                                                          "backend PCM framing is invalid").to_json());
   }
-  // A slow reader: stop the engine work, drop the connection. `b` does not count, because one answer can be larger.
-  if (outq_bytes_ > srv_.opt.max_buffered) {
+  // One audio callback can exceed the limit, so count only the other queued bytes while it drains.
+  const size_t large_audio_bytes = large_audio_end_ - large_audio_start_;
+  if (outq_bytes_ - large_audio_bytes > srv_.opt.max_buffered) {
     srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
     cancel_backend(0);
     log_done(499, "slow_reader");
@@ -1727,6 +1730,7 @@ void HttpSession::emit_audio(std::string&& b) {
     t_first_ = vc::now_ns();
     srv_.m.ttfb.at(vc::lbl({{"model", model_}, {"route", route_}})).observe((t_first_ - t0_) / 1e9);
   }
+  const size_t queued_before_audio = outq_bytes_;
   bytes_ += int64_t(b.size());
   if (benchmark_rate_ != 0) {
     // A non-streaming model may deliver hours of PCM in one callback. Keep NDJSON lines bounded for clients.
@@ -1738,6 +1742,10 @@ void HttpSession::emit_audio(std::string&& b) {
     enqueue(chunk("data: " + json{{"type", "speech.audio.delta"}, {"audio", vc::base64(b)}}.dump() + "\n\n"));
   else  // one write may take write_stall_s, so a slow reader gets a large answer in pieces
     for (size_t at = 0; at < b.size(); at += 1 << 20) enqueue(chunk(b.substr(at, 1 << 20)));
+  if (!large_audio_end_ && outq_bytes_ - queued_before_audio > srv_.opt.max_buffered) {
+    large_audio_start_ = queued_before_audio;
+    large_audio_end_ = outq_bytes_;
+  }
 }
 
 void HttpSession::deliver_event(const json& ev) {
@@ -2075,6 +2083,8 @@ void HttpSession::write_next() {
     self->bytes_ += 0;
     self->srv_.m.bytes_out.at(vc::lbl({{"route", self->route_}})).fetch_add(n);
     self->outq_bytes_ -= self->outq_.front().size();
+    self->large_audio_start_ -= std::min(self->large_audio_start_, n);
+    self->large_audio_end_ -= std::min(self->large_audio_end_, n);
     self->outq_.pop_front();
     self->write_next();
   });
