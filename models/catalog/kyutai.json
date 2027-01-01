@@ -47,7 +47,8 @@
         "revision": "f65439609986c392cb12df63938abcc550c3fb15",
         "dtype": "bf16-storage+fp32",
         "quant": "none",
-        "default_voice": "0a67"
+        "default_voice": "0a67",
+        "max_chunk_chars": 4000
       }
     }
   },
