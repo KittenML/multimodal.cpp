@@ -19,7 +19,7 @@ Object.assign(globalThis, {
   grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, isLoading: () => false, onDevice: (m, p) => p, problem: error => error.message, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, needs, paintPreview, pickModel, pickSize, pictureCommand, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));
+const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, needs, paintPreview, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -312,6 +312,111 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
   assert.equal(finalSeen, true);
   assert.equal(kept, beforeKeep + 1);
   assert.equal(S.takes.at(-1).done, true);
+}
+
+// Background removal takes no words: every added picture is a result of its own, and its file goes as it is.
+{
+  const cut = manifest("birefnet-lite"), sent = [], before = {...globalThis};
+  // It is never the model that a screen starts with or suggests.
+  assert.ok(JSON.parse(app.match(/const WORDLESS = (\[[^\]]*\])/)[1]).includes(cut.id));
+  Object.assign(globalThis, {inCloud: () => false, sentDevice: () => ({device: "cuda:0"}), params: m => S.values[m.id]?.mask_only ? {mask_only: true} : {}, placed: (m, set) => ({name: m.name, set}), keyOf: id => id,
+    quote: text => /^[\w.:-]+$/.test(text) ? text : `'${text}'`, curl: () => "curl", location: {origin: "http://127.0.0.1:8080"}, tool: name => name + " ",
+    $: query => query === "#stage canvas" || query === "img" ? null : element, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name]?.default ?? "", createImageBitmap: async () => ({width: 300, height: 200}), manifest: async () => cut, keep: async () => {}, select() {},
+    api: async (path, {body}) => { sent.push([path, body]); return {}; }, eventsOf: async function* () { yield {b64_json: "AA=="}; },
+    OffscreenCanvas: class { getContext() { return {drawImage() {}}; } async convertToBlob({type}) { return new Blob(["redrawn"], {type}); } }});
+  S.manifests[cut.id] = cut;
+  S.models.set(cut.id, cut);
+  Object.assign(S, {kind: "image", takes: [], values: {}, before: {}, runOn: {}, image: {model: cut.id, refs: {}, on: null}});
+  drawRefs(cut);
+  assert.match(element.innerHTML, /data-ref="image"[^>]* accept="image\/\*" multiple/);
+  assert.equal(drawShapes(cut), "");
+  await addRefs([new File(["one"], "my dog.jpg", {type: "image/jpeg"}), new File(["two"], "cat.png", {type: "image/png"})]);
+  assert.equal(S.image.problem, null);
+  element.value = "words left from another model";
+  await create();
+  await new Promise(done => setTimeout(done, 20));
+  assert.deepEqual(S.takes.map(take => [take.text, take.done, take.set]), [["my dog.jpg", true, {}], ["cat.png", true, {}]]);
+  assert.deepEqual(sent.map(([path]) => path), ["/v1/images/edits", "/v1/images/edits"]);
+  const form = sent[0][1];
+  assert.deepEqual([...form.keys()], ["model", "device", "stream", "image"]);
+  assert.deepEqual([form.get("image").name, await form.get("image").text()], ["my dog.jpg", "one"]);
+  assert.equal(element.value, "words left from another model");
+  S.values[cut.id] = {mask_only: true};
+  await create(); // the pictures stay attached
+  await new Promise(done => setTimeout(done, 20));
+  assert.equal(sent.at(-1)[1].get("mask_only"), "true");
+  const [mask, whole] = [S.takes.at(-1), S.takes[0]];
+  assert.equal(pictureCommand(mask, cut, "Command"), "multimodal run birefnet-lite cat.png --device cuda:0 --set mask_only=true -o cat-mask.png");
+  assert.equal(pictureCommand(whole, cut, "Command"), "multimodal run birefnet-lite 'my dog.jpg' --device cuda:0 -o 'my dog-cutout.png'");
+  assert.equal(pictureCommand(mask, cut, "API"), "curl http://127.0.0.1:8080/v1/images/edits -F model=birefnet-lite -F device=cuda:0 -F mask_only=true -F 'image=@cat.png'");
+  assert.deepEqual([pictureTools(whole), pictureTools(mask)], ["edit video save ", "edit save "]);
+  // A still picture made any other way offers it, while a model that removes backgrounds is there.
+  Object.assign(globalThis, {WORDLESS: [cut.id], list: kind => [...S.models.values()].filter(m => m.kind === kind)});
+  const offers = take => /data-tool="cutout"/.test(pictureTools({format: "png", set: {}, ...take}));
+  assert.deepEqual([offers({kind: "image"}), offers({kind: "upscale"}), offers({kind: "upscale", film: true}), offers({kind: "video"})], [true, true, false, false]);
+  S.models.delete(cut.id);
+  assert.equal(offers({kind: "image"}), false);
+  S.models.set(cut.id, cut);
+  delete globalThis.list;
+  delete globalThis.WORDLESS;
+  assert.doesNotMatch(pictureFacts(whole), /seed/);
+  // The route reads PNG and JPEG only: what else the browser can read is sent as a PNG.
+  Object.assign(S, {takes: [], values: {}, image: {model: cut.id, refs: {}, on: null}});
+  await addRefs([new File(["webp"], "sign.webp", {type: "image/webp"})]);
+  await create();
+  await new Promise(done => setTimeout(done, 20));
+  const redrawn = sent.at(-1)[1].get("image");
+  assert.deepEqual([redrawn.name, redrawn.type, await redrawn.text()], ["sign.webp", "image/png", "redrawn"]);
+  Object.assign(globalThis, Object.fromEntries(["value", "params", "sentDevice", "placed", "keyOf", "quote", "tool", "select", "api", "eventsOf", "inCloud", "OffscreenCanvas"].map(name => [name, before[name]])));
+}
+
+// Its ways in on Images, the button under a picture and Remove a background, choose the model for the new file only,
+// Back to the prompt returns to a model that takes words, and neither it nor setup ever starts with the remover.
+{
+  const remover = "birefnet-lite", words = "painter", log = [], saved = {}, added = {name: "a.png"};
+  const attached = {image: [1, 2], mask: [3]};
+  const S = {kind: "image", image: {model: words, refs: attached}, get model() { return this.image.model; },
+    models: new Map([[remover, {id: remover, kind: "image"}], [words, {id: words, kind: "image", pulled: true}]])};
+  const between = (from, to) => app.slice(app.indexOf(from), app.indexOf(to));
+  const page = new Function("S", "list", "WORDLESS", "unref", "openHash", "where", "pickModel", "drawBox", "drawEmpty", "addRefs", "$",
+    between("const remover = ", "// Downloads and loaded models") + "return {remover, writer, imagesWith}")(S,
+    () => [...S.models.values()], [remover], (kind, role) => S[kind].refs[role].shift(), hash => log.push(hash), () => {},
+    async id => { if (id === remover && S.image.model !== remover) S.image.words = S.image.model; S.image.model = id; }, () => {}, () => {},
+    async files => { S.image.refs.image = [...files]; log.push(...files); }, query => ({hidden: query === "#text" && S.model === remover, focus: () => log.push(query)}));
+  assert.equal(page.remover(), remover);
+  await page.imagesWith(remover, [added]);
+  // The remover has its file only, and what was attached for the prompt waits untouched. Another file replaces the first.
+  assert.deepEqual([S.image.refs, S.image.kept, S.image.model, log], [{image: [added]}, attached, remover, ["images", added, "#go"]]);
+  assert.deepEqual(attached, {image: [1, 2], mask: [3]});
+  await page.imagesWith(remover, [{name: "b.png"}]);
+  assert.deepEqual([S.image.refs.image.map(file => file.name), S.image.kept], [["b.png"], attached]);
+  assert.equal(page.writer(), words);
+  await page.imagesWith(page.writer(), []);
+  assert.deepEqual([S.image.model, log.slice(-2)], [words, ["images", "#text"]]);
+  const at = {kind: "image", model: words}, choose = new Function("S", "cloud", "otherDevice", "manifest", "findVoices", "PICTURES", "resetPreview", "store", "WORDLESS", "refRole", "stopMic",
+    between("async function choose(", "// Background removal is offered") + "return choose")({image: at, deviceChange: null, models: S.models},
+    {models: new Map()}, () => "", async () => ({}), async () => {}, {image: 1}, () => {}, {set: (key, value) => saved[key] = value}, [remover], () => true, () => {});
+  await choose(remover);
+  assert.deepEqual([at.model, at.words, saved], [remover, words, {}]);
+  await choose(words);
+  assert.deepEqual(saved, {"image-model": words});
+  assert.doesNotMatch(between("const PICKS = ", "const memoryNeed"), /birefnet/);
+}
+
+// Picking a model with words again, by the list or by Back to the prompt, brings its pictures back.
+{
+  const chosen = globalThis.choose, waiting = {image: [{name: "kept.png"}]};
+  globalThis.choose = async id => { S.image.model = id; };
+  Object.assign(globalThis, {WORDLESS: ["birefnet-lite"]});
+  S.models.set("birefnet-lite", manifest("birefnet-lite"));
+  S.models.set(klein.id, klein);
+  Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: klein.id, refs: {image: []}, kept: waiting}});
+  await pickModel("birefnet-lite");
+  assert.equal(S.image.kept, waiting);
+  await pickModel(klein.id);
+  assert.deepEqual([S.image.refs, S.image.kept], [waiting, null]);
+  globalThis.choose = chosen;
+  delete globalThis.WORDLESS;
 }
 
 globalThis.$ = query => query === "#stage canvas" || query === "img" ? null : element;
@@ -715,7 +820,7 @@ for (const [answer, said] of [
     const all = Object.entries(m.params).filter(([, p]) => !fixed(p) && p.type !== "array").map(([name]) => name);
     S.values = {[m.id]: Object.fromEntries(all.map(name => [name, other(m.params[name])]))};
     const sent = refs => { S[m.kind].refs = refs; return Object.keys(read({image: "", video: ""}, needs, (m, name) => !fixed(m.params[name]), m, S, value, () => false, () => false, () => null, () => null)); };
-    assert.deepEqual(sent({}).filter(name => !alone.has(name)), [], `${m.id} without a file`);
+    if (!m.features?.background_removal) assert.deepEqual(sent({}).filter(name => !alone.has(name)), [], `${m.id} without a file`); // it never runs without one
     const files = Object.fromEntries(Object.keys(m.inputs).filter(role => !["prompt", "video"].includes(role)).map(role => [role, [{name: role}]]));
     assert.deepEqual(new Set(sent(files)), new Set(all), `${m.id} with its files`);
   }

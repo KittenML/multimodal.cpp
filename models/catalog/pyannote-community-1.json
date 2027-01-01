@@ -1,0 +1,340 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "pyannote-community-1",
+  "aliases": [],
+  "name": "pyannote Community-1",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "pyannote-community-1",
+  "license": "CC-BY-4.0",
+  "license_url": "https://huggingface.co/pyannote/speaker-diarization-community-1",
+  "gated": false,
+  "tasks": [
+    "transcribe"
+  ],
+  "inputs": {
+    "audio": {
+      "types": [
+        "wav",
+        "mp3",
+        "flac",
+        "opus",
+        "aac",
+        "m4a",
+        "ogg",
+        "mp4",
+        "mov",
+        "webm",
+        "mkv"
+      ],
+      "main": true,
+      "max_items": 16
+    }
+  },
+  "params": {
+    "num_speakers": {
+      "type": "int",
+      "min": 0,
+      "max": 100,
+      "server": "control.num_speakers"
+    },
+    "min_speakers": {
+      "type": "int",
+      "min": 0,
+      "max": 100,
+      "server": "control.min_speakers"
+    },
+    "max_speakers": {
+      "type": "int",
+      "min": 0,
+      "max": 100,
+      "server": "control.max_speakers"
+    },
+    "exclusive": {
+      "type": "bool",
+      "default": false,
+      "server": "control.exclusive"
+    },
+    "speaker_embeddings": {
+      "type": "bool",
+      "default": false,
+      "server": "control.speaker_embeddings"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "srt",
+      "vtt",
+      "verbose_json",
+      "rttm"
+    ],
+    "default": "srt",
+    "stream": false
+  },
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "windows",
+        "darwin-arm64",
+        "android-arm64",
+        "linux-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "Pyannote-Community-1-GGUF/pyannote-community-1-f32.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.0,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 0.5
+        },
+        "cuda": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one request"
+        },
+        "rocm": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one request"
+        },
+        "metal": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one request"
+        }
+      },
+      "server_config": {
+        "name": "pyannote-community-1",
+        "backend": "multimodal",
+        "pack": "$file:Pyannote-Community-1-GGUF/pyannote-community-1-f32.gguf",
+        "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+        "dtype": "f32",
+        "quant": "none",
+        "$backend": {
+          "cuda": {
+            "max_inflight": 4
+          },
+          "rocm": {
+            "max_inflight": 4
+          }
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {
+            "cpu_max_inflight": 4
+          }
+        }
+      },
+      "runner_env": {
+        "$backend": {
+          "cpu": {
+            "MALLOC_ARENA_MAX": "2"
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "windows",
+        "darwin-arm64",
+        "android-arm64",
+        "linux-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "Pyannote-Community-1-GGUF/pyannote-community-1-f16.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.0,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 0.5
+        },
+        "cuda": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one request"
+        },
+        "rocm": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one request"
+        },
+        "metal": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one request"
+        }
+      },
+      "server_config": {
+        "name": "pyannote-community-1",
+        "backend": "multimodal",
+        "pack": "$file:Pyannote-Community-1-GGUF/pyannote-community-1-f16.gguf",
+        "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+        "dtype": "f16",
+        "quant": "none",
+        "$backend": {
+          "cuda": {
+            "max_inflight": 4
+          },
+          "rocm": {
+            "max_inflight": 4
+          }
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {
+            "cpu_max_inflight": 4
+          }
+        }
+      },
+      "runner_env": {
+        "$backend": {
+          "cpu": {
+            "MALLOC_ARENA_MAX": "2"
+          }
+        }
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "windows",
+        "darwin-arm64",
+        "android-arm64",
+        "linux-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "Pyannote-Community-1-GGUF/pyannote-community-1-bf16.gguf"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.0,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 0.5
+        },
+        "cuda": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one request"
+        },
+        "rocm": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one request"
+        },
+        "metal": {
+          "memory_gb": 1.5,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one request"
+        }
+      },
+      "server_config": {
+        "name": "pyannote-community-1",
+        "backend": "multimodal",
+        "pack": "$file:Pyannote-Community-1-GGUF/pyannote-community-1-bf16.gguf",
+        "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+        "dtype": "bf16",
+        "quant": "none",
+        "$backend": {
+          "cuda": {
+            "max_inflight": 4
+          },
+          "rocm": {
+            "max_inflight": 4
+          }
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {
+            "cpu_max_inflight": 4
+          }
+        }
+      },
+      "runner_env": {
+        "$backend": {
+          "cpu": {
+            "MALLOC_ARENA_MAX": "2"
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "speaker_diarization": "now",
+    "batch": "now",
+    "live_microphone": "unsupported",
+    "stream": "unsupported"
+  }
+}

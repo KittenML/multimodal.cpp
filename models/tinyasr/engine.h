@@ -43,7 +43,7 @@ class Engine {
   void reserve();
 
   Encoded encode(const float* audio, size_t n, int lang);  // t = 0 if the audio is too short
-  std::vector<Token> full(const float* audio, size_t n, int lang, int beam);
+  std::vector<Token> full(const float* audio, size_t n, int lang, int beam, const ContextGraph* context = nullptr);
   // Greedy tokens of an encoder output and P(the speaker has finished), if the file has the head.
   std::optional<float> head(const Encoded& e, int lang);
   std::optional<float> eou(const float* audio, size_t n, int lang);
@@ -73,7 +73,7 @@ class StreamPass {
 // A finished recording: piece by piece, each from the end of the last to the end of its sentence, at most 20 s, decoded
 // with full context. `piece` gets each piece's words; returning false stops.
 void transcribe(Engine& engine, const float* audio, size_t n, int lang, int beam,
-                const std::function<bool(const std::vector<Word>&)>& piece);
+                const std::function<bool(const std::vector<Word>&)>& piece, const ContextGraph* context = nullptr);
 
 struct Event {
   enum Kind { kCommit, kPartial, kEou } kind;
@@ -84,6 +84,7 @@ struct Event {
 struct SessionOptions {
   int beam = 4;
   bool low_cpu = false;
+  const ContextGraph* context = nullptr;  // biases the re-decodes; outlives the session
 };
 
 // Live recognition: one streaming pass gives the live text; the open region (after the last frozen sentence) is

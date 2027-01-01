@@ -1,0 +1,219 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "birefnet-lite",
+  "aliases": [],
+  "name": "BiRefNet Lite",
+  "kind": "image",
+  "runner": "image",
+  "server_model": "birefnet-lite",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/ZhengPeng7/BiRefNet_lite/blob/2ae66b9b0d60c56f52edeb37328a1fa5e425bfcc/README.md",
+  "gated": false,
+  "tasks": [
+    "i2i"
+  ],
+  "inputs": {
+    "image": {
+      "types": [
+        "png",
+        "jpg",
+        "jpeg"
+      ],
+      "main": true,
+      "required": true,
+      "server": "image"
+    }
+  },
+  "params": {
+    "mask_only": {
+      "type": "bool",
+      "default": false,
+      "server": "mask_only"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "png"
+    ],
+    "default": "png",
+    "stream": false
+  },
+  "route": "/v1/images/edits",
+  "precisions": {
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cuda",
+        "rocm"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf"
+      ],
+      "memory_gb": 1.1,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.3,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 1.0
+        },
+        "metal": {
+          "memory_gb": 0.3,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "process footprint (lifetime peak)"
+        }
+      },
+      "server_config": {
+        "name": "birefnet-lite",
+        "backend": "birefnet",
+        "max_inflight": 1,
+        "queue_timeout_ms": 60000,
+        "identity": {
+          "model_revision": "2ae66b9b0d60c56f52edeb37328a1fa5e425bfcc",
+          "dtype": "fp16",
+          "quant": "none"
+        },
+        "assets": {
+          "model": "$file:BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        }
+      }
+    },
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cpu",
+        "metal"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf"
+      ],
+      "memory_gb": 1.1,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.3,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS",
+          "minimum_gb": 1.1
+        },
+        "metal": {
+          "memory_gb": 0.4,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "process footprint (lifetime peak)"
+        }
+      },
+      "server_config": {
+        "name": "birefnet-lite",
+        "backend": "birefnet",
+        "max_inflight": 1,
+        "queue_timeout_ms": 60000,
+        "identity": {
+          "model_revision": "2ae66b9b0d60c56f52edeb37328a1fa5e425bfcc",
+          "dtype": "fp32",
+          "quant": "none"
+        },
+        "assets": {
+          "model": "$file:BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "background_removal": "now"
+  }
+}
