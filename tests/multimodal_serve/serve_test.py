@@ -3441,7 +3441,7 @@ def deep_json(router):
         with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
             ws_frame(stream)
             ws_send(conn, 1, deep(levels, type="speech.create", input="hi", model=VOICE))
-            assert json.loads(ws_frame(stream)[1])["type"] == kind, levels
+            assert ws_reply(stream)["type"] == kind, levels
     # A load setting in a form or a query is text that is read the same way.
     for levels in (65, 200000):
         assert "must be an integer" in expect_error(recording(router, b"[" * levels + b"]" * levels), 400)["message"], levels
@@ -3629,7 +3629,12 @@ def talk(router, **session):
         def say(model, *events):
             ws_send(conn, 1, json.dumps({"to": model, "say": events}).encode())
 
-        yield conn, say, lambda opcode=1: (frame := ws_frame(stream))[0] == opcode and (json.loads(frame[1]) if opcode == 1 else frame[1])
+        def hear(opcode=1):
+            while (frame := ws_frame(stream))[0] == 1 and json.loads(frame[1]).get("type") == "session.waiting":
+                pass  # the session before this one may not have left the model yet
+            return frame[0] == opcode and (json.loads(frame[1]) if opcode == 1 else frame[1])
+
+        yield conn, say, hear
 
 
 def live_speakers(router):
