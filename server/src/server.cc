@@ -1719,8 +1719,8 @@ void HttpSession::emit_audio(std::string&& b) {
     t_first_ = vc::now_ns();
     srv_.m.ttfb.at(vc::lbl({{"model", model_}, {"route", route_}})).observe((t_first_ - t0_) / 1e9);
   }
-  bytes_ += int64_t(b.size());
   const size_t queued_before_audio = outq_bytes_;
+  bytes_ += int64_t(b.size());
   if (benchmark_rate_ != 0)
     enqueue(chunk(json{{"type", "audio"}, {"pcm_b64", vc::base64(b)}}.dump() + "\n"));
   else if (sse_)
