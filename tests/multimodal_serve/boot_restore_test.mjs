@@ -121,7 +121,7 @@ console.log("PASS only the page of a model run stays awake");
 {
   const selector = "sano:f32", cpu = `${selector} --file-set cpu-family`, cuda = `${selector} --file-set cuda`;
   const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>"));
-  const S = {pulls: {}, kind: "speech", page: "create", model: "sano", speech: {}, runOn: {sano: "cpu"},
+  const S = {pulls: {}, models: new Map(), kind: "speech", page: "create", model: "sano", speech: {}, runOn: {sano: "cpu"},
     after: {key: cpu, kind: "speech", device: "cpu"}, sanoPullDevices: {}};
   const stream = {}, calls = [];
   const follow = new Function("S", "EventSource", "active", "progress", "refreshing", "refresh", "syncVoicePreviews",
@@ -154,6 +154,23 @@ console.log("PASS only the page of a model run stays awake");
   assert.deepEqual(requests, [{url: "/v1/models/pull/cancel", body: {model: selector, download_id: cuda}}]);
   assert.equal(S.pulls[cuda].state, "cancelling");
   assert.equal(S.pulls[cpu].state, "done");
+
+  const ordinary = {id: "other", precisions: [{id: "f32", download_id: "other:f32 --file-set cpu"}]};
+  S.models.set(ordinary.id, ordinary);
+  const chosen = ordinary.precisions[0];
+  const codeStart = source.indexOf("const jobOf =");
+  const jobOf = new Function(source.slice(codeStart, source.indexOf("\n};", codeStart) + 3) + "\nreturn jobOf;")();
+  const job = jobOf(ordinary.id, chosen);
+  assert.equal(job, chosen.download_id);
+  const starts = [];
+  const start = new Function("S", "sanoInventory", "api", "downloadKey", "drawPulls", "changingDevice", "agreed", pullCode + "\nreturn pull;")(
+    S, [], async (url, {body}) => {
+      starts.push({url, body});
+      return {json: async () => ({model: "other:f32", download_id: job, state: "queued", attempt: 1})};
+    }, row => row.download_id ?? row.model, () => {}, () => false, async () => true);
+  await start(job, false);
+  assert.deepEqual(starts, [{url: "/v1/models/pull", body: {model: "other:f32"}}]);
+  assert.equal(S.pulls[job].state, "queued");
 }
 console.log("PASS backend file sets keep independent progress, completion and cancellation");
 

@@ -244,7 +244,11 @@ const keyOf = id => `${id}:${tagOf(id)}`;
 const precisionOf = id => withEncoder(id, precisionAt(id, tagOf(id)));
 // The name that the server gives a download
 const sanoJob = (model, voice) => sanoVoice(sanoInventory ?? [], voice)?.download_id ?? sanoVoiceKey(model, voice);
-const jobOf = (id, p = precisionOf(id)) => { const key = `${id}:${p.id}${p.encoder ? "+" + p.encoder : ""}`; return id === "sano" ? sanoJob(key, sanoChosen()) : key; };
+const jobOf = (id, p = precisionOf(id)) => {
+  const selector = `${id}:${p.id}${p.encoder ? "+" + p.encoder : ""}`;
+  if (id === "sano" && sanoChosen() !== "amy") return sanoJob(selector, sanoChosen());
+  return p.download_id ?? selector;
+};
 const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes && Math.max(1, Math.round(bytes / 1e6))) + " MB";
 // One figure for a memory size in GB, the same wherever it is shown: one decimal below 10 GB, else whole.
 const gbFigure = n => n.toFixed(n < 10 ? 1 : 0);
@@ -542,8 +546,11 @@ async function pull(key, cancel) {
   S.refused = null;
   const prior = S.pulls[key];
   const row = (sanoInventory ?? []).find(entry => entry.download_id === key);
-  const partitioned = prior?.download_id === key || !!row;
-  const selector = prior?.download_id === key ? prior.model : row ? sanoVoiceKey(`sano:${tagOf("sano")}`, row.id) : key;
+  const target = S.models.get(key.split(":")[0]);
+  const partition = target?.precisions.find(precision => precision.download_id === key);
+  const requested = row ? sanoVoiceKey(`sano:${tagOf("sano")}`, row.id) : partition ? `${target.id}:${partition.id}` : key;
+  const selector = prior?.download_id === key ? prior.model : requested;
+  const partitioned = selector !== key;
   const [baseKey, voice] = selector.split(" --voice ");
   const [name, settings] = baseKey.split(" --extras"), extras = settings === undefined ? undefined : settings ? JSON.parse(settings) : true;
   const [model, text_encoder] = name.split("+"), [id] = model.split(":");
