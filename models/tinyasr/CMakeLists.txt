@@ -1,6 +1,6 @@
 # TinyASR (TelegramMessenger/TinyASR), ported from the publisher's runtime (see NOTICE).
 find_package(ggml 1.2 CONFIG REQUIRED)
-add_library(mm_model_tinyasr OBJECT plugin.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc lid.cc)
+add_library(mm_model_tinyasr OBJECT plugin.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc lid.cc paragraphs.cc)
 target_link_libraries(mm_model_tinyasr PUBLIC mm_core_iface mm_platform ggml::ggml)
 # Installs beside the shared ggml and its CPU modules like the other ggml ASR models.
 if(GGML_BACKEND_DL)
@@ -18,7 +18,7 @@ set_target_properties(mm_model_tinyasr PROPERTIES CXX_VISIBILITY_PRESET hidden V
 
 # ggml does the math. The code around it is built for size, without its unused parts, to keep the download small.
 if(NOT MSVC)
-  set_source_files_properties(plugin.cc session.cc text.cc engine.cc context.cc lid.cc PROPERTIES COMPILE_OPTIONS -Os)
+  set_source_files_properties(plugin.cc session.cc text.cc engine.cc context.cc lid.cc paragraphs.cc PROPERTIES COMPILE_OPTIONS -Os)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_options(mm_model_tinyasr PRIVATE -ffunction-sections -fdata-sections)
@@ -26,7 +26,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if(MM_BUILD_TESTS)
-  add_executable(tinyasr_self_test test.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc lid.cc)
+  add_executable(tinyasr_self_test test.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc lid.cc paragraphs.cc)
   target_link_libraries(tinyasr_self_test PRIVATE mm_core_iface mm_platform ggml::ggml)
   if(APPLE)
     target_link_libraries(tinyasr_self_test PRIVATE "-framework Accelerate")

@@ -179,6 +179,10 @@ std::string to_utf8(const u32string& s) {
 bool is_alphanumeric(char32_t c) { return alphabetic(c) || in(unicode::kNumeric, c); }
 bool is_alphabetic(char32_t c) { return alphabetic(c); }
 bool is_numeric(char32_t c) { return in(unicode::kNumeric, c); }
+bool is_space(char32_t c) {
+  return (c >= 0x9 && c <= 0xD) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
+         c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
 bool is_uppercase(char32_t c) { return in(unicode::kUppercase, c); }
 bool is_lowercase(char32_t c) { return in(unicode::kLowercase, c); }
 std::u32string uppercase_of(char32_t c) { return mapped(unicode::kUpper, c); }

@@ -170,6 +170,19 @@ const labelled = S.takes[0];
 assert.equal(labelled.text, "Hello again. Yes.");
 assert.deepEqual(labelled.lines[0].words, [[0, .2, "Hello "], [.2, 1, "again."]]);
 assert.equal(FILES.txt(labelled), "speaker_0: Hello again.\nspeaker_1: Yes.\n");
+assert.equal(FILES.txt({lines: [{text: "First."}, {text: "Second.", para: true}]}), "First.\n\nSecond.\n");
+assert.equal(FILES.txt({byWord: true, text: "First, then second.", lines: [{text: "First"}, {text: "second"}]}), "First, then second.\n");
+{
+  const take = {model: "asr", set: {}, lines: []};
+  const segments = ["First.", "\nSecond.", "\n\nThird."].map((text, i) => ({text, start: i, end: i + 1}));
+  const text = segments.map(segment => segment.text).join("");
+  hear(take, {type: "transcript.text.done", text, segments});
+  assert.deepEqual(take.lines.map(line => Boolean(line.para)), [false, false, true]);
+  assert.doesNotMatch(paperLine(take.lines[1], 1, true, false), /class="para"/);
+  assert.match(paperLine(take.lines[2], 2, true, false), /class="para"/);
+  assert.equal(FILES.txt(take), text + "\n");
+  assert.equal(JSON.parse(FILES.json(take)).text, text);
+}
 assert.match(FILES.srt(labelled), /00:00:01,000 --> 00:00:02,000\nspeaker_1: Yes\./);
 assert.match(FILES.vtt(labelled), /00:00:01.000 --> 00:00:02.000\nspeaker_1: Yes\./);
 assert.equal(JSON.parse(FILES.json(labelled)).segments[0].speaker, "speaker_0");
@@ -646,6 +659,32 @@ for (const [params, values, vad, limit] of [[found, {}, true], [found, {asr: {va
   assert.equal(S.takes[0].set.vad, vad);
   assert.deepEqual([S.takes[0].text, S.takes[0].mic, S.takes[0].format], ["", true, "wav"]);
 }
+// With paragraph breaks the whole recording is sent after Stop, without the `vad` that only the page added.
+for (const [on, values, vad] of [[true, {}, undefined], [true, {asr: {vad: true}}, "true"], [false, {}, undefined]]) {
+  let opened;
+  S.manifests.asr.params = found;
+  S.values = values;
+  settings = on ? {paragraphs: true} : {};
+  posted = undefined;
+  reset();
+  globalThis.WebSocket = class {
+    constructor() { opened = this; this.readyState = 1; this.sent = []; setImmediate(() => this.onopen()); }
+    send(piece) {
+      this.sent.push(piece);
+      if (String(piece).includes("input_audio.done")) this.onmessage({data: JSON.stringify({type: "transcript.text.done", text: "live words"})});
+    }
+    close() {}
+  };
+  const live = record();
+  for (let i = 0; i < 5; i++) { await new Promise(resolve => setImmediate(resolve)); finishModule(); }
+  assert.equal(JSON.parse(opened.sent[0]).session.vad, true);
+  S.transcription.job.stop.abort();
+  await live;
+  assert.equal(S.takes[0].text, on ? "recorded" : "live words");
+  assert.equal(posted?.get("paragraphs"), on ? "true" : undefined);
+  assert.equal(posted?.get("vad") ?? undefined, vad);
+}
+settings = {};
 S.manifests.asr.params = {};
 S.values = {};
 

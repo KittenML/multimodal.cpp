@@ -5,6 +5,7 @@
 #include "extra.h"
 #include "lid.h"
 #include "packs.h"
+#include "paragraphs.h"
 
 #include "../cohere_asr/cpu_backend.h"
 #include "../../core/src/registry/json_lite.h"
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <list>
@@ -73,10 +75,11 @@ Status append_pcm(int32_t format, const void* audio, size_t len, std::vector<flo
   return Status::Ok();
 }
 
-// {"word":..,"start":..,"end":..} objects, comma separated.
+// {"word":..,"start":..,"end":..} objects, comma separated. Paragraph breaks are in the text only.
 std::string words_json(const std::vector<tinyasr::Word>& words) {
   std::string out;
   for (const tinyasr::Word& w : words) {
+    if (tinyasr::is_break(w)) continue;
     char times[64];
     std::snprintf(times, sizeof(times), ",\"start\":%.2f,\"end\":%.2f}", w.start, w.end);
     out += (out.empty() ? "{\"word\":" : ",{\"word\":") + vc::json::quote(w.text) + times;
@@ -104,7 +107,7 @@ struct Job {
   bool closed = false;  // no more audio
   bool busy = false;    // a worker has it
   int lang = 0, beam = 4;  // lang -1: to be identified from the audio
-  bool low_cpu = false;
+  bool low_cpu = false, paragraphs = false;
   tinyasr::ContextText context_text;
   std::optional<tinyasr::ContextGraph> context;  // built by the worker from context_text
   const tinyasr::Model* model = nullptr;  // the file that has `lang`
@@ -122,6 +125,9 @@ struct Job {
   size_t skipped = 0;  // silent samples dropped from the start while waiting for speech
   std::string text;  // the final words so far
   std::vector<tinyasr::Word> shown;  // the words not yet final, as last shown
+  // With paragraphs: a live stream's final pieces, held until its end; a recording's pieces waiting for what follows.
+  std::deque<std::vector<tinyasr::Word>> pieces;
+  tinyasr::ParagraphState paragraph;
   int32_t segment = 0;
 };
 
@@ -219,9 +225,10 @@ class Packs {
 
 class Instance final : public vc::ModelInstance {
  public:
-  Instance(vc::EventSink* sink, const std::string& path, const std::string& lid, std::function<Backend()> make, int workers)
+  Instance(vc::EventSink* sink, const std::string& path, const std::string& lid, const std::string& paragraphs,
+           std::function<Backend()> make, int workers)
       : sink_(sink), make_(std::move(make)), first_(make_()), model_(path, first_.get()),
-        packs_(path, model_.weights.precision), seats_(static_cast<size_t>(workers)), lid_(lid) {
+        packs_(path, model_.weights.precision), seats_(static_cast<size_t>(workers)), lid_(lid), paragraphs_(paragraphs) {
     for (int i = 0; i < workers; ++i) workers_.emplace_back([this] { work(); });
   }
   ~Instance() override { shutdown(); }
@@ -387,8 +394,18 @@ class Instance final : public vc::ModelInstance {
         if (named->str != "auto") pack = named->str;  // auto: the language's own file
         ++known;
       }
+      if (const auto* value = control.get("paragraphs")) {
+        if (!value->is_bool()) return invalid("paragraphs must be true or false", "control");
+        if (value->b) {
+          const Status read = paragraphs_.load(
+              [](const std::string& file) { return std::make_unique<const tinyasr::ParagraphModel>(file); }, "paragraphs", "control", "paragraphs=true");
+          if (!read.ok()) return read;
+        }
+        job->paragraphs = value->b;
+        ++known;
+      }
       if (control.obj.size() != known) {
-        return invalid("TinyASR accepts the controls low_cpu, pack, hotwords, context_title, context_caption and context_score",
+        return invalid("TinyASR accepts the controls low_cpu, pack, paragraphs, hotwords, context_title, context_caption and context_score",
                        "control");
       }
       for (size_t at = 0; at < hotwords.size();) {
@@ -482,7 +499,19 @@ class Instance final : public vc::ModelInstance {
   }
 
   // One final segment: the words that became final.
+  // A paragraph starts its own segment, so that a segment's text has a newline only at its start (a subtitle cue with
+  // an empty line in it would end there).
   void segment(Job& job, const std::vector<tinyasr::Word>& words) {
+    auto from = words.begin();
+    for (auto it = words.begin(); it != words.end(); ++it) {
+      if (it == from || !tinyasr::is_break(*it)) continue;
+      one_segment(job, {from, it});
+      from = it;
+    }
+    one_segment(job, {from, words.end()});
+  }
+
+  void one_segment(Job& job, const std::vector<tinyasr::Word>& words) {
     if (words.empty()) return;
     const size_t from = job.text.size();
     for (const tinyasr::Word& w : words) tinyasr::append(job.text, w);
@@ -532,6 +561,7 @@ class Instance final : public vc::ModelInstance {
     for (const tinyasr::Event& e : events) {
       if (e.kind == tinyasr::Event::kCommit) {
         segment(job, e.words);
+        if (job.paragraphs && !e.words.empty()) job.pieces.push_back(e.words);  // for the breaks at the end
         job.shown.clear();
         continue;
       }
@@ -580,6 +610,34 @@ class Instance final : public vc::ModelInstance {
     return true;
   }
 
+  // A recording's pieces with their breaks, as the publisher writes them: a piece that needs the model waits for up to
+  // four after it.
+  void paragraphs(Job& job, bool all) {
+    while (!job.pieces.empty() && (all || job.pieces.size() >= 5 || !job.paragraph.reads_lookahead(job.pieces.front()))) {
+      const std::vector<tinyasr::Word> piece = std::move(job.pieces.front());
+      job.pieces.pop_front();
+      std::vector<tinyasr::Word> after;
+      for (const auto& next : job.pieces) after.insert(after.end(), next.begin(), next.end());
+      segment(job, job.paragraph.format(*paragraphs_.loaded(), piece, tinyasr::sentence_texts(after), job.model->weights.langs[job.lang].code));
+    }
+  }
+
+  // The end of a live stream: its whole text again, with the breaks the session asks for, as the publisher does.
+  // The segments stay as they were sent.
+  void finish_paragraphs(Job& job) {
+    if (job.pieces.size() < 2) return;
+    std::vector<tinyasr::Word> all;
+    for (const auto& piece : job.pieces) all.insert(all.end(), piece.begin(), piece.end());
+    std::string text;
+    for (const tinyasr::Word& w : tinyasr::format_all(*paragraphs_.loaded(), all, job.model->weights.langs[job.lang].code)) {
+      tinyasr::append(text, w);
+    }
+    vc::EventRecord event;
+    event.kind = MM_EVENT_TRANSCRIPT;  // not final: a caller that joins the final segments does not get the text twice
+    event.fields_json = "{\"full_text\":" + vc::json::quote(text) + "}";
+    sink_->publish(job.id, std::move(event));
+  }
+
   // The context graph the job's text asks for, if any.
   const tinyasr::ContextGraph* context(Job& job) {
     if (!job.context_text.empty() && !job.context) job.context = job.model->decoder.context(job.lang, job.context_text);
@@ -605,7 +663,12 @@ class Instance final : public vc::ModelInstance {
       runner->reserved = true;
     }
     tinyasr::transcribe(runner->engine, pcm.data(), pcm.size(), job.lang, job.beam, [&](const std::vector<tinyasr::Word>& words) {
-      segment(job, words);
+      if (!job.paragraphs) {
+        segment(job, words);
+      } else {
+        job.pieces.push_back(words);
+        paragraphs(job, false);
+      }
       std::lock_guard lock(mutex_);
       if (job.cancellation == MM_OK && job.deadline > 0 && vc::monotonic_ns() >= job.deadline) {
         job.cancellation = MM_ERR_DEADLINE_EXCEEDED;
@@ -613,6 +676,7 @@ class Instance final : public vc::ModelInstance {
       if (job.cancellation != MM_OK) *status = Status::Error(job.cancellation, "TinyASR request cancelled");
       return job.cancellation == MM_OK;
     }, context(job));
+    if (job.paragraphs && status->ok()) paragraphs(job, true);
   }
 
   // True when the stream has ended.
@@ -640,6 +704,7 @@ class Instance final : public vc::ModelInstance {
     job.held = {};
     if (!closed) return false;
     publish(job, job.session->finish());
+    if (job.paragraphs) finish_paragraphs(job);
     return true;
   }
 
@@ -771,6 +836,7 @@ class Instance final : public vc::ModelInstance {
   Packs packs_;  // the other files
   const size_t seats_;
   Extra<tinyasr::Lid> lid_;  // the language identification file
+  Extra<tinyasr::ParagraphModel> paragraphs_;  // the paragraph file
   std::vector<std::unique_ptr<Runner>> idle_;  // under mutex_, the last used at the back
   std::mutex mutex_;
   std::condition_variable ready_;
@@ -805,12 +871,14 @@ class Plugin final : public vc::ModelPlugin {
     }
     const auto* count = options.get("threads");
     const auto* parallel = options.get("batch");
-    const auto* lid = options.get("lid");  // the language identification file
+    const auto* lid = options.get("lid");            // the language identification file
+    const auto* breaks = options.get("paragraphs");  // the paragraph file
     const auto whole = [](const vc::json::Value* v) { return v->is_number() && v->num >= 1 && v->num <= 1024 && std::floor(v->num) == v->num; };
-    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (parallel != nullptr) + (lid != nullptr)) ||
-        (count && !whole(count)) || (parallel && !whole(parallel)) || (lid && !lid->is_string())) {
+    if (options.obj.size() != static_cast<size_t>((count != nullptr) + (parallel != nullptr) + (lid != nullptr) + (breaks != nullptr)) ||
+        (count && !whole(count)) || (parallel && !whole(parallel)) || (lid && !lid->is_string()) || (breaks && !breaks->is_string())) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT,
-                           "TinyASR takes the options threads and batch (whole numbers, 1 to 1024) and lid (a file)", "options");
+                           "TinyASR takes the options threads and batch (whole numbers, 1 to 1024), lid and paragraphs (files)",
+                           "options");
     }
     // one thread a request, as the publisher runs; batch requests at a time
     const int threads = count ? static_cast<int>(count->num) : 1;
@@ -850,7 +918,8 @@ class Plugin final : public vc::ModelPlugin {
                                                   "(multimodal: --device cpu).", "backend");
     }
     try {
-      *out = std::make_unique<Instance>(ctx.sink, ctx.desc->pack, lid ? lid->str : std::string(), make, batch);
+      *out = std::make_unique<Instance>(ctx.sink, ctx.desc->pack, lid ? lid->str : std::string(),
+                                        breaks ? breaks->str : std::string(), make, batch);
       return Status::Ok();
     } catch (const std::bad_alloc&) {
       return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for the TinyASR weights", "backend");

@@ -1139,8 +1139,14 @@ class VcBackend final : public Backend {
         break;
       case MM_EVENT_TRANSCRIPT: {
         if (!ev.is_final) {
-          r.early = true;
           auto fields = parse_or_null(ev.fields_json);
+          // The whole text of the running part again, now with its paragraph breaks.
+          if (fields.is_object() && fields.contains("full_text") && fields["full_text"].is_string()) {
+            const auto text = fields["full_text"].get<std::string>();
+            r.text = r.before + joint(r.before, text) + text;
+            break;
+          }
+          r.early = true;
           if (r.asr_stream && fields.is_object() && fields.contains("speaker")) {
             // A speaker who is still talking: where the turn stands so far, not a segment to keep.
             r.sink->on_event(json{{"type", "transcript.text.segment.partial"},
