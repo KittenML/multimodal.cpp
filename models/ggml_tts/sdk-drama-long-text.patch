@@ -19,22 +19,26 @@ index 7c457da..dc9358e 100644
  
  class Drama3Generator {
 diff --git a/include/engine/community_models/fish_drama3/prompt.h b/include/engine/community_models/fish_drama3/prompt.h
-index 6b79b45..917bbc3 100644
+index 6b79b45..6822fde 100644
 --- a/include/engine/community_models/fish_drama3/prompt.h
 +++ b/include/engine/community_models/fish_drama3/prompt.h
-@@ -14,6 +14,12 @@ struct Drama3Take {
+@@ -14,8 +14,14 @@ struct Drama3Take {
  
  void validate_drama3_text(const std::string & text, const char * location);
  void validate_drama3_codes(const codecs::FishDacCodes & codes, int64_t codebook_size);
+-// Explicit references/history are required. Automatic history keeps the first and
+-// latest turns, dropping the latest then the first only when max_rows requires it.
 +// Long text is split, so a take can start inside a speaker's turn. It gets the turn's tag, or the prompt builder would
 +// give it speaker 0. `speaker` is the last tag of the takes before and is updated; start with it empty.
 +void carry_speaker_tag(std::string & take, std::string & speaker);
-+// The earlier takes that the next one, `text`, reads: the first one with its speaker's voice (else the first of all) and
-+// the latest. Without the speaker's own take, its voice is lost as soon as another speaker has had a turn.
++// The next take reads its speaker's first and latest takes. If the speaker is new, it reads the first and latest
++// of the conversation.
 +std::vector<Drama3Take> takes_to_read(const std::vector<Drama3Take> & takes, const std::string & text);
- // Explicit references/history are required. Automatic history keeps the first and
- // latest turns, dropping the latest then the first only when max_rows requires it.
++// Explicit references/history are required. Automatic history drops the latest
++// selected take and then the first only when max_rows requires it.
  std::vector<Drama3Frame> build_drama3_prompt(const Drama3Assets & assets,
+     const Drama3TextTokenizer & tokenizer, const std::string & text,
+     const std::vector<Drama3Take> & references, const std::vector<Drama3Take> & history,
 diff --git a/include/engine/framework/text/chunking.h b/include/engine/framework/text/chunking.h
 index f55d173..96443d5 100644
 --- a/include/engine/framework/text/chunking.h
@@ -163,10 +167,10 @@ index cba4b15..71ccf26 100644
          component_started = ProfileClock::now();
          auto embedding = backbone_->token_embedding({current[0]});
 diff --git a/src/community_models/fish_drama3/prompt.cpp b/src/community_models/fish_drama3/prompt.cpp
-index b6407d4..1e42847 100644
+index b6407d4..c7150b9 100644
 --- a/src/community_models/fish_drama3/prompt.cpp
 +++ b/src/community_models/fish_drama3/prompt.cpp
-@@ -65,6 +65,30 @@ void validate_drama3_text(const std::string & text, const char * location) {
+@@ -65,6 +65,42 @@ void validate_drama3_text(const std::string & text, const char * location) {
      }
  }
  
@@ -190,7 +194,19 @@ index b6407d4..1e42847 100644
 +    });
 +    const auto first = own == takes.end() ? takes.begin() : own;
 +    std::vector<Drama3Take> read{*first};
-+    if (first + 1 != takes.end()) read.push_back(takes.back());
++    if (own == takes.end()) {
++        if (first + 1 != takes.end()) read.push_back(takes.back());
++        return read;
++    }
++    for (auto previous = takes.end(); previous != own + 1;) {
++        --previous;
++        std::smatch tag;
++        const bool explicit_speaker = std::regex_search(previous->text, tag, speaker_pattern);
++        if (explicit_speaker ? tag.str() == speaker : speaker == "<|speaker:0|>") {
++            read.push_back(*previous);
++            break;
++        }
++    }
 +    return read;
 +}
 +
@@ -480,7 +496,7 @@ index 5b85fb4..62ada50 100644
  
  }  // namespace engine::text
 diff --git a/tests/fish_drama3/sampler_test.cpp b/tests/fish_drama3/sampler_test.cpp
-index 223afaf..aa84266 100644
+index 223afaf..4d09a33 100644
 --- a/tests/fish_drama3/sampler_test.cpp
 +++ b/tests/fish_drama3/sampler_test.cpp
 @@ -1,6 +1,7 @@
@@ -539,7 +555,7 @@ index 223afaf..aa84266 100644
 +    std::cout << "speaker_tags=true\n";
 +}
 +
-+// A take reads its own speaker's first take and the latest one; one speaker's text reads the first and the latest.
++// Earlier takes preserve the speaker's voice, and a new speaker still gets the conversation context.
 +void test_takes_to_read() {
 +    using engine::models::fish_drama3::Drama3Take;
 +    const std::vector<Drama3Take> takes{{"a", {}}, {"<|speaker:1|> b", {}}, {"<|speaker:0|> c", {}}, {"<|speaker:1|> d", {}},
@@ -552,7 +568,7 @@ index 223afaf..aa84266 100644
 +    };
 +    const std::string got = read(0, "x") + "," + read(1, "x") + "," + read(5, "x") + "," + read(3, "<|speaker:1|> x") + "," +
 +        read(5, "<|speaker:1|> x") + "," + read(2, "<|speaker:1|> x") + "," + read(5, "<|speaker:2|> x");
-+    if (got != ",a,ae,bc,be,b,ae") throw std::runtime_error("takes to read: " + got);
++    if (got != ",a,ae,b,bd,b,ae") throw std::runtime_error("takes to read: " + got);
 +    std::cout << "takes_to_read=true\n";
 +}
 +
