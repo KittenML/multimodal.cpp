@@ -4,6 +4,7 @@
 #include "engine.h"
 #include "extra.h"
 #include "lid.h"
+#include "packs.h"
 #include "paragraphs.h"
 
 #include "../cohere_asr/cpu_backend.h"
@@ -19,17 +20,22 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
 #include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace {
 
@@ -77,6 +83,7 @@ std::string words_json(const std::vector<tinyasr::Word>& words) {
     char times[64];
     std::snprintf(times, sizeof(times), ",\"start\":%.2f,\"end\":%.2f}", w.start, w.end);
     out += (out.empty() ? "{\"word\":" : ",{\"word\":") + vc::json::quote(w.text) + times;
+    if (w.join) out.insert(out.size() - 1, ",\"join\":true");  // written without a space before it
   }
   return out;
 }
@@ -85,7 +92,9 @@ using Backend = std::unique_ptr<ggml_backend, void (*)(ggml_backend_t)>;
 
 // One recognizer: a backend and the encoder's graph memory on it.
 struct Runner {
-  Runner(const tinyasr::Model& model, Backend b) : backend(std::move(b)), engine(model, backend.get()) {}
+  Runner(const tinyasr::Model& model, std::shared_ptr<const tinyasr::Model> held, Backend b)
+      : file(std::move(held)), backend(std::move(b)), engine(model, backend.get()) {}
+  std::shared_ptr<const tinyasr::Model> file;  // keeps a language's weights while the engine uses them; freed last
   Backend backend;  // freed after the engine that uses it
   tinyasr::Engine engine;
   bool reserved = false;  // engine.reserve() ran
@@ -101,6 +110,9 @@ struct Job {
   bool low_cpu = false, paragraphs = false;
   tinyasr::ContextText context_text;
   std::optional<tinyasr::ContextGraph> context;  // built by the worker from context_text
+  const tinyasr::Model* model = nullptr;  // the file that has `lang`
+  std::shared_ptr<const tinyasr::Model> file;  // it, when it is not the loaded file: before the members that use it
+  std::vector<std::string> candidates;  // what is chosen among while lang is -1
   int32_t format = MM_AUDIO_IN_PCM_F32;
   std::vector<float> pcm;  // 16 kHz mono not yet taken by a worker
   size_t samples = 0;      // received
@@ -119,11 +131,104 @@ struct Job {
   int32_t segment = 0;
 };
 
+// The publisher's other model files, beside the one that was loaded: tinyasr-<pack>-<precision>.gguf. One is read for a
+// request that names one of its languages; the kFiles used last stay loaded. Any thread may ask.
+class Packs {
+ public:
+  Packs(const std::string& own, const std::string& precision) {
+    const std::filesystem::path path(std::u8string(own.begin(), own.end()));
+    const std::string name = utf8(path.filename()), tail = "-" + precision + ".gguf";
+    constexpr std::string_view head = "tinyasr-";
+    if (name.size() <= head.size() + tail.size() || name.rfind(head, 0) != 0 || !name.ends_with(tail)) return;
+    own_ = name.substr(head.size(), name.size() - head.size() - tail.size());
+    folder_ = path.parent_path();
+    tail_ = tail;
+    precision_ = precision;
+  }
+
+  // About 50 MB each in int4 and 260 MB in f32, on the card with CUDA: without a bound a server that hears many languages
+  // would come to hold every file.
+  static constexpr size_t kFiles = 4;
+
+  // `out` stays null when `pack` is the loaded file. A file dropped for this one is freed once no request uses it.
+  Status get(std::string_view pack, std::string_view code, ggml_backend_t backend, std::shared_ptr<const tinyasr::Model>* out) {
+    out->reset();
+    if (pack == own_) return Status::Ok();
+    if (own_.empty()) {
+      return Status::Error(MM_ERR_INVALID_LANGUAGE, "this TinyASR file does not have the language " + std::string(code),
+                           "language");
+    }
+    const std::lock_guard lock(mutex_);
+    auto at = std::find_if(loaded_.begin(), loaded_.end(), [&](const auto& held) { return held.first == pack; });
+    if (at == loaded_.end()) {
+      const std::filesystem::path file = folder_ / ("tinyasr-" + std::string(pack) + tail_);
+      std::error_code error;
+      if (!std::filesystem::exists(file, error)) {
+        if (!tinyasr::has_file(pack, precision_)) {
+          return invalid("TinyASR has no " + precision_ + " file for the language " + std::string(code) +
+                             "; use another precision, such as q8_0 (multimodal run tinyasr:q8_0)",
+                         "language");
+        }
+        const std::string tag = precision_ == "int4" ? "tinyasr" : "tinyasr:" + precision_;
+        const std::string setting = tinyasr::pack_for(code) == pack ? "language=" + std::string(code)
+                                                                    : "pack=" + std::string(pack);
+        const std::string what = code == "auto" ? "the file " + std::string(pack) : "the language " + std::string(code);
+        return invalid(what + " needs a file that is not downloaded: multimodal pull " + tag + " --set " + setting, "language");
+      }
+      try {
+        loaded_.emplace_back(pack, std::make_shared<const tinyasr::Model>(utf8(file), backend));
+      } catch (const std::bad_alloc&) {
+        return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for the TinyASR weights", "language");
+      } catch (const std::exception& failure) {
+        return Status::Error(MM_ERR_INTEGRITY, failure.what(), "language");
+      }
+      if (loaded_.size() > kFiles) loaded_.erase(loaded_.begin());
+    } else {
+      std::rotate(at, at + 1, loaded_.end());  // the last used at the back
+    }
+    *out = loaded_.back().second;
+    return Status::Ok();
+  }
+
+  // The language codes of the other files that are here: with the loaded file's own, what "auto" chooses among.
+  std::vector<std::string> downloaded() const {
+    std::vector<std::string> codes;
+    if (own_.empty()) return codes;
+    std::error_code error;
+    for (const tinyasr::Pack& pack : tinyasr::kPacks) {
+      if (pack.name == own_ || !std::filesystem::exists(folder_ / ("tinyasr-" + std::string(pack.name) + tail_), error)) continue;
+      for (std::string_view rest = pack.languages; !rest.empty();) {
+        const size_t end = rest.find(' ');
+        codes.emplace_back(rest.substr(0, end));
+        rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
+      }
+    }
+    return codes;
+  }
+
+  // Whether a language's file is still among the loaded ones.
+  bool holds(const tinyasr::Model* model) {
+    const std::lock_guard lock(mutex_);
+    return std::any_of(loaded_.begin(), loaded_.end(), [&](const auto& held) { return held.second.get() == model; });
+  }
+
+ private:
+  static std::string utf8(const std::filesystem::path& path) {
+    const std::u8string text = path.u8string();
+    return {text.begin(), text.end()};
+  }
+  std::string own_, tail_, precision_;  // own_ empty: the file is not named as a publisher pack, so it has no neighbours
+  std::filesystem::path folder_;
+  std::mutex mutex_;
+  std::vector<std::pair<std::string, std::shared_ptr<const tinyasr::Model>>> loaded_;
+};
+
 class Instance final : public vc::ModelInstance {
  public:
   Instance(vc::EventSink* sink, const std::string& path, const std::string& lid, const std::string& paragraphs,
            std::function<Backend()> make, int workers)
-      : sink_(sink), make_(std::move(make)), first_(make_()), model_(path, first_.get()), lid_(lid), paragraphs_(paragraphs) {
+      : sink_(sink), make_(std::move(make)), first_(make_()), model_(path, first_.get()),
+        packs_(path, model_.weights.precision), seats_(static_cast<size_t>(workers)), lid_(lid), paragraphs_(paragraphs) {
     for (int i = 0; i < workers; ++i) workers_.emplace_back([this] { work(); });
   }
   ~Instance() override { shutdown(); }
@@ -249,24 +354,7 @@ class Instance final : public vc::ModelInstance {
     job->words = params.timestamps == MM_TIMESTAMPS_WORD;
     job->partial = (params.flags & MM_REQ_PARTIAL_TEXT) != 0;
     if (params.beam_size) job->beam = params.beam_size;
-    const std::string_view code = params.language ? params.language : "";
-    if (!code.empty() && code != "auto") {
-      job->lang = model_.language(code);
-    } else if (model_.weights.langs.size() != 1) {
-      job->lang = -1;
-    }
-    // A request that names no language is identified only with the file here; without it, it is told to name one.
-    if (job->lang < 0) {
-      const auto unknown = [this] {
-        return Status::Error(MM_ERR_INVALID_LANGUAGE, "this TinyASR file needs one of the languages " + model_.languages(), "language");
-      };
-      if (!lid_.named() || (!code.empty() && code != "auto")) return unknown();
-      const Status read = lid_.load([this](const std::string& file) {
-        const Backend backend = make_();
-        return std::make_unique<const tinyasr::Lid>(file, backend.get());
-      }, "language identification", "language", "language=auto");
-      if (!read.ok()) return code.empty() ? unknown() : read;
-    }
+    std::string pack;
     // prompt is free text about the recording; the controls name the publisher's other kinds of context
     if (params.prompt) job->context_text.description = params.prompt;
     if (params.control_json && *params.control_json) {
@@ -299,6 +387,13 @@ class Instance final : public vc::ModelInstance {
         job->context_text.score = static_cast<float>(score->num);
         ++known;
       }
+      if (const auto* named = control.get("pack")) {
+        if (!named->is_string() || named->str != "auto" && !tinyasr::is_pack(named->str)) {
+          return invalid("pack must be auto or a model file's name, such as en-fa", "control");
+        }
+        if (named->str != "auto") pack = named->str;  // auto: the language's own file
+        ++known;
+      }
       if (const auto* value = control.get("paragraphs")) {
         if (!value->is_bool()) return invalid("paragraphs must be true or false", "control");
         if (value->b) {
@@ -310,7 +405,7 @@ class Instance final : public vc::ModelInstance {
         ++known;
       }
       if (control.obj.size() != known) {
-        return invalid("TinyASR accepts the controls low_cpu, paragraphs, hotwords, context_title, context_caption and context_score",
+        return invalid("TinyASR accepts the controls low_cpu, pack, paragraphs, hotwords, context_title, context_caption and context_score",
                        "control");
       }
       for (size_t at = 0; at < hotwords.size();) {
@@ -329,8 +424,78 @@ class Instance final : public vc::ModelInstance {
     size_t bytes = 0;
     for (const std::string& phrase : c.phrases) bytes += phrase.size() + 1;
     if (bytes > kMaxContext) return invalid("hotwords are longer than 16 KiB", "control");
+    if (Status s = choose(params.language ? params.language : "", pack, *job); !s.ok()) return s;
     *out = std::move(job);
     return Status::Ok();
+  }
+
+  // The file and the language of a request: the loaded file if it has the language and no other is named, else the
+  // publisher's file for it.
+  Status choose(std::string_view code, std::string_view pack, Job& job) {
+    job.model = &model_;
+    if (code.empty() || code == "auto") return unnamed(code, pack, job);
+    const std::string_view own = tinyasr::file_code(code);
+    if (pack.empty()) {
+      job.lang = model_.language(own);
+      if (job.lang >= 0) return Status::Ok();
+      pack = tinyasr::pack_for(code);
+      if (pack.empty()) {
+        return Status::Error(MM_ERR_INVALID_LANGUAGE, "TinyASR has no language " + std::string(code) +
+                                                          "; this file has " + model_.languages(), "language");
+      }
+    }
+    if (Status s = packs_.get(pack, code, first_.get(), &job.file); !s.ok()) return s;
+    if (job.file) {
+      job.model = job.file.get();
+      unload();
+    }
+    job.lang = job.model->language(own);
+    if (job.lang < 0) {
+      return Status::Error(MM_ERR_INVALID_LANGUAGE, "the TinyASR file " + std::string(pack) + " has the languages " +
+                                                        job.model->languages(), "language");
+    }
+    return Status::Ok();
+  }
+
+  // A request that names no language. It is identified from the speech, with the identification file: among the
+  // languages of the named file, else of the loaded file and every other one that is downloaded.
+  Status unnamed(std::string_view code, std::string_view pack, Job& job) {
+    const auto unknown = [this] {
+      return Status::Error(MM_ERR_INVALID_LANGUAGE, "this TinyASR file needs one of the languages " + model_.languages(), "language");
+    };
+    if (!lid_.named()) {
+      if (!pack.empty() || model_.weights.langs.size() != 1) return unknown();
+      job.lang = 0;
+      return Status::Ok();
+    }
+    if (!pack.empty()) {
+      if (Status s = packs_.get(pack, "auto", first_.get(), &job.file); !s.ok()) return s;
+      if (job.file) {
+        job.model = job.file.get();
+        unload();
+      }
+    }
+    for (const tinyasr::Lang& l : job.model->weights.langs) job.candidates.push_back(l.code);
+    if (pack.empty()) {
+      for (std::string& other : packs_.downloaded()) job.candidates.push_back(std::move(other));
+    }
+    if (job.candidates.size() == 1) {  // nothing to choose
+      job.lang = 0;
+      return Status::Ok();
+    }
+    const Status read = lid_.load([this](const std::string& file) {
+      const Backend backend = make_();
+      return std::make_unique<const tinyasr::Lid>(file, backend.get());
+    }, "language identification", "language", "language=auto");
+    if (!read.ok()) return code.empty() ? unknown() : read;
+    job.lang = -1;
+    return Status::Ok();
+  }
+
+  // The file and language for what was heard ("" without speech), as if the request had named it.
+  Status heard(std::string_view code, Job& job) {
+    job.lang = code.empty() ? 0 : job.model->language(tinyasr::file_code(code));  // without speech nothing is written
+    return job.lang >= 0 ? Status::Ok() : choose(code, {}, job);
   }
 
   // One final segment: the words that became final.
@@ -353,7 +518,7 @@ class Instance final : public vc::ModelInstance {
     vc::EventRecord event;
     event.kind = MM_EVENT_TRANSCRIPT;
     event.text = job.text.substr(from);
-    event.fields_json = "{\"language\":" + vc::json::quote(model_.weights.langs[job.lang].code) +
+    event.fields_json = "{\"language\":" + vc::json::quote(job.model->weights.langs[job.lang].code) +
                         (job.words ? ",\"words\":[" + words_json(words) + "]" : std::string()) + "}";
     event.segment_index = job.segment++;
     event.is_final = 1;
@@ -402,19 +567,16 @@ class Instance final : public vc::ModelInstance {
     }
   }
 
-  // Which of the file's languages is spoken, and how sure that is. Empty without speech.
-  std::optional<std::pair<int, float>> identify(const float* audio, size_t n, ggml_backend_t backend) {
-    std::vector<std::string> codes;
-    for (const tinyasr::Lang& l : model_.weights.langs) codes.push_back(l.code);
-    const auto found = lid_.loaded()->detect(audio, n, codes, model_.weights.vad, backend);
-    if (!found) return std::nullopt;
-    return std::pair{model_.language(found->first), found->second};
+  // Which of the job's candidates is spoken, and how sure that is. Empty without speech.
+  std::optional<std::pair<std::string, float>> identify(const Job& job, const float* audio, size_t n, ggml_backend_t backend) {
+    return lid_.loaded()->detect(audio, n, job.candidates, model_.weights.vad, backend);
   }
 
   // Identifies a live stream's language the way the publisher's page does: once 1, 2, 5, 10 and 20 s of speech are
   // heard, until the answer is sure enough; the last step, or the end of the stream, takes the likeliest. A minute
   // without any speech is dropped, and the wait goes on.
-  bool decide_language(Job& job, ggml_backend_t backend, bool closed) {
+  // True when it is decided: `code` is then the code heard, or stays empty without speech.
+  bool decide_language(Job& job, ggml_backend_t backend, bool closed, std::string* code) {
     static constexpr std::pair<size_t, float> kSteps[] = {{1, .85f}, {2, .75f}, {5, .6f}, {10, .6f}, {20, .6f}};
     constexpr size_t kLast = std::size(kSteps) - 1, kWait = 60 * tinyasr::kRate;
     if (!closed && job.held.size() < job.identify_at) return false;
@@ -432,13 +594,13 @@ class Instance final : public vc::ModelInstance {
       job.identify_at = job.held.size() + tinyasr::kRate / 2;
       return false;
     }
-    const auto found = identify(job.held.data(), job.held.size(), backend);
+    const auto found = identify(job, job.held.data(), job.held.size(), backend);
     if (!forced && (!found || (found->second < kSteps[job.step].second && job.step < kLast))) {
       job.step = std::min(job.step + 1, kLast);
       job.identify_at = job.held.size() + tinyasr::kRate / 2;
       return false;
     }
-    job.lang = found ? found->first : 0;  // no speech: nothing will be written
+    if (found) *code = found->first;
     return true;
   }
 
@@ -450,7 +612,7 @@ class Instance final : public vc::ModelInstance {
       job.pieces.pop_front();
       std::vector<tinyasr::Word> after;
       for (const auto& next : job.pieces) after.insert(after.end(), next.begin(), next.end());
-      segment(job, job.paragraph.format(*paragraphs_.loaded(), piece, tinyasr::sentence_texts(after), model_.weights.langs[job.lang].code));
+      segment(job, job.paragraph.format(*paragraphs_.loaded(), piece, tinyasr::sentence_texts(after), job.model->weights.langs[job.lang].code));
     }
   }
 
@@ -461,7 +623,7 @@ class Instance final : public vc::ModelInstance {
     std::vector<tinyasr::Word> all;
     for (const auto& piece : job.pieces) all.insert(all.end(), piece.begin(), piece.end());
     std::string text;
-    for (const tinyasr::Word& w : tinyasr::format_all(*paragraphs_.loaded(), all, model_.weights.langs[job.lang].code)) {
+    for (const tinyasr::Word& w : tinyasr::format_all(*paragraphs_.loaded(), all, job.model->weights.langs[job.lang].code)) {
       tinyasr::append(text, w);
     }
     vc::EventRecord event;
@@ -472,16 +634,29 @@ class Instance final : public vc::ModelInstance {
 
   // The context graph the job's text asks for, if any.
   const tinyasr::ContextGraph* context(Job& job) {
-    if (!job.context_text.empty() && !job.context) job.context = model_.decoder.context(job.lang, job.context_text);
+    if (!job.context_text.empty() && !job.context) job.context = job.model->decoder.context(job.lang, job.context_text);
     return job.context ? &*job.context : nullptr;
   }
 
-  void recording(Job& job, Runner& runner, const std::vector<float>& pcm, Status* status) {
+  void recording(Job& job, std::unique_ptr<Runner>& runner, const std::vector<float>& pcm, Status* status) {
     if (job.lang < 0) {
-      const auto found = identify(pcm.data(), pcm.size(), runner.backend.get());
-      job.lang = found ? found->first : 0;  // no speech: nothing will be written
+      const auto found = identify(job, pcm.data(), pcm.size(), runner->backend.get());
+      const tinyasr::Model* before = job.model;
+      if (Status s = heard(found ? found->first : std::string(), job); !s.ok()) {
+        *status = s;
+        return;
+      }
+      if (job.model != before) {  // taken before the other is given back, so neither pushes the other out
+        std::unique_ptr<Runner> next = take(*job.model, job.file);
+        give(std::move(runner));
+        runner = std::move(next);
+      }
     }
-    tinyasr::transcribe(runner.engine, pcm.data(), pcm.size(), job.lang, job.beam, [&](const std::vector<tinyasr::Word>& words) {
+    if (!runner->reserved) {
+      runner->engine.reserve();
+      runner->reserved = true;
+    }
+    tinyasr::transcribe(runner->engine, pcm.data(), pcm.size(), job.lang, job.beam, [&](const std::vector<tinyasr::Word>& words) {
       if (!job.paragraphs) {
         segment(job, words);
       } else {
@@ -499,15 +674,23 @@ class Instance final : public vc::ModelInstance {
   }
 
   // True when the stream has ended.
-  bool stream(Job& job, const std::vector<float>& pcm, bool closed) {
-    if (!job.runner) job.runner = std::make_unique<Runner>(model_, make_());
+  bool stream(Job& job, const std::vector<float>& pcm, bool closed, Status* status) {
     const std::vector<float>* audio = &pcm;
     if (job.lang < 0) {  // hold the audio until the language is known
+      if (!job.runner) job.runner = std::make_unique<Runner>(*job.model, job.file, make_());
       job.held.insert(job.held.end(), pcm.begin(), pcm.end());
-      if (!decide_language(job, job.runner->backend.get(), closed)) return false;
+      std::string code;
+      if (!decide_language(job, job.runner->backend.get(), closed, &code)) return false;
+      if (Status s = heard(code, job); !s.ok()) {
+        *status = s;
+        return true;
+      }
       audio = &job.held;
     }
     if (!job.session) {
+      if (!job.runner || &job.runner->engine.model != job.model) {
+        job.runner = std::make_unique<Runner>(*job.model, job.file, make_());
+      }
       job.session = std::make_unique<tinyasr::Session>(job.runner->engine, job.lang,
                                                    tinyasr::SessionOptions{job.beam, job.low_cpu, context(job)});
     }
@@ -530,24 +713,54 @@ class Instance final : public vc::ModelInstance {
     sink_->publish(job.id, std::move(event));
   }
 
-  // Recordings: the recognizer used last, else a new one. Requests that follow each other then use one graph memory,
-  // not one for every worker that happens to take them.
-  std::unique_ptr<Runner> take() {
+  // Recordings: the recognizer of this file used last, else a new one. Requests that follow each other then use one
+  // graph memory, not one for every worker that happens to take them.
+  std::unique_ptr<Runner> take(const tinyasr::Model& model, const std::shared_ptr<const tinyasr::Model>& file) {
     {
       std::lock_guard lock(mutex_);
-      if (!idle_.empty()) {
-        std::unique_ptr<Runner> runner = std::move(idle_.back());
-        idle_.pop_back();
+      for (auto it = idle_.rbegin(); it != idle_.rend(); ++it) {
+        if (&(*it)->engine.model != &model) continue;
+        std::unique_ptr<Runner> runner = std::move(*it);
+        idle_.erase(std::next(it).base());
         return runner;
       }
     }
-    return std::make_unique<Runner>(model_, make_());
+    return std::make_unique<Runner>(model, file, make_());
   }
 
-  // A new one is made only when none is idle, so there are never more than the workers that hold them.
+  // No more are kept than there are workers: with several files the one idle longest goes.
   void give(std::unique_ptr<Runner> runner) {
-    std::lock_guard lock(mutex_);
-    idle_.push_back(std::move(runner));
+    std::unique_ptr<Runner> dropped;  // freed outside the lock
+    {
+      std::lock_guard lock(mutex_);
+      idle_.push_back(std::move(runner));
+      if (idle_.size() > seats_) {
+        dropped = std::move(idle_.front());
+        idle_.erase(idle_.begin());
+      }
+    }
+    unload();
+  }
+
+  // Idle recognizers of a file that is no longer among the loaded ones go, and with the last of them its weights.
+  void unload() {
+    std::vector<std::unique_ptr<Runner>> dropped;  // freed outside the lock
+    {
+      std::lock_guard lock(mutex_);
+      for (auto it = idle_.begin(); it != idle_.end();) {
+        if ((*it)->file && !packs_.holds((*it)->file.get())) {
+          dropped.push_back(std::move(*it));
+          it = idle_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    if (dropped.empty()) return;
+    dropped.clear();
+#ifdef __GLIBC__
+    malloc_trim(0);  // else the freed weights stay with the process and the next ones add to them
+#endif
   }
 
   // The oldest request a worker can do something for; requests past their deadline count as cancelled.
@@ -583,14 +796,10 @@ class Instance final : public vc::ModelInstance {
         if (cancelled != MM_OK) {
           status = Status::Error(cancelled, "TinyASR request cancelled");
         } else if (job->stream) {
-          over = stream(*job, pcm, closed);
+          over = stream(*job, pcm, closed, &status);
         } else {
-          std::unique_ptr<Runner> runner = take();  // not given back if the recording throws
-          if (!runner->reserved) {
-            runner->engine.reserve();
-            runner->reserved = true;
-          }
-          recording(*job, *runner, pcm, &status);
+          std::unique_ptr<Runner> runner = take(*job->model, job->file);  // not given back if the recording throws
+          recording(*job, runner, pcm, &status);
           give(std::move(runner));
         }
       } catch (const std::bad_alloc&) {
@@ -618,6 +827,8 @@ class Instance final : public vc::ModelInstance {
   const std::function<Backend()> make_;
   const Backend first_;  // holds the weights
   const tinyasr::Model model_;
+  Packs packs_;  // the other files
+  const size_t seats_;
   Extra<tinyasr::Lid> lid_;  // the language identification file
   Extra<tinyasr::ParagraphModel> paragraphs_;  // the paragraph file
   std::vector<std::unique_ptr<Runner>> idle_;  // under mutex_, the last used at the back
@@ -667,6 +878,13 @@ class Plugin final : public vc::ModelPlugin {
     const int threads = count ? static_cast<int>(count->num) : 1;
     const int cores = static_cast<int>(std::max(1u, vc::platform::usable_cpus()));  // a CPU set or quota counts
     const int batch = parallel ? static_cast<int>(parallel->num) : wanted ? 4 : std::max(1, cores / threads);
+
+#ifndef _WIN32
+    // On ROCm each update of a recorded HIP graph keeps host memory (#1310), and ggml records TinyASR's graphs again for
+    // nearly every recording: about 0.9 MiB each time. They bring it no speed, so they are off. ggml reads this at its
+    // first computation.
+    if (ctx.device_kind == MM_DEVICE_HIP) setenv("GGML_CUDA_DISABLE_GRAPHS", "1", 0);
+#endif
 
     mm_cohere_asr::load_backends();  // packaged builds ship each ggml backend as a module
     ggml_backend_dev_t device = nullptr;
