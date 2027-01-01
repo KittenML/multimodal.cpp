@@ -180,7 +180,15 @@ assert.equal(posted.has("stream"), false);
   }
   S.transcription.job = {named: []};
   hear(take, {...event, words: [{...event.words[0], word: "Maybe"}, event.words[1]]});
-  assert.equal(take.text, "speaker_0: Yes, go.");
+  assert.equal(take.text, "Yes, go.");
+  for (const text of ["orphan Yes, go.", "Yes, go. orphan"]) {
+    S.transcription.job = {named: []};
+    hear(take, {...event, text});
+    assert.equal(take.text, text);
+  }
+  S.transcription.job = {named: []};
+  hear(take, {...event, text: "  (Yes,  go.) ", words: [{...event.words[0], word: "Yes,"}, event.words[1]]});
+  assert.equal(take.text, "speaker_0: (Yes,\nspeaker_1: go.)");
   S.transcription.job = null;
 }
 // A device that has gone since: the commands name the precision that Automatic takes.
