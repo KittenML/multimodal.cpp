@@ -204,7 +204,6 @@ GAPS = {
     ("ios-arm64", "wan2.2-t2v-a14b", "bf16"),  # NOT RUN: no iPhone route for the wan runner
     ("ios-arm64", "wan2.2-t2v-a14b", "f16"),  # NOT RUN: no iPhone route for the wan runner
     ("ios-arm64", "wan2.2-t2v-a14b", "q8_0"),  # NOT RUN: no iPhone route for the wan runner
-    ("ios-arm64", "wan2.2-t2v-a14b", "q4_k"),  # NOT RUN: no iPhone route for the wan runner
 
     ("ios-arm64", "wan2.2-ti2v-5b", "mixed"),  # CLI: does not run on the iPhone
     ("ios-arm64", "wan2.2-ti2v-5b", "bf16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free

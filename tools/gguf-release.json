@@ -251,8 +251,6 @@
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": "699e1d93418d974a91c56689eba568d02972bd41"
   },
@@ -668,11 +666,9 @@
     "Pyannote-Community-1-GGUF/pyannote-community-1-f32.gguf": "b7f46baabcb3548849b3b35c14d0f1be0d7af01ecca011031976b42f5eb7d2d4",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": "08afd6ae985880412f938f2db46e32aebaba8f4c267340f130b2d7b037672013",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": "c148eb2e1fcde9edbdd6c055daec5811f9e59c37d2c0be0f2fc7b2efd584415e",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf": "274a169f106af43537e93f9b34dd0df6d50a3bf10f8aac1e233d6adde69b4ad9",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf": "7240287cf8d945ee94336454072fcfe404c4020ea502b1227bae5c3ceaaedefe",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": "ac40a2f4b58d157a8778a738f6549a53e56b26f07397dea316a999b2a9919640",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": "8e935d64b7113c04ef8d990f291c0c413a97a58d983088e3179b0241e2ad86e4",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf": "991c0be49e7d3afd753e15ceafc711ce60bf5797878ece93d6644061dbd653d0",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": "3a5e863f093f703d5dec4ed46200b0a3efc91b10f218a09823a030706510b6f7",
     "Wan2.2-T2V-A14B-GGUF/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
   },
@@ -1088,11 +1084,9 @@
     "Pyannote-Community-1-GGUF/pyannote-community-1-f32.gguf": 32957856,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": 28587571360,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": 28587571360,
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf": 8389375968,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf": 15414835168,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": 28587571360,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": 28587571360,
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf": 8389375968,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": 15414835168,
     "Wan2.2-T2V-A14B-GGUF/LICENSE": 11357
   },

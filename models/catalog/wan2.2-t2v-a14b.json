@@ -148,8 +148,7 @@
       ],
       "default_on": [
         "cpu",
-        "cuda",
-        "rocm"
+        "cuda"
       ],
       "files": [
         "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf",
@@ -402,7 +401,10 @@
         "rocm",
         "metal"
       ],
-      "default_on": [],
+      "default_on": [
+        "rocm",
+        "metal"
+      ],
       "files": [
         "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf",
         "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf",
@@ -474,92 +476,6 @@
       "memory_by_backend": {
         "metal": {
           "memory_gb": 18,
-          "memory_gb_source": "estimate",
-          "memory_gb_scope": "one part at a time: text encoder, transformer, VAE"
-        }
-      }
-    },
-    "q4_k": {
-      "backends": [
-        "cpu",
-        "cuda",
-        "rocm",
-        "metal"
-      ],
-      "default_on": [
-        "metal"
-      ],
-      "files": [
-        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf",
-        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf",
-        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q4_k_s.gguf",
-        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
-        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
-      ],
-      "memory_gb": 8,
-      "memory_gb_source": "estimate",
-      "server_config": {
-        "name": "wan2.2-t2v-a14b",
-        "backend": "wan",
-        "max_inflight": 1,
-        "identity": {
-          "model_revision": "c8c270b13ee05bfa474194ac9fb07a5868a97cea",
-          "dtype": "q4_k",
-          "quant": "q4_k"
-        },
-        "assets": {
-          "diffusion": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf",
-          "diffusion_low_noise": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf",
-          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q4_k_s.gguf",
-          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
-          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
-        },
-        "defaults": {
-          "negative_prompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
-          "width": 832,
-          "height": 480,
-          "num_frames": 81,
-          "fps": 16,
-          "steps": 40,
-          "guidance_scale": 4.0,
-          "guidance_scale_2": 3.0,
-          "boundary_ratio": 0.875,
-          "flow_shift": 12.0
-        },
-        "options": {
-          "device": "CUDA0",
-          "threads": 4
-        },
-        "$backend": {
-          "cpu": {
-            "queue_timeout_ms": 3600000,
-            "defaults": {
-              "num_frames": 17
-            },
-            "options": {
-              "device": "CPU",
-              "threads": "$cpu_limit:half-hardware-16"
-            }
-          },
-          "rocm": {
-            "options": {
-              "device": "ROCm0"
-            }
-          },
-          "metal": {
-            "defaults": {
-              "num_frames": 33
-            },
-            "options": {
-              "device": "MTL0",
-              "stage_weights": true
-            }
-          }
-        }
-      },
-      "memory_by_backend": {
-        "metal": {
-          "memory_gb": 10,
           "memory_gb_source": "estimate",
           "memory_gb_scope": "one part at a time: text encoder, transformer, VAE"
         }
