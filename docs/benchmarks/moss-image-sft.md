@@ -24,6 +24,7 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | NVIDIA RTX 6000 Ada | 1024x1024, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 39.7 s | 10.7 GiB | – |
 | NVIDIA L4, Windows | 512x512, `q4_k` | Multimodal.cpp | 29.8 s | 7.50 GiB | – |
 | NVIDIA L4, Windows | 512x512, `q8_0` | Multimodal.cpp | 29.2 s | 13.1 GiB | – |
+| AMD RX 7900 XTX | 512x512, `q4_k` | Multimodal.cpp | 24.5 s | 7.60 GiB | 27.5 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` | Multimodal.cpp | 105 s | 6.90 GiB | 107 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 107 s | 8.21 GiB | 163 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 183 s<br>335 s | 12.4 GiB<br>13.8 GiB | 181 s<br>409 s |
