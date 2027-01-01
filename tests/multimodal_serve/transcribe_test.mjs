@@ -163,6 +163,26 @@ await useFiles(files.slice(0, 1));
 assert.equal(posted.get("diarizer"), "nemotron-3-diarization:q8_0"); // the precision that is downloaded
 assert.equal(posted.get("response_format"), "verbose_json");
 assert.equal(posted.has("stream"), false);
+// Only an explicit word selection uses per-word speakers in the live draft.
+{
+  const take = {model: "asr", set: {diarizer: "nemotron-3-diarization"}};
+  const event = {type: "transcript.text.segment", text: " Yes, go.", speaker: "speaker_0", words: [
+    {word: "Yes,", start: 0, end: .3, speaker: "speaker_0"},
+    {word: "go.", start: .4, end: .7, speaker: "speaker_1"},
+  ]};
+  for (const mode of ["segment", "word"]) {
+    take.set.timestamps = mode;
+    S.transcription.job = {named: [], heard: "Yes, go. Still speaking"};
+    hear(take, event);
+    assert.equal(take.text, mode === "word"
+      ? "speaker_0: Yes,\nspeaker_1: go.\nStill speaking"
+      : "speaker_0: Yes, go.\nStill speaking");
+  }
+  S.transcription.job = {named: []};
+  hear(take, {...event, words: [{...event.words[0], word: "Maybe"}, event.words[1]]});
+  assert.equal(take.text, "speaker_0: Yes, go.");
+  S.transcription.job = null;
+}
 // A device that has gone since: the commands name the precision that Automatic takes.
 for (const [device, tag] of [["cpu", "f32"], ["cuda:7", "q8_0"], [undefined, "q8_0"]])
   assert.deepEqual(form({}, {device, set: settings}), [["diarizer", "nemotron-3-diarization:" + tag]]);
