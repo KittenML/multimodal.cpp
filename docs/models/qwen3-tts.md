@@ -11,7 +11,7 @@ Qwen3-TTS turns text into speech with a preset voice, a cloned voice or a voice 
 | `qwen3-tts-base-1.7b` | 1.7B | Base: [cloned](#17b-base) from a recording |
 | `qwen3-tts-design-1.7b` | 1.7B | VoiceDesign: [made from a description](#17b-voicedesign) |
 
-All default to `q8_0`. See [weight precision](#weight-precision). Windows is not verified for the 1.7B Base and VoiceDesign models, or for 1.7B CustomVoice on an NVIDIA GPU.
+All default to `q8_0`. See [weight precision](#weight-precision). Windows is not verified for the 1.7B Base and VoiceDesign models.
 
 ## Run it
 
@@ -263,7 +263,7 @@ multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav -
 
 ## 1.7B CustomVoice
 
-The 1.7B checkpoint has the same voices as the 0.6B CustomVoice and also follows a style instruction. Windows, macOS and iPhone are not verified for it.
+The 1.7B checkpoint has the same voices as the 0.6B CustomVoice and also follows a style instruction. macOS and iPhone are not verified for it.
 
 ```sh
 multimodal pull qwen3-tts-custom-1.7b
