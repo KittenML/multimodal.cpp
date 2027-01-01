@@ -5708,6 +5708,8 @@ def page_reload(router):
             until(f"""(document.querySelector('#text').dispatchEvent(new KeyboardEvent('keydown',
                       {{key: 'Enter', repeat: {json.dumps(held)}, bubbles: true}})), true)""")
 
+        # A headless browser may have no fine pointer, and without one Enter starts a line.
+        until("""(real => (window.matchMedia = query => query === "(pointer:fine)" ? {matches: true} : real(query), true))(window.matchMedia.bind(window))""")
         # A held Enter asks for nothing more.
         enter(held=True)
         assert until("String(document.querySelectorAll('#speech-queue li').length)") == "1"
