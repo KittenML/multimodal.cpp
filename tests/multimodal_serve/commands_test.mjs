@@ -154,10 +154,16 @@ if (process.platform === "win32") {
     assert.match(html, /<option value="en"/); assert.match(html, /<option value="en-us"/);
   }
   const lineStart = app.indexOf('const lineSet ='), lineEnd = app.indexOf('// The names that a line', lineStart);
-  const lineSet = new Function('withoutReference', 'catalogVoiceLanguage', app.slice(lineStart, lineEnd) + '\nreturn lineSet;')((m, set) => ({...set}), voiceLanguage);
+  const lineSet = new Function('withoutReference', 'catalogVoiceLanguage', 'sanoEnglishVoice', app.slice(lineStart, lineEnd) + '\nreturn lineSet;')((m, set) => ({...set}), voiceLanguage, (m, voice) => m.id === 'sano' && ['amy', 'hfc'].includes(voice));
   for (const voice of ['id', 'vi']) assert.deepEqual(lineSet({id:'sano'}, {language:'en', speed:1}, voice), {voice, speed:1});
   assert.deepEqual(lineSet({id:'sano'}, {language:'en', speed:1}, 'amy'), {voice:'amy', language:'en', speed:1});
   assert.deepEqual(lineSet({id:'sano'}, {language:'en-us'}, 'hfc'), {voice:'hfc', language:'en-us'});
+  for (const preference of ['en', 'en-us']) {
+    // Base request selected ID/VI, so params has no language; English cast/preview restores the saved preference.
+    for (const voice of ['amy', 'hfc']) assert.deepEqual(lineSet({id:'sano'}, {speed:1}, voice, preference), {voice, speed:1, language:preference});
+    for (const voice of ['id', 'vi']) assert.deepEqual(lineSet({id:'sano'}, {language:preference}, voice, preference), {voice});
+  }
+  assert.deepEqual(lineSet({id:'other'}, {}, 'amy', 'en'), {voice:'amy'});
   const helloStart = app.indexOf('const HELLO ='), helloEnd = app.indexOf('};', helloStart) + 2;
   const hello = new Function(app.slice(helloStart, helloEnd) + '\nreturn HELLO;')();
   assert.match(hello.id, /Halo/); assert.ok(hello.vi);

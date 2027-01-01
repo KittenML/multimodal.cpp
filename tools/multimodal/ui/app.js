@@ -173,6 +173,7 @@ const catalogVoiceLanguage = (m, voice) => {
   return code.split("-")[0] === "en" ? "" : code.split("-")[0];
 };
 const sanoDevice = () => S.runOn.sano ?? S.models.get("sano")?.device ?? "";
+const sanoEnglishVoice = (m, voice) => m.id === "sano" && !inCloud(m.id) && /^en(?:[_-]|$)/i.test(sanoVoice(sanoInventory ?? [], voice)?.language ?? "");
 // Models and precisions
 const list = kind => [...S.models.values()].filter(m => m.kind === kind);
 const precisionAt = (id, tag) => S.models.get(id).precisions.find(p => p.id === tag);
@@ -836,9 +837,10 @@ const usual = (m, name) => m.params[name] && onDevice(m, m.params[name]).default
 const usesSetting = (m, name) => !fixed(onDevice(m, m.params[name])) && onDevice(m, m.params[name]).status !== "unsupported" && (!m.params[name].needs || Boolean(value(m, m.params[name].needs)));
 // The settings of a play's line with a voice of its own: the words of a loaded recording belong to that recording.
 const withoutReference = (m, set) => Object.fromEntries(Object.entries(set).filter(([name]) => name !== SOUND_ONLY && !isRefText(m.params[name] ?? {})));
-const lineSet = (m, set, voice) => {
+const lineSet = (m, set, voice, englishPreference) => {
   const result = {...withoutReference(m, set), voice};
   if (catalogVoiceLanguage(m, voice)) delete result.language;
+  else if (sanoEnglishVoice(m, voice) && result.language === undefined && ["en", "en-us"].includes(englishPreference)) result.language = englishPreference;
   return result;
 };
 // The names that a line of a play can start with. Of two voices with the same name, one of the chosen voice's region goes first.
@@ -921,7 +923,7 @@ function cloudCommand(take, m) {
   return curlJson(path, {...body, ...speech && {response_format: take.format}, ...take.kind === "video" && {stream: true}}, cloud.url, auth) + (speech ? ` -o speech${take.part ?? ""}.${take.format}` : "");
 }
 function command(take, m) {
-  if (take.cast) return take.cast.map(({voice, text}, i) => command({...take, cast: null, part: `-${i + 1}`, text, ...voice && {set: lineSet(m, take.set, voice), ref: ""}}, m)).join("\n");
+  if (take.cast) return take.cast.map(({voice, text}, i) => command({...take, cast: null, part: `-${i + 1}`, text, ...voice && {set: lineSet(m, take.set, voice, take.values?.language), ref: ""}}, m)).join("\n");
   return inShell(commandOf(take, m));
 }
 function commandOf(take, m) {
@@ -1203,7 +1205,7 @@ async function speechInputs(m, reference, words) {
 }
 function requestSpeech(m, body, line, signal, take) {
   signal.throwIfAborted();
-  const prompt = line.text, sent = line.voice ? {...body, prompt, params: lineSet(m, body.params, line.voice), inputs: undefined} : {...body, prompt};
+  const prompt = line.text, sent = line.voice ? {...body, prompt, params: lineSet(m, body.params, line.voice, take?.values?.language), inputs: undefined} : {...body, prompt};
   if (!body.cloud) return api("/v1/generate", {body: sent, signal});
   const [path, there] = cloudRequest(m, sent);
   return cloudFetch(path, {body: there, signal, take});
@@ -1379,8 +1381,8 @@ function finishSpeech() {
   if (!drainSpeechQueue()) { drawDock(); drawLines(current()); }
 }
 
-async function makeLine(m, body, line, rate, signal) {
-  const response = await requestSpeech(m, body, line, signal);
+async function makeLine(m, body, line, rate, signal, take) {
+  const response = await requestSpeech(m, body, line, signal, take);
   return clipPCM((await decode(await partOf(response, response.blob()), rate)).pcm, rate);
 }
 
@@ -1429,7 +1431,7 @@ async function speakEditable(text = box.value.trim(), previous = null) {
     const body = {model: take.key, ...sentDevice(take), params: {...all, response_format: "wav"}, inputs};
     for (const [index, line] of lines.entries()) {
       at.job.doing = t("Making line {0} of {1}", index + 1, lines.length);
-      clips.set(line.id, await makeLine(m, body, line, take.rate, stop.signal));
+      clips.set(line.id, await makeLine(m, body, line, take.rate, stop.signal, take));
     }
     const result = assembleLines(take.rate, lines, tail, null, clips);
     const fields = await lineTakeFields(result, take.rate);
@@ -1538,7 +1540,7 @@ async function remakeLine(take, line, signal) {
   if (take.lineEdit.reference && !take.ref && take.set.voice) set = lineSet(m, set, take.set.voice);
   const inputs = !line.voice && take.ref ? await speechInputs(m, S.ref, S.refText) : undefined;
   const body = {model: copies || inputs ? copyKey(m, take.key) : take.key, ...sentDevice(take), params: {...set, response_format: "wav"}, inputs};
-  return makeLine(m, body, line, take.rate, signal);
+  return makeLine(m, body, line, take.rate, signal, take);
 }
 
 function editedScript(lines, tail) {
@@ -2198,7 +2200,7 @@ async function hearVoice(m, button) {
   button.setAttribute("aria-busy", "true");
   const language = (m.id === "vieneu-v3-turbo" ? "vi" : catalogVoiceLanguage(m, voice) || speaks(m, voice) || "en").split("-")[0], key = keyOf(m.id);
   const body = {model: key, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id), ...threadField(m.id),
-    prompt: HELLO[language] ?? "Hello, this is how I sound.", params: {...(m.id === "sano" ? lineSet(m, params(m, true), voice) : {...params(m, true), voice}), response_format: "wav"}};
+    prompt: HELLO[language] ?? "Hello, this is how I sound.", params: {...(m.id === "sano" ? lineSet(m, params(m, true), voice, S.values[m.id]?.language) : {...params(m, true), voice}), response_format: "wav"}};
   try {
     const name = JSON.stringify(body);
     if (!samples.has(name)) samples.set(name, URL.createObjectURL(await (await api("/v1/generate", {body})).blob()));
