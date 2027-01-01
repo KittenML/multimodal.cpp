@@ -1544,7 +1544,8 @@ DownloadOptions extra_options(const Model& model, const Extra& extra, DownloadOp
   options.label += " --set " + extra.setting();
   auto name = extra.file;  // the whole path: two files can have one name
   std::ranges::replace(name, '/', '-');
-  options.cache_key = model.id + "--extra-" + name;
+  // Its own record for each precision that lists the file, or removing one would take it from the others.
+  options.cache_key = model.id + "--extra-" + (extra.precision.empty() ? name : extra.precision + "-" + name);
   options.sha256_sidecars.clear();
   return options;
 }
@@ -1841,7 +1842,7 @@ std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, cons
     // A precision's own extra files go with it, the ones that all share with the model's last precision.
     auto extras = precision.extras;
     if (std::ranges::none_of(model.precisions, [&](const auto& other) {
-          return other.first != precision.tag && cached(other.second, files_dir);
+          return other.first != precision.tag && pulled(home, files_dir, model, other.second);
         }))
       extras.insert(extras.end(), model.extras.begin(), model.extras.end());
     for (const auto& extra : extras)

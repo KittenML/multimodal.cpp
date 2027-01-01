@@ -234,6 +234,7 @@ def main(executable, retries):
         manifest["id"] = "fixture-extra"
         manifest["precisions"] = {"q8_0": dict(small, files=[asset], aliases=[])}
         own = {"q8_0": dict(manifest["precisions"]["q8_0"], extra_files={third: {"pack": ["de", "fr"]}})}
+        own["f16"] = dict(own["q8_0"], default_on=[])  # a second precision that lists the same file
         params = dict(manifest.get("params", {}), paragraphs=dict(type="bool", default=False),
                       notes=dict(type="bool", default=False), pack=dict(type="string", default=""))
         (catalog / "fixture-extra.json").write_text(
@@ -311,6 +312,13 @@ def main(executable, retries):
                 assert asked(since) == (sorted([asset, "LICENSE"]) if setting == "pack=fr" else []), seen[since:]
             run("rm", "fixture-extra")
             assert not (files / third).exists()
+            # A file that two precisions list stays until both are removed.
+            for tag in ("q8_0", "f16"):
+                run("pull", f"fixture-extra:{tag}", "--set", "pack=de")
+            run("rm", "fixture-extra:q8_0")
+            assert (files / third).exists()
+            run("rm", "fixture-extra:f16")
+            assert not (files / third).exists() and not (files / asset).exists()
             # Ahead of time, two at once: each file is downloaded once.
             since = len(seen)
             pulls = [subprocess.Popen([executable, "pull", "fixture-extra", "--extras"], env=fresh,
@@ -353,6 +361,14 @@ def main(executable, retries):
                 own = lambda: next(p for p in listed()["precisions"] if p["id"] == "q8_0")["extras"]
                 assert own() == [{"param": "pack", "value": ["de", "fr"], "missing_bytes": len(extra_payload)}], own()
                 since = len(seen)
+                for wrong in ({"pak": "de"}, {"pack": "es"}, {"paragraphs": "true"}):
+                    try:
+                        post({"model": "fixture-extra", "extras": wrong})
+                    except urllib.error.HTTPError as error:
+                        assert error.code == 400, (wrong, error.code)
+                    else:
+                        raise AssertionError(f"{wrong} was accepted")
+                assert not seen[since:], seen[since:]
                 reply = post({"model": "fixture-extra", "extras": {"pack": "de"}})
                 assert reply["model"] == 'fixture-extra:q8_0 --extras {"pack":"de"}', reply
                 deadline = time.monotonic() + 20

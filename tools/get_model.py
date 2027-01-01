@@ -5,6 +5,7 @@ import argparse
 from array import array
 from ctypes import CDLL
 from fnmatch import fnmatchcase
+import functools
 import hashlib
 import json
 import math
@@ -134,6 +135,15 @@ WHISPER_READY = {
     "f16": ("10281aa1cb7c06cc8cde806693f850e8a9faf177", "55e4611187255bd4b0721aa850e1b8805c28c7ab288510543d5ea9effedc97dc"),
     "q8_0": ("96e787bbf186d29883053659d4f44837999071d5", "e09925fddab7995f49addb9f4546de313aa76f079dbec8b7601830d4f0fdf497"),
     "q4_k": ("24cef3959e2a83cc12f94a599521f7f434171f87", "fa19f90d045063873640544e0ffb3f69a47e5a80ce1183327d6389970c971edc"),
+}
+# The other sizes: the publisher's Hugging Face revision and its OpenAI checkpoint's SHA-256.
+WHISPER_SIZES = {
+    "base": ("e37978b90ca9030d5170a5c07aadb050351a65bb",
+             "ed3a0b6b1c0edf879ad9b11b1af5a0e6ab5db9205f891f668f8b0e6c6326e34e"),
+    "small": ("973afd24965f72e36ca33b3055d56a652f456b4d",
+              "9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794"),
+    "large-v3": ("06f233fe06e710322aca913c1bc4249a0d71fce1",
+                 "e5b1a55b89c1367dacf97e3e19bfd829a01529dbfdeefa8caeb59b3f1b81dadb"),
 }
 WHISPER_CPP_REVISION = "d2c6f05a46dacf663e357bcf0ed40f542a72825d"
 QWEN_ASR_REVISION = "5eb144179a02acc5e5ba31e748d22b0cf3e303b0"
@@ -279,6 +289,8 @@ ASSET_SOURCES = {
     "mithi": [("", "Oomni/mithi-v1-flash", MITHI_REVISION,
                ("*.json", "*.safetensors", "*.py", "requirements.txt", "LICENSE", "indic_encoder/*", "mithi_tts/*"))],
     "whisper": [("", "openai/whisper-large-v3-turbo", WHISPER_REVISION, ("*.safetensors", "*.json", "merges.txt"))],
+    **{f"whisper-{size}": [("", f"openai/whisper-{size}", revision, ("*.safetensors", "*.json", "merges.txt"))]
+       for size, (revision, _) in WHISPER_SIZES.items()},
     "indic": [("", "ai4bharat/indic-conformer-600m-multilingual", INDIC_REVISION, ("assets/*",))],
     "qwen3-asr": [("", "Qwen/Qwen3-ASR-0.6B", QWEN_ASR_REVISION, (
         "chat_template.json", "config.json", "generation_config.json", "merges.txt", "model.safetensors",
@@ -290,7 +302,7 @@ DEVICE_KIND = {"cpu": "cpu", "cuda": "cuda", "rocm": "hip", "metal": "metal", "v
 ASR_PRECISION_MODELS = {"qwen3-asr", "parakeet"}  # their packs come from tools/get_asr_model.py
 PRECISION_RECIPES = {"kokoro", "turbo", "turbo-clone", "whisper", "indic", "breeze", "qwen3-tts-base", "qwen3-tts-custom",
                      "qwen3-tts-base-native", "qwen3-tts-custom-native", "flux", "qwen-image-2.1", "minimax-h3",
-                     "wan", "ltx"}
+                     "wan", "ltx", *(f"whisper-{size}" for size in WHISPER_SIZES)}
 
 # --precision: the weight type of the pack. Default (no flag) is each model's pack as shipped. f32, bf16 and f16 change
 # the matmul weights; q8_0 and q4_k quantise them (2-D matrices only; norms, biases, convolutions and tables keep their
@@ -772,7 +784,8 @@ def prepare_indic_cpu(python, staging, assets, backend):
         run(python, tools / "make_native_index.py", "--assets", assets, "--lang", "all")
 
 
-def whisper(backend, destination, checkpoint_file=None, precision=None):
+def whisper(backend, destination, checkpoint_file=None, precision=None, size="large-v3-turbo"):
+    revision, checkpoint_sha = WHISPER_SIZES.get(size, (WHISPER_REVISION, WHISPER_CHECKPOINT_SHA))
     state = destination.parents[1] / ".setup"
     python = env_python(state, "whisper", "openai-whisper==20250625", "torch==2.8.0", "numpy==1.26.4",
                         "gguf==0.17.1", torch_backend="cpu")
@@ -781,13 +794,13 @@ def whisper(backend, destination, checkpoint_file=None, precision=None):
         pack = staging / "pack"
         pack.mkdir()
         if checkpoint_file is None:
-            source = staging / "large-v3-turbo.pt"
-            checkpoint_url = f"https://openaipublic.azureedge.net/main/whisper/models/{WHISPER_CHECKPOINT_SHA}/large-v3-turbo.pt"
+            source = staging / f"{size}.pt"
+            checkpoint_url = f"https://openaipublic.azureedge.net/main/whisper/models/{checkpoint_sha}/{size}.pt"
             with urlopen(checkpoint_url, timeout=60) as response, source.open("wb") as target:
                 shutil.copyfileobj(response, target)
         else:
             source = checkpoint_file.resolve(strict=True)
-        if sha256(source) != WHISPER_CHECKPOINT_SHA:
+        if sha256(source) != checkpoint_sha:
             raise ValueError("upstream checksum mismatch for the Whisper checkpoint")
         # Every backend reads one GGUF: the whisper.cpp FP16 conversion, repacked losslessly (whisper_gguf.py verify).
         converter = staging / "whisper.cpp"
@@ -798,27 +811,33 @@ def whisper(backend, destination, checkpoint_file=None, precision=None):
         legacy = staging / "legacy"
         legacy.mkdir()
         run(python, converter / "models/convert-pt-to-ggml.py", source, package, legacy)
-        filename = "whisper-large-v3-turbo-f16.gguf"
+        filename = f"whisper-{size}-f16.gguf"
         tool = ROOT / "models/whisper/ggml/tools/whisper_gguf.py"
-        native = staging / "native"  # tokenizer and decoding metadata for the hand-written fast paths
-        run(python, ROOT / "models/whisper/cuda/tools/convert.py", "--checkpoint", source, "--out", native)
-        run(python, tool, "convert", legacy / "ggml-model.bin", pack / filename, native)
+        native = []  # tokenizer and decoding metadata for the hand-written fast paths, which read Turbo only
+        if size == "large-v3-turbo":
+            native = [staging / "native"]
+            run(python, ROOT / "models/whisper/cuda/tools/convert.py", "--checkpoint", source, "--out", native[0])
+        run(python, tool, "convert", legacy / "ggml-model.bin", pack / filename, *native)
         run(python, tool, "verify", pack / filename, legacy / "ggml-model.bin")
         precision = precision or "f16"
         if precision != "f16":
             # Keep the token embedding at the pack's declared type, as whisper.cpp expects.
-            filename = retype_gguf(staging, pack / filename, f"whisper-large-v3-turbo-{precision}.gguf", precision,
+            filename = retype_gguf(staging, pack / filename, f"whisper-{size}-{precision}.gguf", precision,
                                    include=r"^decoder\.token_embedding\.weight$").name
-        write_whisper_config(pack, destination, backend, precision, filename)
+        write_whisper_config(pack, destination, backend, precision, filename, size, revision)
         pack.rename(destination)
 
 
-def write_whisper_config(pack, destination, backend, precision, filename):
+def write_whisper_config(pack, destination, backend, precision, filename, size="large-v3-turbo",
+                         revision=WHISPER_REVISION):
     dtype, quant = dtype_quant(precision)
     if precision != "f32":
         dtype += "w+fp32" if backend in {"cpu", "android"} else "w+fp32acc"
-    write_config(pack, destination, backend, name="whisper-turbo", revision=WHISPER_REVISION,
-                 dtype=dtype, quant=quant, filename=filename)
+    # Every size runs on the plugin named whisper-turbo.
+    other = size != "large-v3-turbo"
+    write_config(pack, destination, backend, name=f"whisper-{size}" if other else "whisper-turbo",
+                 plugin="whisper-turbo" if other else None, revision=revision, dtype=dtype, quant=quant,
+                 filename=filename)
 
 
 def download_whisper(backend, destination, precision):
@@ -1557,6 +1576,9 @@ CONVERTERS = {
     "kokoro": (kokoro, ("cpu", "cuda", "rocm", "android")),
     "sano": (sano, ("cpu", "cuda", "rocm", "android")),
     "whisper": (whisper, ("cpu", "cuda", "rocm", "metal", "android", "vulkan")),
+    **{f"whisper-{size}": (functools.partial(lambda size, backend, destination, precision=None:
+                                              whisper(backend, destination, precision=precision, size=size), size),
+                           ("cpu", "cuda", "rocm", "metal", "android", "vulkan")) for size in WHISPER_SIZES},
     "indic": (indic_pack, ("cpu", "cuda", "rocm", "android")),
     "kyutai": (kyutai, ("cpu", "cuda", "rocm")),
     "mithi": (mithi, ("cpu", "cuda", "rocm", "android")),

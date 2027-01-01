@@ -47,6 +47,7 @@ struct MemoryPeak {
 struct Extra {
   std::string file, param;
   json value;
+  std::string precision;  // the tag whose own file it is; empty: every precision's
   std::string setting() const;  // param=value, the first of a list
 };
 

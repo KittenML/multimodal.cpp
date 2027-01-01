@@ -507,6 +507,8 @@ class RunnerPool {
         options.phone = device.phone;
         options.files_dir = files_dir_;
         options.files = precision.files;
+        for (const auto& extra : extra_files(model, precision, json()))  // and what was downloaded for settings
+          if (fs::exists(files_dir_ / extra.file)) options.files.push_back(extra.file);
         // Without its client a load ends early only when another model waits for the memory: the next request is often for
         // the same model.
         options.cancelled = [&] {
@@ -1053,9 +1055,9 @@ class PullQueue {
     std::vector<std::string> keys{job_key(model, precision)};
     for (const auto& [name, other] : precision.other_encoders) keys.push_back(job_key(model, *other));
     std::lock_guard lock(mutex_);
-    const auto usual = job_key(model, precision) + " --extras";
-    for (const auto& [key, job] : jobs_)
-      if (key.starts_with(usual)) keys.push_back(key);
+    for (const auto packs = keys.size(); const auto& [key, job] : jobs_)
+      for (size_t i = 0; i < packs; ++i)
+        if (key.starts_with(keys[i] + " --extras")) keys.push_back(key);
     for (const auto& key : keys)
       if (waiting(key) || key == running_)
         throw ServeError{409, key + " is downloading", "cancel it first with POST /v1/models/pull/cancel", "model_downloading"};
@@ -1443,6 +1445,15 @@ json wants_extras(const httplib::Request& request) {
                                 std::ranges::all_of(*value, [](const json& setting) { return setting.is_primitive(); })))
       return *value;
     invalid_proxy_input("extras must be true, false or an object of settings", "send true, such as {\"language\": \"de\"}, or leave it out");
+}
+
+// A setting that selects no file, such as a misspelt name or "true" for true, would start a download that adds nothing.
+void check_extras(const Model& model, const Precision& precision, const json& extras) {
+    if (!extras.is_object()) return;
+    for (const auto& [name, value] : extras.items())
+        if (extra_files(model, precision, json{{name, value}}).empty())
+            invalid_proxy_input(model.id + ":" + precision.tag + " has no file for " + name + " = " + value.dump(),
+                                "see extras at GET /v1/models, or send true for all of them", "extras");
 }
 
 std::string request_model(const httplib::Request& request, std::string* device = nullptr) {
@@ -4658,7 +4669,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       std::string device;
       const auto selector = request_model(req, &device);
       const auto [model, precision] = managed(selector, true, device, &req);
-      json_response(res, 202, pulls.start(*model, *precision, wants_extras(req)));
+      const auto extras = wants_extras(req);
+      check_extras(*model, *precision, extras);
+      json_response(res, 202, pulls.start(*model, *precision, extras));
     });
   });
   server.Post("/v1/models/pull/cancel", [&](const httplib::Request& req, httplib::Response& res) {

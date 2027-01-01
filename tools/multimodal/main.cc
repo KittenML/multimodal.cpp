@@ -957,6 +957,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (!started_before && (!server || !card))
     warn_low_memory(*model, precision, device, options.offload, id, options.command != "pull");
 
+  // Extra files are published beside the release's weights, so they do not go with converted ones.
+  if (options.command == "pull" && needs_conversion(*model, precision) &&
+      (options.extras || !extra_files(*model, precision, params).empty()))
+    std::cerr << "note     no file that only some settings need is downloaded for converted weights\n";
+
   // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
   fs::path model_files = files_dir;
   if (needs_conversion(*model, precision)) {

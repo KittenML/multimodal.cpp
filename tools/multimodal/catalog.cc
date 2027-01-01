@@ -264,6 +264,7 @@ Model load_model(const std::filesystem::path& path) {
     }
     precision.files = entry.at("files").get<std::vector<std::string>>();
     precision.extras = extra_files_of(entry);
+    for (auto& extra : precision.extras) extra.precision = tag;
     precision.memory_gb = entry.value("memory_gb", 0.0);
     precision.memory_gb_source = entry.value("memory_gb_source", "");
     const auto memory_peak = [](const json& peak) {
@@ -841,23 +842,30 @@ bool phone_precision_cached(const Precision& precision, const std::set<std::stri
 std::vector<std::string> unshared_phone_files(const Catalog& catalog, const Model& model, const Precision& precision,
                                              const std::set<std::string>& files) {
   std::set<std::string> removable;
-  const auto collect = [&](const Precision& pack) {
-    for (const auto& file : pack.files)
-      if (files.contains(file)) removable.insert(file);
+  const auto collect = [&](const std::string& file) {
+    if (files.contains(file)) removable.insert(file);
   };
-  collect(precision);
-  for (const auto& [name, other] : precision.other_encoders) collect(*other);
+  const auto collect_pack = [&](const Precision& pack) {
+    for (const auto& file : pack.files) collect(file);
+    for (const auto& extra : pack.extras) collect(extra.file);
+  };
+  collect_pack(precision);
+  for (const auto& [name, other] : precision.other_encoders) collect_pack(*other);
+  for (const auto& extra : model.extras) collect(extra.file);
 
-  // One complete pack is enough to keep its files, even if that precision's default encoder is absent.
-  const auto protect = [&](const Precision& pack) {
-    if (phone_files_cached(pack, files))
-      for (const auto& file : pack.files) removable.erase(file);
+  // One complete pack is enough to keep its files, even if that precision's default encoder is absent, and with it the
+  // files that only some settings need.
+  const auto protect = [&](const Model& owner, const Precision& pack) {
+    if (!phone_files_cached(pack, files)) return;
+    for (const auto& file : pack.files) removable.erase(file);
+    for (const auto* extras : {&owner.extras, &pack.extras})
+      for (const auto& extra : *extras) removable.erase(extra.file);
   };
   for (const auto* other : catalog.all()) {
     for (const auto& [tag, pack] : other->precisions) {
       if (other == &model && tag == precision.tag) continue;
-      protect(pack);
-      for (const auto& [name, variant] : pack.other_encoders) protect(*variant);
+      protect(*other, pack);
+      for (const auto& [name, variant] : pack.other_encoders) protect(*other, *variant);
     }
   }
   return {removable.begin(), removable.end()};
