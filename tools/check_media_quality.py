@@ -93,7 +93,10 @@ def load_capture(evidence):
             try:
                 if index is None:
                     raise ValueError(index_error)
-                relative = f"r{round_number}/{case}.{ext}"
+                extension = row.get("format") if kind == "clip_benchmark" else ext
+                if extension not in ("png", "mp4", "webm", "mkv", "mov", "avi"):
+                    raise ValueError(f"Unsupported retained media format {extension!r}")
+                relative = f"r{round_number}/{case}.{extension}"
                 base = index.parent if kind == "clip_benchmark" else root
                 if kind == "image_benchmark":
                     relative = str(index.parent.relative_to(root) / relative)
@@ -206,7 +209,8 @@ def stage_scoring(output, pairs, kind):
                              "-frames:v", "1", "-c:v", "ffv1", "-pix_fmt", "bgr0", str(target)], 120)
             else:
                 retained = output / label / f"{number:05d}{sample.output.suffix}"
-                target.with_suffix(".mp4").symlink_to(os.path.relpath(retained, target.parent))
+                link = target.parent / f"{case}{sample.output.suffix}"
+                link.symlink_to(os.path.relpath(retained, target.parent))
             write_json(output / "scoring" / "inputs" / label / f"{relative}.json", requested_input(sample))
 
 
@@ -317,7 +321,6 @@ def report(captures, output, args):
         except (ImportError, OSError, RuntimeError, ValueError) as error:
             semantic_error = str(error)
     _, tag = MEDIA[kind]
-    output.mkdir()
     record = captures[0].record
     model = model_id(record)[0]
     candidate_id = captures[-1].record["evidence_id"]
@@ -332,6 +335,7 @@ def report(captures, output, args):
                     and all(isinstance(key, str) and key in combined_keys for key in review_keys))
     if args.review and not review_bound:
         raise ValueError("Review must name both evidence IDs, reviewer, date and matched clip keys")
+    output.mkdir()
     for arm, label in zip(captures, LABELS):
         (output / label).mkdir()
         (output / label / "evidence.json").write_text(json.dumps(arm.record, indent=2) + "\n")
@@ -434,6 +438,13 @@ def report(captures, output, args):
                   "semantic_screen_error": semantic_error, "cases": items}
     write_json(output / "comparison.json", comparison)
     escaped = html.escape
+    display_arms = {}
+    for label, identity in identities.items():
+        model_info = identity["model"]
+        precision = " / ".join(v for v in (model_info.get("dtype"), model_info.get("quant")) if v and v != "none")
+        if not precision and ":" in model_info["id"]:
+            precision = model_info["id"].split(":", 1)[1]
+        display_arms[label] = escaped(f"{label} ({precision})" if precision else label)
     blocks = []
     for case in items:
         cells = []
@@ -455,7 +466,7 @@ def report(captures, output, args):
             if semantic_values:
                 time_text += f' · CLIP cosine {semantic_values["mean_cosine"]:.3f}'
             error = escaped(str(item.get("error") or ", ".join(item.get("effective_mismatch", []))))
-            cells.append(f'<figure>{media}<figcaption>{label} · {item["status"]} · {time_text} {error}</figcaption></figure>')
+            cells.append(f'<figure>{media}<figcaption>{display_arms[label]} · {item["status"]} · {time_text} {error}</figcaption></figure>')
         title = escaped(f'{case["case"]} · round {case["round"]} · seed {case["seed"]}')
         metrics = case.get("metrics") or {}
         metric_text = " · ".join(f"{name} {metrics[name]:.4g}" for name in ("psnr_db", "ssim", "lpips")
