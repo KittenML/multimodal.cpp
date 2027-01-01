@@ -11,6 +11,7 @@
 #include <string>
 
 #include "image_scale.h"
+#include "png_chunk.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
@@ -73,11 +74,12 @@ inline int jpeg_scans(const std::string& jpeg) {
   return scans;
 }
 
-// Turns a JPEG into an upright PNG, and scales a JPEG or a PNG with a side over 4096 pixels, the most the engines take,
-// down to that. Anything else is left for the engine's PNG decoder.
+// Turns a JPEG into an upright PNG, and scales a JPEG or a PNG with a side over 4096 pixels, the most the engines that
+// draw take, down to that. Anything else is left for the engine's PNG decoder. `whole` is for an engine that answers
+// with the picture itself: it keeps its size (to 65535 a side, the most a JPEG can say) and its colour profile.
 // False: over 64 megapixels, more than 100 scans, or a picture that cannot be decoded.
-inline bool photo_to_png(std::string& bytes) {
-  constexpr int most_side = 4096;
+inline bool photo_to_png(std::string& bytes, bool whole = false) {
+  const int most_side = whole ? 65535 : 4096;
   constexpr int64_t most_pixels = 64'000'000;
   const bool jpeg = bytes.compare(0, 3, "\xff\xd8\xff") == 0;
   int w = 0, h = 0, channels = 3;
@@ -100,6 +102,8 @@ inline bool photo_to_png(std::string& bytes) {
     if (!png_image_begin_read_from_memory(&image, bytes.data(), bytes.size())) return true;
     if (std::max(image.width, image.height) <= unsigned(most_side)) return true;
     if (uint64_t(image.width) * image.height > uint64_t(most_pixels)) return false;
+    // A 16-bit PNG that names no gamma holds sRGB values. libpng alone takes them for linear light and brightens them.
+    image.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;
     image.format = PNG_FORMAT_RGBA;
     w = int(image.width), h = int(image.height), channels = 4;
     pixels.resize(PNG_IMAGE_SIZE(image));
@@ -124,16 +128,19 @@ inline bool photo_to_png(std::string& bytes) {
     pixels = std::move(upright);
   }
 
+  const std::string profile = whole && jpeg ? jpeg_profile(bytes) : std::string();
   png_image image{};
   image.version = PNG_IMAGE_VERSION;
   image.width = width;
   image.height = height;
   image.format = channels == 4 ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB;
   image.flags = PNG_IMAGE_FLAG_FAST;  // in memory only, so size does not matter
+  if (!profile.empty()) image.flags |= PNG_IMAGE_FLAG_COLORSPACE_NOT_sRGB;
   png_alloc_size_t length = PNG_IMAGE_PNG_SIZE_MAX(image);
   std::string png(length, '\0');
   if (!png_image_write_to_memory(&image, png.data(), &length, 0, pixels.data(), 0, nullptr)) return false;
   bytes = std::string(png.data(), length);  // not move: the buffer is sized for the worst case
+  if (!profile.empty()) bytes.insert(33, png_chunk(profile));  // after the signature and IHDR
   return true;
 }
 

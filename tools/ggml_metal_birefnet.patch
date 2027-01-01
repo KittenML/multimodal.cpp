@@ -1,0 +1,260 @@
+diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-device.cpp
+index 7f3cb70b..91aa0fbd 100644
+--- a/src/ggml-metal/ggml-metal-device.cpp
++++ b/src/ggml-metal/ggml-metal-device.cpp
+@@ -2487,6 +2487,20 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col(ggml_meta
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_birefnet_sample(ggml_metal_library_t lib, const ggml_tensor * op) {
++    assert(op->op == GGML_OP_CUSTOM);
++
++    char name[256];
++    snprintf(name, 256, "kernel_birefnet_sample_%s", ggml_type_name(op->type));
++
++    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++    if (!res.pipeline) {
++        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++
++    return res;
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_1d(ggml_metal_library_t lib, const ggml_tensor * op) {
+     assert(op->op == GGML_OP_CONV_TRANSPOSE_1D);
+ 
+diff --git a/src/ggml-metal/ggml-metal-device.h b/src/ggml-metal/ggml-metal-device.h
+index 4a9918cb..f38b309c 100644
+--- a/src/ggml-metal/ggml-metal-device.h
++++ b/src/ggml-metal/ggml-metal-device.h
+@@ -181,6 +181,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm_scale        (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope              (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col            (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_birefnet_sample   (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_1d (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_2d (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_col2im_1d         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+diff --git a/src/ggml-metal/ggml-metal-device.m b/src/ggml-metal/ggml-metal-device.m
+index 0d327794..1be6e25f 100644
+--- a/src/ggml-metal/ggml-metal-device.m
++++ b/src/ggml-metal/ggml-metal-device.m
+@@ -1937,6 +1937,24 @@ static bool ggml_metal_supports_mul_mat_op(
+ }
+ 
+ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_tensor * op) {
++    // BiRefNet's sampling op, asked for by its internal op id. Ahead of the switch: its CUSTOM case belongs to others.
++    if (op->op == GGML_OP_CUSTOM) {
++        const char * id = ggml_internal_op_id(op);
++        if (id != NULL && strcmp(id, "ggml_internal_birefnet_sample") == 0) {
++            for (int i = 0; i < 3; ++i) {
++                if (op->src[i] != NULL && (op->src[i]->type != GGML_TYPE_F32 || !ggml_is_contiguous(op->src[i]))) {
++                    return false;
++                }
++            }
++            if (ggml_nelements(op->src[0]) > INT32_MAX) {  // the kernel indexes the map in 32 bits
++                return false;
++            }
++            int32_t mode;
++            memcpy(&mode, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(mode));
++            return op->type == GGML_TYPE_F32 || (op->type == GGML_TYPE_F16 && mode != 2);
++        }
++    }
++
+     const bool has_simdgroup_mm        = dev->props.has_simdgroup_mm;
+     const bool has_simdgroup_reduction = dev->props.has_simdgroup_reduction;
+     const bool has_bfloat              = dev->props.has_bfloat;
+diff --git a/src/ggml-metal/ggml-metal-impl.h b/src/ggml-metal/ggml-metal-impl.h
+index 8a571370..06bc6351 100644
+--- a/src/ggml-metal/ggml-metal-impl.h
++++ b/src/ggml-metal/ggml-metal-impl.h
+@@ -826,6 +826,26 @@ typedef struct {
+     int32_t  KHW; // KH * KW, pre-computed on CPU to save GPU resources
+ } ggml_metal_kargs_im2col;
+ 
++// BiRefNet's sampling op (models/media/birefnet.cc); the three row strides are in elements
++typedef struct {
++    int32_t mode;
++    int32_t k;
++    int32_t pad;
++    int32_t stride;
++    int32_t first;
++    int32_t out_w;
++    int32_t out_h;
++    int32_t C;
++    int32_t W;
++    int32_t H;
++    int32_t column;
++    int32_t offset_row;
++    int32_t modulation_row;
++    int32_t dst_row;
++    float   scale_y;
++    float   scale_x;
++} ggml_metal_kargs_birefnet_sample;
++
+ typedef struct {
+     int32_t  IW;
+     int32_t  IH;
+diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
+index 6bad84fa..700e7554 100644
+--- a/src/ggml-metal/ggml-metal-ops.cpp
++++ b/src/ggml-metal/ggml-metal-ops.cpp
+@@ -301,6 +301,11 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+         }
+     }
+ 
++    // BiRefNet's sampling op, asked for by its internal op id: the switch's CUSTOM case belongs to others.
++    const char * custom = node->op == GGML_OP_CUSTOM ? ggml_internal_op_id(node) : NULL;
++    if (custom != NULL && strcmp(custom, "ggml_internal_birefnet_sample") == 0) {
++        n_fuse = ggml_metal_op_birefnet_sample(ctx, idx);
++    } else
+     switch (node->op) {
+         case GGML_OP_CONCAT:
+             {
+@@ -5058,6 +5063,55 @@ int ggml_metal_op_rope(ggml_metal_op_t ctx, int idx) {
+     return 1;
+ }
+ 
++// one thread per output value; a threadgroup walks the column of one output pixel
++int ggml_metal_op_birefnet_sample(ggml_metal_op_t ctx, int idx) {
++    ggml_tensor * op = ctx->node(idx);
++
++    ggml_metal_library_t lib = ctx->lib;
++    ggml_metal_encoder_t enc = ctx->enc;
++
++    int32_t p[7];  // mode, k, pad, stride, first, out_w, out_h
++    memcpy(p, op->op_params + GGML_INTERNAL_OP_PARAMS, sizeof(p));
++
++    const ggml_tensor * x = op->src[0];
++    const bool deform = p[0] == 1;
++
++    ggml_metal_kargs_birefnet_sample args = {};
++    args.mode    = p[0];
++    args.k       = p[1];
++    args.pad     = p[2];
++    args.stride  = p[3];
++    args.first   = p[4];
++    args.out_w   = p[5];
++    args.out_h   = p[6];
++    args.C       = x->ne[0];
++    args.W       = x->ne[1];
++    args.H       = x->ne[2];
++    args.column  = op->ne[0];
++    args.dst_row = op->nb[1] / ggml_type_size(op->type);
++    if (deform) {
++        args.offset_row     = op->src[1]->nb[1] / sizeof(float);
++        args.modulation_row = op->src[2]->nb[1] / sizeof(float);
++    }
++    args.scale_y = args.out_h > 1 ? (float) (args.H - 1) / (float) (args.out_h - 1) : 0.0f;
++    args.scale_x = args.out_w > 1 ? (float) (args.W - 1) / (float) (args.out_w - 1) : 0.0f;
++
++    auto pipeline = ggml_metal_library_get_pipeline_birefnet_sample(lib, op);
++
++    const int nth = std::min(256, (args.column + 31) / 32 * 32);
++
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(x),                            1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(deform ? op->src[1] : x),      2);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(deform ? op->src[2] : x),      3);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),                           4);
++
++    ggml_metal_encoder_dispatch_threadgroups(enc, (args.column + nth - 1) / nth, op->ne[1], 1, nth, 1, 1);
++
++    return 1;
++}
++
+ int ggml_metal_op_im2col(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+diff --git a/src/ggml-metal/ggml-metal-ops.h b/src/ggml-metal/ggml-metal-ops.h
+index 2330bff1..e1048501 100644
+--- a/src/ggml-metal/ggml-metal-ops.h
++++ b/src/ggml-metal/ggml-metal-ops.h
+@@ -92,6 +92,7 @@ int ggml_metal_op_group_norm        (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_norm              (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_rope              (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_im2col            (ggml_metal_op_t ctx, int idx);
++int ggml_metal_op_birefnet_sample   (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_conv_2d           (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_conv_2d_dw        (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_conv_3d           (ggml_metal_op_t ctx, int idx);
+diff --git a/src/ggml-metal/kernels/conv.metal b/src/ggml-metal/kernels/conv.metal
+index 9f9b6edf..02cf919e 100644
+--- a/src/ggml-metal/kernels/conv.metal
++++ b/src/ggml-metal/kernels/conv.metal
+@@ -1078,3 +1078,74 @@ kernel void kernel_conv_3d<half>(
+     device       char  * dst,
+     uint3 tgpig[[threadgroup_position_in_grid]],
+     uint3 tpitg[[thread_position_in_threadgroup]]);
++
++// BiRefNet's sampling op, the Metal side of models/media/birefnet.cc (which describes it and owns the parameters): for
++// output pixels first..first+count-1, the k x k neighbourhood of a channel-last [C, W, H] map as [C*k*k, count]:
++// copied (conv), sampled at offsets with modulation (deformable), or resized with aligned corners.
++static inline float birefnet_texel(constant ggml_metal_kargs_birefnet_sample & a, device const float * x, int y, int u, int c) {
++    if (y < 0 || y >= a.H || u < 0 || u >= a.W) {
++        return 0.0f;
++    }
++    return x[((int64_t) y*a.W + u)*a.C + c];
++}
++
++typedef void (birefnet_sample_t)(
++        constant ggml_metal_kargs_birefnet_sample &,
++        device const float *,
++        device const float *,
++        device const float *,
++        device       char *,
++        uint2);
++
++template <typename T>
++kernel void kernel_birefnet_sample(
++        constant ggml_metal_kargs_birefnet_sample & a,
++        device const float * x,
++        device const float * offsets,
++        device const float * modulation,
++        device       char  * dst,
++        uint2 tpig[[thread_position_in_grid]]) {
++    const int row = tpig.x;
++    if (row >= a.column) {
++        return;
++    }
++    const int i     = tpig.y;
++    const int index = a.first + i;
++    const int Y     = index / a.out_w;
++    const int X     = index % a.out_w;
++    const int tap   = row / a.C;
++    const int c     = row % a.C;
++
++    float value = 0.0f;
++    if (a.mode == 0) {
++        value = birefnet_texel(a, x, Y*a.stride - a.pad + tap/a.k, X*a.stride - a.pad + tap%a.k, c);
++    } else {
++        float y, u, m = 1.0f;
++        if (a.mode == 1) {
++            device const float * offset = offsets + (uint64_t) i*a.offset_row + 2*tap;
++            y = (float) (Y - a.pad + tap/a.k) + offset[0];
++            u = (float) (X - a.pad + tap%a.k) + offset[1];
++            m = modulation[(uint64_t) i*a.modulation_row + tap];
++        } else {
++            y = (float) Y*a.scale_y;
++            u = (float) X*a.scale_x;
++        }
++        if (y > -1.0f && y < (float) a.H && u > -1.0f && u < (float) a.W) {
++            const float fy = floor(y), fu = floor(u);
++            const int y0 = (int) fy, u0 = (int) fu;
++            const float wy = y - fy, wu = u - fu;
++            if (y0 >= 0 && y0 + 1 < a.H && u0 >= 0 && u0 + 1 < a.W) {  // inside: no per-texel checks, 32-bit index
++                device const float * p = x + (uint) ((y0*a.W + u0)*a.C + c);
++                const uint below = (uint) (a.W*a.C);
++                value = m*((1 - wy)*((1 - wu)*p[0] + wu*p[a.C]) + wy*((1 - wu)*p[below] + wu*p[below + a.C]));
++            } else {
++                value = m*((1 - wy)*((1 - wu)*birefnet_texel(a, x, y0,     u0, c) + wu*birefnet_texel(a, x, y0,     u0 + 1, c)) +
++                           wy     *((1 - wu)*birefnet_texel(a, x, y0 + 1, u0, c) + wu*birefnet_texel(a, x, y0 + 1, u0 + 1, c)));
++            }
++        }
++    }
++    ((device T *) dst)[(uint64_t) i*a.dst_row + row] = (T) value;
++}
++
++template [[host_name("kernel_birefnet_sample_f32")]] kernel birefnet_sample_t kernel_birefnet_sample<float>;
++template [[host_name("kernel_birefnet_sample_f16")]] kernel birefnet_sample_t kernel_birefnet_sample<half>;
