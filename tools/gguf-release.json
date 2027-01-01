@@ -2,6 +2,21 @@
   "repository": "KittenML/multimodal.cpp-ggufs",
   "revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
   "file_sources": {
+    "SanoTTS-GGUF/voices/amy-1p1m/manifest.json": {
+      "path": "amy-en-1p1m/manifest.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/amy-1p1m/piper-phoneme-config.json": {
+      "path": "amy-en-1p1m/piper-phoneme-config.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/amy-1p1m/weights.fp16.bin": {
+      "path": "amy-en-1p1m/weights.fp16.bin",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
     "SanoTTS-GGUF/voices/hfc/config.json": {
       "path": "gguf/hfc/config.json",
       "repository": "ampixa/sanoTTS",
@@ -891,6 +906,9 @@
     "SanoTTS-GGUF/cuda/sano-amy-f16.gguf": "682354cae8d15908e11a6cb24d4d34bdf6606775d2a4490bb3c8a13fc8449234",
     "SanoTTS-GGUF/espeak/NOTICE.md": "5752ec542f415226a9627724a606ee30f23f4d9d8e18e7a2f9517564e68429bf",
     "SanoTTS-GGUF/espeak/espeak-ng-data.tar": "bfad014ac433e29684cb581a028850b45558f208d32779eae1abb7590ebefebd",
+    "SanoTTS-GGUF/voices/amy-1p1m/manifest.json": "6d4e580326353fdf67d193687714875dace782a0807e108a6858445d2464c62b",
+    "SanoTTS-GGUF/voices/amy-1p1m/piper-phoneme-config.json": "95a23eb4d42909d38df73bb9ac7f45f597dbfcde2d1bf9526fdeaf5466977d77",
+    "SanoTTS-GGUF/voices/amy-1p1m/weights.fp16.bin": "b45240e7c24ac4ca4a1572a7ccc971dcca1836dcfde9aeb205d54d5515a07610",
     "SanoTTS-GGUF/voices/hfc/config.json": "efe89a538552742252b1a94e404d30bcebe907829669298b5783ca3b874a745f",
     "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": "0cfdf86140c83822bf5d5c1aecffa1081bb98c6b0b6c15ab3493426d50315629",
     "SanoTTS-GGUF/voices/id/config.json": "e93d194707cd96a810c455d18ac78398457cc6452c897dcdeb5f7592cb4e248b",
@@ -1591,6 +1609,9 @@
     "SanoTTS-GGUF/cuda/sano-amy-f16.gguf": 2918400,
     "SanoTTS-GGUF/espeak/NOTICE.md": 618,
     "SanoTTS-GGUF/espeak/espeak-ng-data.tar": 18698240,
+    "SanoTTS-GGUF/voices/amy-1p1m/manifest.json": 41627,
+    "SanoTTS-GGUF/voices/amy-1p1m/piper-phoneme-config.json": 4882,
+    "SanoTTS-GGUF/voices/amy-1p1m/weights.fp16.bin": 2169944,
     "SanoTTS-GGUF/voices/hfc/config.json": 2722,
     "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": 7358208,
     "SanoTTS-GGUF/voices/id/config.json": 2749,

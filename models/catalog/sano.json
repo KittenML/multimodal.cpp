@@ -23,7 +23,7 @@
   },
   "voice_catalog": [
     {"id": "amy", "name": "Amy", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": "GPL-3.0", "license_url": "https://huggingface.co/ampixa/sanoTTS/tree/4a8194aa1dd958033ee449b3ad30c37e536b216e", "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/amy-en-1p46m", "canonical_id": "amy", "license_scope": "Installed Amy pack"},
-    {"id": "amy-1p1m", "name": "amy-en-1p1m", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/amy-en-1p1m", "canonical_id": "amy-1p1m", "blocker": "A matching raw FP16 pack is available from the publisher. CPU integration for this voice is pending."},
+    {"id": "amy-1p1m", "name": "amy-en-1p1m", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/amy-en-1p1m", "canonical_id": "amy-1p1m", "pack_format": "FP16 weights loaded as F32"},
     {"id": "amy-1p8m", "name": "amy-en-1p8m", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/amy-en-1p8m", "canonical_id": "amy-1p8m", "blocker": "A matching raw FP16 pack is available from the publisher. CPU integration for this voice is pending."},
     {"id": "hfc", "name": "HFC", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": "https://huggingface.co/ampixa/sanoTTS/blob/a72e8fba9d1e9bc84433d95403f8ab37463de577/README.md", "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/hfc-en-1p8m", "canonical_id": "hfc", "pack_source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/gguf/hfc", "pack_format": "GGUF F32"},
     {"id": "kristin", "name": "kristin-en-1p4m", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/kristin-en-1p4m", "canonical_id": "kristin", "pack_source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/gguf/kristin", "pack_format": "GGUF F32"},
@@ -473,7 +473,7 @@
     {"id": "udm-nano", "name": "mms-udm-nano", "language": "udm", "architecture": "mms-nano-shared-dsp", "format": "q8-frontend-shared-f16-dsp", "sample_rate": 24000, "license": "CC-BY-NC-4.0 (teacher/distilled; card)", "license_url": "https://huggingface.co/ampixa/sanoTTS/blob/a72e8fba9d1e9bc84433d95403f8ab37463de577/README.md", "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/mms-udm-nano", "canonical_id": "udm-nano", "blocker": "The MMS frontend and shared DSP vocoder need installed validation."}
   ],
   "params": {
-    "voice": {"type": "enum", "values": ["amy", "default", "hfc", "id", "vi", "kristin"], "default": "amy", "flag": "--voice", "server": "voice"},
+    "voice": {"type": "enum", "values": ["amy", "default", "hfc", "id", "vi", "kristin", "amy-1p1m"], "default": "amy", "flag": "--voice", "server": "voice"},
     "language": {"type": "enum", "values": ["en", "en-us"], "default": "en-us", "flag": "--language", "server": "language"},
     "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "$backend": {"cuda": {"min": 1, "max": 1}}, "server": "speed"}
   },
@@ -496,6 +496,34 @@
         "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
       ],
       "voice_packs": {
+        "amy-1p1m": {
+          "backends": [
+            "cpu"
+          ],
+          "cpu_platforms": [
+            "linux-x86_64"
+          ],
+          "files": [
+            "SanoTTS-GGUF/voices/amy-1p1m/weights.fp16.bin",
+            "SanoTTS-GGUF/voices/amy-1p1m/manifest.json",
+            "SanoTTS-GGUF/voices/amy-1p1m/piper-phoneme-config.json",
+            "SanoTTS-GGUF/espeak/NOTICE.md",
+            "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
+          ],
+          "server_config": {
+            "pack": "$dir:SanoTTS-GGUF/voices/amy-1p1m/weights.fp16.bin",
+            "revision": null,
+            "options": {
+              "raw_weights": "$file:SanoTTS-GGUF/voices/amy-1p1m/weights.fp16.bin",
+              "raw_manifest": "$file:SanoTTS-GGUF/voices/amy-1p1m/manifest.json",
+              "raw_phonemes": "$file:SanoTTS-GGUF/voices/amy-1p1m/piper-phoneme-config.json",
+              "raw_package": "amy-en-1p1m",
+              "voice": "amy-1p1m",
+              "language": "en-us",
+              "publisher_revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+            }
+          }
+        },
         "hfc": {
           "backends": [
             "cpu"

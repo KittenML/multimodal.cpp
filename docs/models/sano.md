@@ -40,7 +40,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 Amy is the default for `sano` and `sano-amy`. Run `multimodal show sano`, call `GET /v1/audio/voices?model=sano`, or open the Playground voice picker to see voices, devices, licences and pending coverage.
 
-On Linux x86-64 CPU, use `--voice` to download `hfc` or `kristin` for English, `id` for Indonesian, or `vi` for Vietnamese. Their voice licences are unverified.
+On Linux x86-64 CPU, use `--voice` to download `amy-1p1m`, `hfc`, or `kristin` for English, `id` for Indonesian, or `vi` for Vietnamese. Their voice licences are unverified.
 
 ```sh
 multimodal pull sano --voice hfc --device cpu
