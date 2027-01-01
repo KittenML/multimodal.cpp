@@ -147,19 +147,20 @@ console.log("PASS a finished download says so on another task");
 }
 console.log("PASS voice previews refresh after the selected model downloads");
 
-// Preview buttons change without replacing the voice cards or disturbing the sheet search.
+// Preview buttons are updated in place and the unavailable glyph is restored.
 {
   const code = source.slice(source.indexOf("function syncVoicePreviews()"), source.indexOf("// A voice is heard as it is made here"));
-  let ready = false, existing = null, search = "Alloy";
-  const card = {dataset: {voice: "af_alloy"}, querySelector: () => null, parentElement: {querySelector: () => existing}, insertAdjacentHTML(where, html) {
+  let ready = false, existing = null, mark = null;
+  const card = {dataset: {voice: "af_alloy"}, querySelector: () => mark, parentElement: {querySelector: () => existing}, insertAdjacentHTML(where, html) {
+    if (where === "beforeend") { mark = {style: {display: ""}}; return; }
     assert.equal(where, "afterend"); assert.match(html, /data-hear="af_alloy"/); existing = {remove() { existing = null; }};
   }};
-  const sync = new Function("S", "$$", "canHear", "voiceName", "esc", "t", "icon", code + "\nreturn syncVoicePreviews;")(
-    {model: "kokoro", manifests: {kokoro: {}}}, () => [card], () => ready, () => ["Alloy"], x => x, (x, name) => x.replace("{0}", name), () => "play");
+  const sync = new Function("S", "$$", "canHear", "voicePreviewButton", "glyph", code + "\nreturn syncVoicePreviews;")(
+    {model: "kokoro", manifests: {kokoro: {}}}, () => [card], () => ready, voice => `<button data-hear="${voice}"></button>`, () => "glyph");
   sync(); assert.equal(existing, null); ready = true; sync(); assert.ok(existing); sync(); assert.ok(existing);
-  ready = false; sync(); assert.equal(existing, null); assert.equal(search, "Alloy");
+  ready = false; sync(); assert.equal(existing, null); assert.ok(mark);
 }
-console.log("PASS preview refresh keeps the open voice sheet");
+console.log("PASS preview refresh updates cards in place");
 
 // Files that waited for a download which ended on another screen start when Transcribe opens, once.
 {

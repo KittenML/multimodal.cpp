@@ -1994,6 +1994,10 @@ function drawWords() {
   drawEmpty();
   if (!current()) drawStage();
 }
+const voicePreviewButton = voice => {
+  const [name] = voiceName(voice);
+  return `<button type="button" class="hear" data-hear="${esc(voice)}" aria-label="${esc(t("Hear {0}", name))}" title="${esc(t("Hear {0}", name))}">${icon("play")}</button>`;
+};
 function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); swap($("#voices"), ""); swap($("#transcripts"), history()); return showTools(); }
   const m = S.manifests[S.model], all = m ? voices(m) : [];
@@ -2005,7 +2009,7 @@ function drawVoices() {
   }
   $("#voice-find").hidden = all.length <= 12;
   $("#voice-find").value = "";
-  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<h2 id="voice-count" aria-live="polite">${t("{0} voices", all.length)}</h2>${blends(m) ? `<label class="check"><input type="checkbox" id="blend-on" aria-describedby="blend" ${blending(m) ? "checked" : ""}> ${t("Blend voices")}</label><p class="dim" id="blend" aria-live="polite" ${blending(m) ? "" : "hidden"}>${blendLine(m)}</p>` : ""}<div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x), hear = canHear(m) ? `<button type="button" class="hear" data-hear="${esc(x)}" aria-label="${esc(t("Hear {0}", name))}" title="${esc(t("Hear {0}", name))}">${icon("play")}</button>` : ""; return `<span class="voice"><button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${!(S.ref && refRole(m)) && partsOf(value(m, "voice")).includes(x)}"><span><b${vietnamese(name)}>${esc(name).replace(/(\p{Ll})(?=\p{Lu})/gu, "$1<wbr>")}</b> <small>${region}</small></span>${hear ? "" : glyph(x)}</button>${hear}</span>`; }).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>` : "") + (all.some(voice => speaks(m, voice)) ? `<p class="dim">${t("Japanese voices need the {0} precision and the MeCab library.", JAPANESE)}</p>` : ""));
+  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<h2 id="voice-count" aria-live="polite">${t("{0} voices", all.length)}</h2>${blends(m) ? `<label class="check"><input type="checkbox" id="blend-on" aria-describedby="blend" ${blending(m) ? "checked" : ""}> ${t("Blend voices")}</label><p class="dim" id="blend" aria-live="polite" ${blending(m) ? "" : "hidden"}>${blendLine(m)}</p>` : ""}<div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x), hear = canHear(m) ? voicePreviewButton(x) : ""; return `<span class="voice"><button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${!(S.ref && refRole(m)) && partsOf(value(m, "voice")).includes(x)}"><span><b${vietnamese(name)}>${esc(name).replace(/(\p{Ll})(?=\p{Lu})/gu, "$1<wbr>")}</b> <small>${region}</small></span>${hear ? "" : glyph(x)}</button>${hear}</span>`; }).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>` : "") + (all.some(voice => speaks(m, voice)) ? `<p class="dim">${t("Japanese voices need the {0} precision and the MeCab library.", JAPANESE)}</p>` : ""));
   drawCast();
 }
 // Update only the preview buttons, keeping an open voice sheet and its search untouched.
@@ -2016,10 +2020,12 @@ function syncVoicePreviews() {
     const voice = card.dataset.voice, existing = card.parentElement.querySelector("[data-hear]"), mark = card.querySelector(".glyph");
     const available = canHear(m);
     if (mark) mark.style.display = available ? "none" : "";
-    if (!available) { existing?.remove(); continue; }
-    if (existing) continue;
-    const [name] = voiceName(voice);
-    card.insertAdjacentHTML("afterend", `<button type="button" class="hear" data-hear="${esc(voice)}" aria-label="${esc(t("Hear {0}", name))}" title="${esc(t("Hear {0}", name))}">${icon("play")}</button>`);
+    if (!available) {
+      existing?.remove();
+      if (!mark) card.insertAdjacentHTML("beforeend", glyph(voice));
+      continue;
+    }
+    if (!existing) card.insertAdjacentHTML("afterend", voicePreviewButton(voice));
   }
 }
 // A voice is heard as it is made here, so its model has to be downloaded. One short sentence in the voice's language.
