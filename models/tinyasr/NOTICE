@@ -6,5 +6,6 @@ from commit 8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0; the publisher's commit ded
 to Apache-2.0. The files here differ from the original: they are a C++ rewrite on ggml.
 
 The TinyASR weights (https://huggingface.co/TelegramMessenger/TinyASR, Apache-2.0) are not part of this source tree.
-They include Silero VAD weights (https://github.com/snakers4/silero-vad, MIT). unicode.h is generated from the Unicode
+They include Silero VAD weights (https://github.com/snakers4/silero-vad, MIT). The publisher's language identification
+model, tinylid, has the shape of the OpenAI Whisper tiny encoder (https://github.com/openai/whisper, MIT). unicode.h is generated from the Unicode
 tables of the Rust standard library (https://www.unicode.org/license.txt).

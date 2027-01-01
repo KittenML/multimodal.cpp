@@ -7,10 +7,13 @@ release packages use; the `tinyasr` runner in [packaging/runners.json](../../pac
 | File | Content |
 |---|---|
 | `convert.py` | publisher model to one GGUF |
+| `convert_extras.py` | the publisher's language identification and paragraph models to one GGUF each |
 | `audio.*`, `text.*` | filterbank, voice activity detector, casing and punctuation |
 | `model.*`, `host.h` | the encoder graph; AVX2/NEON kernels for what ggml's CPU backend does slowly |
 | `decode.*` | RNN-T/TDT beam search |
 | `engine.*`, `session.cc` | recordings and live streams |
+| `context.*` | favours the words of a prompt, a title, a caption or hotwords in the beam search |
+| `lid.*` | spoken language identification (tinylid) |
 | `packs.h` | the model file of each language |
 | `plugin.cc` | the Multimodal.cpp plugin |
 
@@ -42,6 +45,23 @@ give that file with `--pack uz.tzf`.
 A float32 checkpoint is not always as accurate as the INT4 pack: the publisher's packs are the rounded weights the models
 were trained to run with. On 40 Korean sentences the Korean `f32` file made 14.5% word errors, the `int4` file 11.6%.
 
+## Language identification
+
+The catalog's files come with `tinyasr-lid.gguf`, converted from the publisher's `tinylid.bin` (GitHub `models/`,
+gunzipped):
+
+```sh
+R=0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
+python3 models/tinyasr/convert_extras.py tinylid.bin tinyasr-lid.gguf --revision $R
+```
+
+A server config of your own names it, or goes without it:
+
+```json
+{"models": [{"name": "tinyasr", "backend": "multimodal", "pack": "/models/tinyasr-en-ru-uk-int4.gguf",
+             "options": {"lid": "/models/tinyasr-lid.gguf"}}]}
+```
+
 ## Not ported
 
-`tinypar` (paragraphs) and `tinylid` (language identification).
+`tinypar` (paragraphs).

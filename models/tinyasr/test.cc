@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Self-check without a model file: the SIMD helpers against plain formulas, and the re-decode's audio compression.
 #include "context.h"
+#include "extra.h"
 #include "host.h"
+#include "lid.h"
 #include "packs.h"
 #include "pieces.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
-#include <numeric>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -285,6 +291,18 @@ int main() {
     near(a, kContextScore, "first of two pieces");
     near(g->step(first, 3).second, kContextScore, "second of two pieces");
   }
+  {  // the language among the candidates, as the publisher's own tests
+    const std::vector<std::string> codes{"en", "ru", "uk", "other"}, sisters{"", "uk", "ru", ""};
+    const std::vector<float> uk{0.1f, 0.2f, 0.6f, 0.1f};
+    const auto pick = [&](const std::vector<std::string>& c) {
+      const auto found = pick_language(codes, sisters, uk, c);
+      return found ? found->first : std::string();
+    };
+    check(pick({"en", "ru", "uk"}) == "uk", "the likeliest candidate");
+    check(pick({"en", "ru"}) == "ru", "a close language counts for its sister");
+    check(pick({"en"}) == "en", "never \"other\"");
+    check(pick({"xx"}).empty(), "no known candidate");
+  }
   {  // which file a language code chooses
     check(pack_for("uk") == "en-ru-uk" && pack_for("en") == "en-ru-uk", "English and Ukrainian: the default file");
     check(pack_for("es") == "en-es-it-pt" && pack_for("km") == "en-km" && pack_for("fa") == "fa", "a language's file");
@@ -295,5 +313,26 @@ int main() {
     check(file_code("nb") == "no-Bokmål" && file_code("nn") == "no-Nynorsk" && file_code("no") == "no", "Norwegian");
   }
   std::puts("tinyasr self-check OK");
+  {  // a file that only some requests need: until it is here a request is told what to pull, then it is read, once
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("tinyasr_extra_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const std::u8string name = path.u8string();
+    tinyasr::Extra<int> extra(std::string(name.begin(), name.end()));
+    int reads = 0;
+    const auto read = [&](const std::string&) {
+      ++reads;
+      return std::make_unique<const int>(7);
+    };
+    const auto load = [&](tinyasr::Extra<int>& file) { return file.load(read, "paragraphs", "control", "paragraphs=true"); };
+    const vc::Status before = load(extra);
+    check(!before.ok() && before.param == "control" &&
+              before.message == "paragraphs needs a file that is not downloaded: multimodal pull tinyasr --set paragraphs=true",
+          "the pull command for a missing file");
+    std::ofstream(path) << "x";  // pulled while the model is loaded
+    check(load(extra).ok() && load(extra).ok() && reads == 1 && *extra.loaded() == 7, "a pulled file is read once");
+    std::filesystem::remove(path);
+    tinyasr::Extra<int> none("");
+    check(!load(none).ok() && reads == 1, "a server that was given no file");
+  }
   return 0;
 }

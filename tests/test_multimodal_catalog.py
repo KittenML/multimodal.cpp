@@ -57,7 +57,7 @@ def check_tinyasr_packs(manifest, root):
     without = {tag: " ".join(re.findall(r'"([^"]*)"', re.search(rf"{name} =(.*?);", text, re.S)[1])).split()
                for tag, name in (("int4", "kNoInt4"), ("q4_k", "kNoQ4K"))}
     listed = manifest["params"]["language"]["values"]
-    if unknown := sorted(set(listed) - {code for codes in packs.values() for code in codes}):
+    if unknown := sorted(set(listed) - {code for codes in packs.values() for code in codes} - {"auto"}):  # auto has no file
         raise ValueError(f"tinyasr: languages {unknown} have no file in packs.h")
     for tag, precision in manifest["precisions"].items():
         want = {f"TinyASR-GGUF/tinyasr-{name}-{tag}.gguf": {"language": codes} if codes else {"pack": name}

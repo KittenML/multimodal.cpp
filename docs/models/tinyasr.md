@@ -1,6 +1,6 @@
 # TinyASR speech-to-text
 
-TinyASR transcribes 73 languages, from recordings or from live audio.
+TinyASR transcribes 73 languages, from recordings or from live audio. It can identify which one is spoken.
 
 ## Models
 
@@ -98,6 +98,31 @@ The publisher has one more file, for Persian with English in the same recording:
 | Turkmen | `tk` |
 | Uzbek | `uz`, `uz-Cyrl`, `uz-Latin-Russian` |
 | Vietnamese | `vi` |
+
+With `auto`, TinyASR identifies the language from the speech, among the languages whose files are downloaded: English,
+Russian and Ukrainian, and every other one you have pulled. It then uses that language's file, as if the request had
+named it. With `pack`, it chooses among that file's languages. With `vad`, each turn of live audio is identified on its
+own.
+
+CLI:
+
+```sh
+multimodal run tinyasr speech.wav --language auto
+```
+
+HTTP:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=tinyasr -F file=@speech.wav -F language=auto -F response_format=verbose_json
+```
+
+A `verbose_json` answer names the language found. In live audio with `auto`, text starts after about 1 s of speech, or
+later while the language is still uncertain.
+
+`auto` needs a language identification file of 4.6 MiB, which is not part of the model's download. `multimodal run`
+downloads it the first time. For `multimodal serve`, which downloads nothing by itself, or before going offline, get it
+with `multimodal pull tinyasr --set language=auto`; the web page offers the download beside the Language setting.
 
 ### Batch transcription
 
@@ -243,7 +268,7 @@ multimodal run tinyasr:q8_0 speech.wav
 
 ## TinyASR notes
 
-Paragraph breaks and language identification of the publisher's library are not available.
+Paragraph breaks of the publisher's library are not available.
 
 [Speed and memory](../benchmarks/tinyasr.md)
 

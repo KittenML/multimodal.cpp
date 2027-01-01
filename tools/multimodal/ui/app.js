@@ -663,6 +663,7 @@ function transcriptLanguage(m, p, v, at) {
   const names = languageNames();
   const options = codes.map(code => {
     let name;
+    if (code === "auto") return {code, text: t("Automatic")};
     try { name = names?.of(code); } catch {} // Some models use their own identifiers.
     return {code, text: name && name !== code ? `${name} (${code})` : code};
   }).sort((a, b) => a.text.localeCompare(b.text, document.documentElement.lang))
