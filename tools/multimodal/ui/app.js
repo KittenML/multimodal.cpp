@@ -2127,6 +2127,7 @@ function hardwareMenu() {
     <p>${t("Devices available to the server")}</p>
     <p>${esc(reason || t("Applies to this model’s next request. Switching may change the precision."))}</p>`
     + (S.computer?.virtual_gpu ? `<p>${t("This virtual machine’s GPU cannot run the models, so they run on the CPU.")}</p>` : "")
+    + gpuNote("p")
     + (m && !remote && devices.length ? choice("", t("Automatic"), auto, !m.devices.length) : "")
     + devices.map(d => {
       const label = d.id === "cpu" ? "CPU · " + d.name : d.name + " (" + d.id + ")";
@@ -2602,15 +2603,16 @@ function endSetup() { // for good
   store.set("setup", "done");
   closeSetup();
 }
+// Why a graphics card here is not used and what to do, in the server's own words.
+const gpuNote = tag => S.computer?.gpu_note ? `<${tag} lang="en" dir="ltr">${esc(S.computer.gpu_note.replace(/^the /, "The "))}</${tag}>` : "";
 // What this computer has, as rows of a name and a fact: what it is, and what its disk holds.
 function computerFacts() {
   const c = S.computer, gb = n => n !== undefined && esc(size(n * 1e9)), devices = c.devices ?? [c.device];
   const cards = devices.filter(d => d.id !== "cpu").map(d => esc(d.name) + (d.memory_gb ? `, ${gb(d.memory_gb)}` : ""));
   const unused = c.virtual_gpu ? t("This virtual machine’s GPU cannot run the models, so they run on the CPU.") : t("None is used. Models run on the processor.");
   const card = [...cards, ...c.device.id !== "cpu" ? [] : [cards.length ? t("Models run on the processor.") : unused]].join("<br>");
-  const note = c.gpu_note?.replace(/^the /, "The "); // the server's own words: why, and what to do
   return [[t("Processor"), esc(devices.find(d => d.id === "cpu")?.name ?? "")], [t("Memory"), c.ram_gb && t("Multimodal.cpp can use {0}", gb(c.ram_gb))],
-    [t("Graphics card"), card + (note ? `<span lang="en" dir="ltr">${esc(note)}</span>` : "")]];
+    [t("Graphics card"), card + gpuNote("span")]];
 }
 const diskFacts = () => [[t("Models on disk"), S.computer.models_gb], [t("Free disk space"), S.computer.disk_free_gb]].map(([name, n]) => [name, n !== undefined && esc(size(n * 1e9))]);
 const factRows = rows => rows.filter(([, fact]) => fact).map(([name, fact]) => `<dt>${name}</dt><dd>${fact}</dd>`).join("");

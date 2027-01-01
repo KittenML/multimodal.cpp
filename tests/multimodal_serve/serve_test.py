@@ -179,7 +179,7 @@ class Router:
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
                  real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False,
-                 turbo=False):
+                 turbo=False, nvidia_card=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -516,6 +516,15 @@ class Router:
             env["MULTIMODAL_TEST_PLATFORM"] = "linux-x86_64"
         if driver:  # one that fails or does not answer; HELD_SMI answers, however long a busy computer takes to start it
             env["MULTIMODAL_TEST_DRIVER_WAIT_MS"] = "1000"
+        if nvidia_card:  # an NVIDIA card on the bus with its driver loaded, as gpu_note() looks for one
+            device = state / "system/sys/bus/pci/devices/0000:01:00.0"
+            loaded = state / "system/proc/driver/nvidia/version"
+            device.mkdir(parents=True)
+            loaded.parent.mkdir(parents=True)
+            (device / "vendor").write_text("0x10de\n")
+            (device / "class").write_text("0x030000\n")
+            loaded.write_text("NVRM\n")
+            env["MULTIMODAL_SYSTEM_ROOT"] = str(state / "system")
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
@@ -6977,6 +6986,13 @@ def page_no_gpu(router):
     with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
         until(f"""!!document.querySelector('#rows [data-pull="{VOICE}:q8_0"]')""")
         until("""location.hash = "create", !!document.querySelector('#go[data-act="pull-go"]')""")
+        # The hardware list says why the card is not used, where this server was built to look for one.
+        note = expect_ok(router.request("/v1/system")).get("gpu_note")
+        assert bool(note) == (sys.platform == "linux" and os.uname().machine == "x86_64"), note
+        if note:
+            until("document.querySelector('#run-target').click(), true")
+            said = until("document.querySelector('#menu').textContent")
+            assert "nvidia-smi fails or does not answer here" in said, said
 
 
 SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8", "parakeet", "z-image-turbo", "wan2.1-t2v-1.3b")
@@ -7270,7 +7286,7 @@ def main():
         "virtual_mac": (virtual_mac, [], {"virtual_mac": True, "mirror": True}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_offload": (page_offload, [], {"gpus": True, "streams": True, "card_mib": 8192, "sized": True, "missing": {"flux"}}),
-        "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
+        "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "nvidia_card": True, "missing": {VOICE}}),
         **{case: (page, [], {"real": SETUP_MODELS, "missing": {VOICE, "whisper", "flux", "ltx", *SETUP_MODELS},
                              "mirror": True, **more})
            for case, page, more in (("page_setup", page_setup, {}),

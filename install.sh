@@ -188,7 +188,7 @@ case "$system:$arch" in
             for gpu in $gpus; do
                 [ "$gpu$variant" != rocm-kitten ] || continue  # it would run on the CPU all the same
                 if [ "$gpu" = cuda ] && smi_fails; then
-                    say note 'nvidia-smi fails or does not answer, so the NVIDIA GPU here may not work: run nvidia-smi to see why.'
+                    say note 'nvidia-smi fails or does not answer, so the NVIDIA GPU here may not work: run nvidia-smi to see why. After a driver update, restart the computer and run this installer again.'
                     continue
                 fi
                 fix=$(driver_fix "$gpu")

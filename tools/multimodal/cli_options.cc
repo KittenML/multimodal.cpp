@@ -1374,7 +1374,8 @@ std::string gpu_note() {
       return "the " + vendor + " GPU here has no working driver, so the CPU is used. To use it, " + fix +
              ", then run the installer again";
     if (backend == "cuda" && smi_is_silent())
-      return "the NVIDIA GPU here is not used: nvidia-smi fails or does not answer, run it to see why";
+      return "the NVIDIA GPU here is not used: nvidia-smi fails or does not answer, run it to see why. After a driver "
+             "update, restart the computer. Then run the installer again for the CUDA package";
     // Only where the installer would take the GPU download: glibc 2.38, and compute capability 7.5 on NVIDIA.
     int major = 2, minor = 38;
 #if defined(__GLIBC__)

@@ -1061,6 +1061,7 @@ exec {real} -f "$@" """
                 result = self.install(root, tag, "echo ok", package, *options, system=broken)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("nvidia-smi fails or does not answer", result.stderr)
+                self.assertIn("restart the computer and run this installer again", result.stderr)
                 self.assertNotIn("reboot", result.stderr)
                 self.assertNotIn("error:", result.stderr)
             loaded.unlink()

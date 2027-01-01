@@ -472,7 +472,8 @@ def gpu_without_a_driver(root, env, check, backend, binary):
             command(broken / "nvidia-smi", smi)
             check(["pull", "kokoro"], 3, "could not download '",
                   note="nvidia-smi fails or does not answer here; run it to see why" if backend == "cuda" else
-                  "the NVIDIA GPU here is not used: nvidia-smi fails or does not answer, run it to see why "
+                  "the NVIDIA GPU here is not used: nvidia-smi fails or does not answer, run it to see why. After a "
+                  "driver update, restart the computer. Then run the installer again for the CUDA package "
                   "(--device cpu hides this)")
         if backend == "cuda":  # `run` asks for the card's kind, and once for the rest: a warning goes by what is free now
             smi = broken / "nvidia-smi"
