@@ -22,7 +22,7 @@
 
 #include "vc/wav_scan.h"
 #if defined(_MSC_VER) && defined(_M_X64)
-#include "vc/platform.h"
+#include <intrin.h>
 #endif
 
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -159,8 +159,15 @@ inline float dot(const float* x, const float* h, int taps) {
 using Dot = float (*)(const float*, const float*, int);
 inline Dot best_dot() {
 #if defined(__x86_64__) || defined(_M_X64)
-#if defined(_MSC_VER)
-  if (vc::cpu_features().fma) return dot_fma;
+#if defined(_MSC_VER) && defined(_M_X64)
+  static const bool fma = [] {
+    int registers[4];
+    __cpuid(registers, 1);
+    constexpr unsigned required = (1u << 12) | (1u << 26) | (1u << 27) | (1u << 28);
+    // The kernel needs FMA and AVX, and the OS must save both XMM and YMM registers.
+    return (unsigned(registers[2]) & required) == required && (_xgetbv(0) & 6) == 6;
+  }();
+  if (fma) return dot_fma;
 #elif defined(__GNUC__)
   if (__builtin_cpu_supports("avx") && __builtin_cpu_supports("fma")) return dot_fma;
 #endif
