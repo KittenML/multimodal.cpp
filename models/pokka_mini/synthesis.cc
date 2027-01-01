@@ -24,7 +24,7 @@ constexpr int kWidth = FrameNoise::kWidth;
 constexpr int kVocabulary = 12160;
 constexpr int kPrimeFrames = 3;
 constexpr int kMaxOnsetStep = kPrimeFrames + 8;
-constexpr int64_t kCacheRows = 256;  // the cache grows in these steps, so that one step graph serves many texts
+constexpr int64_t kCacheRows = 256;  // cache sizes come in these steps, so that one step graph serves many texts
 using Clock = std::chrono::steady_clock;
 
 double elapsed_ms(Clock::time_point start) {
@@ -169,12 +169,14 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
     data_->time_computed = true;
   }
   const auto capacity = (length + options.max_frames + kCacheRows - 1) / kCacheRows * kCacheRows;
-  if (!data_->step || data_->step->storage.cache.capacity < capacity) {
+  // Never more than this text needs: attention covers every row of the cache, so one long text would slow the rest.
+  if (!data_->step || data_->step->storage.cache.capacity != capacity) {
     data_->step.reset();
     data_->step = std::make_unique<StepGraph>(data_->device, data_->weights, capacity, data_->time);
   }
   auto& step = *data_->step;
   const auto& cache = step.storage.cache;
+  stats.cache_rows = cache.capacity;
   {
     GraphRun graph(data_->device);
     std::vector<int32_t> positions(length);

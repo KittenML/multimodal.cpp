@@ -14,7 +14,7 @@ Weights::Weights(const std::filesystem::path& path, ggml_backend_t backend, std:
                  std::string_view preset) : pack_(path) {
   ggml_context* metadata = nullptr;
   std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(
-      gguf_init_from_file(path.string().c_str(), {true, &metadata}), gguf_free);
+      gguf_init_from_file(reinterpret_cast<const char*>(path.u8string().c_str()), {true, &metadata}), gguf_free);
   ContextPtr metadata_context(metadata, ggml_free);
   if (!gguf || !metadata) throw std::runtime_error("cannot read Pokka Mini GGUF metadata");
 

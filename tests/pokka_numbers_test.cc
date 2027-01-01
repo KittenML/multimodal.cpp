@@ -79,6 +79,23 @@ int main() {
        "Saint John's Street is near Baker Street, not Oak Avenue or Elm Road."},
       {"Mrs. Lee vs. us.",
        "Missus Lee versus us."},
+      // words of letters and digits
+      {"We have 5G here, take vitamin B12.",
+       "We have five G here, take vitamin B twelve."},
+      {"Open the MP3 file in Q3.",
+       "Open the M P three file in Q three."},
+      {"Use a 3D printer on A4 paper.",
+       "Use a three D printer on A four paper."},
+      {"H2O, CO2, R2-D2, F16 and 3G/4G.",
+       "H two O, C O two, R two-D two, F sixteen and three G/four G."},
+      {"COVID19, iPhone15, an RTX4090 and v2.0.1.",
+       "COVID nineteen, iPhone fifteen, an R T X forty ninety and V two point zero point one."},
+      {"At 9am or 5PM in the 80s, on 2.4G.",
+       "At nine A M or five P M in the eighties, on two point four G."},
+      {"A 100m race, 500g of it, 007 and AB12-CD34.",
+       "A one hundred M race, five hundred grams of it, zero zero seven and A B twelve-C D thirty-four."},
+      {"<5G> and 0123456789abcdef0123456789",
+       "<5G> and 0123456789abcdef0123456789"},
   };
   int failures = 0;
   for (const auto& [input, expected] : cases) {

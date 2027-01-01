@@ -83,7 +83,7 @@ std::vector<std::vector<int32_t>> EnglishFrontend::encode(std::string_view text,
     return piece_size(data_->tokenizer.encode(piece, variety).size(), text);
   };
   std::vector<std::vector<int32_t>> result;
-  for (const auto& piece : split_pieces(normalized, parts, expansions, max_tokens, count))
+  for (const auto& piece : split_pieces(normalized, parts, expansions, max_tokens, count, max_tokens + max_tokens / 2))
     // Only a piece of marks alone is left out: another script is spoken as it is in a short text, not dropped.
     if (std::any_of(piece.begin(), piece.end(), has_letter_or_digit))
       result.push_back(data_->tokenizer.encode(piece, variety));

@@ -317,7 +317,7 @@ std::optional<Rewrite> units_at(std::string_view text, const Number& n, std::siz
       {"mm", "millimeter", "millimeters"}, {"kg", "kilogram", "kilograms"}, {"mg", "milligram", "milligrams"},
       {"ml", "milliliter", "milliliters"}, {"ms", "millisecond", "milliseconds"}, {"oz", "ounce", "ounces"},
       {"lbs", "pound", "pounds"}, {"lb", "pound", "pounds"}, {"ft", "foot", "feet"}, {"yd", "yard", "yards"},
-      {"m", "meter", "meters"},
+      {"g", "gram", "grams"}, {"m", "meter", "meters"},
   };
   for (const auto& unit : units) {
     if (unit.name == "m" && unit_start == n.finish) continue;
@@ -526,8 +526,74 @@ std::optional<Rewrite> version_at(std::string_view text, const Number& n) {
   return Rewrite{std::move(words), end};
 }
 
-std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool american) {
-  if (i && (letter(text[i - 1]) || digit(text[i - 1]) || text[i - 1] == '/')) return std::nullopt;
+// A digit group inside a word: "B12" is twelve, "RTX4090" forty ninety, "007" and long runs digit by digit.
+std::string group_words(const Number& n, bool american) {
+  if (!n.fraction.empty() || n.whole.find(',') != std::string_view::npos) return number_words(n, american);
+  if ((n.whole.size() > 1 && n.whole.front() == '0') || n.whole.size() > 4) return digits(n.whole);
+  const auto value = integer(n.whole);
+  if (n.whole.size() == 4 && value % 1000) return year_words(value);
+  return cardinal(n.whole);
+}
+
+// How a run of letters beside digits is said: "5G", "MP3" and "50cc" have letter names, "iPhone15" has a word.
+std::string letter_words(std::string_view letters) {
+  const bool capitals = std::all_of(letters.begin(), letters.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+  const bool vowel = std::any_of(letters.begin(), letters.end(), [](char c) {
+    return std::string_view("aeiouy").find(lower(c)) != std::string_view::npos;
+  });
+  if (letters.size() > 1 && !(capitals && letters.size() <= 3) && (vowel || letters.size() > 4)) return std::string(letters);
+  std::string words;
+  for (const char c : letters) {
+    const char upper = c >= 'a' && c <= 'z' ? static_cast<char>(c - ('a' - 'A')) : c;
+    add(words, std::string_view(&upper, 1));
+  }
+  return words;
+}
+
+// "5G", "B12", "MP3", "v2.0": a word of letters and digits is read group by group. The model makes no sense of digits
+// left as they are. A run longer than a product name (a hash, base64) stays as written.
+std::optional<Rewrite> mixed_word_at(std::string_view text, std::size_t i, bool american) {
+  constexpr std::size_t kLongest = 24;
+  if (!letter(text[i]) && !digit(text[i])) return std::nullopt;
+  if (i && (text[i - 1] == '<' || (i > 1 && text[i - 1] == '.' && digit(text[i - 2])))) return std::nullopt;
+  std::string words;
+  bool letters = false, numbers = false, after_number = false;
+  auto end = i;
+  while (end < text.size() && end - i <= kLongest && (letter(text[end]) || digit(text[end]))) {
+    if (digit(text[end])) {
+      const auto number = number_at(text, end);
+      auto group = group_words(*number, american);
+      end = number->finish;
+      while (end + 1 < text.size() && text[end] == '.' && digit(text[end + 1])) {  // "v2.0.1"
+        const auto next = skip_digits(text, end + 1);
+        add(group, "point");
+        add(group, cardinal(text.substr(end + 1, next - end - 1)));
+        end = next;
+      }
+      add(words, group);
+      numbers = after_number = true;
+      continue;
+    }
+    const auto start = end;
+    while (end < text.size() && end - i <= kLongest && letter(text[end])) ++end;
+    const auto run = text.substr(start, end - start);
+    const auto folded_am = run.size() == 2 && lower(run[1]) == 'm' && (lower(run[0]) == 'a' || lower(run[0]) == 'p');
+    if (after_number && run == "s" && (end == text.size() || !digit(text[end]))) {  // "80s", "MP3s"
+      if (words.ends_with('y')) words.replace(words.size() - 1, 1, "ies");
+      else words += words.ends_with('x') ? "es" : "s";
+    } else if (after_number && folded_am) {
+      add(words, lower(run[0]) == 'a' ? "A M" : "P M");
+    } else {
+      add(words, letter_words(run));
+    }
+    letters = true;
+    after_number = false;
+  }
+  if (!letters || !numbers || end - i > kLongest) return std::nullopt;
+  return Rewrite{std::move(words), end};
+}
+
+std::optional<Rewrite> expression_at(std::string_view text, std::size_t i, bool american) {
   if (auto title = doctor_title_at(text, i)) return title;
   if (auto abbreviation = abbreviation_at(text, i)) return abbreviation;
   if (auto phone = bracketed_phone_at(text, i)) return phone;
@@ -564,6 +630,15 @@ std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool americ
   if (auto fraction = fraction_at(text, *n)) return fraction;
   if (bound(text, n->finish)) return Rewrite{number_words(*n, american, true), n->finish};
   return std::nullopt;
+}
+
+std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool american) {
+  if (i && (letter(text[i - 1]) || digit(text[i - 1]))) return std::nullopt;
+  // After a slash ("km/h", a web address) only a word of letters and digits is read: the second of "3G/4G".
+  if (!i || text[i - 1] != '/') {
+    if (auto expression = expression_at(text, i, american)) return expression;
+  }
+  return mixed_word_at(text, i, american);
 }
 
 }  // namespace

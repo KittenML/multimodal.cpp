@@ -27,6 +27,7 @@ struct SynthesisStats {
   double ttfa_ms = 0.0;
   double total_ms = 0.0;
   bool cancelled = false;
+  int64_t cache_rows = 0;  // what attention covered for each frame
 };
 
 class SynthesisRunner {

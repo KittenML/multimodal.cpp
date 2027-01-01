@@ -18,7 +18,7 @@ void check(bool ok, const std::string& what) {
 
 // The pieces of a text, at most `max` bytes each. Checks what holds for every text: no word is lost, no cut falls
 // inside what the number reader wrote for one number, and a piece over `max` has no place to cut.
-std::vector<std::string> pieces(std::string_view text, std::size_t max) {
+std::vector<std::string> pieces(std::string_view text, std::size_t max, std::size_t longest = std::size_t(-1)) {
   std::vector<mm_pokka::TextSpan> expansions;
   const auto normalized =
       mm_pokka::normalize_english_numbers(mm_pokka::clean_english_text(text), true, &expansions);
@@ -30,7 +30,7 @@ std::vector<std::string> pieces(std::string_view text, std::size_t max) {
   };
   std::vector<std::string> out;
   std::string spoken, all(normalized);
-  for (const auto& piece : mm_pokka::split_pieces(normalized, parts, expansions, max, length)) {
+  for (const auto& piece : mm_pokka::split_pieces(normalized, parts, expansions, max, length, longest)) {
     const auto begin = static_cast<std::size_t>(piece.front().text.data() - normalized.data());
     const auto end = begin + length(piece);
     out.push_back(normalized.substr(begin, end - begin));
@@ -41,7 +41,10 @@ std::vector<std::string> pieces(std::string_view text, std::size_t max) {
     }
     if (end - begin <= max) continue;
     for (auto at = begin; at < end; ++at) {
-      bool inside = normalized[at] != ' ';
+      const auto digit = [&](std::size_t i) { return normalized[i] >= '0' && normalized[i] <= '9'; };
+      const bool after_mark = at > begin && mm_pokka::mark_length(normalized, at - 1) == 1 &&
+                              !mm_pokka::mark_length(normalized, at) && !(at >= 2 && digit(at) && digit(at - 2));
+      bool inside = normalized[at] != ' ' && !after_mark;
       for (const auto& span : expansions) inside = inside || (span.begin <= at && at < span.end);
       inside = inside || out.back().starts_with('[');
       check(inside, "a piece over the limit could have been cut: [" + out.back() + "]");
@@ -59,6 +62,16 @@ void expect(std::string_view text, std::size_t max, const std::vector<std::strin
   std::string shown = "split of \"" + std::string(text) + "\" at " + std::to_string(max) + ":";
   for (const auto& piece : got) shown += "\n  [" + piece + "]";
   check(false, shown);
+}
+
+// Whether the text is refused because of a word or number that cannot be cut.
+bool refused(std::string_view text) {
+  try {
+    pieces(text, mm_pokka::kPartTokens, mm_pokka::kLongestPiece);
+  } catch (const mm_pokka::TextTooLong&) {
+    return true;
+  }
+  return false;
 }
 
 // Every piece fits, and every piece but the last ends with `mark`.
@@ -87,6 +100,32 @@ int main() {
   expect_cuts_after('.', "The cat sat here. The dog ran off. The bird flew away. It was done.", 30);
   expect_cuts_after(',', "1984, 1985, 1986, 1987, 1988, 1989, 1990, 1991", 60);
   expect_cuts_after(',', "555-010-4400, 555-010-4437, 555-010-4474", 70);
+
+  // and also where no space follows the comma or semicolon
+  expect_cuts_after(';', "$12;$45;$7;$19;$33;$8;$21;$50;$64;$2;$90;$11", 40);
+  expect_cuts_after(',', "apple,banana,cherry,dates,elder,figs,grapes,honey,kiwi,lemon,mango,nuts", 30);
+  expect_cuts_after(',', "1984,1985,1986,1987,1988,1989,1990,1991", 60);
+  expect_cuts_after(':', "alpha:beta:gamma:delta:epsilon:zeta:eta:theta", 20);
+  expect_cuts_after('.', "The cat sat here.The dog ran off.The bird flew away.It was done.", 30);
+  // any other mark only when nothing else fits
+  expect("aaaa-bbbb-cccc-dddd", 10, {"aaaa-bbbb-", "cccc-dddd"});
+  expect("alpha beta gamma-delta epsilon", 20, {"alpha beta", "gamma-delta epsilon"});
+  expect("x1:23:45:67:89:01 x", 6, {"x1:23:45:67:89:01", "x"});  // never between two digits
+  std::string prices, words, numbers, dates;
+  for (int i = 0; i < 12; ++i) prices += "$" + std::to_string(11 + i) + ";";
+  for (int i = 0; i < 40; ++i) words += "apple,";
+  for (int i = 0; i < 60; ++i) numbers += std::to_string(i % 10) + ",";
+  for (int i = 0; i < 40; ++i) dates += std::to_string(1951 + i) + ",";
+  for (const auto& text : {prices, words, numbers, dates})
+    for (const auto& piece : pieces(text, mm_pokka::kPartTokens))
+      check(piece.size() <= mm_pokka::kPartTokens, "an unspaced list was not split: " + piece);
+
+  // what cannot be cut is refused past half as long again, not spoken with words missing
+  check(refused(std::string(40000, 'a')), "40,000 letters are refused");
+  check(refused(std::string(3000, '7')), "a 3,000-digit number is refused");
+  check(refused("Go " + std::string(241, 'a') + " now"), "a word of 241 letters is refused");
+  check(!refused("Go " + std::string(240, 'a') + " now"), "a word of 240 letters is spoken");
+  check(!refused("It cost $777,777,777,777,777.77 in all."), "a large sum is spoken");
 
   // a number, its reading and its unit or scale stay together
   expect("It is 3.14 exactly today", 9, {"It is", "three point one four", "exactly", "today"});

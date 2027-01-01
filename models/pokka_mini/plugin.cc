@@ -253,7 +253,12 @@ class Instance final : public vc::ModelInstance {
 
   Status synthesize(const Request& job, EventRecord& final_audio) {
     const auto language = job.variety == "en" ? "en-US" : job.variety;
-    const auto parts = frontend_->encode(job.text, language, mm_pokka::kPartTokens);
+    std::vector<std::vector<int32_t>> parts;
+    try {
+      parts = frontend_->encode(job.text, language, mm_pokka::kPartTokens);
+    } catch (const mm_pokka::TextTooLong& error) {
+      return Status::Error(MM_ERR_INVALID_INPUT, error.what(), "input");
+    }
     if (parts.empty())
       return Status::Error(MM_ERR_INVALID_INPUT, "Pokka Mini found no English words or numbers to say", "input");
 
@@ -372,7 +377,7 @@ class Plugin final : public vc::ModelPlugin {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "a Pokka Mini GGUF is required", "pack");
     try {
       const auto pack = std::filesystem::path(reinterpret_cast<const char8_t*>(ctx.desc->pack));
-      Metadata metadata(gguf_init_from_file(pack.string().c_str(), {true, nullptr}), gguf_free);
+      Metadata metadata(gguf_init_from_file(reinterpret_cast<const char*>(pack.u8string().c_str()), {true, nullptr}), gguf_free);
       if (!metadata || std::string_view(gguf_string(metadata.get(), "general.architecture")) != "pokka_mini" ||
           std::string_view(gguf_string(metadata.get(), "pokka_mini.source.model_revision")) != kRevision ||
           gguf_u32(metadata.get(), "pokka_mini.layout_version") != 1)

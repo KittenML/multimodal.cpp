@@ -45,6 +45,18 @@ mm_add_test(mm_pokka_long_text_test SOURCES pokka_long_text_test.cc ../models/po
     ../models/pokka_mini/english_tokens.cc ../models/kitten_tts/kt2n/src/textplan/unicode.cc
     ../models/kitten_tts/kt2n/src/textplan/tokenizer.cc ../models/kitten_tts/kt2n/src/core/json.cc LABELS cpu)
 target_include_directories(mm_pokka_long_text_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src/core)
+if(TARGET mm_model_pokka_mini)
+  set(pokka "${PROJECT_SOURCE_DIR}/models/pokka_mini")
+  set(kt2n "${PROJECT_SOURCE_DIR}/models/kitten_tts/kt2n")
+  mm_add_test(mm_pokka_model_test SOURCES pokka_model_test.cc "${pokka}/english_frontend.cc" "${pokka}/english_numbers.cc"
+    "${pokka}/english_pos.cc" "${pokka}/english_tokens.cc" "${pokka}/flow_graph.cc" "${pokka}/frame_noise.cc"
+    "${pokka}/lm_graph.cc" "${pokka}/synthesis.cc" "${pokka}/vocos_decoder.cc" "${pokka}/vocos_graph.cc"
+    "${pokka}/vocos_istft.cc" "${pokka}/weights.cc" "${kt2n}/src/core/json.cc" "${kt2n}/src/textplan/tokenizer.cc"
+    "${kt2n}/src/textplan/unicode.cc" LIBS mm_core_iface mm_platform mm_gguf_pack ggml::ggml LABELS cpu)
+  target_include_directories(mm_pokka_model_test PRIVATE "${PROJECT_SOURCE_DIR}/models" "${kt2n}/include"
+    "${kt2n}/src/core")
+  set_tests_properties(mm_pokka_model_test PROPERTIES SKIP_RETURN_CODE 77)  # no MM_POKKA_GGUF
+endif()
 # the HIP pool is Linux code: it starts its helpers with pipes and poll
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   mm_add_test(mm_mithi_fe_pool_timeout_test SOURCES mithi_fe_pool_timeout_test.cc ../models/mithi/hip/fe_pool.cc LIBS mm_core_iface LABELS cpu)
