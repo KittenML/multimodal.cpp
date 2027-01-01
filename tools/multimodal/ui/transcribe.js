@@ -140,7 +140,15 @@ function namedSoFar({type, delta, text, speaker, words}, wordTimes) {
   const {job} = S.transcription, letters = text => text.replace(/\s+/g, "").length;
   if (type === "transcript.text.segment") {
     const line = wordTimes && words?.length && lines({text, segments: [{text}], words})[0];
-    if (line?.words?.length === words?.length && words?.some(word => word.speaker)) {
+    // A matching subset is not enough: uncovered letters, marks or digits must stay unnamed.
+    let at = 0, covered = !!words?.length;
+    for (const word of words ?? []) {
+      const part = word.word?.trim() ?? "", found = part ? text.indexOf(part, at) : -1;
+      if (found < 0 || /[\p{L}\p{M}\p{N}]/u.test(text.slice(at, found))) { covered = false; break; }
+      at = found + part.length;
+    }
+    covered &&= !/[\p{L}\p{M}\p{N}]/u.test(text.slice(at));
+    if (covered && line?.words?.length === words?.length && words?.some(word => word.speaker)) {
       const groups = [];
       for (const [i, [, , part]] of line.words.entries()) {
         const who = words[i].speaker;
@@ -148,7 +156,7 @@ function namedSoFar({type, delta, text, speaker, words}, wordTimes) {
         else groups.push({speaker: who, text: part});
       }
       for (const group of groups) job.named.push(transcriptLine({...group, text: group.text.trim()}));
-    } else job.named.push(transcriptLine({speaker, text: text.trim()}));
+    } else job.named.push(transcriptLine({speaker: wordTimes && words?.length && !covered ? undefined : speaker, text: text.trim()}));
     job.printed = (job.printed ?? 0) + letters(text);
   } else job.heard = delta === undefined ? text : (job.heard ?? "") + delta;
   const {named, heard = ""} = job;
