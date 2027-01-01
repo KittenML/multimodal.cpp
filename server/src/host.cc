@@ -207,6 +207,7 @@ Error TtsParams::parse(const json& b, TtsParams* p, size_t max_input_chars) {
   if ((it = b.find("speed")) != b.end() && !it->is_null()) {
     if (!it->is_number()) return bad("speed", "speed must be a number");
     p->speed = it->get<double>();
+    p->speed_provided = true;
     if (!(p->speed >= 0.25 && p->speed <= 4.0)) return bad("speed", "speed must be between 0.25 and 4.0");
   }
   if ((it = b.find("seed")) != b.end() && !it->is_null()) {
@@ -240,6 +241,12 @@ Error TtsParams::parse(const json& b, TtsParams* p, size_t max_input_chars) {
   if ((it = b.find("control")) != b.end() && !it->is_null()) {
     if (!it->is_object() || it->dump().size() > 4096) return bad("control", "control must be a JSON object (<= 4 KiB)");
     p->control = *it;
+  }
+  if ((it = b.find("voice_style")) != b.end()) {
+    if (p->model != "supertonic-3") return bad("voice_style", "this model does not accept a Supertonic voice style");
+    if (!it->is_object()) return bad("voice_style", "voice_style must contain style_dp and style_ttl tensors");
+    if (p->control.contains("voice_style")) return bad("voice_style", "send voice_style at the top level");
+    p->control["voice_style"] = *it;
   }
   if ((it = b.find("x_vector_only")) != b.end()) {
     if (!it->is_boolean()) return bad("x_vector_only", "x_vector_only must be a boolean");

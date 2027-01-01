@@ -57,6 +57,7 @@ struct TtsParams {
   bool stream = true;
   bool stream_asked = false;  // the request asked for a stream itself, not by the default above
   double speed = 1.0;
+  bool speed_provided = false;
   std::optional<uint64_t> seed;
   json sampler = json::object();  // temperature, top_p, top_k, min_p, max_tokens, preset
   std::string request_id;

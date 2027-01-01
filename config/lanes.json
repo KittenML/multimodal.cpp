@@ -2,6 +2,12 @@
   "schema": "multimodal.lanes.v1",
   "notes": "One entry per (model, lane, mode). status: active | planned | skipped | disabled (skipped/disabled need a reason). tier: X (same precision as the registered reference) or P (labelled). evidence: public evidence for the selected backend, when available. Lane keys may identify a device family, a specific device, or * for any lane.",
   "entries": [
+    {"model": "supertonic-3", "lane": "cpu-x86_64", "mode": "default", "backend": "supertonic-3-ggml-cpu", "tier": "P", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "supertonic-3", "lane": "cpu-arm64", "mode": "default", "backend": "supertonic-3-ggml-cpu", "tier": "P", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "supertonic-3", "lane": "android-arm64", "mode": "default", "backend": "supertonic-3-ggml-cpu", "tier": "P", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "supertonic-3", "lane": "metal", "mode": "default", "backend": "supertonic-3-ggml-metal", "tier": "P", "precision": "fp32 weights", "evidence": "", "status": "active"},
+    {"model": "supertonic-3", "lane": "nvidia", "mode": "default", "backend": "supertonic-3-ggml-cuda", "tier": "P", "precision": "fp32 weights", "evidence": "", "status": "active"},
+    {"model": "supertonic-3", "lane": "amd", "mode": "default", "backend": "supertonic-3-ggml-rocm", "tier": "P", "precision": "fp32 weights", "evidence": "", "status": "active"},
     {"model": "ast-audioset", "lane": "cpu-x86_64", "mode": "default", "backend": "ast-audioset-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "ast-audioset", "lane": "cpu-arm64", "mode": "default", "backend": "ast-audioset-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "ast-audioset", "lane": "metal", "mode": "default", "backend": "ast-audioset-ggml-metal", "tier": "P", "precision": "fp32 (16-bit Metal matmul)", "evidence": "", "status": "active"},

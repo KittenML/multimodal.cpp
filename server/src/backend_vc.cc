@@ -841,7 +841,7 @@ class VcBackend final : public Backend {
       rp.seed = *p.seed;
     }
     if (Error e = fill_sampler(p.sampler, &rp.sampler)) return e;
-    rp.speed = p.speed;
+    rp.speed = plugin_ == "supertonic-3" && !p.speed_provided ? 0 : p.speed;
     // OpenAI semantics: stream=false -> one complete file; a streamed wav -> the buffered complete WAV (its header
     // carries the true length); every other format streams progressively.
     rp.output = !p.stream ? MM_OUTPUT_COMPLETE

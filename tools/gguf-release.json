@@ -2,6 +2,7 @@
   "repository": "KittenML/multimodal.cpp-ggufs",
   "revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
   "file_revisions": {
+    "Supertonic-3-GGUF/supertonic3-f32.gguf": "df95ddf66902c5845fe217d15c129471b3b5e2bd",
     "AST-AudioSet-GGUF/LICENSE": "ea380ffa163a4e86704ecb910c92f81ddd49f55c",
     "AST-AudioSet-GGUF/ast-audioset-bf16.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
     "AST-AudioSet-GGUF/ast-audioset-f16.gguf": "a3c59042dcfb04ab1f02f17a57343c7a40f61ed0",
@@ -492,6 +493,7 @@
     "TinyASR-GGUF/tinyasr-zh-q8_0.gguf": "559f8b7ae8db76d5754a599d2341824399fddcc8"
   },
   "sha256": {
+    "Supertonic-3-GGUF/supertonic3-f32.gguf": "f3e6199f2084bf36cea2cb774ba9262d6e54f25eb34a121c84cc5126f101eafb",
     "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": "298b367af4687b3067a7b47e8ff9c61ffe0839aa58a451a3b060f55866ca0594",
     "BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf": "825b8f186b5ad8a35ffea00692053a4062ad98c72548c73b649040c4c569856d",
     "Ideogram-4.6-dev-GGUF/LICENSE.md": "e964eeed3f8830082eb447afb4353a17969d3463da6c6cb8fad8737551957597",
@@ -1147,6 +1149,7 @@
     "TinyASR-GGUF/tinyasr-uz-int4.gguf": "8a7613fe8e0eb755fe0731f70449b2742d1153c380c64d6565fdb0b4c4865955"
   },
   "sizes": {
+    "Supertonic-3-GGUF/supertonic3-f32.gguf": 398157664,
     "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": 90506048,
     "BiRefNet-Lite-GGUF/birefnet-lite-f32.gguf": 179352064,
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
