@@ -207,27 +207,43 @@ inline bool resample_upload(std::string_view d, std::vector<float>* out) {
   const int64_t count = outputs(frames + mirrored - f->taps + center);
 
   const upload::Dot dot = upload::best_dot();
-  std::vector<float> samples(size_t(center + frames + mirrored + 8)), result(static_cast<size_t>(count)), second;
-  float* const x = samples.data() + center;  // x[0] is the first sample of the recording
+  // The recording as FFmpeg's filter sees it, from sample `from` on: mirrored before the start and after the end, silent
+  // past that. It is converted a block at a time, so that a request needs no memory beyond its output.
+  const auto fill = [&](int channel, int64_t from, std::vector<float>& window) {
+    const unsigned char* const first = bytes + w.data + size_t(channel) * (size_t(w.bits) / 8);
+    const auto sample = [&](int64_t i) {
+      const unsigned char* at = first + size_t(i) * stride;
+      if (pcm16) return float(int16_t(vc_le16(at))) * (1.0f / 32768);
+      float v;
+      std::memcpy(&v, at, 4);
+      return v;
+    };
+    const int64_t end = from + int64_t(window.size());
+    float* x = window.data();
+    int64_t i = from;
+    for (; i < std::min<int64_t>(end, 0); ++i) *x++ = sample(-i);
+    for (; i < std::min(end, frames); ++i) *x++ = sample(i);
+    for (; i < end; ++i) *x++ = i < frames + mirrored ? sample(2 * frames - 1 - i) : 0.0f;
+  };
+
+  constexpr int64_t kBlock = 4096;  // the input samples that the outputs of one block start at
+  std::vector<float> left(size_t(kBlock + f->stride)), right(w.channels == 2 ? left.size() : 0);
+  std::vector<float> result(static_cast<size_t>(count));
   const float weight = float(1 / std::numbers::sqrt2);
-  for (int channel = 0; channel < w.channels; ++channel) {
-    const unsigned char* from = bytes + w.data + size_t(channel) * (size_t(w.bits) / 8);
-    if (pcm16)
-      for (int64_t i = 0; i < frames; ++i) x[i] = float(int16_t(vc_le16(from + size_t(i) * stride))) * (1.0f / 32768);
-    else
-      for (int64_t i = 0; i < frames; ++i) std::memcpy(&x[i], from + size_t(i) * stride, 4);
-    for (int i = 1; i <= center; ++i) x[-i] = x[i];
-    for (int64_t i = 0; i < mirrored; ++i) x[frames + i] = x[frames - 1 - i];
-    if (channel) second.resize(result.size());
-    float* const to = channel ? second.data() : result.data();
-    for (int64_t k = 0; k < count; ++k) {
-      const int64_t position = k * f->down;
-      to[k] = dot(samples.data() + position / f->up, &f->weights[size_t(position % f->up) * f->stride], f->taps);
+  for (int64_t k = 0; k < count;) {
+    const int64_t from = k * f->down / f->up - center;
+    fill(0, from, left);
+    if (w.channels == 2) fill(1, from, right);
+    for (; k < count; ++k) {
+      const int64_t position = k * f->down, at = position / f->up - center - from;
+      if (at >= kBlock) break;
+      const float* const h = &f->weights[size_t(position % f->up) * f->stride];
+      result[k] = dot(left.data() + at, h, f->taps);
+      if (w.channels == 2) {
+        VC_FUSE_AS_FFMPEG
+        result[k] = weight * result[k] + weight * dot(right.data() + at, h, f->taps);
+      }
     }
-  }
-  if (w.channels == 2) {
-    VC_FUSE_AS_FFMPEG
-    for (size_t k = 0; k < result.size(); ++k) result[k] = weight * result[k] + weight * second[k];
   }
   out->swap(result);
   return true;
