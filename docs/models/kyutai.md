@@ -105,6 +105,7 @@ The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depe
 
 ## Kyutai notes
 
+- Long text is read in parts, with splits at sentence boundaries where possible.
 - Phones with less than 12 GB have not been run. It has not been run on a Raspberry Pi.
 - On the ARM64 server, a one-sentence `multimodal run` that has to read the weights from disk takes two to three times as long.
 - On that server, under a 3600 MiB memory limit without swap it still runs, because the weights are read from disk as needed. The long text then takes about 1.5 times as long to generate as to play.
