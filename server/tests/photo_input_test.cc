@@ -1,4 +1,5 @@
 #include "photo_input.h"
+#include "png16.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -197,6 +198,10 @@ int main() {
   CHECK(pixel(0, 0) == std::string("\xff\x00\x00\xff", 4) && pixel(4095, 15) == pixel(0, 0));
   CHECK(pixel(4095, 32) == std::string("\x00\x00\xff\x80", 4) && pixel(0, 32)[3] == 0);
   CHECK(pixel(100, 16).substr(0, 3) == std::string("\xff\x00\x00", 3));  // the green under the transparent half stays hidden
+  // Shrinking a 16-bit PNG that names no gamma keeps its values.
+  std::string deep = png16(4100, 2, PNG_COLOR_TYPE_GRAY, std::vector<int>(4100 * 2, 98));
+  CHECK(vc::photo_to_png(deep));
+  CHECK(decode(deep).width == 4096 && static_cast<unsigned char>(decode(deep).pixels[0]) == 98);
   Decoded many_pixels{9000, 8000, std::string(size_t(9000) * 8000 * 4, '\0')};
   std::string bomb = encode(many_pixels);
   CHECK(!vc::photo_to_png(bomb));

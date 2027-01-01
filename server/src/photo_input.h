@@ -102,6 +102,8 @@ inline bool photo_to_png(std::string& bytes, bool whole = false) {
     if (!png_image_begin_read_from_memory(&image, bytes.data(), bytes.size())) return true;
     if (std::max(image.width, image.height) <= unsigned(most_side)) return true;
     if (uint64_t(image.width) * image.height > uint64_t(most_pixels)) return false;
+    // A 16-bit PNG that names no gamma holds sRGB values. libpng alone takes them for linear light and brightens them.
+    image.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;
     image.format = PNG_FORMAT_RGBA;
     w = int(image.width), h = int(image.height), channels = 4;
     pixels.resize(PNG_IMAGE_SIZE(image));
