@@ -359,7 +359,7 @@ class Umt5 {
  public:
   // tokenizer: a GGUF with the umT5 vocabulary (the llama.cpp-style encoder files carry it too).
   Umt5(const std::filesystem::path& file, const std::filesystem::path& tokenizer, ggml_backend* backend,
-       wan::Streaming streaming);
+       wan::Streaming streaming = {});
   ~Umt5();
   std::vector<int> tokenize(const std::string& prompt) const;
   std::vector<float> encode(const std::vector<int>& ids, GpuScratch& scratch);
