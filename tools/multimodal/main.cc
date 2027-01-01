@@ -952,7 +952,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   // No note about an NVIDIA GPU that has told its kind: nvidia-smi works, and is not started again to see that.
   if (show_stages &&
-      (device.backend == "cuda" ? gpu_kind(device).empty() : options.device.empty() && device.backend == "cpu")) {
+      (device.backend == "cuda" ? gpu_kind(device).empty() : options.device.empty() && device.backend == "cpu") &&
+      driver_fix(device.backend).empty()) {  // a missing driver has its own warning
     if (const auto note = gpu_note(); !note.empty())
       std::cerr << "note     " << note << (device.backend == "cpu" ? " (--device cpu hides this)" : "") << '\n';
   }
@@ -974,6 +975,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (!converted(precision, device.backend, model_files)) {
       const auto& command = precision.convert_command;
       if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
+      if (const auto* use = show_stages ? license_use(model->license) : nullptr; use && use->terms != "open")
+        std::cerr << "license  " << model->license << ": " << use->use << '\n';
       if (options.command == "run" || listening) {
         throw CliError(3, label + " needs conversion", conversion_hint(precision, device.backend, model_files));
       }
@@ -1002,6 +1005,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   const auto extras = !published ? std::vector<Extra>{} : extra_files(*model, precision, options.extras ? json() : params);
   auto wanted = precision.files;
   for (const auto& extra : extras) wanted.push_back(extra.file);
+  // Before a download under a license that limits use: what it allows. No question is asked, so scripts keep working.
+  if (const auto* use = show_stages && published ? license_use(model->license) : nullptr;
+      use && use->terms != "open" && !files_cached(model_files, wanted))
+    std::cerr << "license  " << model->license << ": " << use->use << '\n';
   // The size before anything starts, on a terminal. Only a person at a shell is asked; others go ahead.
   if (progress && published && !download.offline) {
     auto missing = wanted;

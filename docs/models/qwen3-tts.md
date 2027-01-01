@@ -11,7 +11,7 @@ Qwen3-TTS turns text into speech with a preset voice, a cloned voice or a voice 
 | `qwen3-tts-base-1.7b` | 1.7B | Base: [cloned](#17b-base) from a recording |
 | `qwen3-tts-design-1.7b` | 1.7B | VoiceDesign: [made from a description](#17b-voicedesign) |
 
-All default to `q8_0`. See [weight precision](#weight-precision). Windows is not verified for the 1.7B models.
+All default to `q8_0`. See [weight precision](#weight-precision). Windows is not verified for the 1.7B Base and VoiceDesign models.
 
 ## Run it
 
@@ -261,6 +261,22 @@ multimodal pull qwen3-tts-base-1.7b
 multimodal run qwen3-tts-base-1.7b 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
 ```
 
+## 1.7B CustomVoice
+
+The 1.7B checkpoint has the same voices as the 0.6B CustomVoice and also follows a style instruction. On an iPhone use the GPU: a long text at `q8_0` did not finish on its CPU in our test.
+
+```sh
+multimodal pull qwen3-tts-custom-1.7b
+multimodal run qwen3-tts-custom-1.7b 'Hello there.' --voice vivian --instructions 'Speak slowly and sadly.' -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-tts-custom-1.7b","input":"Hello there.","voice":"vivian","instructions":"Speak slowly and sadly.","response_format":"wav"}' \
+  -o speech.wav
+```
+
 ## 1.7B VoiceDesign
 
 VoiceDesign makes a new voice from a description. Without one it uses `A calm, warm female voice.` It takes no reference audio.
@@ -285,6 +301,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 | --- | --- |
 | 0.6B models and 1.7B Base | About 3.3 GB |
 | 1.7B VoiceDesign | 3.9 GB |
+| 1.7B CustomVoice | 4.1 GB |
 
 With 8 requests at once on an NVIDIA GPU under Linux:
 
