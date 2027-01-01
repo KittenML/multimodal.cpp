@@ -259,10 +259,12 @@ def check_manifests(manifests, checksums, runners_path):
             # ZONOS3 drops passages of a long text that it is given whole, so the server gives it the text in parts.
             if model == "zonos3-mini" and precision.get("server_config", {}).get("max_chunk_chars") != 300:
                 raise ValueError(f"{model}:{tag}: long texts need max_chunk_chars 300")
-            # More CPU seats hold more requests in memory; measured on x86-64 servers, not on a phone or other CPU.
-            if "cpu_max_inflight" in precision.get("server_config", {}) and cpu_platforms != ["linux-x86_64"]:
-                raise ValueError(f"{model}:{tag}: cpu_max_inflight was measured on linux-x86_64 only; "
-                                 "measure latency and memory on the other CPU platforms first")
+            # More CPU seats hold more requests in memory, so every CPU that offers them needs a measured figure.
+            if "cpu_max_inflight" in precision.get("server_config", {}) and not (
+                    cpu_platforms and all(precision.get("cpu_memory_by_platform", {}).get(platform, {}).get(
+                        "memory_gb_source") == "measured" for platform in cpu_platforms)):
+                raise ValueError(f"{model}:{tag}: cpu_max_inflight needs latency and memory measured on every "
+                                 "CPU platform it lists, in cpu_memory_by_platform")
             for backend, peak in precision.get("memory_by_backend", {}).items():
                 if backend.removesuffix("-windows") not in precision["backends"]:
                     raise ValueError(f"{model}:{tag}: memory peak for unavailable backend {backend}")
@@ -443,6 +445,15 @@ def check_upscale_seats(manifests):
                 raise ValueError(f"{manifest['id']}:{tag}: CUDA needs max_inflight 2, not {seats}")
 
 
+def check_reference_words(manifests):
+    # `--voice NAME` and the page send a saved voice's words through this parameter; with the input alone they are lost.
+    for path, manifest in manifests.items():
+        takes = any(entry.get("server") == "reference_text" for entry in manifest.get("inputs", {}).values())
+        sends = any(entry.get("server") == "reference_text" for entry in manifest.get("params", {}).values())
+        if manifest.get("kind") == "speech" and takes and not sends:
+            raise ValueError(f"{path.name}: the reference_text input needs a reference_text parameter for saved voices")
+
+
 def check_iphone_bf16(manifests):
     """BF16 Parakeet and Qwen3-ASR use Metal on the iPhone only; every other platform keeps them on the CPU."""
     for model in ("parakeet", "qwen3-asr"):
@@ -520,6 +531,7 @@ def main():
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
             check_upscale_seats(manifests)
             check_memory_order(manifests)
+            check_reference_words(manifests)
             check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
             check_mac_memory({manifest["id"]: manifest for manifest in manifests.values()}, sizes)
             check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)

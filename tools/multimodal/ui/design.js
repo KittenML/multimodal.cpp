@@ -40,8 +40,8 @@ export function toggleTrait(text, trait) {
   return kept.sort((a, b) => place(a) - place(b)).join(", ");
 }
 
-// The models of the catalog that design a voice, the Apache-2.0 one first. The list of models does not say which do.
-export const DESIGNERS = ["qwen3-tts-design-1.7b", "breeze", "omnivoice"];
+// The models of the catalog that design a voice, the Apache-2.0 ones first. The list of models does not say which do.
+export const DESIGNERS = ["qwen3-tts-design-1.7b", "voxcpm2", "breeze", "omnivoice"];
 // Whether the model on screen takes a description here. KittenML Cloud does not take one.
 const offers = m => S.kind === "speech" && !!m?.params?.instructions && DESIGNERS.includes(m.id) && !inCloud(m.id)
   && onDevice(m, m.params.instructions).status !== "unsupported";
@@ -145,6 +145,7 @@ export const keepable = take => take.kind === "speech" && take.done && !!take.ba
 // The words that were spoken: without the pauses, the tags and the marks of emphasis.
 export function spokenWords(take) {
   let text = take.cast ? take.cast.map(line => line.text).join(" ") : take.text;
+  if (take.model === "voxcpm2") text = text.replace(/^\s*\([^()]*\)/, ""); // a description in front is not spoken
   if (take.model === "breeze") text = text.replace(/\((?:laughs?|sighs?|coughs?|clears throat)\)/gi, " ");
   return text.replace(/\[([^\]\n]*)\]\(\/[^)\n]*\/\)/g, "$1") // Kokoro's [word](/sounds/) says the word
     .replace(/\(\(\(([^()]*)\)\)\)/g, "$1").replace(/\[[^\]\n]*\]|<[a-z][^<>\n]*>/gi, " ").replace(/[ \t]+/g, " ").replace(/ ([,.!?])/g, "$1").trim();

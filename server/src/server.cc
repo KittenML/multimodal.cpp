@@ -3,6 +3,7 @@
 //   POST /v1/audio/transcriptions  (multipart; json | text | verbose_json | srt | vtt; stream=true -> SSE;
 //                                   several file fields -> one transcript per file, json or text)
 //   POST /v1/audio/translations    (the same, task translate-to-English, for models that support it)
+//   POST /v1/audio/alignments      (multipart with the recording's transcript as text; when every word of it is said)
 //   GET  /v1/audio/speech/stream   (WebSocket: incremental text in, PCM frames out)
 //   GET  /v1/audio/transcriptions/stream (WebSocket: PCM frames in, transcript events out)
 //   GET  /v1/realtime              (WebSocket: an OpenAI Realtime API transcription session)
@@ -660,8 +661,9 @@ void HttpSession::route() {
     route_ = "speech";
     if (!authorized()) return;
     speech();
-  } else if ((path == "/v1/audio/transcriptions" || path == "/v1/audio/translations") && method == http::verb::post) {
-    route_ = path == "/v1/audio/translations" ? "translations" : "transcriptions";
+  } else if ((path == "/v1/audio/transcriptions" || path == "/v1/audio/translations" || path == "/v1/audio/alignments") &&
+             method == http::verb::post) {
+    route_ = path.substr(std::string_view("/v1/audio/").size());
     if (!authorized()) return;
     transcriptions();
 #ifdef MM_GGML_MEDIA
@@ -1160,8 +1162,16 @@ void HttpSession::transcriptions() {
   labelled_ = label_words_ = false;
   speaker_ = false;
   turns_.clear();
+  const bool aligning = route_ == "alignments";
+  std::string transcript;
   for (auto& part : parts) {
+    // These go into the JSON of the controls, and a plugin may put them into its reply.
+    if (((part.name == "text" && aligning) || part.name == "model" || part.name == "language" || part.name == "prompt" ||
+         part.name == "response_format") && !vc::is_utf8(part.data))
+      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                        part.name + " must be UTF-8 text", part.name));
     if (part.name == "file") files.push_back(std::move(part));
+    else if (part.name == "text" && aligning) transcript = std::move(part.data);
     else if (part.name == "model") p.model = part.data;
     else if (part.name == "language") p.language = part.data;
     else if (part.name == "prompt") p.prompt = part.data;
@@ -1233,6 +1243,14 @@ void HttpSession::transcriptions() {
     }
   }
   p.translate = route_ == "translations";
+  if (aligning) {
+    if (transcript.empty() || transcript.size() > srv_.opt.max_input_chars)
+      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                        "text must be the transcript to align, at most " + std::to_string(srv_.opt.max_input_chars) +
+                                            " bytes (the server's --max-input-chars)", "text"));
+    p.control["align_text"] = std::move(transcript);
+    want_words_ = true;
+  }
   if (p.model.empty()) return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "model is required", "model"));
   model_ = p.model;
   if (files.empty())
@@ -1936,6 +1954,7 @@ void HttpSession::deliver_done(int status, json info) {
         if (labelled_ || (!segs.empty() && segs[0].contains("speaker"))) out["segments"] = segs;
         for (const char* key : {"frame_probabilities", "frame_embeddings"})
           if (info.contains(key)) out[key] = std::move(info[key]);
+        if (route_ == "alignments") out["words"] = info.value("words", json::array());
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = vc::dump_text(out);
       }
@@ -2303,6 +2322,7 @@ void WsSession::on_message() {
     vc::TtsParams p;
     if (vc::Error e = vc::TtsParams::parse(body, &p, srv_.opt.max_input_chars))
       return fail(e, websocket::close_code::policy_error);
+    p.stream_asked = p.stream;  // a socket takes the audio as it comes unless told otherwise
     p.request_id = rid_;
     p.deadline_ns = vc::now_ns() + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
     oneshot_ = true;

@@ -11,6 +11,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | VieNeu V3 Turbo | [Apache-2.0](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/tree/61b85e3d937fbbacb387714180e8182823512523) | Open download |
 | Chatterbox Turbo | [MIT](https://huggingface.co/ResembleAI/chatterbox-turbo/tree/749d1c1a46eb10492095d68fbcf55691ccf137cd) | Open download |
 | Kyutai TTS | [CC BY 4.0](https://huggingface.co/kyutai/tts-1.6b-en_fr/tree/f65439609986c392cb12df63938abcc550c3fb15) | Open download. The ready CPU pack's `0a67` voice is CC0 1.0. |
+| VoxCPM2 | [Apache-2.0](https://huggingface.co/openbmb/VoxCPM2/tree/7936080b41163874f38610f46f438e2c0757f9fd) | Open download |
 | Mithi V1 Flash | [Apache-2.0](https://huggingface.co/Oomni/mithi-v1-flash/tree/01716823f690fe90d986d2deeb2d52e589fbf157) | Open download. Its text data includes eSpeak NG's, which is GPL-3.0-or-later. |
 | AST AudioSet | [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593/tree/f826b80d28226b62986cc218e5cec390b1096902) | Open download |
 | WeSpeaker ResNet34-LM | [CC BY 4.0](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/tree/f0c48c298fd835726c27956a5d617bad7115627e) | Open download |
@@ -19,6 +20,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Cohere Transcribe 2.0 Nano | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0) | Open download |
 | Nemotron 3.5 ASR | [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/tree/ea30d66debe3740a08b573244286791d423d6b3e) | Open download |
 | Moonshine Streaming | [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny/tree/f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a) | Open download |
+| Qwen3-ForcedAligner 0.6B | [Apache-2.0](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B/tree/c7cbfc2048c462b0d63a45797104fc9db3ad62b7) | Open download. The files include the Korean word list of [qwen-asr](https://github.com/QwenLM/Qwen3-ASR) (Apache-2.0) and the Japanese word splitter of [nagisa](https://github.com/taishi-i/nagisa) ([MIT](https://github.com/taishi-i/nagisa/blob/master/LICENSE.txt), Copyright 2018 taishi-i). |
 | Nemotron 3 Diarization | [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba) | Open download |
 | Whisper large-v3-turbo | [MIT](https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9) | Open download |
 | Whisper base, small and large-v3 | [Apache-2.0](https://huggingface.co/openai/whisper-large-v3/tree/06f233fe06e710322aca913c1bc4249a0d71fce1) | Open download |

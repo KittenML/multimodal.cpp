@@ -29,6 +29,8 @@ if(Python3_Interpreter_FOUND)
 endif()
 mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_voxcpm2_text_test SOURCES voxcpm2_text_test.cc ../models/voxcpm2/text.cc LABELS cpu)
+mm_add_test(mm_voxcpm2_limit_test SOURCES voxcpm2_limit_test.cc LABELS cpu)
 mm_add_test(mm_gguf_files_test SOURCES core/gguf_files_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_file_range_test SOURCES core/file_range_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_read_ahead_test SOURCES core/read_ahead_test.cc LIBS mm_core_static LABELS cpu)
@@ -109,6 +111,8 @@ if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND MM_C
       PROPERTIES COMPILE_OPTIONS -Wno-unused-variable)  # the engine builds without -Wall
   endforeach()
 endif()
+mm_add_test(mm_qwen3_aligner_test SOURCES qwen3_aligner_test.cc ../models/qwen3_aligner/frontend.cc
+  ../models/qwen3_aligner/timing.cc LABELS cpu)
 if(WIN32)
   add_library(mm_win_pipe_holder SHARED core/win_pipe_holder.cc)
   target_link_libraries(mm_win_pipe_holder PRIVATE mm_core_iface)
@@ -132,6 +136,15 @@ if(TARGET mm_model_nemotron_diar AND (MM_GPU STREQUAL "CUDA" OR APPLE))
   endif()
   # 77: not a Mac, and no GPU with a fused F32 attention.
   set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+if(TARGET mm_model_qwen3_aligner)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_cpu_gemm_test SOURCES cpu_gemm_test.cc ../models/qwen3_aligner/gelu.cc
+    LIBS mm_cpu_gemm mm_core_iface ggml::ggml LABELS cpu)
+  if(GGML_BACKEND_DL)
+    target_compile_definitions(mm_cpu_gemm_test PRIVATE MM_COHERE_GGML_DISPATCH)
+  endif()
 endif()
 
 find_package(ggml 1.2 CONFIG QUIET)

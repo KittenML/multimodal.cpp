@@ -18,13 +18,14 @@ WAV = (b"RIFF" + (16036).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, 
        (16).to_bytes(2, "little") + b"data" + (16000).to_bytes(4, "little") + bytes(16000))
 
 
-def post(port, files, status=200, **fields):
-    body = b"".join(f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+def post(port, files, status=200, route="transcriptions", **fields):
+    body = b"".join(f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+                    + (value if isinstance(value, bytes) else str(value).encode()) + b"\r\n"
                     for name, value in {"model": "stub-asr", **fields}.items())
     for name, data in files:
         body += b'--b\r\nContent-Disposition: form-data; name="file"; filename="' + name + b'"\r\n\r\n' + data + b"\r\n"
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-    client.request("POST", "/v1/audio/transcriptions", body + b"--b--\r\n", {"Content-Type": "multipart/form-data; boundary=b"})
+    client.request("POST", f"/v1/audio/{route}", body + b"--b--\r\n", {"Content-Type": "multipart/form-data; boundary=b"})
     response = client.getresponse()
     raw = response.read().decode()
     assert response.status == status, raw
@@ -99,6 +100,12 @@ def main(server):
             assert error["message"] == "similarity needs a speaker embedding model", error
             # As in the engines, 64 levels of JSON are read. Its library copies and writes a value with one call a level.
             deep = lambda levels: '{"a":' + "[" * (levels - 1) + "]" * (levels - 1) + "}"
+            # Words that are not UTF-8 are refused. As JSON they would end the server.
+            for route, field in (("alignments", "text"), ("transcriptions", "prompt"), ("transcriptions", "language"),
+                                 ("transcriptions", "response_format"), ("transcriptions", "model")):
+                error = json.loads(post(port, wav, status=400, route=route, **{field: b"caf\xe9"}))["error"]
+                assert error["param"] == field and "UTF-8" in error["message"], error
+            assert "stub transcript" in post(port, wav)
             assert "stub transcript" in post(port, wav, control=deep(64))
             assert json.loads(post(port, wav, status=400, control=deep(65)))["error"]["param"] == "control"
             assert "stub transcript" in post(port, wav)

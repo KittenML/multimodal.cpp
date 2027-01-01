@@ -26,6 +26,7 @@ SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm
 # there; the test fails until you do. Keep the blank lines: they let pull requests delete neighbouring entries without a
 # conflict. NOT RUN means that nobody has seen it finish or fail there.
 GAPS = {
+
     # Real-ESRGAN is not packaged for the iPhone yet.
     ("linux-x64-cpu", "ast-audioset", "q8_0"),  # the engine sometimes crashes there (#451)
 
@@ -147,6 +148,10 @@ GAPS = {
     ("ios-arm64", "ideogram-4.6-dev", "q4_k"),  # could not map the q4_k text encoder (5.16 GB) beside the transformer (5.65 GB)
 
     ("ios-arm64", "cohere-transcribe-2.0", "bf16"),  # cannot allocate Cohere weights
+    ("ios-arm64", "voxcpm2", "f32"),  # the 9.16 GB file is above the 7.3 GB an app can map
+    ("ios-arm64", "voxcpm2", "bf16"),  # not built or run on an iPhone
+    ("ios-arm64", "voxcpm2", "f16"),  # not built or run on an iPhone
+    ("ios-arm64", "voxcpm2", "q8_0"),  # not built or run on an iPhone
 
     ("ios-arm64", "flux-2-klein-4b", "f32"),  # CLI: is not available on iPhone CPU
     ("ios-arm64", "flux-2-klein-4b", "bf16"),  # CLI: runs on CPU only on linux-x86_64
@@ -197,6 +202,7 @@ GAPS = {
     ("ios-arm64", "qwen-image-2.1-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
 
     ("ios-arm64", "qwen3-tts-base-1.7b", "f32"),  # its 7.72 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
+    ("ios-arm64", "qwen3-tts-custom-1.7b", "f32"),  # its 7.67 GB talker is over IPHONE_MAP_LIMIT
     ("ios-arm64", "qwen3-tts-design-1.7b", "f32"),  # its 7.67 GB talker is over IPHONE_MAP_LIMIT (owner, 29 Dec 2026)
 
     ("ios-arm64", "wan2.1-t2v-1.3b", "mixed"),  # NOT RUN: no iPhone route for the wan runner

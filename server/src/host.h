@@ -55,6 +55,7 @@ struct Sink {
 struct TtsParams {
   std::string model, input, voice, response_format = "pcm", stream_format = "audio";
   bool stream = true;
+  bool stream_asked = false;  // the request asked for a stream itself, not by the default above
   double speed = 1.0;
   std::optional<uint64_t> seed;
   json sampler = json::object();  // temperature, top_p, top_k, min_p, max_tokens, preset

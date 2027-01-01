@@ -110,6 +110,17 @@ inline nlohmann::json parse_client_json(std::string_view text) {
   return nlohmann::json::parse(text, nullptr, false);
 }
 
+// Whether a word of a form is UTF-8. JSON from a client is checked by its parser; nlohmann throws when it writes any
+// other bad byte, and an exception there ends the process.
+inline bool is_utf8(const std::string& text) {
+  try {
+    static_cast<void>(nlohmann::json(text).dump());
+  } catch (const nlohmann::json::type_error&) {
+    return false;
+  }
+  return true;
+}
+
 // JSON that carries text from a model: a byte that is not UTF-8 becomes U+FFFD. nlohmann's plain dump() throws instead,
 // and an exception in the reply path ends the process.
 inline std::string dump_text(const nlohmann::json& j) {

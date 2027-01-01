@@ -6,6 +6,11 @@ export const canStream = (m, tag) => made(m, tag) || hearsLive(m);
 export const watching = (m, tag, on) => on || !canStream(m, tag);
 // A transcript comes in pieces only from a model with the switch: AST AudioSet, which has none, refuses pieces.
 export const textInPieces = (m, tag, on) => on && canStream(m, tag);
+// A model that redoes a runaway answer (retry_badcase, on unless `retry` is false) can only do so before any of it was
+// sent. So for it the switch starts off and the answer is asked for whole. Ticked, the answer is played while it is made
+// and is not redone; that choice is kept for the model alone, not for every model of its kind.
+export const redoes = (m, retry) => !!m.params.retry_badcase && (retry ?? m.params.retry_badcase.default) !== false;
+export const switchOn = (m, retry, ownChoice, kindChoice) => redoes(m, retry) ? ownChoice === "on" : kindChoice;
 // Speech in another file type than WAV is never played while it is made.
 export const switchShown = (m, tag, format) => canStream(m, tag) && (m.kind !== "speech" || format === "wav");
 export const speechOptions = (m, tag, on, format) => on && format === "wav" && made(m, tag) ? {stream: true, response_format: "pcm"} : {response_format: format};
