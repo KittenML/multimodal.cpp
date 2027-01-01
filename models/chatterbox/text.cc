@@ -1,55 +1,16 @@
 // punc_norm and the two tokenizers of the publisher (chatterbox/tts.py, mtl_tts.py, models/tokenizers/tokenizer.py):
-// HF tokenizers BPE behind a Whitespace split, and for the multilingual model lower-casing and NFKD. Chinese is not
-// offered: the publisher splits it into words with pkuseg first, and without that split clauses go unspoken. (The
-// GGUF already holds the publisher's Cangjie table for when the segmenter is ported.) Every Unicode property the publisher asks Python for comes from tables in the GGUF.
+// HF tokenizers BPE behind a Whitespace split, and for the multilingual model lower-casing and NFKD. Chinese is split
+// into words (segment.cc) and written as Cangjie codes. Every Unicode property the publisher asks Python for comes from
+// tables in the GGUF.
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 
 #include "model.h"
+#include "unicode.h"
 
 namespace mm_chatterbox {
 namespace {
-
-std::u32string decode_utf8(const std::string& in) {
-  std::u32string out;
-  for (size_t i = 0; i < in.size();) {
-    const auto lead = static_cast<uint8_t>(in[i]);
-    const int extra = lead < 0x80 ? 0 : (lead >> 5) == 6 ? 1 : (lead >> 4) == 14 ? 2 : (lead >> 3) == 30 ? 3 : -1;
-    if (extra < 0 || i + extra >= in.size()) throw std::invalid_argument("the input is not valid UTF-8");
-    char32_t c = extra == 0 ? lead : lead & (0x3F >> extra);
-    for (int k = 1; k <= extra; ++k) {
-      const auto next = static_cast<uint8_t>(in[i + k]);
-      if ((next & 0xC0) != 0x80) throw std::invalid_argument("the input is not valid UTF-8");
-      c = (c << 6) | (next & 0x3F);
-    }
-    out.push_back(c);
-    i += extra + 1;
-  }
-  return out;
-}
-
-std::string encode_utf8(const std::u32string& in) {
-  std::string out;
-  for (const char32_t c : in) {
-    if (c < 0x80) {
-      out += static_cast<char>(c);
-    } else if (c < 0x800) {
-      out += static_cast<char>(0xC0 | (c >> 6));
-      out += static_cast<char>(0x80 | (c & 63));
-    } else if (c < 0x10000) {
-      out += static_cast<char>(0xE0 | (c >> 12));
-      out += static_cast<char>(0x80 | ((c >> 6) & 63));
-      out += static_cast<char>(0x80 | (c & 63));
-    } else {
-      out += static_cast<char>(0xF0 | (c >> 18));
-      out += static_cast<char>(0x80 | ((c >> 12) & 63));
-      out += static_cast<char>(0x80 | ((c >> 6) & 63));
-      out += static_cast<char>(0x80 | (c & 63));
-    }
-  }
-  return out;
-}
 
 void replace_all(std::u32string& text, std::u32string_view from, std::u32string_view to) {
   for (size_t at = text.find(from); at != std::u32string::npos; at = text.find(from, at + to.size()))
@@ -141,6 +102,47 @@ std::u32string Text::nfkd(const std::u32string& text) const {
   return out;
 }
 
+void Text::load_chinese(const Pack& pack, const std::filesystem::path& segmenter) {
+  const auto cps = pack.i32("text.cangjie_cp");
+  const auto codes = pack.strings("chatterbox.cangjie");
+  if (cps.empty() || cps.size() != codes.size()) throw std::runtime_error("Chatterbox: the Cangjie table is damaged");
+  auto loaded = std::make_unique<Segmenter>(segmenter);
+  codes_.reserve(cps.size());
+  for (size_t i = 0; i < cps.size(); ++i) codes_.emplace(static_cast<char32_t>(cps[i]), codes[i]);
+  segmenter_ = std::move(loaded);
+}
+
+// The publisher's ChineseCangjieConverter: pkuseg's words joined by spaces, then every letter with a code becomes one
+// token for each character of the code and an end token.
+std::u32string Text::cangjie(const std::u32string& text) const {
+  if (!segmenter_) throw std::runtime_error("Chatterbox: the Chinese word segmenter is not loaded");
+  std::u32string words, piece;
+  const auto flush = [&] {
+    if (piece.empty()) return;
+    for (const auto& word : segmenter_->cut(piece)) {
+      if (!words.empty()) words.push_back(U' ');
+      words += word;
+    }
+    piece.clear();
+  };
+  for (const char32_t c : text) {
+    if (in(pyspace_, c)) flush();
+    else piece.push_back(c);
+  }
+  flush();
+  std::u32string out;
+  for (const char32_t c : words) {
+    const auto found = in(lo_, c) ? codes_.find(c) : codes_.end();
+    if (found == codes_.end()) {
+      out.push_back(c);
+      continue;
+    }
+    for (const char code : found->second) out += U"[cj_" + std::u32string(1, static_cast<char32_t>(code)) + U"]";
+    out += U"[cj_.]";
+  }
+  return out;
+}
+
 std::string Text::normalize_punctuation(const std::string& input) const {
   std::u32string text = decode_utf8(input);
   if (text.empty()) return "You need to add some text for me to talk.";
@@ -176,7 +178,9 @@ std::vector<int32_t> Text::encode(const std::string& input, const std::string& l
       if (text[i] == U'\u03a3' && cased(text[i - 1]) && (i + 1 == text.size() || !cased(text[i + 1])))
         text[i] = U'\u03c2';
     text = nfkd(map(lower_, text));
-    if (language == "ja") {
+    if (language == "zh") {
+      text = cangjie(text);
+    } else if (language == "ja") {
       // shortcut: the publisher reads kanji as hiragana with pykakasi (GPL-3.0, not portable); refuse them until
       // this port has its own reading dictionary.
       for (const char32_t c : text)

@@ -78,6 +78,9 @@ See LICENSE. Third-party code carries its own copyright and license notices.
 - KittenTTS 2 text processing includes OpenFst (https://www.openfst.org), Apache-2.0.
 - The turbo runner includes SIMDe (https://github.com/simd-everywhere/simde),
   Copyright (c) 2017 Evan Nemerson, MIT.
+- Chatterbox Multilingual's Chinese word segmenter (models/chatterbox/segment.cc) is a C++ port of the
+  inference code of spacy-pkuseg (https://github.com/explosion/spacy-pkuseg), Copyright (c) 2020 ExplosionAI
+  GmbH and the pkuseg authors, MIT; its model and word list are downloaded for Chinese requests.
 - VieNeu's watermarker is a C++ port of resemble-perth (https://github.com/resemble-ai/Perth),
   Copyright (c) 2025 Resemble AI, MIT.
 - Binary archives bundle eSpeak NG 1.52.0 (GPL-3.0-or-later, source:

@@ -22,6 +22,7 @@
 
 #include "../cohere_asr/pack_file.h"
 #include "dsp.h"
+#include "segment.h"
 
 namespace vc::platform {
 class ThreadPool;
@@ -126,6 +127,9 @@ class Text {
   // punc_norm and the model's tokenizer, without the start and stop ids. `language` is used by the multilingual model.
   // Throws std::invalid_argument for input this port cannot read.
   std::vector<int32_t> encode(const std::string& text, const std::string& language) const;
+  // Chinese needs the publisher's word segmenter, a file of its own, before the first encode() of "zh".
+  void load_chinese(const Pack& pack, const std::filesystem::path& segmenter);
+  bool chinese_loaded() const { return segmenter_ != nullptr; }
   std::string normalize_punctuation(const std::string& text) const;
 
  private:
@@ -133,7 +137,10 @@ class Text {
   bool in(const std::vector<int32_t>& ranges, char32_t c) const;
   std::u32string map(const Map& table, const std::u32string& in) const;
   std::u32string nfkd(const std::u32string& in) const;
+  std::u32string cangjie(const std::u32string& in) const;  // Chinese as the model reads it
 
+  std::unique_ptr<Segmenter> segmenter_;
+  std::unordered_map<char32_t, std::string> codes_;  // a character's Cangjie code
   bool multilingual_ = false;
   std::vector<int32_t> word_, space_, pyspace_, lo_;
   Map lower_, upper_, nfkd_;

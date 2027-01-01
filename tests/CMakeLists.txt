@@ -125,6 +125,12 @@ if(MM_SERVER_WITH_REAL_ESRGAN)
   set_tests_properties(mm_real_esrgan_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+if(TARGET mm_model_chatterbox)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_chatterbox_segment_test SOURCES chatterbox_segment_test.cc ../models/chatterbox/segment.cc
+    LIBS ggml::ggml LABELS cpu)
+endif()
+
 if(TARGET mm_model_wespeaker)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)

@@ -2,7 +2,7 @@ find_package(ggml 1.2 CONFIG REQUIRED)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cohere_asr/pack_file.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../wespeaker/fbank.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../ggml_tts/perth.cmake")
-add_library(mm_model_chatterbox OBJECT plugin.cc t3.cc s3gen.cc condition.cc text.cc ggml_util.cc)
+add_library(mm_model_chatterbox OBJECT plugin.cc t3.cc s3gen.cc condition.cc text.cc segment.cc ggml_util.cc)
 target_link_libraries(mm_model_chatterbox PUBLIC mm_core_iface mm_platform ggml::ggml mm_gguf_pack mm_kaldi_fbank mm_perth)
 # Packages with the cohere-asr runner, which installs this shared ggml and its CPU modules.
 if(GGML_BACKEND_DL)
