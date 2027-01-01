@@ -693,7 +693,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (!pack->voice.empty() && std::ranges::find(pack->backends, device.backend) == pack->backends.end())
     throw CliError(2, "voice '" + pack->voice + "' is unavailable on " + device.name,
                    "see supported devices in multimodal show " + model->id);
-  const auto& precision = options.command == "rm" ? *pack : installed_form(home, *model, *pack, device.backend);
+  const auto* selected = options.command == "rm" ? pack : with_backend_files(*pack, device.backend);
+  if (!selected) throw CliError(2, "no artifact set for " + device.name, "see: multimodal show " + model->id);
+  const auto& precision = options.command == "rm" ? *selected : installed_form(home, *model, *selected, device.backend);
   if (!check_offload(*model, precision, device, options.offload, id) && options.offload == "auto" && !options.json && !options.quiet)
     std::cerr << "note     " << id << " does not support --offload\n";
   const auto label = model->id + ":" + precision.tag + (precision.voice.empty() ? "" : " --voice " + precision.voice);

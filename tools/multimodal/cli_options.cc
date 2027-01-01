@@ -1479,7 +1479,8 @@ static const Precision* smaller_default(const Model& model, const Precision& usu
   if (others.empty()) return nullptr;
   const auto here = [&](const Precision& precision) {
     const auto home = multimodal_home();
-    return pulled(home, release_files_dir(home), model, precision);
+    const auto* selected = with_backend_files(precision, backend);
+    return selected && pulled(home, release_files_dir(home), model, *selected);
   };
   // A downloaded default stays: what ran before still runs, with the same model.
   if (here(usual)) return nullptr;
@@ -1589,6 +1590,8 @@ const Precision& precision_to_run(const Model& model, std::string_view tag, cons
   // With nothing left to fetch: a stopped download does not count, nor one with another text encoder.
   const auto downloaded = [&](const Precision& listed) {
     const auto* precision = model.text_encoders.empty() ? &listed : with_text_encoder(listed, text_encoder);
+    if (!precision) return false;
+    precision = with_backend_files(*precision, device.backend);
     if (!precision) return false;
     if (device.phone.empty()) precision = &installed_form(home, model, *precision, device.backend);
     if (needs_conversion(model, *precision))  // a phone takes release files only

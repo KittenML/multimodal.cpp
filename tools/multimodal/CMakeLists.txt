@@ -188,6 +188,9 @@ if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
         endif()
       endif()
     endforeach()
+    add_test(NAME multimodal_backend_file_cache COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/cli_frontend/backend_file_cache.py" "$<TARGET_FILE:multimodal>")
+    set_tests_properties(multimodal_backend_file_cache PROPERTIES LABELS cpu TIMEOUT 60)
     if(WIN32)  # download.py joins pieces on the other systems; this one counts the reads
       add_test(NAME multimodal_join_pieces COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/cli_frontend/join_pieces.py" "$<TARGET_FILE:multimodal>")

@@ -1504,6 +1504,8 @@ const Precision* cached_variant(const fs::path& files_dir, const Precision& prec
   if (files_cached(files_dir, precision.files)) return &precision;
   for (const auto& [name, other] : precision.other_encoders)
     if (files_cached(files_dir, other->files)) return other.get();
+  for (const auto& [backend, other] : precision.backend_file_variants)
+    if (files_cached(files_dir, other->files)) return other.get();
   return nullptr;
 }
 
@@ -1580,6 +1582,7 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
     options.label += " --voice " + precision.voice;
     options.cache_key += ".voice-" + precision.voice;
   }
+  if (!precision.backend_file_set.empty()) options.cache_key += ".backend-" + precision.backend_file_set;
   options.sha256_sidecars = precision.sha256_sidecars;
   options.gated = model.gated;
   return options;
@@ -1885,6 +1888,10 @@ std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, cons
       removed += remove_files(files_dir, other->files, {}, download_options(model, *other).cache_key, options);
     for (const auto& [name, voice] : precision.voice_packs)
       removed += remove_files(files_dir, voice->files, {}, download_options(model, *voice).cache_key, options);
+    std::set<std::string> removed_sets;
+    for (const auto& [backend, variant] : precision.backend_file_variants)
+      if (removed_sets.insert(variant->backend_file_set).second)
+        removed += remove_files(files_dir, variant->files, {}, download_options(model, *variant).cache_key, options);
     if (precision.earlier) removed += remove_weights(home, files_dir, model, *precision.earlier, options);
     removed += remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
     // A precision's own extra files go with it, the ones that all share with the model's last precision.

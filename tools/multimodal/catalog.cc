@@ -183,7 +183,8 @@ void add_backend_file_sets(Precision& precision, const json& entry) {
     file_sets.push_back(std::move(unique_files));
     auto copy = std::make_shared<Precision>(precision);
     copy->backend_file_set = name;
-    copy->backend_file_set_backends = backends;
+    std::erase_if(copy->backends, [&](const auto& backend) { return !contains(backends, backend); });
+    std::erase_if(copy->default_on, [&](const auto& backend) { return !contains(copy->backends, backend); });
     copy->files = files;
     std::erase_if(copy->sha256_sidecars, [&](const auto& file) { return !contains(files, file); });
     for (const auto& backend : backends) {
@@ -942,10 +943,11 @@ const Precision* with_voice(const Precision& precision, std::string_view name) {
 
 const Precision* with_backend_files(const Precision& precision, std::string_view backend) {
   if (!precision.backend_file_set.empty())
-    return contains(precision.backend_file_set_backends, backend) ? &precision : nullptr;
+    return contains(precision.backends, backend) ? &precision : nullptr;
   if (precision.backend_file_variants.empty()) return &precision;
   const auto found = precision.backend_file_variants.find(backend);
-  return found == precision.backend_file_variants.end() ? nullptr : found->second.get();
+  return found == precision.backend_file_variants.end() || !contains(found->second->backends, backend)
+      ? nullptr : found->second.get();
 }
 
 std::string Extra::setting() const {
@@ -1001,6 +1003,7 @@ std::vector<std::string> unshared_phone_files(const Catalog& catalog, const Mode
       if (other == &model && tag == precision.tag) continue;
       protect(*other, pack);
       for (const auto& [name, variant] : pack.other_encoders) protect(*other, *variant);
+      for (const auto& [backend, variant] : pack.backend_file_variants) protect(*other, *variant);
     }
   }
   return {removable.begin(), removable.end()};

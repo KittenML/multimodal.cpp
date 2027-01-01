@@ -89,7 +89,6 @@ struct Precision {
   std::map<std::string, std::shared_ptr<const Precision>, std::less<>> voice_packs;
   // Catalog-owned backend file sets. Backends in one set share one durable projection and identity.
   std::string backend_file_set;
-  std::vector<std::string> backend_file_set_backends;
   std::map<std::string, std::shared_ptr<const Precision>, std::less<>> backend_file_variants;
   // Itself as it ran from a pack converted on this computer, before the files it lists were published
   // ("converted_config" in the catalog). Null without one.

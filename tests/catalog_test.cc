@@ -104,6 +104,14 @@ static void test_voice_packs(const mm::Model& sano) {
               mm::with_backend_files(*mm::with_voice(linux_base, "default"), "cpu") == cpu &&
               mm::with_backend_files(*mm::with_voice(linux_base, "hfc"), "cpu") == mm::with_voice(linux_base, "hfc"),
           "stock and default aliases must stay compatible, and other voice packs must not inherit Amy sets");
+  const std::set<std::string> cpu_cached(cpu_files.begin(), cpu_files.end());
+  const std::set<std::string> cuda_cached(cuda_files.begin(), cuda_files.end());
+  auto combined = cpu_cached;
+  combined.insert(cuda_cached.begin(), cuda_cached.end());
+  require(mm::phone_precision_cached(*cpu, cpu_cached) && !mm::phone_precision_cached(*cuda, cpu_cached) &&
+              mm::phone_precision_cached(*cuda, cuda_cached) && !mm::phone_precision_cached(*cpu, cuda_cached) &&
+              mm::phone_precision_cached(*cpu, combined) && mm::phone_precision_cached(*cuda, combined),
+          "selected file projection must recognize its own and legacy combined inventories");
   require(mm::runner_config(linux_sano, *cpu, "cpu", dir) == mm::runner_config(linux_sano, linux_base, "cpu", dir) &&
               mm::runner_config(linux_sano, *cuda, "cuda", dir) == mm::runner_config(linux_sano, linux_base, "cuda", dir),
           "a file projection must not alter runner configuration");
