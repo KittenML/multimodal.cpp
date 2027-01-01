@@ -268,8 +268,7 @@
       "backends": [
         "cpu",
         "cuda",
-        "rocm",
-        "metal"
+        "rocm"
       ],
       "default_on": [],
       "files": [
@@ -296,12 +295,6 @@
           "memory_gb": 30,
           "memory_gb_source": "measured",
           "memory_gb_scope": "a 512x512 edit"
-        },
-        "metal": {
-          "memory_gb": 28,
-          "memory_gb_source": "estimate",
-          "minimum_gb": 17,
-          "memory_gb_scope": "every part of the model; the text encoder leaves the GPU before the transformer comes"
         }
       },
       "server_config": {
@@ -344,11 +337,6 @@
           "rocm": {
             "options": {
               "device": "ROCm0"
-            }
-          },
-          "metal": {
-            "options": {
-              "device": "MTL0"
             }
           }
         }

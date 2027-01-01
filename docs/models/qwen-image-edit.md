@@ -10,7 +10,9 @@ It is [Qwen/Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-25
 | --- | --- |
 | `qwen-image-edit-2511` | `bf16`, `f16`, `q8_0`, `q4_k` |
 
-Verified on x86-64 Linux: an NVIDIA A100 with 80 GB, an AMD Radeon RX 7900 XTX (`q8_0`, `q4_k`) and the CPU.
+Verified on x86-64 Linux (an NVIDIA A100 with 80 GB, an AMD Radeon RX 7900 XTX with `q8_0` and `q4_k`, and the CPU)
+and on an Apple M6 Mac with 16 GB (`q4_k`, Metal and CPU). On that Mac one edit at the default size takes 47 minutes with
+Metal.
 
 ## Run it
 
