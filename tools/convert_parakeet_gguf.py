@@ -8,7 +8,8 @@ TEMPLATE.gguf is the F32 GGUF of parakeet-tdt-0.6b-v3 (Parakeet-TDT-0.6B-v3-GGUF
 A checkpoint of the same architecture and tokenizer, such as moondream/parakeet-ultra, takes its metadata, tokenizer,
 tensor table, window and mel filterbank from the template and every weight from the checkpoint. The checkpoint's
 voice-activity head (vad_head.*) is not written: the runtime does not read it.
-Other precisions: gguf_retype.py OUT.gguf OUT-q8_0.gguf --type q8_0 --like <the v3 file at that precision>.
+Other precisions come from OUT.gguf: f16, q8_0 and q4_k with `speech quantize OUT.gguf OUT-q8_0.gguf --type q8_0`
+(speech.cpp), bf16 with `gguf_retype.py OUT.gguf OUT-bf16.gguf --type bf16 --like OUT-f16.gguf`.
 Needs numpy and safetensors.
 """
 import argparse
