@@ -56,7 +56,8 @@ const asTheyCome = m => textInPieces(m, tagOf(m.id), S.transcription.stream);
 const live = (m, take) => !take.cloud && !take.translate && hearsLive(m) && asTheyCome(m);
 // The speaker models answer with numbers too. Save has the whole reply, and the screen says what the numbers are.
 const numbersIn = ({segments, effective, duration = effective?.audio_duration_s, frame_probabilities: chances, frame_embeddings: sound}) => ({
-  ...segments?.[0]?.embedding && {embedding: segments[0].embedding.length},
+  // Speaker turns may carry an embedding too; only an answer that names nobody is the numbers alone.
+  ...segments?.[0]?.embedding && !segments[0].speaker && {embedding: segments[0].embedding.length},
   ...chances?.length && {chances: [chances[0].length, Math.round(duration * 1000 / chances.length)]},
   ...sound && {sound: [sound.dim, sound.frame_ms]},
 });

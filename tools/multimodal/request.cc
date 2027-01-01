@@ -414,6 +414,11 @@ std::string no_live_speakers(const Model& model, const std::string& backend) {
     return "";
 }
 
+std::string no_live_turns(const Model& diarizer) {
+    if (diarizer.features.value("live_microphone", "") != "unsupported") return "";
+    return diarizer.id + " says who spoke after the whole recording, not during a talk";
+}
+
 json speakers_session(const std::string& server_model) {
     // The step of 1.12 seconds that NVIDIA gives this model beside a live speech model.
     return {{"model", server_model}, {"timestamp_granularities", json::array({"segment"})},

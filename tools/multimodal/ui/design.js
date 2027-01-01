@@ -78,7 +78,9 @@ function state(m, text) {
   const panel = document.getElementById("design"), has = items(text).map(x => x.toLowerCase()), here = ready(m.id);
   for (const b of panel.querySelectorAll("[data-design-trait]")) b.setAttribute("aria-pressed", has.includes(b.dataset.designTrait));
   for (const b of panel.querySelectorAll("[data-design-model]")) b.setAttribute("aria-pressed", b.dataset.designModel === m.id);
-  const go = panel.querySelector("#design-go"), seed = seeds.get(m.id);
+  // Only a try that made a sound has a voice to keep: not one that failed, still runs or was never asked for.
+  const go = panel.querySelector("#design-go"), tried = seeds.get(m.id);
+  const seed = S.takes.some(take => take.done && take.model === m.id && take.values?.seed === tried) ? tried : undefined;
   go.textContent = seed === undefined ? t("Try this voice") : t("Try again with a new seed");
   go.disabled = !here || !text.trim();
   panel.querySelector("#design-status").textContent = !here ? t("Download the model first, with the button below.")
@@ -99,7 +101,8 @@ function tryVoice(m) {
   S.values[m.id] = {...had, instructions: value(m, "instructions"), voice: "", seed};
   S.ref = null;
   try {
-    speak($("#text").value.trim() || t("Hello there. This is how I sound when I read a whole sentence for you."));
+    const own = $("#text").value.trim();
+    speak(own || t("Hello there. This is how I sound when I read a whole sentence for you."), !own);
     seeds.set(m.id, seed);
   } finally {
     S.values[m.id] = had;

@@ -581,7 +581,9 @@ async function work() {
   } catch (error) {
     const cancelled = error.name === "AbortError" || job.stop.signal.aborted;
     const offer = snapshot && !cancelled && !replay && !last?.b64_json && ["media_generation_failed", "runner_out_of_memory"].includes(terminal?.code);
-    if (offer) failed.set(take, {snapshot, message: terminal.message || (take.kind === "video" ? t("Video generation failed.") : t("Picture generation failed."))});
+    // A file that could not be upscaled keeps its tile: of several, it says which one. A deleted model is not its fault.
+    const bad = made && !cancelled && error.code !== "model_not_pulled";
+    if (offer || bad) failed.set(take, {snapshot, message: offer ? terminal.message || (take.kind === "video" ? t("Video generation failed.") : t("Picture generation failed.")) : error.message || String(error)});
     else {
       if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
       drop(take);
@@ -592,6 +594,7 @@ async function work() {
       : take.refs.video && /too large|longer than/.test(error.message) ? tooLong() // the engine names settings that a video to change hides
       : made && /memory/i.test(error.message) ? {...error, hint: t("Set Tile size, for example 512, and try again.")}
       : error.message ? error : {message: String(error), hint: ""};
+    if (bad) S.upscale.problem = {...S.upscale.problem, message: t("{0}: {1}", S.upscale.problem.message, take.text)};
   }
   clearInterval(watch);
   previewTakes.delete(take); // Retry reuses the same take, without another opt-in.

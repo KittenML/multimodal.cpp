@@ -41,4 +41,4 @@ were trained to run with. On 40 Korean sentences the Korean `f32` file made 14.5
 
 ## Not ported
 
-`tinypar` (paragraphs), `tinylid` (language identification) and context biasing.
+`tinypar` (paragraphs) and `tinylid` (language identification).

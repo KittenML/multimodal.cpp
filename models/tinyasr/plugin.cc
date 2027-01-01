@@ -36,6 +36,7 @@ constexpr size_t kMaxSamples = 4ull * 3600 * tinyasr::kRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * tinyasr::kRate;  // live audio that may wait to be transcribed
 constexpr size_t kFrame = 640;                               // a live stream is processed in whole 40 ms frames
 constexpr int kMaxBeam = 16;
+constexpr size_t kMaxContext = 16 * 1024;  // bytes of context text or phrases
 
 Status invalid(const std::string& what, const char* param) { return Status::Error(MM_ERR_INVALID_REQUEST, what, param); }
 
@@ -92,6 +93,8 @@ struct Job {
   bool busy = false;    // a worker has it
   int lang = 0, beam = 4;
   bool low_cpu = false;
+  tinyasr::ContextText context_text;
+  std::optional<tinyasr::ContextGraph> context;  // built by the worker from context_text
   int32_t format = MM_AUDIO_IN_PCM_F32;
   std::vector<float> pcm;  // 16 kHz mono not yet taken by a worker
   size_t samples = 0;      // received
@@ -225,9 +228,7 @@ class Instance final : public vc::ModelInstance {
 
   // Options shared by recordings and streams.
   Status make_job(const vc::RequestHandle& handle, const mm_asr_params& params, std::shared_ptr<Job>* out) {
-    if (params.task != MM_ASR_TRANSCRIBE || params.temperature != 0 || (params.prompt && *params.prompt)) {
-      return unsupported("TinyASR translation, a text prompt or sampling");
-    }
+    if (params.task != MM_ASR_TRANSCRIBE || params.temperature != 0) return unsupported("TinyASR translation or sampling");
     if (params.beam_size < 0 || params.beam_size > kMaxBeam) return invalid("beam_size must be from 1 to 16", "beam_size");
     auto job = std::make_shared<Job>();
     job->id = handle.id;
@@ -244,18 +245,58 @@ class Instance final : public vc::ModelInstance {
     if (job->lang < 0) {
       return Status::Error(MM_ERR_INVALID_LANGUAGE, "this TinyASR file needs one of the languages " + model_.languages(), "language");
     }
+    // prompt is free text about the recording; the controls name the publisher's other kinds of context
+    if (params.prompt) job->context_text.description = params.prompt;
     if (params.control_json && *params.control_json) {
       vc::json::Value control;
       std::string error;
       if (!vc::json::parse(params.control_json, &control, &error) || !control.is_object()) {
         return invalid("control must be a JSON object", "control");
       }
-      const auto* low = control.get("low_cpu");
-      if (control.obj.size() != static_cast<size_t>(low != nullptr) || (low && !low->is_bool())) {
-        return invalid("TinyASR accepts the control low_cpu (true or false)", "control");
+      std::string hotwords;
+      size_t known = 0;
+      if (const auto* low = control.get("low_cpu")) {
+        if (!low->is_bool()) return invalid("low_cpu must be true or false", "control");
+        job->low_cpu = low->b;
+        ++known;
       }
-      if (low) job->low_cpu = low->b;
+      const std::pair<const char*, std::string*> texts[] = {{"context_title", &job->context_text.title},
+                                                            {"context_caption", &job->context_text.caption},
+                                                            {"hotwords", &hotwords}};
+      for (const auto& [name, text] : texts) {
+        const auto* value = control.get(name);
+        if (!value) continue;
+        if (!value->is_string()) return invalid(std::string(name) + " must be text", "control");
+        *text = value->str;
+        ++known;
+      }
+      if (const auto* score = control.get("context_score")) {
+        if (!score->is_number() || !(score->num > 0 && score->num <= 20)) {
+          return invalid("context_score must be above 0 and at most 20", "control");
+        }
+        job->context_text.score = static_cast<float>(score->num);
+        ++known;
+      }
+      if (control.obj.size() != known) {
+        return invalid("TinyASR accepts the controls low_cpu, hotwords, context_title, context_caption and context_score",
+                       "control");
+      }
+      for (size_t at = 0; at < hotwords.size();) {
+        const size_t end = std::min(hotwords.find(',', at), hotwords.size());
+        job->context_text.phrases.push_back(hotwords.substr(at, end - at));
+        at = end + 1;
+      }
     }
+    const tinyasr::ContextText& c = job->context_text;
+    if (c.title.size() + c.caption.size() + c.description.size() > kMaxContext) {
+      return invalid("the context text is longer than 16 KiB", "prompt");
+    }
+    if (!c.phrases.empty() && !(c.title.empty() && c.caption.empty() && c.description.empty())) {
+      return invalid("give hotwords or context text (prompt, context_title, context_caption), not both", "control");
+    }
+    size_t bytes = 0;
+    for (const std::string& phrase : c.phrases) bytes += phrase.size() + 1;
+    if (bytes > kMaxContext) return invalid("hotwords are longer than 16 KiB", "control");
     *out = std::move(job);
     return Status::Ok();
   }
@@ -310,6 +351,12 @@ class Instance final : public vc::ModelInstance {
     }
   }
 
+  // The context graph the job's text asks for, if any.
+  const tinyasr::ContextGraph* context(Job& job) {
+    if (!job.context_text.empty() && !job.context) job.context = model_.decoder.context(job.lang, job.context_text);
+    return job.context ? &*job.context : nullptr;
+  }
+
   void recording(Job& job, Runner& runner, const std::vector<float>& pcm, Status* status) {
     tinyasr::transcribe(runner.engine, pcm.data(), pcm.size(), job.lang, job.beam, [&](const std::vector<tinyasr::Word>& words) {
       segment(job, words);
@@ -319,14 +366,15 @@ class Instance final : public vc::ModelInstance {
       }
       if (job.cancellation != MM_OK) *status = Status::Error(job.cancellation, "TinyASR request cancelled");
       return job.cancellation == MM_OK;
-    });
+    }, context(job));
   }
 
   // True when the stream has ended.
   bool stream(Job& job, const std::vector<float>& pcm, bool closed) {
     if (!job.session) {
       job.runner = std::make_unique<Runner>(model_, make_());
-      job.session = std::make_unique<tinyasr::Session>(job.runner->engine, job.lang, tinyasr::SessionOptions{job.beam, job.low_cpu});
+      job.session = std::make_unique<tinyasr::Session>(job.runner->engine, job.lang,
+                                                   tinyasr::SessionOptions{job.beam, job.low_cpu, context(job)});
     }
     publish(job, job.session->push(pcm.data(), pcm.size()));
     if (!closed) return false;

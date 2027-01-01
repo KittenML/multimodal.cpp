@@ -59,7 +59,16 @@ async function api(path, options = {}) {
   }
   if (response.ok) { local.set(response, options.body instanceof FormData ? options.body.get("model") : options.body?.model); return response; }
   const {error} = await response.json().catch(() => ({}));
+  if (error?.code === "model_not_pulled") throw await deletedSince(error, options.body instanceof FormData ? options.body.get("model") : options.body?.model);
   throw error ? plainly(error) : {message: t("The server answered HTTP {0}.", response.status), hint: ""};
+}
+// No event says that a model was deleted, in a terminal or another browser. When a request for it is refused, the page
+// looks again, so that it offers the download, and says that in its own words.
+async function deletedSince(error, key) {
+  await refresh();
+  drawPulls();
+  const [id, tag] = String(key).split(/[:+]/);
+  return S.models.has(id) && !has(id, tag) ? {...error, message: t("Download that model again first."), hint: ""} : error;
 }
 
 const local = new WeakMap(); // the answers of this server, not those of KittenML Cloud, and their models
@@ -225,7 +234,7 @@ function fitting(m) {
 }
 const load = p => p.download_bytes ? t("Download {0}", size(p.missing_bytes || p.download_bytes)) : t("Download");
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
-const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm"];  // sounds and voices, not words
+const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "pyannote-community-1", "wespeaker-resnet34-lm"];  // sounds and voices, not words
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
@@ -407,10 +416,11 @@ function progress(pull) {
 }
 async function pull(key, cancel) {
   S.refused = null;
-  const [model, text_encoder] = key.split("+"), [id] = model.split(":");
+  const [name, settings] = key.split(" --extras"), extras = settings === undefined ? undefined : settings ? JSON.parse(settings) : true;
+  const [model, text_encoder] = name.split("+"), [id] = model.split(":");
   if (!cancel && changingDevice(id)) return;
   try {
-    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...deviceField(id)}})).json(), now = S.pulls[key];
+    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...extras && {extras}, ...deviceField(id)}})).json(), now = S.pulls[key];
     // The event stream may already have reported something newer than this reply.
     if (cancel ? active(now) : !(now?.attempt >= reply.attempt)) S.pulls[key] = reply;
   } catch (error) {
@@ -434,6 +444,7 @@ async function remove(key) {
       await api(path, {method: "DELETE"});
     });
     for (const job in S.pulls) if (job.split("+")[0] === key) delete S.pulls[job];
+    tabs?.postMessage("models");
     note(t("Deleted {0}.", key));
   } catch (error) { S.refused = {key, error}; } // shown in the row of the model until that page is left
   S.asking = null;
@@ -517,7 +528,7 @@ async function usePreset(name) {
   drawSettings();
   $(`#fields [data-preset="${CSS.escape(name)}"]`)?.focus({preventScroll: true});
 }
-const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels",
+const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels", num_speakers: "Number of speakers", min_speakers: "Fewest speakers", max_speakers: "Most speakers", exclusive: "One speaker at a time", speaker_embeddings: "Speaker embeddings",
   outscale: "Scale", tile: "Tile size", tile_pad: "Tile overlap", pre_pad: "Border", repeats: "Times to run the model", alpha_upsampler: "Transparency", denoise_strength: "Noise removal"};
 const FIRST = ["language", "speed", "instructions", "preset", "steps", "seed", "outscale", "tile"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
@@ -566,13 +577,14 @@ export const translates = m => m.tasks.includes("translate") && m.features.trans
 function diarizers(m, device = S.runOn[m.id] ?? "") {
   // A transcript can come from a device that was chosen before a reload: the list for Automatic still knows its files.
   const models = S.modelListings?.get(device) ?? S.modelListings?.get("");
-  return m.params.diarizer.values.map(id => models?.get(id)).filter(model => model?.precisions.some(p => p.available && !p.needs_conversion));
+  return m.params.diarizer.values.map(id => models?.get(id)).filter(model => model?.precisions.some(p => p.available && (!p.needs_conversion || p.prepared)));
 }
 // The downloaded precision that runs here, first the one that the server takes for the name alone.
 const downloaded = model => [model.precision, ...model.pulled_precisions].find(tag =>
   model.pulled_precisions.includes(tag) && model.precisions.some(p => p.id === tag && p.available));
 // When the names of the speakers come: after Stop, or during the talk too.
-const labelsLive = m => m.features.live_speakers === "now" && !inCloud(m.id) && onCard(m.id);
+const labelsLive = m => m.features.live_speakers === "now" && !inCloud(m.id) && onCard(m.id)
+  && value(m, "diarizer") !== "pyannote-community-1"; // it names the speakers of a whole recording
 const labelsWhen = m => labelsLive(m) ? t("Speaker labels appear beside finished sentences.") : t("Speaker labels appear when the recording is finished.");
 export function diarizerKey(m, id, device) {
   const tag = diarizers(m, device).filter(model => model.id === id).map(downloaded)[0];
@@ -607,7 +619,7 @@ function transcriptLanguage(m, p, v, at) {
 }
 // Before a person chooses, the microphone leaves out silence and a file is sent whole.
 const micOnly = (m, name) => name === "vad" && S.values[m.id]?.vad === undefined && !inCloud(m.id) && leavesOutSilence(m);
-function field(m, name) {
+function fieldInput(m, name) {
   if (!usesSetting(m, name) && !micOnly(m, m.params[name].needs)) return "";
   const p = onDevice(m, m.params[name]), v = value(m, name), at = `id="f-${name}" data-param="${name}"`;
   if (name === "diarizer") {
@@ -615,7 +627,9 @@ function field(m, name) {
     if (!models.length && !v) return "";
     const options = models.map(model => `<option value="${esc(model.id)}" ${model.id === v ? "selected" : ""}>${esc(model.name)}</option>`);
     if (v && !models.some(model => model.id === v)) options.push(`<option value="${esc(v)}" selected disabled>${t("Unavailable")}</option>`);
-    const missing = models.filter(model => !downloaded(model)).map(model => model.name);
+    // Only what the choice needs: the chosen model, or with none chosen and none here, any of them.
+    const needed = v ? models.filter(model => model.id === v) : models.some(downloaded) ? [] : models;
+    const missing = needed.filter(model => !downloaded(model)).map(model => model.name);
     return `<label>${t("Speaker labels")}<select ${at} aria-describedby="diarizer-help"><option value="">${t("Off")}</option>${options.join("")}</select></label>`
       + `<p class="dim" id="diarizer-help">${missing.length ? esc(t("Download {0} from Models first.", missing.join(t(" or ")))) + " " : ""}${labelsWhen(m)}</p>`;
   }
@@ -640,6 +654,16 @@ function field(m, name) {
   if (name === "sigmas") return `<label>${t("Noise levels")}<input type="text" ${at} value="${esc(v)}" placeholder="${t("Automatic")}" dir="ltr" aria-describedby="sigmas-help"></label><p class="dim" id="sigmas-help">${t("For example {0}. Their count replaces Steps.", ltr("1, 0.6, 0.2"))}</p>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(t(p.placeholder ?? (name !== "language" ? "Optional" : "Automatic")))}"></label>`;
 }
+// Some values of a setting need files that the model's download leaves out. The setting then offers them.
+const extrasOf = m => [...S.models.get(m.id)?.extras ?? [], ...precisionOf(m.id)?.extras ?? []];
+function extraNote(m, name) {
+  const set = inCloud(m.id) ? [] : extrasOf(m).filter(x => x.param === name && x.missing_bytes && [x.value].flat().includes(value(m, name)));
+  if (!set.length) return "";
+  const key = jobOf(m.id) + " --extras " + JSON.stringify({[name]: value(m, name)}), job = S.pulls[key];
+  return `<p class="dim">${esc(t("This setting needs a download of {0}.", size(set.reduce((all, x) => all + x.missing_bytes, 0))))}</p>${job?.state === "failed" ? problem(pullProblem(job)) : ""}<div class="load">`
+    + (active(job) ? `${pulling(key, job)}<button type="button" class="chip" data-cancel="${esc(key)}">${t("Cancel")}</button>` : `<button type="button" class="chip" data-pull="${esc(key)}">${t("Download")}</button>`) + "</div>";
+}
+const field = (m, name) => fieldInput(m, name) + extraNote(m, name);
 // A setting with the limits of the engine too, also of the one for the hardware that the model runs on. "page" is for a
 // range of which a part works with some voices only.
 const onDevice = (m, p) => {
@@ -1019,7 +1043,7 @@ let speechQueueId = 0;
 const savedVoices = (m, lines, chosen) => refRole(m) ? [...new Set((lines.length ? lines.map(line => line.voice || chosen) : [chosen])
   .filter(voice => voice && !builtIn(m, voice)))] : [];
 
-function speak(replay) {
+function speak(replay, borrowed) { // borrowed: a sample of the page's own, never put into the script box
   const text = replay ?? box.value.trim();
   const at = S.speech, m = S.manifests[at.model];
   if (!m) return;
@@ -1039,7 +1063,7 @@ function speak(replay) {
   const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...sentDevice(take), params: {...params(m, true), ...options}};
   if (!usesReference) body.params = withoutReference(m, body.params);
   const saved = savedVoices(m, lines, body.params.voice);
-  const item = {id: ++speechQueueId, m, take, body, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, at.stream), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
+  const item = {id: ++speechQueueId, m, take, body, borrowed, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, at.stream), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
   if (replay === undefined) { box.value = ""; grow(); }
   if (!at.job) return runSpeech(item, true);
   speechQueue.push(item);
@@ -1149,7 +1173,7 @@ async function runSpeech(item, foreground = false) {
     if (live.take === take) endLive();
     drop(take);
     if (reference) reference.takes = reference.takes.filter(used => used !== take);
-    if (foreground) giveBack("speech", text);
+    if (foreground && !item.borrowed) giveBack("speech", text);
     if (!stop.signal.aborted && error.name !== "AbortError") {
       const failure = error.message ? error : {message: String(error), hint: ""};
       if (foreground) at.problem = failure;
@@ -1974,7 +1998,7 @@ const taskTerms = {
   e2v: ["Last frame"], flf2v: ["First frame", "Last frame"], retake: ["Edit video"],
 };
 // These share the transcription API but do not recognise words.
-const soundTasks = {"ast-audioset": "Identify sounds", "nemotron-3-diarization": "See who speaks when", "wespeaker-resnet34-lm": "Extract a speaker embedding"};
+const soundTasks = {"ast-audioset": "Identify sounds", "nemotron-3-diarization": "See who speaks when", "pyannote-community-1": "See who speaks when", "wespeaker-resnet34-lm": "Extract a speaker embedding"};
 function videoSoundKey(m) {
   if (m?.kind !== "video") return "";
   if (typeof m.generates_audio === "boolean") return m.generates_audio ? "With sound" : "Video only";
@@ -2242,7 +2266,7 @@ function howExample(m) {
   if (m.kind === "transcription") {
     const tip = m.id.startsWith("indic-conformer") ? t("Choose a Hindi recording to transcribe speech.")
       : m.id === "ast-audioset" ? t("Choose an audio file to identify sounds.")
-      : m.id === "nemotron-3-diarization" ? t("Choose an audio file to see who speaks when.")
+      : m.id === "nemotron-3-diarization" || m.id === "pyannote-community-1" ? t("Choose an audio file to see who speaks when.")
       : m.id === "wespeaker-resnet34-lm" ? t("Choose an audio file to extract a speaker embedding.")
       : t("Choose an audio file to transcribe speech.");
     return [tip, "recording.wav", t("Replace recording.wav with your file.")];
@@ -2336,7 +2360,7 @@ function encoders(m) {
 const pullsOf = id => Object.values(S.pulls).filter(pull => active(pull) && pull.model.split(":")[0] === id);
 function modelRow(m) {
   const tag = tagOf(m.id), key = keyOf(m.id), p = precisionOf(m.id), get = jobOf(m.id), job = S.pulls[get], k = esc(key);
-  const others = pullsOf(m.id).filter(pull => pull.model !== get).map(pull => `<div class="load"><span>${esc(pull.model.slice(m.id.length + 1).replace("+", ", "))}</span>${pulling(pull.model, pull)}<button type="button" data-cancel="${esc(pull.model)}">${t("Cancel")}</button></div>`).join("");
+  const others = pullsOf(m.id).filter(pull => pull.model !== get).map(pull => `<div class="load"><span>${esc(pull.model.slice(m.id.length + 1).replace("+", ", ").replace(/ --extras.*/, `, ${t("extra files")}`))}</span>${pulling(pull.model, pull)}<button type="button" data-cancel="${esc(pull.model)}">${t("Cancel")}</button></div>`).join("");
   const failed = S.refused?.key === key ? S.refused.error : job?.state === "failed" ? pullProblem(job) : null;
   const other = otherDevice(m), deviceHint = esc(other ? t("Choose {0} under Run on", deviceName(other)) : setupLabel(p));
   const part = !active(job) && !has(m.id, tag) && p.partial_bytes; // left by a download that stopped
@@ -2467,7 +2491,7 @@ function theme(flip) {
   $("#theme").title = $("#theme").getAttribute("aria-label");
   $("meta[name=theme-color]").content = getComputedStyle($("nav")).backgroundColor;
 }
-function drawPulls() { drawTabs(); drawRows(); drawDock(); drawSetup(); }
+function drawPulls() { drawTabs(); drawRows(); drawDock(); drawSetup(); if (Object.keys(S.pulls).some(key => key.includes(" --extras"))) drawSettings(); }
 
 // The first run: a new install gets one screen that says what this computer has and suggests one model for each task.
 // Nothing is downloaded without a click, and after Skip the screen does not come back.
@@ -2747,8 +2771,8 @@ const TITLE = {speech: [t("Text to speech"), t("Choose a model and a voice to re
   upscale: [t("Upscale"), t("Make pictures and videos larger."), t("Files")]};
 function layout(kind) {
   const [title, about, input] = TITLE[kind], picture = kind in PICTURES, studio = $(".studio");
-  $(".head h1").textContent = kind === "upscale" ? TITLE[S.screen][0] : title;
-  $(".head .about").textContent = about;
+  $("#create .head h1").textContent = kind === "upscale" ? TITLE[S.screen][0] : title;
+  $("#create .head .about").textContent = about;
   $("#left h2").textContent = input;
   swap($("#switch"), S.page in TALK && talking().length > 1 ? talking().map(([page, name]) => `<a href="#${page}" id="at-${page}"${here(page)}>${name}</a>`).join("") : "");
   if (studio.dataset.kind !== kind) $("#settings").open = !picture && !narrow.matches;
@@ -2911,9 +2935,9 @@ async function useTool(take, tool) {
   else if (tool === "delete") discard([take]);
   else if (tool === "close") { hush(); setSound(null, null); $("#models button")?.focus(); }
 }
-// Another tab says what was deleted there, so that it leaves this list too.
+// Another tab says what was deleted there: results leave this list too, and after a model the page looks again.
 const tabs = "BroadcastChannel" in window ? new BroadcastChannel("deleted-results") : null;
-if (tabs) tabs.onmessage = ({data}) => takeAway(S.takes.filter(take => take.done && data.includes(take.id)));
+if (tabs) tabs.onmessage = ({data}) => data === "models" ? refresh().then(drawPulls) : takeAway(S.takes.filter(take => take.done && data.includes(take.id)));
 // The file of a result cannot be found. If the whole result is gone, its row goes as well.
 async function missing(take, words) {
   note(words);
@@ -3111,7 +3135,7 @@ document.addEventListener("input", ({target: el}) => {
     showNeeds(S.manifests[S.model]);
     const shown = $("output", el.parentNode);
     if (shown) shown.textContent = el.value;
-    if (Object.values(m?.params ?? {}).some(p => p.needs === name)) { drawBox(); $("#f-" + name)?.focus({preventScroll: true}); }
+    if (Object.values(m?.params ?? {}).some(p => p.needs === name) || m && extrasOf(m).some(x => x.param === name)) { drawBox(); $("#f-" + name)?.focus({preventScroll: true}); } // also the download that the value needs
     else if (m && quiet !== leavesOutSilence(m)) { // the tick of another setting follows; this one is still being typed in
       const fresh = document.createElement("template");
       fresh.innerHTML = settingsHTML(m);

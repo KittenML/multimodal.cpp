@@ -519,8 +519,8 @@ body.setting-up :is(#create,#models,#player){display:none!important}
 #setup a{text-decoration:underline}
 #setup :is(.chip,.get){min-height:44px}
 #setup [data-percent]{font-weight:600}
-#chosen{position:fixed;z-index:5;top:58px;inset-inline-end:12px;display:flex;flex-direction:column;gap:8px;width:min(320px,calc(100vw - 24px));padding:12px 14px}
-#chosen .chip{min-height:44px}
+#chosen{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 14px}
+#chosen .chips{margin-inline-start:auto}#chosen .chip{min-height:44px}
 #privacy{margin-inline-start:auto;width:36px}#privacy .i{margin:auto}#privacy+#theme{margin-inline-start:0}
 #setup h2[id^="settings-"]{font-size:16px;scroll-margin-top:64px}
 #setup section dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;margin:0}
