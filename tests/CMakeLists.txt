@@ -477,6 +477,7 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
   endif()
 endif()
 mm_add_test(mm_qwen_image_noise_test SOURCES qwen_image_21_noise_test.cc LIBS mm_core_iface LABELS cpu)
+mm_add_test(mm_sano_pack_identity_test SOURCES sano_pack_identity_test.cc LABELS cpu)
 mm_add_test(mm_sano_split_test SOURCES sano_split_test.cc "${PROJECT_SOURCE_DIR}/models/sano/src/frontend.cpp" LIBS ${CMAKE_DL_LIBS} LABELS cpu)
 mm_add_test(mm_diar_gemm_bf16_test SOURCES diar_gemm_bf16_test.cc LABELS cpu)
 set_tests_properties(mm_diar_gemm_bf16_test PROPERTIES SKIP_RETURN_CODE 77)  # no AVX-512 BF16 on this machine

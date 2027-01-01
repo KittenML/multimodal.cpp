@@ -44,6 +44,7 @@
 #include "../../../core/src/registry/json_lite.h"
 #include "backend.h"
 #include "../src/engine.h"
+#include "../src/pack_identity.h"
 #include "vc/data_archive.h"
 #include "vc/model.h"
 #include "vc/registry.h"
@@ -93,9 +94,9 @@ struct Req {
 class SanoCpu final : public vc::ModelInstance {
  public:
   SanoCpu(vc::EventSink* sink, std::unique_ptr<::sano::Engine> engine, int64_t chunk_size, int max_inflight,
-          std::string backend)
+          std::string backend, std::string voice, std::string language)
       : sink_(sink), engine_(std::move(engine)), chunk_size_(chunk_size), max_inflight_(max_inflight),
-        backend_(std::move(backend)) {}
+        backend_(std::move(backend)), voice_(std::move(voice)), language_(std::move(language)) {}
   ~SanoCpu() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -104,7 +105,7 @@ class SanoCpu final : public vc::ModelInstance {
                 MM_CAP_SEEDED_DETERMINISM;
     out->sample_rate = int32_t(engine_ ? engine_->config().sample_rate : 22050);
     out->precision_tier = MM_TIER_X;
-    std::snprintf(out->revision, sizeof out->revision, "%s", kRevision);
+    std::snprintf(out->revision, sizeof out->revision, "%s", voice_ == "amy" ? kRevision : "");
     std::snprintf(out->backend, sizeof out->backend, "%s", backend_.c_str());
     out->host_bytes = 0;
   }
@@ -130,9 +131,9 @@ class SanoCpu final : public vc::ModelInstance {
     if (p.format != MM_FORMAT_PCM && p.format != MM_FORMAT_F32 && !(p.format == MM_FORMAT_WAV && !stream))
       return Status::Error(MM_ERR_UNSUPPORTED, "sano (cpu) outputs pcm or f32 (and wav for complete files)",
                            "response_format");
-    if (p.voice > 1) return Status::Error(MM_ERR_INVALID_VOICE, "sano has one voice (amy)", "voice");
-    if (p.language && *p.language && std::strncmp(p.language, "en", 2) != 0)
-      return Status::Error(MM_ERR_INVALID_REQUEST, "sano amy speaks English (en-us)", "language");
+    if (p.voice > 1) return Status::Error(MM_ERR_INVALID_VOICE, "sano has one selected voice", "voice");
+    if (p.language && *p.language && ::sano::language_root(p.language) != ::sano::language_root(language_))
+      return Status::Error(MM_ERR_INVALID_REQUEST, "language does not match the selected sano voice", "language");
     if (!p.text || p.text_len == 0) return Status::Error(MM_ERR_INVALID_REQUEST, "input must not be empty", "input");
     const double speed = p.speed == 0.0 ? 1.0 : p.speed;
     if (!(speed >= 0.5 && speed <= 2.0))
@@ -182,22 +183,22 @@ class SanoCpu final : public vc::ModelInstance {
   }
 
   Status voice_lookup(const char* name, uint64_t* out) override {
-    if (!name || !*name || !std::strcmp(name, "amy") || !std::strcmp(name, "default")) {
+    if (!name || !*name || voice_ == name || !std::strcmp(name, "default")) {
       *out = 1;
       return Status::Ok();
     }
-    return Status::Error(MM_ERR_INVALID_VOICE, std::string("sano has one voice (amy), not '") + name + "'", "voice");
+    return Status::Error(MM_ERR_INVALID_VOICE, std::string("sano has one selected voice, not '") + name + "'", "voice");
   }
   Status voice_info(uint64_t v, mm_voice_info* out) override {
     if (v != 1) return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
     out->kind = 0;
-    std::snprintf(out->name, sizeof out->name, "amy");
-    std::snprintf(out->language, sizeof out->language, "en-us");
+    std::snprintf(out->name, sizeof out->name, "%s", voice_.c_str());
+    std::snprintf(out->language, sizeof out->language, "%s", language_.c_str());
     out->refs = 0;
     return Status::Ok();
   }
   Status voices_json(std::string* out) override {
-    *out = "[{\"name\":\"amy\",\"language\":\"en-us\",\"kind\":0,\"aliases\":[\"default\"]}]";
+    *out = "[{\"name\":\"" + voice_ + "\",\"language\":\"" + language_ + "\",\"kind\":0,\"aliases\":[\"default\"]}]";
     return Status::Ok();
   }
 
@@ -379,7 +380,7 @@ class SanoCpu final : public vc::ModelInstance {
   std::unique_ptr<::sano::Engine> engine_;
   int64_t chunk_size_;
   int max_inflight_;
-  std::string backend_;
+  std::string backend_, voice_, language_;
   std::mutex mu_;
   std::condition_variable idle_;
   std::condition_variable work_cv_;
@@ -408,8 +409,12 @@ Status load_cpu(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
     if (!v.empty()) return v;
     return pack.empty() ? std::string() : pack + "/" + file;
   };
+  const std::string voice = opt.string_or("voice", "amy");
+  const std::string language = opt.string_or("language", "en-us");
+  if (!::sano::safe_pack_id(voice) || !::sano::safe_pack_id(language))
+    return Status::Error(MM_ERR_INVALID_ARGUMENT, "invalid sano voice or language", "options_json");
   ::sano::Options o;
-  o.model = in_pack("gguf", "amy-f32.gguf");
+  o.model = in_pack("gguf", (voice + "-f32.gguf").c_str());
   o.config = in_pack("config", "config.json");
 #if defined(__APPLE__)
   o.espeak_lib = in_pack("espeak_library", "libespeak-ng.dylib");
@@ -450,6 +455,9 @@ Status load_cpu(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
   std::unique_ptr<::sano::Engine> engine;
   try {
     engine = std::make_unique<::sano::Engine>(o);
+    if (!::sano::matches_pack(voice, language, engine->config().voice, engine->config().language,
+                              engine->config().sample_rate))
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "sano voice, language or sample rate does not match pack config", "pack");
     if (warmup) {
       (void)engine->synthesize("Warm up.", 1.0, o.default_chunk);  // kernels, eSpeak, arenas
       std::vector<int16_t> sink_pcm;
@@ -459,7 +467,7 @@ Status load_cpu(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
   } catch (const std::exception& e) {
     return Status::Error(MM_ERR_INTERNAL, std::string("sano load: ") + e.what(), "pack");
   }
-  *out = std::make_unique<SanoCpu>(ctx.sink, std::move(engine), o.default_chunk, max_inflight, backend);
+  *out = std::make_unique<SanoCpu>(ctx.sink, std::move(engine), o.default_chunk, max_inflight, backend, voice, language);
   return Status::Ok();
 }
 
