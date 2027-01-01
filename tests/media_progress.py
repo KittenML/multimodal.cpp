@@ -46,12 +46,14 @@ def main(server):
             whole = json.loads(response.read())
             assert (status, kind) == (200, "application/json"), whole
             assert base64.b64decode(whole["image_b64"]) == b"a kite" and whole["data"][0]["b64_json"] == whole["image_b64"], whole
+            assert whole["device"] == "CPU", whole
 
             for path, name, more in ((IMAGES, "image_generation", {}), (EDITS, "image_edit", {"image": "aGk="})):
                 *steps, last = events(port, path, prompt="a kite", steps=3, **more)
                 assert steps == [{"type": name + ".progress", "step": n, "steps": 3} for n in (0, 1, 2, 3)], steps
                 assert last["type"] == name + ".completed" and last["b64_json"] == whole["image_b64"], last
                 assert last["effective"] == whole["effective"] and "image_b64" not in last, last
+                assert last["device"] == whole["device"], last
 
             # "n" images come with consecutive seeds, and their steps count as one run.
             status, _, response = post(port, IMAGES, prompt="a kite", steps=2, n=3, seed=7)

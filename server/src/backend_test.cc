@@ -226,7 +226,7 @@ class TestImageBackend final : public Backend {
   ~TestImageBackend() override { shutdown(); }
   std::string kind() const override { return "image"; }
   bool takes_preview() const override { return true; }
-  json info() const override { return {{"backend", "test-image"}, {"task", "image"}}; }
+  json info() const override { return {{"backend", "test-image"}, {"task", "image"}, {"device", "CPU"}}; }
   json stats() override { return json::object(); }
   Error start_media(MediaParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
     const int steps = p.settings.value("steps", 4);
