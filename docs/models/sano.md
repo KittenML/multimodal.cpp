@@ -1,6 +1,6 @@
 # Sano text-to-speech
 
-Sano turns English text into speech.
+Sano turns text into speech.
 
 ## Models
 
@@ -19,7 +19,7 @@ multimodal serve --device cpu
 
 ### Text to speech
 
-The Linux x86-64 pack reads English text.
+The default Amy pack reads English text.
 
 CLI:
 
@@ -40,7 +40,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 Amy is the default for `sano` and `sano-amy`. Run `multimodal show sano`, call `GET /v1/audio/voices?model=sano`, or open the Playground voice picker to see voices, devices, licences and pending coverage.
 
-On Linux x86-64 CPU, select HFC with `--voice hfc` to get its own weights. The HFC voice licence is unverified.
+On Linux x86-64 CPU, select `hfc` (English), `id` (Indonesian), or `vi` (Vietnamese) with `--voice` to download that voice's weights. These three voice licences are unverified.
 
 ```sh
 multimodal pull sano --voice hfc --device cpu
