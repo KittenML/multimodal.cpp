@@ -134,7 +134,7 @@ jobs:
           if [[ $RUNNER_OS == Windows ]]; then
             git -C build/ggml-source apply "$PWD/tools/ggml_windows_stack_align.patch" "$PWD/tools/ggml_windows_backend_dir.patch" "$PWD/tools/ggml_windows_cpu_state.patch"
           fi
-          configure=(-S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          configure=(-S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
             ${{ matrix.ggml_options }} -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF)
           if [[ $RUNNER_OS == Windows ]]; then
             if ! cmake "${configure[@]}" 2>&1 | tee build/ggml-configure.log; then
@@ -155,6 +155,7 @@ jobs:
         run: |
           clang++ -std=c++17 -I build/ggml-source/src/ggml-cpu/arch/x86 tests/windows_cpu_state_test.cpp -o build/windows_cpu_state_test.exe
           build/windows_cpu_state_test.exe
+          python tests/windows_cpu_variant_definitions.py build/ggml-build/compile_commands.json
       - name: Configure and build the Cohere runner
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
