@@ -44,7 +44,16 @@ static void test_voice_packs(const mm::Model& sano) {
   const Fixture fixture{dir};
   auto manifest = sano.manifest;
   manifest["params"]["voice"]["values"] = {"amy", "default", "hfc", "cs", "id", "vi"};
-  manifest["voice_catalog"].push_back({{"id", "hfc-alias"}, {"canonical_id", "hfc"}, {"license", nullptr}});
+  manifest["voice_catalog"].push_back({{"id", "hfc-alias"}, {"canonical_id", "hfc"},
+                                        {"language", "en_US"}, {"license", nullptr}});
+  bool marked_pending = false;
+  for (auto& voice : manifest["voice_catalog"]) {
+    if (voice.value("id", "") == "ar") {
+      voice["blocker"] = "fixture pending voice blocker";
+      marked_pending = true;
+    }
+  }
+  require(marked_pending, "pending voice missing from fixture");
   auto& packs = manifest["precisions"]["f32"]["voice_packs"];
   const auto id_pack = packs.at("id"), vi_pack = packs.at("vi");
   packs = json::object();
@@ -117,7 +126,7 @@ static void test_voice_packs(const mm::Model& sano) {
     require(voice_row(windows_show, id).find("CPU: linux-x86_64 only") != std::string::npos,
             "show must explain the voice pack CPU platform restriction");
   }
-  require(voice_row(windows_show, "ar").find("needs a matching GGUF export") != std::string::npos,
+  require(voice_row(windows_show, "ar").find("fixture pending voice blocker") != std::string::npos,
           "an unimplemented voice must keep its catalog blocker");
 }
 
