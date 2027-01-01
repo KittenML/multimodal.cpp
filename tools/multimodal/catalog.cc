@@ -1173,7 +1173,7 @@ std::map<std::string, std::string> runner_environment(const Precision& precision
   auto env = precision.runner_env;
   const auto patches = env.value("$backend", json::object());
   env.erase("$backend");
-  apply_patch(env, patches, backend);
+  apply_backend_patch(env, patches, backend);
   resolve_config(env, std::filesystem::absolute(files_dir));
   auto result = env.get<std::map<std::string, std::string>>();
   // These are defaults: a variable that the user has set wins.

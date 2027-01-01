@@ -808,6 +808,18 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform("");
     }
 
+    // TinyASR's CPU runner limits glibc's arenas everywhere; only on Arm Linux it also keeps glibc's mmap threshold fixed.
+    for (const std::string platform : {"linux-arm64", "linux-x86_64"}) {
+      mm::override_cpu_platform(platform);
+      for (const auto& [tag, precision] : find(catalog, "tinyasr").precisions) {
+        const auto env = mm::runner_environment(precision, "cpu", ".");
+        require(env.count("MALLOC_ARENA_MAX") == 1 &&
+                    env.count("MALLOC_MMAP_THRESHOLD_") == (platform == "linux-arm64" ? 1u : 0u),
+                "Wrong TinyASR CPU allocator settings for " + tag + " on " + platform);
+      }
+      mm::override_cpu_platform("");
+    }
+
     // Kyutai and Mithi runners ship only in some packages. A package without one refuses the model before any
     // download: the iPhone app has neither.
     const auto cpu_here = [&](const char* platform, const char* id, const char* tag) {

@@ -166,7 +166,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.3}
+        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.3},
+        "linux-arm64": {"memory_gb": 0.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.3}
       },
       "server_config": {
         "name": "tinyasr",
@@ -175,9 +176,9 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "int4",
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "f32": {
       "backends": [
@@ -229,7 +230,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.5}
+        "linux-x86_64": {"memory_gb": 1.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.5},
+        "linux-arm64": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.5}
       },
       "server_config": {
         "name": "tinyasr",
@@ -238,9 +240,9 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "none",
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "f16": {
       "backends": [
@@ -292,7 +294,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4},
+        "linux-arm64": {"memory_gb": 0.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
       },
       "server_config": {
         "name": "tinyasr",
@@ -301,9 +304,9 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp16",
         "quant": "none",
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "bf16": {
       "backends": [
@@ -355,7 +358,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4},
+        "linux-arm64": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
       },
       "server_config": {
         "name": "tinyasr",
@@ -364,9 +368,9 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "bf16",
         "quant": "none",
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "q8_0": {
       "backends": [
@@ -418,7 +422,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4},
+        "linux-arm64": {"memory_gb": 0.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
       },
       "server_config": {
         "name": "tinyasr",
@@ -427,9 +432,9 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "q8_0",
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "q4_k": {
       "backends": [
@@ -481,7 +486,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+        "linux-x86_64": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4},
+        "linux-arm64": {"memory_gb": 0.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
       },
       "server_config": {
         "name": "tinyasr",
@@ -490,9 +496,9 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "q4_k",
-        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     }
   },
   "features": {
