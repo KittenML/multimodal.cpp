@@ -186,6 +186,16 @@ assert.equal(posted.has("stream"), false);
     hear(take, {...event, text});
     assert.equal(take.text, text);
   }
+  for (const [words, expected] of [
+    [undefined, "speaker_0: Yes, go."],
+    [[], "speaker_0: Yes, go."],
+    [[{...event.words[0], start: undefined}, event.words[1]], "Yes, go."],
+    [[event.words[0], {...event.words[1], end: .1}], "Yes, go."],
+  ]) {
+    S.transcription.job = {named: []};
+    hear(take, {...event, words});
+    assert.equal(take.text, expected);
+  }
   S.transcription.job = {named: []};
   hear(take, {...event, text: "  (Yes,  go.) ", words: [{...event.words[0], word: "Yes,"}, event.words[1]]});
   assert.equal(take.text, "speaker_0: (Yes,\nspeaker_1: go.)");
