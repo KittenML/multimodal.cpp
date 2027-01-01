@@ -10,7 +10,7 @@ Sano turns English text into speech.
 
 ## Run it
 
-Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+For the default Amy voice, pull `sano`. Start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
 ```sh
 multimodal pull sano --device cpu
@@ -36,14 +36,15 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-### Preset voice
+### Choose a voice
 
-Set the voice to `amy` to use the included English voice.
+Amy is the default for `sano` and `sano-amy`. Run `multimodal show sano`, call `GET /v1/audio/voices?model=sano`, or open the Playground voice picker to see voices, devices, licences and pending coverage.
 
-CLI:
+On Linux x86-64 CPU, select HFC with `--voice hfc` to get its own weights. The HFC voice licence is unverified.
 
 ```sh
-multimodal run sano 'Hello there.' --voice amy --device cpu -o speech.wav
+multimodal pull sano --voice hfc --device cpu
+multimodal run sano 'Hello there.' --voice hfc --device cpu -o speech.wav
 ```
 
 HTTP:
@@ -51,7 +52,7 @@ HTTP:
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -H 'Content-Type: application/json' \
-  -d '{"model":"sano","input":"Hello there.","voice":"amy","response_format":"wav"}' \
+  -d '{"model":"sano","input":"Hello there.","voice":"hfc","response_format":"wav"}' \
   -o speech.wav
 ```
 
