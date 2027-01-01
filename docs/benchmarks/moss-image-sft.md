@@ -22,6 +22,8 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | NVIDIA RTX 6000 Ada | 512x512, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 10.8 s | 8.96 GiB | 14.7 s |
 | NVIDIA RTX 6000 Ada | 1024x1024, `q4_k` | Multimodal.cpp | 39.7 s | 9.28 GiB | – |
 | NVIDIA RTX 6000 Ada | 1024x1024, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 39.7 s | 10.7 GiB | – |
+| NVIDIA L4, Windows | 512x512, `q4_k` | Multimodal.cpp | 29.8 s | 7.50 GiB | – |
+| NVIDIA L4, Windows | 512x512, `q8_0` | Multimodal.cpp | 29.2 s | 13.1 GiB | – |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` | Multimodal.cpp | 105 s | 6.90 GiB | 107 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 107 s | 8.21 GiB | 163 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 183 s<br>335 s | 12.4 GiB<br>13.8 GiB | 181 s<br>409 s |
@@ -30,4 +32,4 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 287 s | 8.07 GiB | – |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 534 s<br>336 s | 7.91 GiB RSS, 6.94 GiB swap<br>9.48 GiB | – |
 
-The Pixel timings each cover one first request. Multimodal.cpp loads the model during the request. stable-diffusion.cpp loads it before the request. Memory is peak RSS. Swap is the highest sampled value.
+The Windows L4 rows report requested settings and two images per precision after one warmup. The Pixel timings each cover one first request. Multimodal.cpp loads the model during the request. stable-diffusion.cpp loads it before the request. Pixel memory is peak RSS. Swap is the highest sampled value.
