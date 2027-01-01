@@ -1,20 +1,18 @@
 # models/turbo/cuda: the vck-cuda backend of chatterbox-turbo. X tier: fp32 FFMA, no TF32.
-# Included by the shared models/turbo/CMakeLists.txt. Needs cuBLAS, cuFFT, cuDNN 9, libsoxr and nlohmann_json
-# (apt: libcudnn9-dev-cuda-12 libsoxr-dev nlohmann-json3-dev).
+# Included by the shared models/turbo/CMakeLists.txt. Needs cuBLAS, cuFFT, libsoxr and nlohmann_json
+# (apt: libsoxr-dev nlohmann-json3-dev).
 if(MM_GPU STREQUAL "CUDA")
   set(_tcu "${CMAKE_CURRENT_LIST_DIR}")
   find_package(CUDAToolkit REQUIRED)
   find_package(nlohmann_json 3 REQUIRED)
-  find_library(TURBO_CUDNN_LIB cudnn REQUIRED)
-  find_path(TURBO_CUDNN_INC cudnn.h PATHS /usr/include /usr/include/x86_64-linux-gnu /usr/local/cuda/include REQUIRED)
   find_library(TURBO_SOXR_LIB soxr REQUIRED)
   find_path(TURBO_SOXR_INC soxr.h REQUIRED)
   add_library(mm_turbo_engine STATIC
     ${_tcu}/ops.cu ${_tcu}/s3gen.cu ${_tcu}/perth.cu ${_tcu}/turbo_t3.cu ${_tcu}/pack.cc ${_tcu}/tokenizer.cc
     ${_tcu}/engine.cc)
-  target_include_directories(mm_turbo_engine PUBLIC "${_tcu}" "${TURBO_CUDNN_INC}" "${TURBO_SOXR_INC}")
+  target_include_directories(mm_turbo_engine PUBLIC "${_tcu}" "${TURBO_SOXR_INC}")
   target_link_libraries(mm_turbo_engine PUBLIC mm_core_iface vck CUDA::cudart_static CUDA::cublas CUDA::cufft
-    "${TURBO_CUDNN_LIB}" "${TURBO_SOXR_LIB}" nlohmann_json::nlohmann_json)
+    "${TURBO_SOXR_LIB}" nlohmann_json::nlohmann_json)
   mm_target(mm_turbo_engine)
   mm_cuda_target(mm_turbo_engine)
   set_target_properties(mm_turbo_engine PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden

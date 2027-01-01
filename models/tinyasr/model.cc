@@ -15,6 +15,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -141,6 +142,17 @@ QMat int4_mat(const std::vector<float>& w, size_t rows, size_t cols) {
   return q;
 }
 #endif
+
+// ggml records a graph as a HIP graph on its second run, and makes a backend's BLAS handle in its first matrix product.
+// hipBLASLt clears that handle's buffer on HIP's legacy stream, which fails, and spoils the recording, while any thread
+// records: ggml then stops the process. So on ROCm the process launches one graph at a time; they still run together.
+ggml_status launch(ggml_backend_t backend, ggml_cgraph* graph) {
+  static std::mutex launches;
+  const char* api = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend)));
+  std::unique_lock<std::mutex> one(launches, std::defer_lock);
+  if (std::strcmp(api, "ROCm") == 0) one.lock();
+  return ggml_backend_graph_compute(backend, graph);
+}
 
 // ggml's CPU_REPACK buffer type, or null (no CPU backend, or one built without it).
 ggml_backend_buffer_type_t cpu_repack_type(ggml_backend_t backend) {
@@ -303,6 +315,41 @@ void attention_op(ggml_tensor* dst, int ith, int nth, void* int8_model) {
 #ifdef TA_NEON
       softmax(out, static_cast<size_t>(tk));
 #endif
+    }
+  }
+}
+
+// The convolution module's two parts added, y = causal + chunk * (1 + edge weights), where the model scales the first
+// and last `k` frames per channel. As ggml ops the factor is a [d, t] input per module, held by the model code and
+// again by the graph.
+struct Edges {
+  const float* scale;  // left then right edge, each k x d
+  int64_t k;
+};
+// The two ggml ops this replaces round the product before the add. A fused multiply-add rounds once and changes words
+// on Arm (q4_k), so keep the compiler from contracting here.
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+void edge_op(ggml_tensor* dst, const ggml_tensor* causal, const ggml_tensor* chunk, int ith, int nth, void* params) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+  const Edges& e = *static_cast<const Edges*>(params);
+  const int64_t d = dst->ne[0], t = dst->ne[1], k = e.k;
+  for (int64_t i = t * ith / nth; i < t * (ith + 1) / nth; ++i) {
+    const float *a = row(causal, i), *b = row(chunk, i);
+    float* out = row(dst, i);
+    const int64_t l = (t < k || i < k) ? i : -1, r = t < k ? k - t + i : (i >= t - k ? i - (t - k) : -1);
+    if (l < 0 && r < 0) {
+      for (int64_t j = 0; j < d; ++j) out[j] = a[j] + b[j];
+      continue;
+    }
+    for (int64_t j = 0; j < d; ++j) {
+      float factor = 1.f;
+      if (l >= 0) factor += e.scale[l * d + j];
+      if (r >= 0) factor += e.scale[(k + r) * d + j];
+      out[j] = a[j] + b[j] * factor;
     }
   }
 }
@@ -597,6 +644,7 @@ struct Graph {
   std::vector<std::pair<ggml_tensor*, std::vector<float>*>> out;
   std::array<ConvOp, 3> conv_ops{};  // read while the graph runs, like norms
   std::deque<Norm> norms{};
+  std::deque<Edges> edges{};
 
   ggml_tensor* input(std::vector<float> v, int64_t a, int64_t b = 1, int64_t d = 1) {
     ggml_tensor* t = ggml_new_tensor_3d(c, GGML_TYPE_F32, a, b, d);
@@ -848,6 +896,10 @@ struct Graph {
     // chunkwise part: centred kernel inside this chunk, zero outside, edge scaled
     ggml_tensor* chunk = ggml_add(c, depthwise(gated, weight(name + ".chunk.w"), static_cast<int>(lp)), weight(name + ".chunk.b"));
     const std::vector<float>& scale = w.host(name + ".scale");  // left then right edge, each k x d
+    if (cpu) {
+      ggml_tensor* sum = ggml_map_custom2(c, causal, chunk, edge_op, GGML_N_TASKS_MAX, &edges.emplace_back(Edges{scale.data(), k}));
+      return linear(swoosh(sum, kSwooshR), name + ".out");
+    }
     std::vector<float> factor(static_cast<size_t>(d * t), 1.f);
     for (int64_t i = 0; i < t; ++i) {
       const int64_t l = (t < k || i < k) ? i : -1, r = t < k ? k - t + i : (i >= t - k ? i - (t - k) : -1);
@@ -906,7 +958,8 @@ struct Graph {
         ggml_tensor* z = linear(x, name + ".nonlin.in");
         ggml_tensor* xs = mul_tanh(channels(z, hid, hid), channels(z, 0, hid));
         xs = with_cache(xs, st ? &st->nonlin : nullptr, left);
-        ggml_tensor* head0 = ggml_cont(c, ggml_view_2d(c, aw, tk, t, aw->nb[1], 0));
+        ggml_tensor* head0 = ggml_view_2d(c, aw, tk, t, aw->nb[1], 0);
+        if (!cpu) head0 = ggml_cont(c, head0);  // the CPU kernel reads rows through the view
         ggml_tensor* o = weighted(head0, xs, hid, 1);
         o = ggml_mul(c, o, channels(z, 2 * hid, hid));
         x = ggml_add(c, x, linear(o, name + ".nonlin.out"));
@@ -1504,7 +1557,7 @@ Encoded Encoder::run(const float* feats, int t, int lang, EncoderState* st, bool
     ggml_backend_tensor_set(tensor, data.data(), 0, data.size() * sizeof(float));
     std::vector<float>().swap(data);  // the graph has its own copy now
   }
-  if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) fail("the encoder graph failed");
+  if (launch(backend_, graph) != GGML_STATUS_SUCCESS) fail("the encoder graph failed");
   for (const auto& [tensor, dst] : g.out) {
     dst->resize(static_cast<size_t>(ggml_nelements(tensor)));
     ggml_backend_tensor_get(tensor, dst->data(), 0, ggml_nbytes(tensor));

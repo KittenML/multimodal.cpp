@@ -383,7 +383,7 @@ cohere-asr|kitten2|tinyasr)
     args+=(-DMM_KITTEN_TTS_PLUGINS=kitten2 "-DKT2N_TEXT_DEPS=$out/sdk/kt2n-text" -DKT2N_AV=OFF)
   fi ;;
 image)
-  # Qwen Image 2.1, FLUX.3 Image Klein and MiniMax-H3-Image (server-side GGML media backends): ggml 4b32604 with Metal,
+  # Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image and Real-ESRGAN pictures (server-side GGML media backends): ggml 4b32604 with Metal,
   # libpng and ICU (tokenizer) as static iOS libraries.
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/media-ggml" nosub
   for patch in ggml_arm_bf16 ggml_alloc_topology ggml_metal_q4_k_scale; do
@@ -395,6 +395,9 @@ image)
   # A cancelled picture stops inside its step. Its patch changes lines next to those of report_failures: both once.
   grep -q ggml_backend_set_abort_callback "$S/media-ggml/src/ggml-metal/ggml-metal.cpp" ||
     { report_failures "$S/media-ggml"; git -C "$S/media-ggml" apply "$repo/tools/ggml_metal_abort.patch"; }
+  # Real-ESRGAN's convolutions, as internal ops.
+  git -C "$S/media-ggml" apply --reverse --check "$repo/tools/ggml_metal_sr_ops.patch" 2>/dev/null ||
+    git -C "$S/media-ggml" apply "$repo/tools/ggml_metal_sr_ops.patch"
   P="$out/sdk/media"
   cmake -S "$S/media-ggml" -B "$out/b-media-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$P"
@@ -416,7 +419,8 @@ image)
   args=("-DCMAKE_PREFIX_PATH=$P" "-DICU_INCLUDE_DIR=$P/include" "-DICU_I18N_LIBRARY=$P/lib/libicui18n.a"
         "-DICU_UC_LIBRARY=$P/lib/libicuuc.a" "-DICU_DATA_LIBRARY=$P/lib/libicudata.a"
         "-DPNG_PNG_INCLUDE_DIR=$P/include" "-DPNG_LIBRARY=$P/lib/libpng.a"
-        -DMM_SERVER_WITH_QWEN_IMAGE_21=ON -DMM_SERVER_WITH_FLUX_IMAGE_3=ON -DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON)
+        -DMM_SERVER_WITH_QWEN_IMAGE_21=ON -DMM_SERVER_WITH_FLUX_IMAGE_3=ON -DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON
+        -DMM_SERVER_WITH_REAL_ESRGAN=ON)
   L="$P/lib"; libs=("$L/libicui18n.a" "$L/libicuuc.a" "$L/libicudata.a" "$L/libpng.a" -lz) ;;
 video)
   # Wan2.2 TI2V-5B and LTX-2.5 (edge-dit, static iOS build with Metal) + libpng + a minimal static FFmpeg for the MP4

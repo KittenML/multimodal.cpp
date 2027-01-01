@@ -1,10 +1,10 @@
-// The Upscale screen (tools/multimodal/ui/upscale.js): a result for every file, its request and its command.
+// Upscaling (tools/multimodal/ui/upscale.js): a result for every file, its request and its command.
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/upscale.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
 const m = JSON.parse(readFileSync(new URL("../../models/catalog/real-esrgan-x4plus.json", import.meta.url), "utf8"));
-const S = {kind: "upscale", values: {[m.id]: {tile: 256, fps: 30}}, manifests: {[m.id]: m}, upscale: {model: m.id, refs: {}}};
+const S = {kind: "upscale", media: "video", values: {[m.id]: {tile: 256, fps: 30}}, manifests: {[m.id]: m}, upscale: {model: m.id, refs: {}}};
 const takes = [], calls = [];
 Object.assign(globalThis, {
   S, TONES: 8, letters: () => 1, keyOf: id => id + ":f16", drawBox() {}, add: take => takes.push(take), see: async () => null,
@@ -26,9 +26,15 @@ assert.deepEqual(["a.JPG", "a.webp", "a.tif", "a.bmp", "a"].map(name => fileType
 upscaleAll();
 assert.deepEqual(takes.map(take => [take.text, take.format, take.set]), [["photo.jpg", "jpg", {tile: 256}], ["clip.mov", "mp4", {tile: 256, fps: 30}], ["loop.gif", "mp4", {tile: 256, fps: 30}]]);
 
+// Each stays listed on the screen it was made from, a picture among the videos too.
+assert.deepEqual(takes.map(take => take.screen), ["video", "video", "video"]);
+
 await upscaleRequest(takes[0], m);
 await upscaleRequest(takes[1], m);
 assert.deepEqual(calls, [["/v1/images/upscale", {model: "real-esrgan-x4plus:f16", image: "BYTES", tile: 256, output_format: "jpg", stream: true}],
   ["/v1/videos/upscale", {model: "real-esrgan-x4plus:f16", video: "BYTES", tile: 256, fps: 30, stream: true}]]);
 assert.equal(upscaleCommand(takes[0], m, "Command"), "multimodal run real-esrgan-x4plus:f16 'photo.jpg' --set tile='256' -o 'photo_out.jpg'");
 assert.ok(upscaleCommand(takes[1], m, "API").startsWith("curl /v1/videos/upscale "));
+// A result made with chosen CPU threads says so in its command.
+globalThis.sentDevice = take => take.threads ? {threads: take.threads} : {};
+assert.ok(upscaleCommand({...takes[0], threads: 6}, m, "Command").includes(" --threads 6 -o "));
