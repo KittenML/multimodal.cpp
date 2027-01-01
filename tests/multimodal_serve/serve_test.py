@@ -192,6 +192,12 @@ class Router:
             manifest = json.loads((REAL_CATALOG / f"{name}.json").read_text(encoding="utf-8"))
             like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "upscale": "flux", "video": "ltx", "music": VOICE}[manifest["kind"]]
             stand_in = json.loads((self.catalog / f"{like}.json").read_text())
+            if name == "sano":
+                manifest.update(runner=stand_in["runner"], server_model=stand_in["server_model"])
+                # Allow the stand-in on any test CPU. The installed HFC engine still has its platform restriction.
+                manifest["precisions"]["f32"]["voice_packs"]["hfc"].pop("cpu_platforms", None)
+                (self.catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
+                continue
             precision = {**stand_in["precisions"]["q8_0"], "aliases": [], "source": "hf"}
             if gpus:
                 precision.update(backends=["cpu", "cuda"], default_on=["cpu", "cuda"])
@@ -686,6 +692,81 @@ def voices_unpulled(router):
     # The merged list covers downloaded models only; a named model is listed either way.
     assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
     assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}, {"id": "mia", "name": "mia"}]
+
+
+def sano_catalog(router):
+    pull, cancel = "/v1/models/pull", "/v1/models/pull/cancel"
+    generate = "/v1/generate"
+    manifest = json.loads((router.catalog / "sano.json").read_text(encoding="utf-8"))
+    base = manifest["precisions"]["f32"]
+    hfc = base["voice_packs"]["hfc"]
+
+    def install(pack):
+        for file in pack["files"]:
+            path = router.files / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fake pack")
+
+    def voices(model):
+        data = expect_ok(router.request(f"/v1/audio/voices?model={model}&device=cpu"))
+        assert data["default_voice"] == "amy", data["default_voice"]
+        assert len(data["voices"]) == 449
+        return {voice["id"]: voice for voice in data["voices"]}
+
+    install(base)
+    assert expect_ok(router.request("/v1/models/sano-amy")) == expect_ok(router.request("/v1/models/sano")) == manifest
+    catalog = voices("sano:f32")
+    assert catalog.keys() == {voice["id"] for voice in manifest["voice_catalog"]} and catalog == voices("sano-amy")
+    assert (catalog["amy"]["status"], catalog["amy"]["pulled"], catalog["amy"]["license"]) == ("available", True, "GPL-3.0")
+    assert catalog["hfc"]["status"] == "available" and not catalog["hfc"]["pulled"]
+    assert catalog["kristin"]["status"] == "pending" and catalog["kristin"]["blocker"]
+    assert catalog["heart-nano-s"]["canonical_id"] == "heart-nano" and not catalog["heart-nano-s"]["pulled"]
+    assert catalog["cs-nano"]["license"] == "CC0"
+
+    for voice, code in (("heart-nano-s", "voice_pending"), ("no-such-sano-voice", "invalid_request")):
+        for route, body in (
+            (pull, {"model": "sano", "voice": voice}),
+            (generate, {"model": "sano", "prompt": "hello", "params": {"voice": voice}}),
+            (SPEECH, {"model": "sano", "input": "hello", "voice": voice}),
+        ):
+            error = expect_error(router.request(route, body), 400)
+            assert (error["code"], error["param"]) == (code, "voice"), (route, error)
+    request = {"model": "sano", "prompt": "hello", "params": {"voice": "HFC"}}
+    missing = expect_error(router.request(generate, request), 503)
+    assert missing["code"] == "model_not_pulled" and "--voice hfc" in missing["hint"], missing
+    assert not router.mirror.ranges and not router.starts(VOICE)
+
+    selection = {"model": "sano:f32", "voice": "hfc"}
+    job = "sano:f32 --voice hfc"
+    try:
+        with events(router) as wait:
+            started = expect_accepted(router.request(pull, selection))
+            size = sum(router.release["sizes"][file] for file in hfc["files"])
+            assert (started["model"], started["total"]) == (job, size), started
+            wait(job, "downloading")
+            eventually(lambda: router.mirror.ranges, "the HFC pull did not reach the loopback mirror")
+            assert expect_error(router.request(cancel, {"model": "sano:f32"}), 404)["code"] == "download_not_found"
+            stopped = expect_accepted(router.request(cancel, selection))
+            assert (stopped["model"], stopped["attempt"]) == (job, started["attempt"]), stopped
+            wait(job, "cancelled")
+    finally:
+        router.mirror.flow.set()
+    after_cancel = voices("sano")
+    assert after_cancel["amy"]["pulled"] and not after_cancel["hfc"]["pulled"]
+
+    amy = expect_ok(router.request(SPEECH, {"model": "sano-amy", "input": "Amy default"}))
+    assert amy["runner"] == RUNNERS[VOICE] and amy["request"]["voice"] == "amy", amy
+    install(hfc)
+    assert voices("sano")["hfc"]["pulled"]
+    made = expect_ok(router.request(generate, request))
+    spoken = expect_ok(router.request(SPEECH, {"model": "sano", "input": "HFC direct", "voice": "hfc"}))
+    for result in (made, spoken):
+        assert (result["route"], result["runner"], result["request"]["voice"]) == (SPEECH, RUNNERS[VOICE], "hfc"), result
+    assert router.starts(VOICE) == [amy["port"], made["port"]] and spoken["port"] == made["port"]
+    config = next((router.home / "runners").glob("*sano-f32-voice-hfc*.json"))
+    entry = json.loads(config.read_text())["models"][0]
+    gguf = hfc["server_config"]["options"]["gguf"].removeprefix("$file:")
+    assert entry["default_voice"] == "hfc" and Path(entry["options"]["gguf"]) == router.files / gguf, entry
 
 
 def routing(router):
@@ -7406,6 +7487,7 @@ def main():
         "exit_retry": (recover_load, [], {"pressure": "exit"}),
         "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
+        "sano_catalog": (sano_catalog, ["--models", "sano", "--device", "cpu"], {"real": ("sano",), "mirror": True}),
         "threads": (lambda router: threads(router, None), [], {"gpus": True, "streams": True}),
         "threads_served": (lambda router: threads(router, 1), ["--threads", "1"], {"gpus": True, "streams": True}),
         "threads_fixed": (threads_fixed, [], {"gpus": True, "turbo": True}),
