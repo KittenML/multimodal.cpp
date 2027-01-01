@@ -388,8 +388,9 @@ SpeechModel open_speech(const vc::LoadContext& ctx, bool qwen, int32_t threads, 
   SpeechModel model(raw_model, speech_model_free);
 #if defined(__aarch64__)
   // The warm-up computed on this thread. Requests compute on the worker thread, with an OpenMP team of its own, and two
-  // teams are more threads than CPUs. ARM64 only: an 8-core x86-64 machine gained 7 % idle and lost up to 11 % busy.
-  if (ctx.device_kind == MM_DEVICE_CPU) vc::platform::release_openmp_team();
+  // teams are more threads than CPUs. Parakeet only: Qwen3-ASR uses half the CPUs, and was slower without its team.
+  // ARM64 only: an 8-core x86-64 machine gained 7 % idle and lost up to 11 % busy.
+  if (!qwen && ctx.device_kind == MM_DEVICE_CPU) vc::platform::release_openmp_team();
 #endif
   raw_info = nullptr;
   check_speech(speech_model_get_info(model.get(), &raw_info));
