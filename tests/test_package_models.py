@@ -210,7 +210,6 @@ GAPS = {
     ("ios-arm64", "wan2.2-t2v-a14b", "mixed"),  # NOT RUN: no iPhone route for the wan runner
     ("ios-arm64", "wan2.2-t2v-a14b", "bf16"),  # NOT RUN: no iPhone route for the wan runner
     ("ios-arm64", "wan2.2-t2v-a14b", "f16"),  # NOT RUN: no iPhone route for the wan runner
-    ("ios-arm64", "wan2.2-t2v-a14b", "f32"),  # NOT RUN: no iPhone route for the wan runner
     ("ios-arm64", "wan2.2-t2v-a14b", "q8_0"),  # NOT RUN: no iPhone route for the wan runner
     ("ios-arm64", "wan2.2-t2v-a14b", "q4_k"),  # NOT RUN: no iPhone route for the wan runner
 

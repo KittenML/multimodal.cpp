@@ -217,7 +217,14 @@
     "ZONOS3-Mini-GGUF/zonos3-mini-f32.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
     "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
     "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
-    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf"
+    "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
+    "Wan2.2-T2V-A14B-GGUF/LICENSE": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9"
   },
   "sha256": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": "e964eeed3f8830082eb447afb4353a17969d3463da6c6cb8fad8737551957597",
@@ -603,14 +610,13 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "f32b111b56eb5e467ae4b2cdb9370a05b194839bdc763208940612c440db428b",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": "08afd6ae985880412f938f2db46e32aebaba8f4c267340f130b2d7b037672013",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": "c148eb2e1fcde9edbdd6c055daec5811f9e59c37d2c0be0f2fc7b2efd584415e",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f32.gguf": "1d746e2cdb59a71fb93616ee3a4551dfa51a648170681f27220eaa5e2eaf565a",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf": "274a169f106af43537e93f9b34dd0df6d50a3bf10f8aac1e233d6adde69b4ad9",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf": "7240287cf8d945ee94336454072fcfe404c4020ea502b1227bae5c3ceaaedefe",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": "ac40a2f4b58d157a8778a738f6549a53e56b26f07397dea316a999b2a9919640",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": "8e935d64b7113c04ef8d990f291c0c413a97a58d983088e3179b0241e2ad86e4",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f32.gguf": "50b37cb1eb44ebd4c3122bcab303a7275a7c4e7b2913c9bb55af5e31fcd5d9e3",
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf": "991c0be49e7d3afd753e15ceafc711ce60bf5797878ece93d6644061dbd653d0",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": "3a5e863f093f703d5dec4ed46200b0a3efc91b10f218a09823a030706510b6f7"
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": "3a5e863f093f703d5dec4ed46200b0a3efc91b10f218a09823a030706510b6f7",
+    "Wan2.2-T2V-A14B-GGUF/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
   },
   "sizes": {
     "Ideogram-4.6-dev-GGUF/LICENSE.md": 20598,
@@ -996,14 +1002,13 @@
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": 44993760,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": 28587571360,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": 28587571360,
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f32.gguf": 57154058400,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf": 8389375968,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf": 15414835168,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": 28587571360,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": 28587571360,
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f32.gguf": 57154058400,
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf": 8389375968,
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": 15414835168
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": 15414835168,
+    "Wan2.2-T2V-A14B-GGUF/LICENSE": 11357
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",

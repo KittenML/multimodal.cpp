@@ -44,7 +44,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 
 ## Precision and memory
 
-CPU, CUDA and ROCm default to mixed weights: F16 transformers and VAE with a Q8_0 text encoder. `bf16`, `f16`, `f32`, `q8_0` and `q4_k` are also available; see `multimodal show wan2.2-t2v-a14b`. Each of the two transformer files is 7.8 GiB (`q4_k`), 14.4 GiB (`q8_0`), 26.6 GiB (`bf16`, `f16`) or 53.2 GiB (`f32`).
+CPU, CUDA and ROCm default to mixed weights (F16 transformers and VAE with a Q8_0 text encoder); Apple silicon defaults to `q4_k`. `bf16`, `f16` and `q8_0` are also available; see `multimodal show wan2.2-t2v-a14b`. Each of the two transformer files is 7.8 GiB (`q4_k`), 14.4 GiB (`q8_0`) or 26.6 GiB (`bf16`, `f16`).
 
 The two transformers take turns. When a part of the model does not fit the graphics card, its blocks wait in system memory and are copied in while it runs, on NVIDIA and AMD cards, with no setting needed. That needs system memory for the weights and is slower than a card that holds them. `--offload none` turns it off, and `--offload SIZE` sets a budget.
 
