@@ -422,7 +422,7 @@ Send multipart `file` and `model`.
 | `control` | A model-specific JSON object |
 | `response_format` | `json` (default), `text`, `verbose_json`, `srt`, `vtt`, and `rttm` for who speaks when |
 | `timestamp_granularities[]` | With `verbose_json`, request supported word or segment timestamps |
-| `diarizer` | `nemotron-3-diarization` adds who spoke |
+| `diarizer` | `nemotron-3-diarization` or `pyannote-community-1` adds who spoke |
 | `vad`, `vad_threshold` | Keep only the parts with speech |
 
 Limits:
@@ -444,7 +444,7 @@ To transcribe up to 16 recordings in one request, repeat `file`. The response li
 
 ### Speakers
 
-`diarizer=nemotron-3-diarization` works with models whose settings list it.
+`diarizer=nemotron-3-diarization` works with models whose settings list it, and so does `diarizer=pyannote-community-1`.
 
 | Format | What it carries |
 | --- | --- |
@@ -457,7 +457,7 @@ It needs a whole recording, so no `stream`. The server's platform must be one th
 
 A model that reports who spoke returns one segment per speaker turn with a `speaker` field.
 
-- With `stream=true` it sends each turn as a `transcript.text.segment` event instead of text deltas.
+- With `stream=true` it sends each turn as a `transcript.text.segment` event instead of text deltas. pyannote Community-1 has no `stream`.
 - If its `control` asks for frame probabilities, they come in a top-level `frame_probabilities` field of `verbose_json`, or of the stream's final event.
 
 ### Silence and noise

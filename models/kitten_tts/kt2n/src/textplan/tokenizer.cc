@@ -243,6 +243,33 @@ std::size_t pretoken_end(std::u32string_view s, std::size_t i) {
   return i + 1;  // unreachable: every code point is covered above
 }
 
+// The GPT-2 splitter gives only ASCII space the optional leading-space role.
+// Its number and punctuation groups can contain more than one code point.
+std::size_t gpt2_pretoken_end(std::u32string_view s, std::size_t i) {
+  if (s[i] == U'\'') {
+    for (std::u32string_view suffix : {U"'s", U"'t", U"'re", U"'ve", U"'m", U"'ll", U"'d"}) {
+      if (s.substr(i).starts_with(suffix)) return i + suffix.size();
+    }
+  }
+
+  std::size_t j = i;
+  if (s[j] == U' ' && j + 1 < s.size() && !onig_space(s[j + 1])) ++j;
+  if (letter(s[j])) {
+    while (j < s.size() && letter(s[j])) ++j;
+    return j;
+  }
+  if (number(s[j])) {
+    while (j < s.size() && number(s[j])) ++j;
+    return j;
+  }
+  if (other(s[j])) {
+    while (j < s.size() && other(s[j])) ++j;
+    return j;
+  }
+  while (j < s.size() && onig_space(s[j])) ++j;
+  return j < s.size() && j - i > 1 ? j - 1 : j;
+}
+
 std::array<char32_t, 256> byte_to_unicode() {
   std::array<char32_t, 256> table{};
   std::vector<int> bs;
@@ -264,6 +291,8 @@ struct AddedToken {
 
 }  // namespace
 
+U32 normalize_nfc(std::u32string_view text) { return nfc(text); }
+
 struct Tokenizer::Impl {
   std::unordered_map<std::string, int32_t> vocab;  // raw bytes -> id
   std::unordered_map<uint64_t, std::pair<int32_t, int32_t>> merges;  // (l, r) -> (rank, new id)
@@ -273,6 +302,7 @@ struct Tokenizer::Impl {
   std::size_t added_max_len[2] = {0, 0};
   std::unordered_set<char32_t> first_chars[2], last_chars[2];
   std::size_t total = 0;
+  bool gpt2_literals = false;
 
   void bpe(const std::string& bytes, std::vector<int32_t>& out) const;
   void pretokenize_bpe(std::u32string_view piece, std::vector<int32_t>& out) const;
@@ -337,7 +367,7 @@ void Tokenizer::Impl::pretokenize_bpe(std::u32string_view piece, std::vector<int
   std::size_t i = 0;
   std::string bytes;
   while (i < piece.size()) {
-    const std::size_t e = pretoken_end(piece, i);
+    const std::size_t e = gpt2_literals ? gpt2_pretoken_end(piece, i) : pretoken_end(piece, i);
     bytes.clear();
     for (std::size_t k = i; k < e; ++k) append_utf8(bytes, piece[k]);
     bpe(bytes, out);
@@ -388,9 +418,10 @@ void Tokenizer::Impl::split_added(std::u32string_view text, int pass, std::vecto
   flush(text.size());
 }
 
-Tokenizer Tokenizer::from_json(std::string_view tokenizer_json) {
+Tokenizer Tokenizer::parse_json(std::string_view tokenizer_json, bool gpt2_literals) {
   const json::Value root = json::parse(tokenizer_json);
   auto impl = std::make_shared<Impl>();
+  impl->gpt2_literals = gpt2_literals;
   const auto table = byte_to_unicode();
   std::unordered_map<char32_t, unsigned char> inverse;
   for (int b = 0; b < 256; ++b) inverse[table[std::size_t(b)]] = static_cast<unsigned char>(b);
@@ -453,6 +484,8 @@ Tokenizer Tokenizer::from_json(std::string_view tokenizer_json) {
   if (added && added->is_array()) {
     for (const json::Value& token : added->items()) {
       const int32_t id = int32_t(token.get("id")->as_int());
+      max_id = std::max(max_id, id);
+      if (gpt2_literals) continue;
       const U32 content = from_utf8(token.get("content")->as_string());
       const bool normalized = token.get("normalized") && token.get("normalized")->as_bool();
       if ((token.get("lstrip") && token.get("lstrip")->as_bool()) ||
@@ -465,13 +498,20 @@ Tokenizer Tokenizer::from_json(std::string_view tokenizer_json) {
       impl->last_chars[pass].insert(content.back());
       impl->added[pass].emplace(content, id);
       impl->added_max_len[pass] = std::max(impl->added_max_len[pass], content.size());
-      max_id = std::max(max_id, id);
     }
   }
   impl->total = std::size_t(max_id + 1);
   Tokenizer out;
   out.impl_ = std::move(impl);
   return out;
+}
+
+Tokenizer Tokenizer::from_json(std::string_view tokenizer_json) {
+  return parse_json(tokenizer_json, false);
+}
+
+Tokenizer Tokenizer::from_gpt2_literals(std::string_view tokenizer_json) {
+  return parse_json(tokenizer_json, true);
 }
 
 Tokenizer Tokenizer::load(const std::string& path) {
@@ -485,7 +525,11 @@ std::size_t Tokenizer::size() const { return impl_ ? impl_->total : 0; }
 std::vector<int32_t> Tokenizer::encode(std::u32string_view text) const {
   std::vector<int32_t> out;
   out.reserve(text.size() / 3 + 4);
-  impl_->split_added(text, 0, out);
+  if (impl_->gpt2_literals) {
+    impl_->pretokenize_bpe(nfc(text), out);
+  } else {
+    impl_->split_added(text, 0, out);
+  }
   return out;
 }
 

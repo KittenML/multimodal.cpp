@@ -137,6 +137,13 @@ assert.ok(setup(other.id, prepared));
 other.pulled_precisions.push("f32");
 assert.ok(!setup(other.id, prepared));
 assert.ok(setup(other.id, {...prepared, available: false}));
+// Speaker labels offer a diarizer that was converted on this computer, and not one that still has to be.
+S.models.set("converted", model("converted", "transcription", 1, {precisions: [{...prepared, prepared: true}]}));
+S.models.set("unconverted", model("unconverted", "transcription", 1, {precisions: [{...prepared, prepared: false}]}));
+S.modelListings = new Map([["", S.models]]);
+const offered = runInNewContext(source.slice(source.indexOf("function diarizers("), source.indexOf("// The downloaded precision that runs here")) + "diarizers", context);
+assert.deepEqual(offered({id: "other", params: {diarizer: {values: ["converted", "unconverted"]}}}).map(m => m.id), ["converted"]);
+S.models.delete("converted"); S.models.delete("unconverted"); delete S.modelListings;
 // Without the default, the page takes the downloaded precision that the server takes for the name alone.
 S.models.set("several", model("several", "speech", 1, {default_precision: "f16", precision: "q8_0", pulled_precisions: ["q4_k", "q8_0"],
   precisions: ["f16", "q4_k", "q8_0"].map(id => ({id, available: true}))}));

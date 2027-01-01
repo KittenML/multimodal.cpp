@@ -37,6 +37,27 @@ mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audi
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_zonos3_irfft_test SOURCES zonos3_irfft_test.cc LABELS cpu)
 mm_add_test(mm_zonos3_limit_test SOURCES zonos3_limit_test.cc LABELS cpu)
+mm_add_test(mm_pokka_numbers_test SOURCES pokka_numbers_test.cc ../models/pokka_mini/english_numbers.cc
+    ../models/kitten_tts/kt2n/src/textplan/unicode.cc ../models/kitten_tts/kt2n/src/textplan/tokenizer.cc
+    ../models/kitten_tts/kt2n/src/core/json.cc LABELS cpu)
+target_include_directories(mm_pokka_numbers_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src/core)
+mm_add_test(mm_pokka_long_text_test SOURCES pokka_long_text_test.cc ../models/pokka_mini/english_numbers.cc
+    ../models/pokka_mini/english_tokens.cc ../models/kitten_tts/kt2n/src/textplan/unicode.cc
+    ../models/kitten_tts/kt2n/src/textplan/tokenizer.cc ../models/kitten_tts/kt2n/src/core/json.cc LABELS cpu)
+target_include_directories(mm_pokka_long_text_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src/core)
+if(TARGET mm_model_pokka_mini)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  set(pokka "${PROJECT_SOURCE_DIR}/models/pokka_mini")
+  set(kt2n "${PROJECT_SOURCE_DIR}/models/kitten_tts/kt2n")
+  mm_add_test(mm_pokka_model_test SOURCES pokka_model_test.cc "${pokka}/english_frontend.cc" "${pokka}/english_numbers.cc"
+    "${pokka}/english_pos.cc" "${pokka}/english_tokens.cc" "${pokka}/flow_graph.cc" "${pokka}/frame_noise.cc"
+    "${pokka}/lm_graph.cc" "${pokka}/synthesis.cc" "${pokka}/vocos_decoder.cc" "${pokka}/vocos_graph.cc"
+    "${pokka}/vocos_istft.cc" "${pokka}/weights.cc" "${kt2n}/src/core/json.cc" "${kt2n}/src/textplan/tokenizer.cc"
+    "${kt2n}/src/textplan/unicode.cc" LIBS mm_core_iface mm_platform mm_gguf_pack ggml::ggml LABELS cpu)
+  target_include_directories(mm_pokka_model_test PRIVATE "${PROJECT_SOURCE_DIR}/models" "${kt2n}/include"
+    "${kt2n}/src/core")
+  set_tests_properties(mm_pokka_model_test PROPERTIES SKIP_RETURN_CODE 77)  # no MM_POKKA_GGUF
+endif()
 # the HIP pool is Linux code: it starts its helpers with pipes and poll
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   mm_add_test(mm_mithi_fe_pool_timeout_test SOURCES mithi_fe_pool_timeout_test.cc ../models/mithi/hip/fe_pool.cc LIBS mm_core_iface LABELS cpu)
@@ -113,6 +134,17 @@ if(TARGET mm_model_nemotron_diar AND (MM_GPU STREQUAL "CUDA" OR APPLE))
   set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+find_package(ggml 1.2 CONFIG QUIET)
+if(ggml_FOUND)
+  # BiRefNet's own op and its direct convolution. The GPU part runs when the ggml and the machine have one.
+  find_package(Threads REQUIRED)
+  mm_add_test(mm_birefnet_sample_test SOURCES birefnet_sample_test.cc ../models/media/birefnet.cc
+    LIBS ggml::ggml Threads::Threads LABELS cpu)
+  if(GGML_BACKEND_DL)  # loadable backends sit in the ggml SDK's bin directory
+    set_property(TEST mm_birefnet_sample_test APPEND PROPERTY ENVIRONMENT "BIREFNET_GGML_DIR=${GGML_LIB_DIR}/../bin")
+  endif()
+endif()
+
 if(MM_SERVER_WITH_REAL_ESRGAN)
   find_package(ggml CONFIG REQUIRED)
   set(real_esrgan_root "${PROJECT_SOURCE_DIR}/models/media")
@@ -127,6 +159,10 @@ endif()
 if(TARGET mm_model_wespeaker)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
+endif()
+
+if(TARGET mm_model_pyannote)
+  mm_add_test(mm_pyannote_test SOURCES pyannote_test.cc ../models/pyannote/cluster.cc LIBS mm_platform LABELS cpu)
 endif()
 
 if(TARGET mm_model_moonshine_asr AND (NOT GGML_BACKEND_DL OR TARGET mm_model_cohere_asr))  # which brings the CPU modules
@@ -353,7 +389,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
     # About 110 s under ThreadSanitizer. Start it first and give it four of ctest's -j slots: beside tests that mostly wait,
-    # it keeps enough of the computer for its ten-second deadlines.
+    # it keeps enough of the computer for its deadlines.
     set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 PROCESSORS 4 COST 300)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")

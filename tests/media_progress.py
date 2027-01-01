@@ -88,7 +88,7 @@ def main(server):
                 assert status == 400 and json.loads(response.read())["error"]["param"] == "n", (body, status)
 
             # A picture may use all that a request may hold. Allow for the 24 MiB JSON body under ThreadSanitizer.
-            status, _, response = post(port, EDITS, timeout=20, prompt="x", steps=1,
+            status, _, response = post(port, EDITS, timeout=60, prompt="x", steps=1,
                                        image=base64.b64encode(bytes(18 << 20)).decode())
             assert status == 200, response.read()
 
