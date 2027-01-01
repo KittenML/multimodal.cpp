@@ -21,6 +21,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -43,6 +44,8 @@ constexpr size_t kMaxBacklog = 30ull * 60 * tinyasr::kRate;  // live audio that 
 constexpr size_t kFrame = 640;                               // a live stream is processed in whole 40 ms frames
 constexpr int kMaxBeam = 16;
 constexpr size_t kMaxContext = 16 * 1024;  // bytes of context text or phrases
+// A recognizer that no recording has used for this long gives its memory back; the last used one stays.
+constexpr auto kKeepRecognizers = std::chrono::seconds(10);
 
 Status invalid(const std::string& what, const char* param) { return Status::Error(MM_ERR_INVALID_REQUEST, what, param); }
 
@@ -523,8 +526,8 @@ class Instance final : public vc::ModelInstance {
     {
       std::lock_guard lock(mutex_);
       for (auto it = idle_.rbegin(); it != idle_.rend(); ++it) {
-        if (&(*it)->engine.model != &model) continue;
-        std::unique_ptr<Runner> runner = std::move(*it);
+        if (&it->runner->engine.model != &model) continue;
+        std::unique_ptr<Runner> runner = std::move(it->runner);
         idle_.erase(std::next(it).base());
         return runner;
       }
@@ -537,9 +540,9 @@ class Instance final : public vc::ModelInstance {
     std::unique_ptr<Runner> dropped;  // freed outside the lock
     {
       std::lock_guard lock(mutex_);
-      idle_.push_back(std::move(runner));
+      idle_.push_back({std::move(runner), std::chrono::steady_clock::now()});
       if (idle_.size() > seats_) {
-        dropped = std::move(idle_.front());
+        dropped = std::move(idle_.front().runner);
         idle_.erase(idle_.begin());
       }
     }
@@ -552,8 +555,8 @@ class Instance final : public vc::ModelInstance {
     {
       std::lock_guard lock(mutex_);
       for (auto it = idle_.begin(); it != idle_.end();) {
-        if ((*it)->file && !packs_.holds((*it)->file.get())) {
-          dropped.push_back(std::move(*it));
+        if (it->runner->file && !packs_.holds(it->runner->file.get())) {
+          dropped.push_back(std::move(it->runner));
           it = idle_.erase(it);
         } else {
           ++it;
@@ -565,6 +568,25 @@ class Instance final : public vc::ModelInstance {
 #ifdef __GLIBC__
     malloc_trim(0);  // else the freed weights stay with the process and the next ones add to them
 #endif
+  }
+
+  // Frees the recognizers idle for kKeepRecognizers. take() reuses the one given back last, so under light traffic the
+  // others grow old even while recordings keep coming; they are at the front, and one is always kept.
+  bool release(std::unique_lock<std::mutex>& lock) {
+    const auto old = std::chrono::steady_clock::now() - kKeepRecognizers;
+    size_t n = 0;
+    while (n + 1 < idle_.size() && idle_[n].since <= old) ++n;
+    if (n == 0) return false;
+    const auto end = idle_.begin() + static_cast<std::ptrdiff_t>(n);
+    std::vector<Idle> extra(std::make_move_iterator(idle_.begin()), std::make_move_iterator(end));
+    idle_.erase(idle_.begin(), end);
+    lock.unlock();
+    extra.clear();  // freeing GPU memory can wait for the card
+#ifdef __GLIBC__
+    malloc_trim(0);  // the driver's host memory for them would otherwise stay with the process
+#endif
+    lock.lock();
+    return true;
   }
 
   // The oldest request a worker can do something for; requests past their deadline count as cancelled.
@@ -583,6 +605,7 @@ class Instance final : public vc::ModelInstance {
       const auto it = next();
       if (it == jobs_.end()) {
         if (stopping_ && jobs_.empty()) return;
+        if (release(lock)) continue;
         ready_.wait_for(lock, std::chrono::milliseconds(200));  // wakes for deadlines of quiet streams
         continue;
       }
@@ -635,9 +658,13 @@ class Instance final : public vc::ModelInstance {
   const std::function<Backend()> make_;
   const Backend first_;  // holds the weights
   const tinyasr::Model model_;
+  struct Idle {
+    std::unique_ptr<Runner> runner;
+    std::chrono::steady_clock::time_point since;  // when it was given back
+  };
   Packs packs_;  // the other files
   const size_t seats_;
-  std::vector<std::unique_ptr<Runner>> idle_;  // under mutex_, the last used at the back
+  std::vector<Idle> idle_;  // under mutex_, the last used at the back
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;
