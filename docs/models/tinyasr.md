@@ -219,8 +219,9 @@ multimodal run tinyasr:q8_0 speech.wav
 | `q4_k` | 52 MiB | 210 MiB | 660 MiB | 5.6% |
 
 - Memory is for one request at a time; it grows with the number of requests served at once.
-- A server keeps the four language files used last, each about 50 MB in `int4` and 260 MB in `f32` (on the graphics card
-  with CUDA and ROCm).
+- A server keeps the file it started with and the four language files used last, and unloads the others. Asked for
+  eleven languages in turn, it stayed under 0.8 GB on the CPU in `int4` and 1.8 GB in `f32`; on an RTX 3060 it used up
+  to 1 GB and 2 GB of the card.
 - The publisher's own runtime made 5.1% word errors on the same sentences with its INT4 pack.
 - On a CPU each request uses one thread unless the server's `threads` option says otherwise.
 - On NVIDIA GPUs `f32` matrix maths uses the card's TF32 mode.
