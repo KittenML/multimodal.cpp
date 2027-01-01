@@ -37,9 +37,11 @@ class MossImage {
  public:
   // stream_text: the text encoder's layers stay in the file and take turns on the device (for cards that cannot hold it
   // beside the transformer).
+  // memory_budget: on an Apple GPU or a CPU, the most the weights and the work may take; the weights that do not fit in it
+  // or in the free memory stay in the file and are read while the model runs (paged_blocks.h). 0 keeps them in memory.
   MossImage(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
             const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend,
-            bool stream_text = false);
+            bool stream_text = false, size_t memory_budget = SIZE_MAX);
   ~MossImage();
   MossImage(const MossImage&) = delete;
   MossImage& operator=(const MossImage&) = delete;

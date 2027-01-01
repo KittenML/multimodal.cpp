@@ -4,6 +4,7 @@
 
 #include "cpu_gemm.h"
 #include "minimax_h3_weights.h"
+#include "paged_blocks.h"
 #include "parallel_load.h"
 #include "radeon.h"
 #include "registered_memory.h"
@@ -21,6 +22,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <span>
@@ -35,6 +37,23 @@ constexpr float kNormEpsilon = 1e-5f;
 using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
 using Axes = std::array<ggml_tensor*, 3>;
+
+inline Buffer allocate_weight_buffer(ggml_backend* backend, std::span<ggml_tensor* const> tensors) {
+  auto* type = ggml_backend_get_default_buffer_type(backend);
+  size_t bytes = 0;
+  for (auto* tensor : tensors) {
+    tensor->buffer = nullptr;
+    tensor->data = nullptr;
+    bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(type, tensor), ggml_backend_buft_get_alignment(type));
+  }
+  Buffer buffer(ggml_backend_buft_alloc_buffer(type, bytes), &ggml_backend_buffer_free);
+  if (!buffer) return buffer;
+  ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  auto places = ggml_tallocr_new(buffer.get());
+  for (auto* tensor : tensors)
+    if (ggml_tallocr_alloc(&places, tensor) != GGML_STATUS_SUCCESS) throw std::runtime_error("layer layout failed");
+  return buffer;
+}
 
 inline Context context(size_t tensors) {
   Context result(ggml_init({tensors * ggml_tensor_overhead() + ggml_graph_overhead_custom(16384, false), nullptr, true}),
@@ -65,8 +84,10 @@ class Weights {
 
  public:
   // true: drop the file pages once uploaded
-  Weights(const std::filesystem::path& file, ggml_backend* backend)
-      : file_(std::make_shared<MiniMaxH3Weights>(file, true)), tensors_(context(2048)), backend_(backend) {}
+  // shared: map the file shared, which paged() needs on an Apple GPU.
+  Weights(const std::filesystem::path& file, ggml_backend* backend, bool shared = false)
+      : file_(std::make_shared<MiniMaxH3Weights>(file, true, nullptr, std::function<bool(std::string_view)>{}, shared)),
+        tensors_(context(2048)), backend_(backend) {}
   // A second set of tensors from a file that `other` already mapped: an iPhone app has no address space for two mappings.
   Weights(const Weights& other, ggml_backend* backend) : file_(other.file_), tensors_(context(2048)), backend_(backend) {}
 
@@ -135,18 +156,8 @@ class Weights {
   // A buffer of their own for some of the listed tensors, filled from the file. Null when the card has no room. The
   // page-locked staging stays for the next call, until unstage(): allocating it for every layer is slow.
   Buffer load_own(std::span<ggml_tensor* const> some) {
-    auto* type = ggml_backend_get_default_buffer_type(backend_);
-    size_t bytes = 0;
-    for (auto* tensor : some) {
-      tensor->buffer = nullptr, tensor->data = nullptr;
-      bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(type, tensor), ggml_backend_buft_get_alignment(type));
-    }
-    Buffer card(ggml_backend_buft_alloc_buffer(type, bytes), &ggml_backend_buffer_free);
+    auto card = allocate_weight_buffer(backend_, some);
     if (!card) return card;
-    ggml_backend_buffer_set_usage(card.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    auto places = ggml_tallocr_new(card.get());
-    for (auto* tensor : some)
-      if (ggml_tallocr_alloc(&places, tensor) != GGML_STATUS_SUCCESS) throw std::runtime_error("layer layout failed");
     std::vector<Upload> uploads;
     for (const auto& upload : pending_)
       if (std::find(some.begin(), some.end(), upload.tensor) != some.end()) uploads.push_back(upload);
@@ -164,6 +175,25 @@ class Weights {
       tensor->data = const_cast<uint8_t*>(source->data);
     }
     pending_.clear();
+  }
+
+  // The declared tensors of transformer blocks, for PagedBlocks (paged_blocks.h), which owns their memory from here on:
+  // block_of gives a tensor's block, or -1. load() then takes the others.
+  std::vector<std::vector<PagedTensor>> paged(const std::function<int(const ggml_tensor*)>& block_of) {
+    std::vector<std::vector<PagedTensor>> blocks;
+    std::vector<Upload> others;
+    for (const auto& upload : pending_) {
+      const int block = block_of(upload.tensor);
+      if (block < 0) {
+        others.push_back(upload);
+        continue;
+      }
+      if (upload.at || upload.item) throw std::logic_error("cannot read a changed tensor from the file");
+      if (size_t(block) >= blocks.size()) blocks.resize(size_t(block) + 1);
+      blocks[size_t(block)].push_back({upload.tensor, upload.source->data, upload.source->bytes, {}});
+    }
+    pending_ = std::move(others);
+    return blocks;
   }
 
   // Declared tensors that stay out of the device: upload() copies one from the mapped file into a tensor there.

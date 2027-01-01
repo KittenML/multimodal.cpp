@@ -31,6 +31,14 @@ bool stream_text(const json& config, const json& options, ggml_backend* backend)
   return free < needed;
 }
 
+// What the weights and the work may take on an Apple GPU or a CPU: "offload" "none" keeps every weight in memory, a size
+// bounds them, and otherwise the free memory does.
+size_t memory_budget(const json& options) {
+  const auto offload = parse_offload(options);
+  if (offload.mode == Offload::Mode::none) return 0;
+  return offload.mode == Offload::Mode::budget ? size_t(offload.budget_mib) << 20 : SIZE_MAX;
+}
+
 class MossImageBackend final : public Backend {
  public:
   MossImageBackend(const std::string& name, const json& config)
@@ -38,7 +46,7 @@ class MossImageBackend final : public Backend {
         device_(options_.value("device", "CUDA0")), backend_(open_device(device_, options_.value("threads", 6), "MOSS-Image")),
         runtime_(config.at("assets").at("diffusion").get<std::string>(), config.at("assets").at("text").get<std::string>(),
                  config.at("assets").at("tokenizer").get<std::string>(), config.at("assets").at("vae").get<std::string>(),
-                 backend_.get(), stream_text(config, options_, backend_.get())),
+                 backend_.get(), stream_text(config, options_, backend_.get()), memory_budget(options_)),
         queue_([this] { cancelled_.store(true); }) {
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = validate(defaults_)) throw std::invalid_argument(error.message);

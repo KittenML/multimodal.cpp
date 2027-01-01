@@ -23,10 +23,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace vc::media {
 namespace {
@@ -229,11 +236,65 @@ struct TextLayer {
   bool delta() const { return in_qkv != nullptr; }
 };
 
+// An iPhone may have room for the working layer while rejecting a mapping of the whole encoder.
+class FileEncoderWeights {
+ public:
+  FileEncoderWeights(const std::filesystem::path& path, ggml_backend* backend)
+      : data_(path, std::ios::binary), records_(read_gguf_records(path)), tensors_(dit::context(2048)), backend_(backend) {
+    if (!data_) throw std::runtime_error("could not open the MOSS-Image text encoder");
+  }
+
+  const GgufRecord& source(const std::string& name) const { return records_.at(name); }
+
+  ggml_tensor* at(const std::string& name) {
+    const auto& weight = source(name);
+    auto* tensor = weight.dimensions == 1 ? ggml_new_tensor_1d(tensors_.get(), weight.type, weight.shape[0])
+                                         : ggml_new_tensor_2d(tensors_.get(), weight.type, weight.shape[0], weight.shape[1]);
+    if (ggml_nbytes(tensor) != weight.bytes) throw std::runtime_error("invalid MOSS-Image encoder weight " + name);
+    ggml_set_name(tensor, name.c_str());
+    uploads_.emplace(tensor, &weight);
+    return tensor;
+  }
+
+  void read(const GgufRecord& weight, size_t offset, void* destination, size_t bytes) {
+    if (offset > weight.bytes || bytes > weight.bytes - offset)
+      throw std::runtime_error("invalid MOSS-Image encoder read");
+    data_.clear();
+    data_.seekg(std::streamoff(weight.offset + offset));
+    if (!data_.read(static_cast<char*>(destination), std::streamsize(bytes)))
+      throw std::runtime_error("could not read a MOSS-Image text encoder tensor");
+  }
+
+  Buffer load_own(std::span<ggml_tensor* const> tensors) {
+    auto buffer = dit::allocate_weight_buffer(backend_, tensors);
+    if (!buffer) return buffer;
+    for (auto* tensor : tensors) {
+      const auto& weight = *uploads_.at(tensor);
+      const size_t chunk = std::min(dit::kStaging, weight.bytes);
+      if (staging_.size() < chunk) staging_.resize(chunk);
+      for (size_t offset = 0; offset < weight.bytes; offset += chunk) {
+        const size_t bytes = std::min(chunk, weight.bytes - offset);
+        read(weight, offset, staging_.data(), bytes);
+        ggml_backend_tensor_set(tensor, staging_.data(), offset, bytes);
+      }
+    }
+    return buffer;
+  }
+
+ private:
+  std::ifstream data_;
+  std::map<std::string, GgufRecord, std::less<>> records_;
+  Context tensors_;
+  ggml_backend* backend_;
+  std::unordered_map<const ggml_tensor*, const GgufRecord*> uploads_;
+  std::vector<uint8_t> staging_;
+};
+
 struct TextEncoder {
   std::array<TextLayer, kTextLayers> layers;
   ggml_tensor* final_norm = nullptr;
 
-  void declare(dit::Weights& w) {
+  void declare(auto& w) {
     for (int i = 0; i < kTextLayers; ++i) {
       TextLayer& l = layers[i];
       const auto p = "layers." + std::to_string(i) + ".";
@@ -383,6 +444,8 @@ struct MossImage::Impl {
   ggml_backend* backend;
   bool gpu, stream_text, fused = false;
   std::optional<dit::Weights> text_weights, weights;
+  std::unique_ptr<FileEncoderWeights> encoder_file;
+  std::unique_ptr<PagedBlocks> pager, text_pager;  // when the weights do not fit; destroyed before the weights
   std::optional<FluxImage3Vae> vae;
   std::unique_ptr<QwenImageTokenizer> tokenizer;
   TextEncoder encoder;
@@ -409,20 +472,37 @@ struct MossImage::Impl {
       throw std::runtime_error("MOSS-Image graph execution failed");
   }
 
+  Buffer load_text_layer(std::span<ggml_tensor* const> tensors) {
+    return encoder_file ? encoder_file->load_own(tensors) : text_weights->load_own(tensors);
+  }
+
   std::vector<float> encode(const std::vector<int32_t>& ids, const std::function<void()>& cancel) {
     const int64_t tokens = int64_t(ids.size());
     if (!tokens) throw std::invalid_argument("MOSS-Image needs at least one token");
-    const auto& embedding = text_weights->source("embed_tokens.weight");
-    if (embedding.type != GGML_TYPE_BF16 && embedding.type != GGML_TYPE_F32)
+    const std::string embedding_name = "embed_tokens.weight";
+    const auto* file_embedding = encoder_file ? &encoder_file->source(embedding_name) : nullptr;
+    const auto* mapped_embedding = text_weights ? &text_weights->source(embedding_name) : nullptr;
+    const auto type = file_embedding ? file_embedding->type : mapped_embedding->type;
+    const auto& shape = file_embedding ? file_embedding->shape : mapped_embedding->shape;
+    if ((type != GGML_TYPE_BF16 && type != GGML_TYPE_F32) || shape[0] != kText)
       throw std::runtime_error("unexpected MOSS-Image embedding type");
     std::vector<float> embedded(size_t(tokens * kText));
+    alignas(64) std::array<ggml_bf16_t, kText> bf16_row;
     for (int64_t i = 0; i < tokens; ++i) {
-      if (ids[i] < 0 || ids[i] >= embedding.shape[1]) throw std::invalid_argument("token outside the vocabulary");
-      const auto* row = embedding.data + size_t(ids[i]) * kText * ggml_type_size(embedding.type);
-      if (embedding.type == GGML_TYPE_BF16)
-        ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t*>(row), &embedded[size_t(i * kText)], kText);
-      else
-        std::memcpy(&embedded[size_t(i * kText)], row, kText * sizeof(float));
+      if (ids[i] < 0 || ids[i] >= shape[1]) throw std::invalid_argument("token outside the vocabulary");
+      const size_t bytes = kText * ggml_type_size(type);
+      const size_t offset = size_t(ids[i]) * bytes;
+      auto* output = &embedded[size_t(i * kText)];
+      const auto* mapped = mapped_embedding ? mapped_embedding->data + offset : nullptr;
+      if (type == GGML_TYPE_BF16) {
+        if (file_embedding) encoder_file->read(*file_embedding, offset, bf16_row.data(), bytes);
+        const auto* row = file_embedding ? bf16_row.data() : reinterpret_cast<const ggml_bf16_t*>(mapped);
+        ggml_bf16_to_fp32_row(row, output, kText);
+      } else if (file_embedding) {
+        encoder_file->read(*file_embedding, offset, output, bytes);
+      } else {
+        std::memcpy(output, mapped, bytes);
+      }
     }
     auto data = dit::context(8);
     auto* hidden = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kText, tokens);
@@ -449,7 +529,7 @@ struct MossImage::Impl {
       const TextLayer& l = encoder.layers[i];
       Buffer own(nullptr, &ggml_backend_buffer_free);
       if (stream_text) {
-        own = text_weights->load_own(l.tensors);
+        own = load_text_layer(l.tensors);
         if (!own) throw std::runtime_error("a MOSS-Image encoder layer does not fit on the device");
       }
       auto c = operations_context();
@@ -463,7 +543,8 @@ struct MossImage::Impl {
       auto* graph = ggml_new_graph_custom(c.get(), kNodes, false);
       ggml_build_forward_expand(graph, ggml_cpy(c.get(), h, hidden));
       run(graph);
-      compute(graph);
+      if (text_pager) text_pager->compute(graph);
+      else compute(graph);
       ggml_backend_synchronize(backend);
     }
     return read(hidden);
@@ -553,7 +634,8 @@ struct MossImage::Impl {
         set(table, both.data());
       }
     }
-    compute(graph);
+    if (pager) pager->compute(graph);
+    else compute(graph);
     return read(out);
   }
 
@@ -592,15 +674,32 @@ struct MossImage::Impl {
 
 MossImage::MossImage(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
                      const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend,
-                     bool stream_text)
+                     bool stream_text, size_t memory_budget)
     : impl_(std::make_unique<Impl>()) {
   auto& m = *impl_;
   m.backend = backend;
   m.gpu = !is_cpu_backend(backend);
   m.stream_text = stream_text && m.gpu;
   m.tokenizer = std::make_unique<QwenImageTokenizer>(tokenizer);
-  m.weights.emplace(transformer, backend);
+  const bool can_page = memory_budget && shares_memory(backend) && PagedBlocks::supported(backend);
+  m.weights.emplace(transformer, backend, can_page);
   m.transformer.declare(*m.weights);
+  // Apple GPUs and CPUs: when the weights do not fit beside the work (about 5 GiB at 1024 x 1024), the transformer's
+  // blocks stay in the file, and on a CPU the text encoder's layers too (on a GPU they are streamed already).
+  bool short_of_memory = false;
+  if (can_page) {
+    uintmax_t needed = (uintmax_t(5) << 30) + std::filesystem::file_size(transformer);
+    if (!m.stream_text) needed += std::filesystem::file_size(text_encoder);
+    short_of_memory = needed > std::min<uintmax_t>(memory_budget, free_shared_memory(backend));
+  }
+  if (short_of_memory) {
+    std::fprintf(stderr, "note: memory is short for MOSS-Image: its weights are read from the file while it runs, which "
+                         "is slower\n");
+    m.pager = std::make_unique<PagedBlocks>(backend, m.weights->paged([](const ggml_tensor* tensor) {
+      const std::string_view name = ggml_get_name(tensor);
+      return name.starts_with("layers.") ? std::atoi(name.data() + 7) : -1;
+    }));
+  }
   m.weights->load();
   {
     // The fused kernels are the CUDA ops of tools/ggml_cuda_dit_ops.patch. The CPU backend reports any custom op as
@@ -613,14 +712,29 @@ MossImage::MossImage(const std::filesystem::path& transformer, const std::filesy
               ggml_backend_supports_op(backend, dit_op(probe.get(), "ggml_internal_dit_modnorm", GGML_TYPE_BF16,
                                                           {kHead, 1, 1}, {row, vector, vector}));
   }
-  m.text_weights.emplace(text_encoder, backend);
-  m.encoder.declare(*m.text_weights);
+#if defined(__APPLE__) && TARGET_OS_IOS
+  if (m.stream_text) m.encoder_file = std::make_unique<FileEncoderWeights>(text_encoder, backend);
+#endif
+  if (m.encoder_file) {
+    m.encoder.declare(*m.encoder_file);
+  } else {
+    m.text_weights.emplace(text_encoder, backend);
+    m.encoder.declare(*m.text_weights);
+  }
   m.final_norm = m.encoder.final_norm;
   if (m.stream_text) {  // only the last norm stays on the device; each layer is copied in while it runs
     std::array<ggml_tensor*, 1> last{m.final_norm};
-    m.final_buffer = m.text_weights->load_own(last);
+    m.final_buffer = m.load_text_layer(last);
     if (!m.final_buffer) throw std::runtime_error("the MOSS-Image text encoder does not fit on the device");
   } else {
+    if (short_of_memory && !m.gpu)
+      m.text_pager = std::make_unique<PagedBlocks>(backend, m.text_weights->paged([&m](const ggml_tensor* tensor) {
+        for (size_t i = 0; i < m.encoder.layers.size(); ++i) {
+          const auto& layer = m.encoder.layers[i].tensors;
+          if (std::find(layer.begin(), layer.end(), tensor) != layer.end()) return int(i);
+        }
+        return -1;
+      }));
     m.text_weights->load();
   }
   {
