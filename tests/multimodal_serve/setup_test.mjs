@@ -103,7 +103,7 @@ console.log("PASS the processor threads that this browser asks for");
   const button = {setAttribute() {}};
   const {drawTarget, hardwareMenu} = runInNewContext(cut("function targetInfo()", "async function selectHardware") + "({drawTarget, hardwareMenu})", {
     S, t, esc: text => text, $: () => button, inCloud: () => false, precisionOf: () => p, placeOf: m => m.device,
-    changingDevice: () => false, PICTURES: {}, jobOf: id => id, active: () => false, setupLabel: () => "Unavailable",
+    changingDevice: () => false, PICTURES: {}, jobOf: id => id, active: () => false, blocked: p => !p.available, setupLabel: () => "Unavailable",
     gpuNote: () => "", deviceName: id => id,
   });
   drawTarget();
@@ -118,6 +118,8 @@ console.log("PASS the processor threads that this browser asks for");
   S.computer = {device: {id: "cpu", name: "Processor"}};
   m.device = "cpu";
   m.devices = ["cpu"];
+  p.available = true;
+  p.missing_runner = false;
   drawTarget();
   assert.equal(button.textContent, "CPU");
   assert.match(hardwareMenu(), /data-hardware="cpu"/);
