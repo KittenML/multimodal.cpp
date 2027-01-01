@@ -729,6 +729,7 @@ struct Graph {
   std::deque<Norm> norms{};
   std::deque<Edges> edges{};
   std::vector<float>* half_workspace = nullptr;
+  bool channel_pad = false;
 
   ggml_tensor* input(std::vector<float> v, int64_t a, int64_t b = 1, int64_t d = 1) {
     ggml_tensor* t = ggml_new_tensor_3d(c, GGML_TYPE_F32, a, b, d);
@@ -1116,7 +1117,13 @@ struct Graph {
     const int64_t t = x->ne[1];
     for (int s = 0; s < cfg.n_stacks; ++s) {
       const int64_t dim = cfg.dim[s], cd = x->ne[0], ds = cfg.ds[s];
-      if (dim > cd) x = ggml_concat(c, x, zeros(dim - cd, t), 0);
+      if (dim > cd) {
+        if (channel_pad && x->type == GGML_TYPE_F32) {
+          x = ggml_pad(c, x, static_cast<int>(dim - cd), 0, 0, 0);
+        } else {
+          x = ggml_concat(c, x, zeros(dim - cd, t), 0);
+        }
+      }
       if (dim < cd) x = channels(x, 0, dim);
       const int64_t left = state ? cfg.left / ds : 0;
       std::vector<bool> masked(static_cast<size_t>(left), false);
@@ -1647,6 +1654,9 @@ Encoded Encoder::run(const float* feats, int t, int lang, EncoderState* st, bool
   Graph g{ctx.get(), graph, w_, cpu, api == "CUDA" || api == "ROCm", {}, {}};
 #if defined(__APPLE__) && TARGET_OS_OSX
   if (cpu) g.half_workspace = &half_workspace_;
+#if defined(__aarch64__)
+  g.channel_pad = cpu && !cfg.zap && w_.precision == "int4";
+#endif
 #endif
   ggml_context* c = ctx.get();
 
