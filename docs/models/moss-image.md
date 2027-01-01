@@ -12,7 +12,7 @@ It is [OpenMOSS-Team/MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-I
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Text to image | NVIDIA GPUs with 48 GB, an AMD GPU with 24 GB, x86-64 and ARM64 CPUs on Linux, x86-64 CPUs on Windows, and an Apple M6 Mac with 16 GB (`q4_k` and `q8_0` with Metal, `q4_k` on its CPU) |
+| Text to image | NVIDIA GPUs with 48 GB, an AMD GPU with 24 GB, x86-64 and ARM64 CPUs on Linux, x86-64 CPUs on Windows, and an Apple M6 Mac with 16 GB (`q4_k` and `q8_0`, with Metal or on its CPU) |
 
 ## Run it
 

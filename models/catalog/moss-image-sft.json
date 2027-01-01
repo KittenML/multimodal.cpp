@@ -422,6 +422,7 @@
       "cpu_platforms": [
         "linux-x86_64",
         "linux-arm64",
+        "darwin-arm64",
         "windows"
       ],
       "cpu_memory_by_platform": {
@@ -436,6 +437,12 @@
           "memory_gb_source": "measured",
           "memory_gb_scope": "host RSS, 512x512",
           "minimum_gb": 12.8
+        },
+        "darwin-arm64": {
+          "memory_gb": 13.0,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "physical footprint, 512x512",
+          "minimum_gb": 13.0
         }
       }
     },
