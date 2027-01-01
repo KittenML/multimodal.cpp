@@ -197,7 +197,8 @@ bool cached(const Precision& precision, const fs::path& files_dir, SeenFiles& se
 std::string pull_hint(const Model& model, const Precision& precision, const Device& device) {
   if (!precision.convert_command.empty()) return precision.convert_command;
   return "run multimodal pull " + model.id + ":" + precision.tag + " --device " + device.backend +
-         (precision.text_encoder.empty() ? "" : " --text-encoder " + precision.text_encoder);
+         (precision.text_encoder.empty() ? "" : " --text-encoder " + precision.text_encoder) +
+         (precision.voice.empty() ? "" : " --voice " + precision.voice);
 }
 
 class RunnerPool {
@@ -208,6 +209,7 @@ class RunnerPool {
  private:
   struct Slot {
     std::string id, device;  // model:precision, and the device that this copy of it is on
+    std::string voice;
     fs::path weights;  // a file chosen from the server's addons directory
     std::string offload;  // what a request chose instead of the server's own
     int threads = 0;      // and its CPU threads
@@ -311,6 +313,7 @@ class RunnerPool {
     }
     slot.id = id;
     slot.device = device.name;
+    slot.voice = precision.voice;
     if (!open(slot, lease->talk, alone) || !next(slot, lease->talk, slot.waiters.end())) {
       if (waiting_ >= queue_limit_) overloaded();
       lease->waiter = slot.waiters.emplace(slot.waiters.end(), lease->talk);
@@ -396,8 +399,10 @@ class RunnerPool {
         lock.lock();
         check_open();
       }
-      // A device holds one copy of a precision: an idle one with another text encoder, offload or thread count makes way.
-      unload_idle(lock, [&](const Slot& other) { return other.id == slot.id && other.device == slot.device; });
+      // Make room for a new configuration of this voice on the same device.
+      unload_idle(lock, [&](const Slot& other) {
+        return other.id == slot.id && other.device == slot.device && other.voice == slot.voice;
+      });
       check_open();
       // A precision without a figure counts as the size of its files.
       double estimate = memory_gb(precision, device.backend);
@@ -612,6 +617,7 @@ class RunnerPool {
       json entry = {{"id", slot.id}, {"object", "model"}, {"device", slot.device},
                     {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
                     {"state", state}};
+      if (!slot.voice.empty()) entry["voice"] = slot.voice;
       if (!slot.weights.empty()) entry["weights"] = utf8(slot.weights.filename());
       if (!slot.offload.empty()) entry["offload"] = slot.offload;
       if (slot.threads) entry["threads"] = slot.threads;
@@ -4348,6 +4354,17 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     bool copies = only && !voice_fields(*only).audio.empty();
     for (const auto* model : catalog.all()) {
       if (model->kind != "speech" || (only ? model != only : !allowed.empty() && !allowed.contains(model->id))) continue;
+      if (!only && model->manifest.contains("voice_catalog")) {
+        for (const auto& [tag, precision] : model->precisions) {
+          if (is_pulled(*model, precision, seen)) {
+            names.insert("amy");
+            names.insert("default");
+          }
+          for (const auto& [voice, pack] : precision.voice_packs)
+            if (is_pulled(*model, *pack, seen)) names.insert(voice);
+        }
+        continue;
+      }
       // A named model can be inspected before download. Without a selector, combine installed packs only.
       const auto tags = only ? std::vector{tag} : pulled_precisions(*model, {}, seen);
       if (tags.empty()) continue;

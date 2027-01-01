@@ -1220,9 +1220,14 @@ namespace {
 std::string refused(const Model& model, const Param& param, const json& value, const Precision* precision,
                     std::string_view backend) {
   if (param.name == "language" && precision && !precision->voice.empty()) {
-    auto language = param_on(param, backend);
-    language.values = {param_default(param, backend, precision).get<std::string>()};
-    return validate_param(model, language, value, precision);
+    const auto expected = param_default(param, backend, precision);
+    if (expected.is_string()) {
+      auto language = param_on(param, backend);
+      const auto code = expected.get<std::string>();
+      language.values = {code};
+      if (const auto region = code.find('-'); region != code.npos) language.values.push_back(code.substr(0, region));
+      return validate_param(model, language, value, precision);
+    }
   }
   auto error = validate_param(model, param_on(param, backend), value, precision);
   // The engine for this hardware may be the only one that refuses it.

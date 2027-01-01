@@ -153,7 +153,7 @@ async function checkSanoSpeech(chosen, lines, device, expectedRate, signal) {
   const {voices} = await (await api("/v1/audio/voices?" + query, {signal})).json();
   const plan = sanoSpeechPlan(Array.isArray(voices) ? voices : [], chosen, lines, device);
   if (plan.error) throw sanoSpeechProblem(plan);
-  if (plan.rate !== expectedRate) throw sanoSpeechProblem({error: "rate", voice: chosen});
+  if (expectedRate != null && plan.rate !== expectedRate) throw sanoSpeechProblem({error: "rate", voice: chosen});
   return plan;
 }
 let sanoInventory = null, sanoInventoryVersion = 0;
@@ -1519,7 +1519,7 @@ async function remakeLine(take, line, signal) {
   const m = await manifest(take.model);
   if (!line.voice && take.ref && !sameSound(take)) throw Error(lostSound(take));
   const voice = line.voice || take.set.voice || take.lineEdit.params.voice;
-  if (m.id === "sano") await checkSanoSpeech(voice, [], take.device || sanoDevice(), take.rate, signal);
+  if (m.id === "sano") await checkSanoSpeech(voice, [], take.device || sanoDevice(), null, signal);
   const copies = voice && refRole(m) && !builtIn(m, voice);
   if (copies) await checkSavedVoices(m, [voice], signal);
   let set = take.lineEdit.params;

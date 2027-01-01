@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import random
 import re
 import shutil
@@ -718,7 +719,8 @@ def sano_catalog(router):
     catalog = voices("sano:f32")
     assert catalog.keys() == {voice["id"] for voice in manifest["voice_catalog"]} and catalog == voices("sano-amy")
     assert (catalog["amy"]["status"], catalog["amy"]["pulled"], catalog["amy"]["license"]) == ("available", True, "GPL-3.0")
-    assert catalog["hfc"]["status"] == "available" and not catalog["hfc"]["pulled"]
+    hfc_supported = sys.platform.startswith("linux") and platform.machine() == "x86_64"
+    assert catalog["hfc"]["status"] == ("available" if hfc_supported else "pending") and not catalog["hfc"]["pulled"]
     assert catalog["kristin"]["status"] == "pending" and catalog["kristin"]["blocker"]
     assert catalog["heart-nano-s"]["canonical_id"] == "heart-nano" and not catalog["heart-nano-s"]["pulled"]
     assert catalog["cs-nano"]["license"] == "CC0"
@@ -731,6 +733,10 @@ def sano_catalog(router):
         ):
             error = expect_error(router.request(route, body), 400)
             assert (error["code"], error["param"]) == (code, "voice"), (route, error)
+    if not hfc_supported:
+        error = expect_error(router.request(pull, {"model": "sano", "voice": "hfc"}), 400)
+        assert error["code"] == "voice_device_unavailable" and not router.mirror.ranges
+        return
     request = {"model": "sano", "prompt": "hello", "params": {"voice": "HFC"}}
     missing = expect_error(router.request(generate, request), 503)
     assert missing["code"] == "model_not_pulled" and "--voice hfc" in missing["hint"], missing
