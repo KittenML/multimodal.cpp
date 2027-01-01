@@ -1,0 +1,627 @@
+# Audio.cpp Linux x86-64 CPU ggml. Waiting workers give up their CPUs under contention.
+# The backend keeps workers across direct and planned graphs that have no caller-supplied pool.
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index d30ccb3..aa71061 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -189,6 +189,12 @@ static int sched_yield (void) {
+ #include <pthread.h>
+ #include <stdatomic.h>
+ #include <sched.h>
++#if defined(__linux__)
++#include <fcntl.h>
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++#endif
+ #if defined(__FreeBSD__)
+ #include <pthread_np.h>
+ #endif
+@@ -478,6 +484,14 @@ typedef pthread_mutex_t    ggml_mutex_t;
+ #endif
+ 
+ // Threadpool def
++// kitten: how many threads a barrier still waits for, by the CPU where each was last seen; for the barriers with an even
++// and an odd number, because a thread that passed one barrier may already wait at the next
++struct ggml_due {
++    atomic_int GGML_CACHE_ALIGN n[2];
++};
++
++#define GGML_DUE_CPUS 1024
++
+ struct ggml_threadpool {
+     ggml_mutex_t mutex;       // mutex for cond.var
+     ggml_cond_t  cond;        // cond.var for waiting for new work
+@@ -486,9 +500,14 @@ struct ggml_threadpool {
+     struct ggml_cplan  * cplan;
+
+     // synchronization primitives
+-    atomic_int n_graph;       // updated when there is work to be done (i.e each graph) holds graph and active thread counts.
++    atomic_uint n_graph;       // updated when there is work to be done (i.e each graph) holds graph and active thread counts.
+     atomic_int GGML_CACHE_ALIGN n_barrier;
+     atomic_int GGML_CACHE_ALIGN n_barrier_passed;
++    atomic_int n_barrier_asleep; // kitten: threads that sleep in ggml_barrier
++    atomic_int lost;             // kitten: see ggml_waited
++    atomic_int lost_at;
++    atomic_int busy;
++    struct ggml_due due[GGML_DUE_CPUS]; // kitten: see ggml_keep_looking
+     atomic_int GGML_CACHE_ALIGN current_chunk; // currently processing chunk during Mat_Mul, shared between all the threads.
+ 
+     // these are atomic as an annotation for thread-sanitizer
+@@ -508,12 +527,16 @@ struct ggml_threadpool {
+ struct ggml_compute_state {
+ #ifndef GGML_USE_OPENMP
+     ggml_thread_t thrd;
+-    int  last_graph;
++    unsigned last_graph;
+     bool pending;
+ #endif
+     bool cpumask[GGML_MAX_N_THREADS];
+     struct ggml_threadpool * threadpool;
+     int ith;
++#ifndef GGML_USE_OPENMP
++    int due_cpu;     // kitten: where ggml_set_due has counted this thread (-1 = nowhere)
++    int due_barrier;
++#endif
+ };
+ 
+ // Helpers for polling loops
+@@ -544,6 +567,206 @@ static inline void ggml_thread_cpu_relax(void) {
+ static inline void ggml_thread_cpu_relax(void) {;}
+ #endif
+ 
++// kitten: how a thread waits for the others. It looks again and again, which is fastest while each thread has a CPU of its
++// own. With more threads than CPUs in the process, the thread it waits for may need this CPU: it gives it up with
++// sched_yield, and sleeps after GGML_CROWDED_US. Once the pool has lost GGML_LOST_US by waiting for late threads, as
++// beside other busy programs, it sleeps instead: at once if a thread it waits for was last seen on its CPU, else after
++// GGML_LOOK_US. The pool goes back to looking when 1/GGML_LOST_SHARE of the time that has passed makes up for the loss.
++// Beside other programs a crowded pool sleeps at once: sched_yield would give them the CPU for a whole turn.
++#ifndef GGML_USE_OPENMP
++#define GGML_LOOK_US     1000 // one clock tick: a woken thread can wait that long for a CPU, so to sleep sooner does not pay
++#define GGML_LOST_US    10000 // no short visit of another program takes this long. A group that sleeps for one can wake with
++                              // two threads on one CPU and another CPU empty. It is also the longest look.
++#define GGML_LOST_SHARE    20 // so 5% of the time goes to looking: only then does the system see such a pair and move one
++
++#define GGML_CROWDED_US   100 // a crowded thread yields its CPU this long before it sleeps
++static atomic_int ggml_working;  // threads of the graphs that are computed now, by all pools of the process
++static int ggml_cpus = 1 << 30;  // CPUs the process may use
++static atomic_int ggml_outside;  // computing threads of the other processes of this user, see ggml_share_tell
++
++// kitten: several processes can compute at once, as with a runner per model. Each tells the others how many threads it
++// computes with by a read lock of that many bytes on /dev/null, among the offsets set aside for its user. The kernel drops
++// the lock when the process ends, however it ends: nothing to create, to clean up or to go stale.
++#if defined(__linux__) && defined(__LP64__) && defined(F_OFD_SETLK)
++#define GGML_SHARE_MAX   1024 // the longest lock, and so the offsets one process has to itself
++#define GGML_SHARE_LOCKS   64 // at most this many questions about locks in one count
++#define GGML_OUTSIDE_US  1000 // how old the count of the others may get
++static int ggml_share_fd = -1;
++static off_t ggml_share_user; // where the offsets of this user begin
++static off_t ggml_share_own;  // and those of this process
++static atomic_int ggml_share_held; // length of our lock, -1 while ggml_share_mutex holder changes it
++static pthread_mutex_t ggml_share_mutex = PTHREAD_MUTEX_INITIALIZER;
++static atomic_int ggml_outside_at;
++
++static void ggml_share_init(void) {
++    ggml_share_fd   = open("/dev/null", O_RDONLY | O_CLOEXEC);
++    ggml_share_user = (off_t) (getuid() & 0x7fffffff) << 32;
++    ggml_share_own  = ggml_share_user + (off_t) (getpid() & 0x3fffff) * GGML_SHARE_MAX;
++}
++
++// Makes our lock as long as the number of threads that compute now. A graph that starts while the lock is that long
++// already, as graphs one after another do, costs one comparison and never waits for the mutex.
++static void ggml_share_tell(void) {
++    if (ggml_share_fd < 0 || atomic_load_explicit(&ggml_working, memory_order_seq_cst) ==
++                             atomic_load_explicit(&ggml_share_held, memory_order_seq_cst)) {
++        return;
++    }
++    pthread_mutex_lock(&ggml_share_mutex);
++    int held = atomic_load_explicit(&ggml_share_held, memory_order_relaxed);
++    // Before the count is read: a graph that starts after that sees -1 and comes here after us.
++    atomic_store_explicit(&ggml_share_held, -1, memory_order_seq_cst);
++    const int n = MIN(atomic_load_explicit(&ggml_working, memory_order_seq_cst), GGML_SHARE_MAX);
++    if (n != held) {
++        struct flock lock = {0};
++        lock.l_type   = n > held ? F_RDLCK : F_UNLCK;
++        lock.l_whence = SEEK_SET;
++        lock.l_start  = ggml_share_own + MIN(n, held);
++        lock.l_len    = MAX(n, held) - MIN(n, held);
++        if (fcntl(ggml_share_fd, F_OFD_SETLK, &lock) == 0) {
++            held = n;
++        }
++    }
++    atomic_store_explicit(&ggml_share_held, held, memory_order_seq_cst);
++    pthread_mutex_unlock(&ggml_share_mutex);
++}
++
++// The sum of the lengths of others' locks in [start, end). The system names one lock that stands in the way of a write
++// lock there, so the parts before and after it are asked about again.
++static int ggml_share_count(off_t start, off_t end, int * questions) {
++    if (start >= end || (*questions)-- <= 0) {
++        return 0;
++    }
++    struct flock lock = {0};
++    lock.l_type   = F_WRLCK;
++    lock.l_whence = SEEK_SET;
++    lock.l_start  = start;
++    lock.l_len    = end - start;
++    if (fcntl(ggml_share_fd, F_OFD_GETLK, &lock) != 0 || lock.l_type == F_UNLCK ||
++        lock.l_len <= 0 || lock.l_len > GGML_SHARE_MAX) { // none, or not one of ours
++        return 0;
++    }
++    return (int) lock.l_len + ggml_share_count(start, lock.l_start, questions) +
++        ggml_share_count(lock.l_start + lock.l_len, end, questions);
++}
++
++// Counts the threads of the others again, if the count is old.
++static void ggml_share_look(unsigned now) {
++    int at = atomic_load_explicit(&ggml_outside_at, memory_order_relaxed);
++    if (ggml_share_fd < 0 || now - (unsigned) at < GGML_OUTSIDE_US ||
++        !atomic_compare_exchange_strong_explicit(&ggml_outside_at, &at, (int) now, memory_order_relaxed, memory_order_relaxed)) {
++        return;
++    }
++    int questions = GGML_SHARE_LOCKS;
++    const int n = ggml_share_count(ggml_share_user, ggml_share_user + ((off_t) 1 << 32), &questions);
++    atomic_store_explicit(&ggml_outside, n, memory_order_relaxed);
++}
++#else
++static void ggml_share_init(void) {}
++static void ggml_share_tell(void) {}
++static void ggml_share_look(unsigned now) { UNUSED(now); }
++#endif
++
++// The CPU this thread runs on, or -1 where the system does not tell.
++static inline int ggml_current_cpu(void) {
++#if defined(_WIN32)
++    PROCESSOR_NUMBER cpu;
++    GetCurrentProcessorNumberEx(&cpu);
++    return (cpu.Group * 64 + cpu.Number) % GGML_DUE_CPUS;
++#elif defined(__APPLE__)
++    size_t cpu = 0;
++    return pthread_cpu_number_np(&cpu) == 0 ? (int) (cpu % GGML_DUE_CPUS) : -1;
++#elif defined(__linux__)
++    const int cpu = sched_getcpu();
++    return cpu < 0 ? -1 : cpu % GGML_DUE_CPUS;
++#else
++    return -1;
++#endif
++}
++
++#if defined(_MSC_VER)
++static __declspec(thread) struct ggml_compute_state * ggml_self; // the place of this thread in the pool it computes for
++#else
++static _Thread_local struct ggml_compute_state * ggml_self;
++#endif
++
++// Notes on which CPU this thread is, and that the next barrier to wait for it is the one with this number.
++static void ggml_set_due(struct ggml_compute_state * state, int barrier) {
++    if (!atomic_load_explicit(&state->threadpool->busy, memory_order_relaxed)) {
++        return;
++    }
++    struct ggml_due * due = state->threadpool->due;
++    const int cpu = ggml_current_cpu();
++    if (state->due_cpu >= 0) {
++        atomic_fetch_add_explicit(&due[state->due_cpu].n[state->due_barrier & 1], -1, memory_order_relaxed);
++    }
++    if (cpu >= 0) {
++        atomic_fetch_add_explicit(&due[cpu].n[barrier & 1], 1, memory_order_relaxed);
++    }
++    state->due_cpu     = cpu;
++    state->due_barrier = barrier;
++}
++
++// The time the pool has lost, in microseconds. The clock goes round after 71 minutes, which does no harm here.
++static int ggml_lost(struct ggml_threadpool * tp, unsigned now) {
++    const unsigned gone = now - (unsigned) atomic_load_explicit(&tp->lost_at, memory_order_relaxed);
++    return MAX(0, atomic_load_explicit(&tp->lost, memory_order_relaxed) - (int) (gone / GGML_LOST_SHARE));
++}
++
++// The wait at a barrier has ended for the thread that came first: what it took over GGML_LOOK_US is lost.
++static void ggml_waited(struct ggml_threadpool * tp, unsigned since) {
++    const unsigned now = (unsigned) ggml_time_us();
++    if (now - since > GGML_LOOK_US) {
++        const int lost = MIN(ggml_lost(tp, now) + (int) MIN(now - since - GGML_LOOK_US, GGML_LOST_US), GGML_LOST_US);
++        atomic_store_explicit(&tp->lost, lost, memory_order_relaxed);
++        atomic_store_explicit(&tp->lost_at, (int) now, memory_order_relaxed);
++        if (lost == GGML_LOST_US) {
++            atomic_store_explicit(&tp->busy, 1, memory_order_relaxed);
++        }
++    }
++}
++
++// One look of a thread that waits for the others to reach this barrier. False: sleep now.
++// more: the threads of its pool, when they wait for the next graph and ggml_working does not count them
++static bool ggml_keep_looking(const struct ggml_compute_state * state, int barrier, int more, int look, unsigned * since) {
++    const bool crowded = look >= 32 && atomic_load_explicit(&ggml_working, memory_order_relaxed) +
++        atomic_load_explicit(&ggml_outside, memory_order_relaxed) + more > ggml_cpus;
++    if (!crowded) {
++        ggml_thread_cpu_relax();
++        if (look % 512 != 32) { // most waits are over before the first check
++            return true;
++        }
++    }
++    const unsigned now = (unsigned) ggml_time_us();
++    if (look == 32) {
++        *since = now;
++    }
++    ggml_share_look(now);
++    struct ggml_threadpool * tp = state->threadpool;
++    if (atomic_load_explicit(&tp->busy, memory_order_relaxed) && ggml_lost(tp, now) == 0) {
++        atomic_store_explicit(&tp->busy, 0, memory_order_relaxed);
++    }
++    const bool busy = atomic_load_explicit(&tp->busy, memory_order_relaxed);
++    if (crowded) {
++        if (busy) {
++            return false;
++        }
++        sched_yield();
++        return now - *since < GGML_CROWDED_US;
++    }
++    if (!busy) {
++        return now - *since < GGML_LOST_US;
++    }
++    const int cpu = ggml_current_cpu();
++    if (cpu >= 0) {
++        const int self = state->due_cpu == cpu && state->due_barrier == barrier;
++        if (atomic_load_explicit(&tp->due[cpu].n[barrier & 1], memory_order_relaxed) > self) {
++            return false;
++        }
++    }
++    return now - *since < GGML_LOOK_US;
++}
++#endif
++
+ //
+ // NUMA support
+ //
+@@ -579,16 +802,48 @@ struct ggml_state {
+ 
+ static struct ggml_state g_state = {0};
+ 
+-void ggml_barrier(struct ggml_threadpool * tp) {
++#ifndef GGML_USE_OPENMP
++// Sleeps until n_barrier_passed is no longer passed. One futex call wakes all sleepers, and they need no mutex to go on:
++// woken together with one, they would fall asleep again, one after the other.
++static void ggml_barrier_sleep(struct ggml_threadpool * tp, int passed) {
++#if defined(__linux__)
++    while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_seq_cst) == passed) {
++        syscall(SYS_futex, &tp->n_barrier_passed, FUTEX_WAIT_PRIVATE, passed, NULL, NULL, 0);
++    }
++#else
++    ggml_mutex_lock_shared(&tp->mutex);
++    while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_seq_cst) == passed) {
++        ggml_cond_wait(&tp->cond, &tp->mutex);
++    }
++    ggml_mutex_unlock_shared(&tp->mutex);
++#endif
++}
++
++static void ggml_barrier_wake(struct ggml_threadpool * tp) {
++#if defined(__linux__)
++    syscall(SYS_futex, &tp->n_barrier_passed, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
++#else
++    ggml_mutex_lock(&tp->mutex);
++    ggml_cond_broadcast(&tp->cond);
++    ggml_mutex_unlock(&tp->mutex);
++#endif
++}
++#endif
++
++// leaving: at the last barrier of a graph, its number of threads, else 0
++static void ggml_barrier_leaving(struct ggml_threadpool * tp, int leaving) {
+     int n_threads = atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
+     if (n_threads == 1) {
+         return;
+     }
+ 
+ #ifdef GGML_USE_OPENMP
++    UNUSED(leaving);
+     #pragma omp barrier
+ #else
+     int n_passed = atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed);
++    const int next = (int) ((unsigned) n_passed + 1); // the count goes round
++    struct ggml_compute_state * self = ggml_self;
+ 
+     // enter barrier (full seq-cst fence)
+     int n_barrier = atomic_fetch_add_explicit(&tp->n_barrier, 1, memory_order_seq_cst);
+@@ -596,15 +851,35 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+     if (n_barrier == (n_threads - 1)) {
+         // last thread
+         atomic_store_explicit(&tp->n_barrier, 0, memory_order_relaxed);
++        if (leaving) {
++            atomic_fetch_add_explicit(&ggml_working, -leaving, memory_order_relaxed);
++        }
+ 
+         // exit barrier (full seq-cst fence)
+         atomic_fetch_add_explicit(&tp->n_barrier_passed, 1, memory_order_seq_cst);
++        // before it wakes the others: a woken thread can take the CPU of this one at once, and must then know it
++        ggml_set_due(self, next);
++        if (atomic_load_explicit(&tp->n_barrier_asleep, memory_order_seq_cst)) {
++            ggml_barrier_wake(tp);
++        }
+         return;
+     }
+ 
+     // wait for other threads
+-    while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
+-        ggml_thread_cpu_relax();
++    ggml_set_due(self, next);
++    unsigned since = 0;
++    int look = 0;
++    for (; atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed; look++) {
++        if (ggml_keep_looking(self, n_passed, 0, look, &since)) {
++            continue;
++        }
++        // The last thread adds to n_barrier_passed before it reads n_barrier_asleep, so one of the two sees the other.
++        atomic_fetch_add_explicit(&tp->n_barrier_asleep, 1, memory_order_seq_cst);
++        ggml_barrier_sleep(tp, n_passed);
++        atomic_fetch_add_explicit(&tp->n_barrier_asleep, -1, memory_order_seq_cst); // Visual Studio has no fetch_sub here
++    }
++    if (n_barrier == 0 && look > 32) {
++        ggml_waited(tp, since);
+     }
+ 
+     // exit barrier (full seq-cst fence)
+@@ -617,6 +892,10 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+ #endif
+ }
+ 
++void ggml_barrier(struct ggml_threadpool * tp) {
++    ggml_barrier_leaving(tp, 0);
++}
++
+ void ggml_threadpool_chunk_set(struct ggml_threadpool * tp, int value) {
+     atomic_store_explicit(&tp->current_chunk, value, memory_order_relaxed);
+ }
+@@ -2913,6 +3192,7 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
+ 
+     ggml_mutex_destroy(&threadpool->mutex);
+     ggml_cond_destroy(&threadpool->cond);
++    ggml_share_tell(); // kitten: the threads of this pool may have ended without going to sleep
+ #endif // GGML_USE_OPENMP
+ 
+     const size_t workers_size = sizeof(struct ggml_compute_state) * n_threads;
+@@ -3262,6 +3542,12 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     set_numa_thread_affinity(state->ith);
+ #endif
+ 
++#ifndef GGML_USE_OPENMP
++    struct ggml_compute_state * outer = ggml_self; // of a graph that an operation of another graph computes
++    ggml_self = state;
++    ggml_set_due(state, atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed));
++#endif
++
+     struct ggml_compute_params params = {
+         /*.ith        =*/ state->ith,
+         /*.nth        =*/ atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK,
+@@ -3274,7 +3560,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ #ifdef GGML_USE_OPENMP
+     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p\n", state->ith, (const void *)cplan);
+ #else
+-    GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
++    GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %u\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+
+     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
+@@ -3312,10 +3598,13 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+ #ifdef GGML_USE_OPENMP
+     GGML_PRINT_DEBUG("thread #%d compute-done cplan %p\n", state->ith, (const void *)cplan);
+ #else
+-    GGML_PRINT_DEBUG("thread #%d compute-done cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
++    GGML_PRINT_DEBUG("thread #%d compute-done cplan %p last-graph %u\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+ 
+-    ggml_barrier(state->threadpool);
++    ggml_barrier_leaving(state->threadpool, params.nth);
++#ifndef GGML_USE_OPENMP
++    ggml_self = outer;
++#endif
+ 
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+     ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
+@@ -3334,10 +3623,14 @@ static inline bool ggml_graph_compute_thread_ready(struct ggml_compute_state * s
+     if (state->pending || threadpool->stop || threadpool->pause) { return true; }
+
+     // check for new graph/work
+-    int n_graph   = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed);
++    const unsigned n_graph = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed);
+     int n_threads = n_graph & GGML_THREADPOOL_N_THREADS_MASK;
+     if (n_graph != state->last_graph) {
+         state->pending    = (state->ith < n_threads);
++        if (!state->pending && state->due_cpu >= 0) { // kitten: no barrier of this graph waits for the thread
++            atomic_fetch_add_explicit(&threadpool->due[state->due_cpu].n[state->due_barrier & 1], -1, memory_order_relaxed);
++            state->due_cpu = -1;
++        }
+         state->last_graph = n_graph;
+         return true;
+     }
+@@ -3359,13 +3652,14 @@ static inline void ggml_graph_compute_thread_sync(struct ggml_compute_state * st
+ static inline bool ggml_graph_compute_poll_for_work(struct ggml_compute_state * state) {
+     struct ggml_threadpool * threadpool = state->threadpool;
+ 
+-    // This seems to make 0 ... 100 a decent range for polling level across modern processors.
+-    // Perhaps, we can adjust it dynamically based on load and things.
+-    const uint64_t n_rounds = 1024UL * 128 * threadpool->poll;
+-
+-    for (uint64_t i=0; !ggml_graph_compute_thread_ready(state) && i < n_rounds; i++) {
+-        // No new work. Keep polling.
+-        ggml_thread_cpu_relax();
++    // kitten: the same way to wait as in ggml_barrier. The next barrier is that of the thread that starts the graph.
++    const int barrier = atomic_load_explicit(&threadpool->n_barrier_passed, memory_order_relaxed);
++    unsigned since = 0;
++    for (int look = 0; !ggml_graph_compute_thread_ready(state) && threadpool->poll; look++) {
++        const int pool = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
++        if (!ggml_keep_looking(state, barrier, pool, look, &since)) {
++            break;
++        }
+     }
+ 
+     return state->pending;
+@@ -3379,6 +3673,9 @@ static inline bool ggml_graph_compute_check_for_work(struct ggml_compute_state *
+         return state->pending;
+     }
+ 
++    if (state->ith == 1) {
++        ggml_share_tell(); // kitten: no lock while no graph is computed; one thread of the pool sees to that
++    }
+     ggml_mutex_lock_shared(&threadpool->mutex);
+     while (!ggml_graph_compute_thread_ready(state)) {
+         // No new work. Wait for the signal.
+@@ -3435,10 +3732,12 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
+     ggml_mutex_lock(&threadpool->mutex);
+
+     // Update the number of active threads and the graph count
+-    int n_graph = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed) >> GGML_THREADPOOL_N_THREADS_BITS;
+-    n_graph = ((n_graph + 1) << GGML_THREADPOOL_N_THREADS_BITS) | (n_threads & GGML_THREADPOOL_N_THREADS_MASK);
++    const unsigned generation = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed) >> GGML_THREADPOOL_N_THREADS_BITS;
++    // The packed generation wraps; workers only compare it for equality.
++    const unsigned n_graph = ((generation + 1U) << GGML_THREADPOOL_N_THREADS_BITS) |
++        ((unsigned) n_threads & GGML_THREADPOOL_N_THREADS_MASK);
+
+-    GGML_PRINT_DEBUG("compute-kickoff: n_threads %d n_graph %d\n", n_threads, n_graph);
++    GGML_PRINT_DEBUG("compute-kickoff: n_threads %d n_graph %u\n", n_threads, n_graph);
+
+     // Indicate the graph is ready to be processed
+     // We need the full seq-cst fence here because of the polling threads (used in thread_sync)
+@@ -3475,6 +3774,11 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+         threadpool->n_graph          = 0;
+         threadpool->n_barrier        = 0;
+         threadpool->n_barrier_passed = 0;
++        threadpool->n_barrier_asleep = 0;
++        threadpool->lost             = 0;
++        threadpool->lost_at          = 0;
++        threadpool->busy             = 0;
++        memset(threadpool->due, 0, sizeof(threadpool->due));
+         threadpool->current_chunk    = 0;
+         threadpool->stop             = false;
+         threadpool->pause            = tpp->paused;
+@@ -3494,6 +3798,9 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+     for (int j = 0; j < tpp->n_threads; j++) {
+         workers[j].threadpool = threadpool;
+         workers[j].ith        = j;
++#ifndef GGML_USE_OPENMP
++        workers[j].due_cpu    = -1;
++#endif
+     }
+ 
+     threadpool->workers = workers;
+@@ -3597,6 +3904,12 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+         n_threads = threadpool->n_threads;
+     }
+ 
++    if (n_threads > 1) {
++        atomic_fetch_add_explicit(&ggml_working, n_threads, memory_order_seq_cst);
++        ggml_share_tell();
++        ggml_share_look((unsigned) ggml_time_us());
++    }
++
+     // Kick all threads to start the new graph
+     ggml_graph_compute_kickoff(threadpool, n_threads);
+ 
+@@ -4012,6 +4325,15 @@ void ggml_cpu_init(void) {
+     static bool is_first_call = true;
+ 
+     if (is_first_call) {
++#if !defined(GGML_USE_OPENMP) && defined(__gnu_linux__)
++        cpu_set_t cpus; // kitten: see ggml_keep_looking
++        if (sched_getaffinity(0, sizeof(cpus), &cpus) == 0) {
++            ggml_cpus = CPU_COUNT(&cpus);
++        }
++#endif
++#ifndef GGML_USE_OPENMP
++        ggml_share_init();
++#endif
+         // initialize GELU, Quick GELU, SILU and EXP F32 tables
+         {
+             const uint64_t t_start = ggml_time_us(); UNUSED(t_start);
+diff --git a/src/ggml-cpu/ggml-cpu.cpp b/src/ggml-cpu/ggml-cpu.cpp
+index c251c6b..5fa9e12 100644
+--- a/src/ggml-cpu/ggml-cpu.cpp
++++ b/src/ggml-cpu/ggml-cpu.cpp
+@@ -100,6 +100,11 @@ struct ggml_backend_cpu_context {
+     int                 n_threads;
+     ggml_threadpool_t   threadpool;
+ 
++#ifndef GGML_USE_OPENMP
++    ggml_threadpool_t   own_pool;    // kitten: threads kept from graph to graph when the caller gives no threadpool
++    int                 own_threads;
++#endif
++
+     uint8_t *           work_data;
+     size_t              work_size;
+ 
+@@ -117,6 +122,9 @@ static const char * ggml_backend_cpu_get_name(ggml_backend_t backend) {
+ 
+ static void ggml_backend_cpu_free(ggml_backend_t backend) {
+     struct ggml_backend_cpu_context * cpu_ctx = (struct ggml_backend_cpu_context *)backend->context;
++#ifndef GGML_USE_OPENMP
++    ggml_threadpool_free(cpu_ctx->own_pool);
++#endif
+     delete[] cpu_ctx->work_data;
+     delete cpu_ctx;
+     delete backend;
+@@ -159,10 +167,33 @@ static void ggml_backend_cpu_graph_plan_free(ggml_backend_t backend, ggml_backen
+     GGML_UNUSED(backend);
+ }
+ 
++#ifndef GGML_USE_OPENMP
++// kitten: without OpenMP, ggml_graph_compute starts and ends its threads for every graph given no threadpool, which
++// costs a decoder that computes a small graph per token, and a pool that new does not know yet that the computer is busy.
++// Keep them in the backend instead, which like its work buffer serves one thread at a time.
++static void ggml_backend_cpu_keep_threads(struct ggml_backend_cpu_context * cpu_ctx, struct ggml_cplan * cplan) {
++    if (cplan->threadpool != NULL || cplan->n_threads <= 1) {
++        return;
++    }
++    if (cpu_ctx->own_threads < cplan->n_threads) {
++        ggml_threadpool_free(cpu_ctx->own_pool);
++        struct ggml_threadpool_params params = ggml_threadpool_params_default(cplan->n_threads);
++        cpu_ctx->own_pool    = ggml_threadpool_new(&params);
++        cpu_ctx->own_threads = cpu_ctx->own_pool ? cplan->n_threads : 0;
++    }
++    cplan->threadpool = cpu_ctx->own_pool;
++}
++#endif
++
+ static enum ggml_status ggml_backend_cpu_graph_plan_compute(ggml_backend_t backend, ggml_backend_graph_plan_t plan) {
+     struct ggml_backend_plan_cpu * cpu_plan = (struct ggml_backend_plan_cpu *)plan;
+ 
+-    return ggml_graph_compute(&cpu_plan->cgraph, &cpu_plan->cplan);
++    struct ggml_cplan cplan = cpu_plan->cplan; // kitten: the plan keeps no pointer to the pool, which can be replaced
++#ifndef GGML_USE_OPENMP
++    ggml_backend_cpu_keep_threads((struct ggml_backend_cpu_context *)backend->context, &cplan);
++#endif
++
++    return ggml_graph_compute(&cpu_plan->cgraph, &cplan);
+ 
+     GGML_UNUSED(backend);
+ }
+@@ -187,6 +218,10 @@ static enum ggml_status ggml_backend_cpu_graph_compute(ggml_backend_t backend, s
+     cplan.abort_callback_data = cpu_ctx->abort_callback_data;
+     cplan.use_ref             = cpu_ctx->use_ref;
+ 
++#ifndef GGML_USE_OPENMP
++    ggml_backend_cpu_keep_threads(cpu_ctx, &cplan);
++#endif
++
+     return ggml_graph_compute(cgraph, &cplan);
+ }
+ 
+@@ -225,6 +260,10 @@ ggml_backend_t ggml_backend_cpu_init(void) {
+ 
+     ctx->n_threads           = GGML_DEFAULT_N_THREADS;
+     ctx->threadpool          = NULL;
++#ifndef GGML_USE_OPENMP
++    ctx->own_pool            = NULL;
++    ctx->own_threads         = 0;
++#endif
+     ctx->work_data           = NULL;
+     ctx->work_size           = 0;
+     ctx->abort_callback      = NULL;
+@@ -728,6 +767,8 @@ static ggml_backend_feature * ggml_backend_cpu_get_features(ggml_backend_reg_t r
+     #endif
+     #ifdef GGML_USE_OPENMP
+         features.push_back({ "OPENMP", "1" });
++    #else
++        features.push_back({ "KEPT_THREADS", "1" }); // kitten: the backend keeps its threads between graphs
+     #endif
+     #ifdef GGML_USE_CPU_KLEIDIAI
+         features.push_back({ "KLEIDIAI", "1" });
