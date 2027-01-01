@@ -1601,7 +1601,8 @@ void HttpSession::deliver_headers(const json& h) {
                                       "response_format " + format_ + " needs FFmpeg, which failed; install it on the server or use wav"),
                       false);
   }
-  begin_stream(ctype_);
+  // The WAV header needs the final sample count, and no audio is sent before it is ready.
+  if (encode_ != "wav" || sse_) begin_stream(ctype_);
 }
 
 bool HttpSession::start_encoder(const json& h) {
@@ -1938,6 +1939,7 @@ void HttpSession::deliver_done(int status, json info) {
   }
   // Failure.
   if (status == MM_ERR_CANCELLED && closed_) return;
+  if (encode_ == "wav") std::exchange(wav_pcm_, {});
   stop_encoder(true);
   fail_after_done(status, info);
 }

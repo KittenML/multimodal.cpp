@@ -52,6 +52,12 @@ def main(server):
                 except OSError:
                     time.sleep(0.1)
             hello, bye = post(port, "Hello."), post(port, "Bye now.")
+            # Even stream=true buffers a complete WAV. If the engine fails after PCM, send its JSON error.
+            for stream in (False, True):
+                wav = post(port, "Hello.", response_format="wav", stream=stream)
+                assert wav[:4] == b"RIFF" and wav[44:] == hello, stream
+                failed = post(port, "break after this sound", status=400, response_format="wav", stream=stream)
+                assert "raise max_new_tokens" in json.loads(failed)["error"]["message"], failed
             other = post(port, "Bye now.", voice="beta")
             assert other != bye, "the stub's voices differ"
             assert hello != bye and any(hello), "the stub makes sound"
