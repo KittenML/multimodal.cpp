@@ -1,14 +1,16 @@
 diff --git a/include/engine/models/omnivoice/noise_order.h b/include/engine/models/omnivoice/noise_order.h
 new file mode 100644
-index 0000000..05f9772
+index 0000000..b3cc0f8
 --- /dev/null
 +++ b/include/engine/models/omnivoice/noise_order.h
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,19 @@
 +#pragma once
 +
 +#include <algorithm>
 +#include <cstddef>
 +#include <vector>
++
++#include "vc/portable_random.h"  // generator.cpp draws its uniforms with it
 +
 +namespace engine::models::omnivoice {
 +
@@ -22,7 +24,7 @@ index 0000000..05f9772
 +
 +}  // namespace engine::models::omnivoice
 diff --git a/src/models/omnivoice/generator.cpp b/src/models/omnivoice/generator.cpp
-index 14f2ab8..1958c2c 100644
+index 14f2ab8..93fa503 100644
 --- a/src/models/omnivoice/generator.cpp
 +++ b/src/models/omnivoice/generator.cpp
 @@ -1,4 +1,5 @@
@@ -31,6 +33,17 @@ index 14f2ab8..1958c2c 100644
  
  #include "engine/framework/assets/tensor_source.h"
  #include "engine/framework/debug/profiler.h"
+@@ -1657,8 +1658,8 @@ void log_softmax_into(const float * values, int64_t count, std::vector<float> &
+ }
+ 
+ float uniform_open01(std::mt19937 & rng) {
+-    static std::uniform_real_distribution<float> dist(1.0e-6F, 1.0F - 1.0e-6F);
+-    return dist(rng);
++    // std::uniform_real_distribution rounds another way with MSVC, and a seed gave other audio on Windows.
++    return vc::uniform_float(rng, 1.0e-6F, 1.0F - 1.0e-6F);
+ }
+ 
+ float gumbel_sample_scalar(float logit, float temperature, std::mt19937 & rng) {
 @@ -2403,24 +2404,8 @@ std::vector<OmniVoiceGeneratedAudioTokens> OmniVoiceQwen3DiffusionRuntime::gener
                  if (fill_counts[item] <= 0 || options[item].class_temperature != 0.0F) {
                      continue;

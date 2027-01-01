@@ -1186,6 +1186,7 @@ def package(args):
                              ("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),
                              ("birefnet", ROOT / "packaging" / "licenses" / "birefnet.txt"),
                              ("eigen", ROOT / "packaging" / "licenses" / "eigen.txt"),
+                             ("arm-optimized-routines", ROOT / "packaging" / "licenses" / "arm-optimized-routines.txt"),
                              ("cpp-httplib", ROOT / "models" / "sano" / "hip" / "third_party" / "httplib" / "LICENSE")):
             (stage / "share" / "licenses" / name).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(notice, stage / "share" / "licenses" / name / "LICENSE")

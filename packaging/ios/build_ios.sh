@@ -146,6 +146,8 @@ ggml-tts)
     git -C "$S/audio" apply "$repo/models/ggml_tts/sdk-$p.patch"
     if [[ $p == streaming ]]; then audio_callback=ON; fi
   done
+  mkdir -p "$S/audio/include/vc"  # sdk-omnivoice-thread-order.patch includes it
+  cp "$repo/core/include/vc/portable_random.h" "$S/audio/include/vc/"
   git -C "$S/audio" apply --ignore-whitespace --whitespace=nowarn -C1 --directory=external/ggml \
     "$repo/tools/ggml_metal_on_demand_single.patch"  # compile the Metal kernels a graph uses, not all of them
   # Kokoro only (its framework builds its own ggml copy): serial Metal dispatch, less peak memory on long text.

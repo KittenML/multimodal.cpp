@@ -1,0 +1,2 @@
+{"id":"kite","task":"t2v","prompt":"A red paper kite with a long ribbon tail sways in a deep blue sky above a wide grassy field, documentary footage, natural colours","width":768,"height":448,"num_frames":49,"fps":24,"steps":20,"guidance_scale":5,"audio":false}
+{"id":"boat","task":"t2v","prompt":"A blue fishing boat sways at its mooring in a quiet harbour, documentary footage, natural colours","width":768,"height":448,"num_frames":49,"fps":24,"steps":20,"guidance_scale":5,"audio":false}

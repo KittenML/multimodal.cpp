@@ -113,6 +113,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Quantized packs
 
+If you request a precision explicitly, JSON transcriptions include it in `effective.model`.
+
 Add `:q8_0` or `:q4_k` to either model ID for a smaller pack.
 
 CLI:

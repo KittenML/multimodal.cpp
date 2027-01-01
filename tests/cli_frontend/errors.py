@@ -322,6 +322,22 @@ def main(executable, published_catalog=None, backend="cpu"):
                                 "it is converted from its original weights on a computer and runs there: "
                                 "see multimodal show minimax-h3-image"))
             check_errors(executable, env, phone_cases)
+
+            # A desktop Metal precision says where it works and keeps the phone's alternatives.
+            desktop_metal = path / "desktop-metal-catalog"
+            desktop_metal.mkdir()
+            clone = manifest("chatterbox-turbo-clone")
+            clone_f32 = clone["precisions"]["f32"]
+            clone_f32["backends"].append("metal")
+            clone_f32.setdefault("backend_platforms", {})["metal"] = ["darwin-arm64"]
+            (desktop_metal / "chatterbox-turbo-clone.json").write_text(json.dumps(clone), encoding="utf-8")
+            check_errors(executable, {**env, "MULTIMODAL_CATALOG_DIR": str(desktop_metal)}, [
+                (command + ["--device", "iphone"], 2,
+                 "chatterbox-turbo-clone:f32 requires Metal on macOS (Apple silicon) (selected iPhone Metal)",
+                 "available here: q8_0 (default), q4_k")
+                for command in (["pull", "chatterbox-turbo-clone:f32"],
+                                ["run", "chatterbox-turbo-clone:f32", "Hello"])
+            ])
             assert not (path / "models").exists(), "a model refused on the iPhone touched the model cache"
             # The Qwen3-TTS runner renders at speed 1.0 only, so the catalog offers no speed and the CLI refuses it
             # before loading the model, on every platform.

@@ -15,6 +15,7 @@
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include "ggml_cpu_backend.h"
+#include "vc/portable_random.h"
 
 #include <algorithm>
 #include <array>
@@ -634,7 +635,7 @@ FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width
   std::vector<float> generated_noise;
   if (fixed_noise.empty()) {
     std::mt19937_64 random(seed);
-    std::normal_distribution<float> normal;
+    vc::NormalDistribution normal;
     generated_noise.resize(noise_count);
     for (auto& value : generated_noise) value = ggml_bf16_to_fp32(ggml_fp32_to_bf16(normal(random)));
     fixed_noise = generated_noise;

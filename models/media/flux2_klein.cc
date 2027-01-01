@@ -15,6 +15,7 @@
 #include "parallel_load.h"
 #include "qwen_image_21.h"
 #include "registered_memory.h"
+#include "vc/portable_random.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -1106,7 +1107,7 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
   auto noise = std::async(std::launch::async, [&] {
     if (!request.noise.empty()) return std::vector<float>(request.noise.begin(), request.noise.end());
     std::mt19937_64 random(request.seed);
-    std::normal_distribution<float> normal;
+    vc::NormalDistribution normal;
     std::vector<float> drawn(noise_count);
     for (auto& value : drawn) value = to_bfloat16(normal(random));
     return drawn;

@@ -13,7 +13,7 @@ int main() {
   };
   std::seed_seq sequence{417u, 0u};
   std::mt19937 random(sequence);
-  std::normal_distribution<float> gaussian;
+  vc::NormalDistribution gaussian;
   std::vector<float> seeded(64);
   for (auto& sample : seeded) sample = gaussian(random);
   const bool ok = draw({}) == seeded && draw(first) != seeded && draw(first) != draw(second) && draw(first) == draw(first);
