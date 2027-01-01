@@ -24,6 +24,7 @@ Open a model for its chart and exact numbers on every device.
 | [Qwen3-TTS CustomVoice](benchmarks/qwen3-tts-customvoice.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 9950X | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [Qwen3-TTS 1.7B Base](benchmarks/qwen3-tts-1-7b-base.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7900X | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [Qwen3-TTS 1.7B VoiceDesign](benchmarks/qwen3-tts-1-7b-voicedesign.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7900X | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
+| [Qwen3-TTS 1.7B CustomVoice](benchmarks/qwen3-tts-1-7b-customvoice.md) | L4 | – | – | – | – |
 | [BreezeTTS 2](benchmarks/breezetts-2.md) | RTX 4090 | RX 7900 XTX | EPYC 7713 | M4 Mac GPU, M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [ZONOS3-Mini](benchmarks/zonos3-mini.md) | RTX 4090, RTX 3060 | RX 7900 XTX | EPYC 7763, GB10 Arm | M6 Mac CPU, M6 Mac GPU | – |
 | [VoxCPM2](benchmarks/voxcpm2.md) | RTX 4090 | RX 7900 XTX | EPYC 7B13 | – | – |
@@ -58,6 +59,7 @@ Open a model for its chart and exact numbers on every device.
 | [Whisper small](benchmarks/whisper-small.md) | RTX 4090 | RX 7900 XTX | EPYC | M6 Mac CPU, M6 Mac GPU | – |
 | [Whisper base](benchmarks/whisper-base.md) | RTX 4090 | RX 7900 XTX | EPYC | M6 Mac CPU, M6 Mac GPU | – |
 | [Qwen3-ASR 0.6B](benchmarks/qwen3-asr-0-6b.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25 Ultra, iPhone 17 Pro, Galaxy S25 |
+| [Qwen3-ForcedAligner 0.6B](benchmarks/qwen3-forced-aligner-0-6b.md) | – | – | – | – | – |
 | [Parakeet TDT 0.6B v3](benchmarks/parakeet-tdt-0-6b-v3.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro, iPhone 17 Pro Max |
 | [Nemotron 3.5 ASR](benchmarks/nemotron-3-5-asr.md) | RTX 4090 | RX 7900 XTX | EPYC 9V74, Ryzen 9 7950X3D, Ryzen 9 9950X | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 | [IndicConformer 600M](benchmarks/indicconformer-600m.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
@@ -128,6 +130,7 @@ Open a model for its chart and exact numbers on every device.
 - **Setup**: every engine in a row runs the same model with the same input on the same device model, at the precision shown.
 - **Quality**: we transcribe speech back and compare transcripts, embeddings, speaker labels, images and clips with a reference. An engine that failed the check has no number, unless every engine compared with it failed. The precision shown is that of the model weights; an engine may run parts in lower precision if its output passes the same check.
 - **Time to finish**: one request from one user. p95 for speech, transcription, sound, speaker embedding and diarization; median or p95 for images and video, always the same for every engine in a row.
+- **Real-time factor (RTF)**: total processing time divided by total audio or video duration for the same requests. Below 1 is faster than real time.
 - **Peak memory**: graphics memory on NVIDIA and AMD, the app's memory elsewhere. Apple rows marked footprint / resident give physical footprint, which can leave out mapped model files, and peak resident memory. Rows marked footprint / with model files give footprint plus the model files held in memory as the second number: used for Mac GPU rows where resident misses memory that only the GPU reads. A lead counts only where both numbers agree, and the memory image never shows more than the less favourable of the two.
 - **Real-time users**: the most users served at once while audio and video finish faster than they play, and images within 30 seconds. 2+ means 2 or more, <8 fewer than 8, 0 not even one.
 - **Cold start**: from starting the server to the first image or clip.
