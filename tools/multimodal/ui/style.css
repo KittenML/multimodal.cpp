@@ -131,6 +131,18 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .io #settings summary i:is(:lang(es),:lang(ar))::after{content:" " attr(data-advanced)}
 #left.over .ref{background:var(--press);color:var(--ink)}
 .box{flex:none}
+/* The microphone button of a text box sits in its lower corner. */
+.dictated{position:relative}.dictated:has(>textarea[hidden]){display:none}
+.dictated textarea{padding-inline-end:46px!important} /* the padding of each text box names all sides */
+.mic-type{position:absolute;inset-inline-end:5px;bottom:5px;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;color:var(--dim)}
+.mic-type:hover{background:var(--press);color:var(--ink)}
+.mic-type[aria-pressed=true]{background:var(--bad);color:var(--card)}
+.mic-type .i{width:18px;height:18px}
+@media(pointer:coarse){.mic-type{width:44px;height:44px;inset-inline-end:1px;bottom:1px}.dictated textarea{padding-inline-end:50px!important}}
+.play .box>.dictated:has(>textarea:not([hidden])){display:flex;flex-direction:column;flex:1 0 auto}
+.dictation{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 0;color:var(--dim);font-size:13px}
+.dictation .chip{min-height:32px;font-size:12px}
+.dictation time{font-variant-numeric:tabular-nums}
 #text{display:block;width:100%;min-height:150px;padding:6px 0;border:0;outline:0;background:none;resize:none;font-size:16px;line-height:1.55}
 .io #text{min-height:92px;padding:9px 11px;border:1px solid var(--edge);border-radius:9px;background:var(--card);box-shadow:var(--lift);font-size:14px}
 .box:focus-within #text{outline:0}

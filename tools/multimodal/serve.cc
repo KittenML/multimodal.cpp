@@ -4016,6 +4016,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     server.Get("/ui/mic.js", page(embedded(mm_ui_mic), "text/javascript; charset=utf-8"));
     server.Get("/ui/microphone.js", page(embedded(mm_ui_microphone), "text/javascript; charset=utf-8"));
     server.Get("/ui/textfile.js", page(embedded(mm_ui_textfile), "text/javascript; charset=utf-8"));
+    server.Get("/ui/dictate.js", page(embedded(mm_ui_dictate), "text/javascript; charset=utf-8"));
     server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
     server.Get("/ui/kitten.svg", page(embedded(mm_ui_kitten), "image/svg+xml"));
   }

@@ -4327,6 +4327,7 @@ def page(router):
              "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/design.js": "text/javascript", "/ui/upscale.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     parts["/ui/textfile.js"] = "text/javascript"
+    parts["/ui/dictate.js"] = "text/javascript"
     for path, kind in parts.items():
         status, headers, body = get(router, path)
         charset = "; charset=utf-8" if kind.startswith("text/") else ""
@@ -5892,7 +5893,7 @@ def page_phone(router):
             media_actions_below_prompt(until)
             until("(document.querySelector('#text').focus(), true)")
             assert until("!document.querySelector('#bar [data-precision]')")  # the precision is in Settings
-            for target in ("c-model", "cloud-invite", "go"):
+            for target in ("dictate", "c-model", "cloud-invite", "go"):
                 for event in ("keyDown", "keyUp"):
                     until.send("Input.dispatchKeyEvent", {"type": event, "key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9})
                 until(f"document.activeElement.id === '{target}'")
@@ -6318,6 +6319,63 @@ def page_textfile(router):
         give("h.txt", b"Short.", "drop")
         until("document.querySelector('#alert').innerText.includes('Clear the script')")
         assert until("String(document.querySelector('#text').value.split('\\n').length)") == "400"
+
+
+def page_dictate(router):
+    """The microphone button of a text box types what was said, where the cursor is."""
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if not browser:
+        return print("no browser here: the page was not opened")
+    with in_browser(browser, f"http://127.0.0.1:{router.port}/#create") as until:
+        def click(selector):
+            until(f"(el => el && !el.disabled && (el.click(), true))(document.querySelector({json.dumps(selector)}))")
+
+        def listen():  # a person's click: a script's own lets no sound run
+            until.send("Runtime.evaluate", {"expression": "document.querySelector('#dictate').click()", "userGesture": True})
+            until("document.querySelector('.dictation [role=status]')?.textContent === 'Listening'")
+            until("document.querySelector('.dictation time').textContent !== '' && document.querySelector('.dictation time').textContent >= '0:01'")
+
+        value = lambda: until("[document.querySelector('#text').value]")[0]
+        until("!!document.querySelector('#c-model')")  # the models are listed
+        if not {m["id"]: m["pulled"] for m in expect_ok(router.request("/v1/models"))["data"]}["whisper"]:
+            click("#dictate")
+            until("document.querySelector('.dictation')?.textContent.includes('speech-to-text model')")
+            assert until("document.querySelector('.dictation a').getAttribute('href')") == "#transcribe"
+            return
+        # The server takes the request; the words are put in here, as the stand-in engine writes none.
+        until("""(real => (window.sent = [], window.fetch = async (url, options) => {
+                   if (!String(url).endsWith('/v1/audio/transcriptions')) return real(url, options);
+                   const reply = await real(url, options);
+                   window.sent.push([reply.status, options.body.get('model'), options.body.get('file').size]);
+                   return Response.json({text: 'Um, the the plan works.'});
+                 }, true))(window.fetch.bind(window))""")
+        until("""(box => (box.value = 'Hello. Bye.', box.dispatchEvent(new Event('input', {bubbles: true})),
+                  box.setSelectionRange(6, 6), true))(document.querySelector('#text'))""")
+        listen()
+        click("#dictate")
+        until("document.querySelector('#text').value !== 'Hello. Bye.'")
+        assert value() == "Hello. Um, the the plan works. Bye.", value()
+        [[status, model, size]] = until("window.sent")
+        assert status == 200 and model.startswith("whisper:") and size > 16000, (status, model, size)
+        until("!document.querySelector('.dictation') && document.querySelector('#dictate').getAttribute('aria-pressed') === 'false'")
+        until("(document.querySelector('#text').focus(), document.execCommand('undo'), true)")
+        assert value() == "Hello. Bye.", value()
+        # With the tick, without the ums and the word said twice.
+        until("(document.querySelector('#text').setSelectionRange(6, 6), true)")
+        listen()
+        click(".dictation input")
+        click("#dictate")
+        until("document.querySelector('#text').value !== 'Hello. Bye.'")
+        assert value() == "Hello. The plan works. Bye.", value()
+        # Cancel, Escape and another screen type nothing and send nothing.
+        for end in ("document.querySelector('.dictation .chip').click()",
+                    "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))",
+                    "location.hash = 'transcribe'"):
+            listen()
+            until(f"({end}, true)")
+            until("!document.querySelector('.dictation')")
+        assert len(until("window.sent")) == 2, until("window.sent")
+        assert until("getComputedStyle(document.querySelector('.dictated')).display") == "none"
 
 
 def page_speech(router):
@@ -7416,6 +7474,8 @@ def main():
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
         "page_textfile": (page_textfile, [], {"real": ("kokoro",)}),
+        "page_dictate": (page_dictate, [], {}),
+        "page_dictate_unpulled": (page_dictate, [], {"missing": {"whisper"}}),
         "page_speech": (page_speech, [], {"real": (*SPEAKERS, "kitten-asr-tiny", "cohere-transcribe-2.0-nano", "kokoro")}),
         "defaults": (defaults, [], {"real": ("qwen3-tts-design-1.7b", "indic-conformer-nemo-hi")}),
         "page_files": (page_files, [], {"missing": {"whisper"}, "mirror": True, "sized": True}),
