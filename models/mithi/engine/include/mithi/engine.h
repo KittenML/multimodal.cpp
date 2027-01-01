@@ -4,9 +4,9 @@
 // run on slot threads; each request claims CPUs from a shared allocator (rule v7, measured in initial):
 //   n = requests in flight (<= slots): n == 1 -> every logical CPU; 2..physical -> whole SMT sibling pairs
 //   (cpus / n per request); above that -> one logical CPU each.
-// The request's OpenMP team is pinned one thread per claimed CPU (under a CPU limit the system places them). The text front end (Maya normaliser, misaki /
-// espeak-ng G2P, SentencePiece) runs in out-of-process helpers (frontend/mithi_fe_helper.py; GPL espeak-ng stays out
-// of this process). Output = Mithi.synthesize(): pieces of <= 400 phonemes, 0.15 s silence between them, clip to
+// The system places the request's OpenMP threads; with `cpus` set, each is pinned to one claimed CPU. The text front
+// end (Maya normaliser, misaki / espeak-ng G2P, SentencePiece) runs in out-of-process helpers
+// (frontend/mithi_fe_helper.py; GPL espeak-ng stays out of this process). Output = Mithi.synthesize(): pieces of <= 400 phonemes, 0.15 s silence between them, clip to
 // [-1, 1], PCM s16le = clip(rint(x * 32768)) as the board transport.
 #pragma once
 
