@@ -495,6 +495,25 @@
         "SanoTTS-GGUF/espeak/NOTICE.md",
         "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
       ],
+      "backend_file_sets": {
+        "f32": {
+          "backends": ["cpu", "rocm"],
+          "files": [
+            "SanoTTS-GGUF/amy/amy-f32.gguf",
+            "SanoTTS-GGUF/amy/config.json",
+            "SanoTTS-GGUF/espeak/NOTICE.md",
+            "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
+          ]
+        },
+        "f16": {
+          "backends": ["cuda"],
+          "files": [
+            "SanoTTS-GGUF/cuda/sano-amy-f16.gguf",
+            "SanoTTS-GGUF/espeak/NOTICE.md",
+            "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
+          ]
+        }
+      },
       "voice_packs": {
         "amy-1p1m": {
           "backends": [

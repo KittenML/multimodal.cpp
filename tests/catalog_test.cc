@@ -99,11 +99,13 @@ static void test_voice_packs(const mm::Model& sano) {
               !mm::with_backend_files(linux_base, "metal") && mm::with_backend_files(*cpu, "rocm") == cpu &&
               !mm::with_backend_files(*cpu, "cuda"),
           "backend sets must project exact files and share stable identity for the same artifact set");
-  require(mm::with_backend_files(amy, "cpu") == &amy &&
-              mm::with_voice(linux_base, "amy") == &linux_base &&
+  const auto* real_cpu = mm::with_backend_files(amy, "cpu");
+  require(real_cpu && real_cpu->backend_file_set == "f32" && real_cpu->files == cpu_files,
+          "the published Sano CPU selection must use the F32 pack and shared files");
+  require(mm::with_voice(linux_base, "amy") == &linux_base &&
               mm::with_backend_files(*mm::with_voice(linux_base, "default"), "cpu") == cpu &&
               mm::with_backend_files(*mm::with_voice(linux_base, "hfc"), "cpu") == mm::with_voice(linux_base, "hfc"),
-          "stock and default aliases must stay compatible, and other voice packs must not inherit Amy sets");
+          "default aliases must stay compatible, and other voice packs must not inherit Amy sets");
   const std::set<std::string> cpu_cached(cpu_files.begin(), cpu_files.end());
   const std::set<std::string> cuda_cached(cuda_files.begin(), cuda_files.end());
   auto combined = cpu_cached;
