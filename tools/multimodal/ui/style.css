@@ -173,6 +173,12 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .cards b{display:block;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis}
 .cards small{display:block;color:var(--dim);line-height:1.35}
 .cards [aria-pressed=true]{border-color:var(--act);box-shadow:0 0 0 1px var(--act)}
+.cards .voice{display:grid}
+.cards .voice>*{grid-area:1/1;min-width:0}
+.cards .voice[hidden]{display:none}
+.cards .voice:has(.hear)>[data-voice]{padding-inline-end:52px}
+.cards button.hear{justify-self:end;align-self:center;justify-content:center;width:44px;min-height:44px;margin-inline-end:4px;padding:0;border:0;background:none;box-shadow:none}
+.cards button.hear[aria-busy]{background:var(--press)}
 .ref{position:relative;display:flex;align-items:center;gap:12px;min-height:56px;padding:10px 14px;border:1px dashed var(--edge);border-radius:10px;color:var(--dim);font-weight:400}
 .ref span{flex:1;overflow-wrap:anywhere}
 .saved-voice{flex-wrap:wrap}.saved-voice>span{flex:1 1 120px}
@@ -381,6 +387,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #stage>button{display:block;padding:0;max-width:100%;border-radius:9px;cursor:zoom-in}
 #stage :is(img,video,canvas){display:block;max-width:100%;max-height:clamp(260px,calc(100dvh - 440px),580px);border-radius:9px}
 #stage video{background:#000}
+#stage [data-fold]{display:none}
+@media(max-width:860px){#stage [data-fold]{display:block;min-height:44px}#stage [data-fold][aria-expanded=false]~*{display:none}#stage:has(>[data-fold][aria-expanded=false]){min-height:0}}
 :is(#stage,#tiles) img.clear{background:repeating-conic-gradient(#8885 0 25%,#fff0 0 50%) 0 0/16px 16px}
 #stage .clip-controls{display:flex;flex-wrap:wrap;align-items:center;gap:4px;width:100%;max-width:720px;font-size:13px;font-variant-numeric:tabular-nums}
 #stage .clip-controls input{flex-basis:100%;cursor:pointer}
@@ -760,7 +768,6 @@ header{padding:0 10px;gap:8px}
 .io #bar #c-model .i{flex:none}
 @container (max-width:500px){
   .io #bar #c-model{flex:1 1 calc(100% - 130px);max-width:none}
-  .io #bar>#c-precision{flex:1 0 100%} /* under the model and its Settings button */
   .io #bar #cloud-invite{margin-inline-start:0}
   .io #bar #go.get{flex:1 1 105px}
 }

@@ -9,6 +9,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Kokoro | [Apache-2.0](https://huggingface.co/hexgrad/Kokoro-82M/tree/f3ff3571791e39611d31c381e3a41a3af07b4987) | Open download |
 | Sano | [GPL-3.0](https://huggingface.co/ampixa/sanoTTS/tree/4a8194aa1dd958033ee449b3ad30c37e536b216e) | Open download |
 | VieNeu V3 Turbo | [Apache-2.0](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/tree/61b85e3d937fbbacb387714180e8182823512523) | Open download |
+| Chatterbox and Chatterbox Multilingual | [MIT](https://huggingface.co/ResembleAI/chatterbox/tree/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18) | Open download |
 | Chatterbox Turbo | [MIT](https://huggingface.co/ResembleAI/chatterbox-turbo/tree/749d1c1a46eb10492095d68fbcf55691ccf137cd) | Open download |
 | Kyutai TTS | [CC BY 4.0](https://huggingface.co/kyutai/tts-1.6b-en_fr/tree/f65439609986c392cb12df63938abcc550c3fb15) | Open download. The ready CPU pack's `0a67` voice is CC0 1.0. |
 | VoxCPM2 | [Apache-2.0](https://huggingface.co/openbmb/VoxCPM2/tree/7936080b41163874f38610f46f438e2c0757f9fd) | Open download |
