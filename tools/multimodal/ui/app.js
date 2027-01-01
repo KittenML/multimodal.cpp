@@ -880,7 +880,7 @@ async function erase(gone, more) {
     // In private WebKit a refused Blob write can stall the next transaction unless it comes first.
     more?.(takes, sounds);
     for (const t of gone) takes.get(t.id).onsuccess = ({target: {result}}) => {
-      if (result?.star && !t.star) stay.push(t); else { takes.delete(t.id); sounds.delete(t.id); sounds.delete(-t.id); }
+      if (result?.star && !t.star) stay.push(t); else { takes.delete(t.id); sounds.delete(t.id); sounds.delete(-t.id); sounds.delete(`inputs:${t.id}`); }
     };
   });
   if (!stay.length) return;
@@ -925,16 +925,17 @@ const amend = (take, fields) => inTurn(async () => {
     takes.get(take.id).onsuccess = ({target: {result}}) => { if (result) takes.put({...result, ...kept, ...fields}); else note(t("This result is no longer stored in the browser.")); };
   });
 }, () => note(t("The browser could not keep this change.")));
-async function keep(take, sound, reply) { // `reply`: what a speaker model answered, whole. It stays on disk, under the negative of the id.
+async function keep(take, sound, reply, inputs) { // `reply`: what a speaker model answered, whole. It stays on disk, under the negative of the id.
   const old = S.takes.filter(t => t.done && !t.star).slice(0, -KEEP);
   S.takes = S.takes.filter(t => !old.includes(t));
   for (const t of old) row(t)?.remove();
   try {
-    await erase(old, (takes, sounds) => { sounds.put(sound, take.id); if (reply) sounds.put(reply, -take.id); takes.put(take); });
+    await erase(old, (takes, sounds) => { sounds.put(sound, take.id); if (reply) sounds.put(reply, -take.id); if (inputs) sounds.put(inputs, `inputs:${take.id}`); takes.put(take); });
     tabs?.postMessage("results");
-  } catch { unsaved.set(take.id, sound); if (reply) unsaved.set(-take.id, reply); note(t("The browser could not keep this result. Save it if you need it.")); }
+  } catch { unsaved.set(take.id, sound); if (reply) unsaved.set(-take.id, reply); if (inputs) unsaved.set(`inputs:${take.id}`, inputs); note(t("The browser could not keep this result. Save it if you need it.")); }
 }
 const soundOf = async take => take.lineEdit ? editableSound(take) : unsaved.get(take.id) ?? await records("readonly", (_, sounds) => sounds.get(take.id));
+export const inputsOf = async take => unsaved.get(`inputs:${take.id}`) ?? await records("readonly", (_, sounds) => sounds.get(`inputs:${take.id}`));
 export const replyOf = async take => unsaved.get(-take.id) ?? await records("readonly", (_, sounds) => sounds.get(-take.id));
 
 // Sound. A stream is scheduled piece by piece as it arrives. Afterwards one player reads the stored file.

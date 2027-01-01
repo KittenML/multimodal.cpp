@@ -13,22 +13,22 @@ globalThis.document = {addEventListener() {}};
 globalThis.localStorage = {getItem() { return null; }};
 const microphoneSource = englishSource("microphone");
 const {getMicrophone, microphoneChoice, microphoneReason} = await import("data:text/javascript," + encodeURIComponent(microphoneSource));
-let saving = () => {}, downloaded = true, card = false, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
+let saving = () => {}, savedSound, savedInputs, downloaded = true, card = false, sent = [], posted, settings = {}, labels, answer = () => ({text: "words"});
 Object.assign(globalThis, await import("data:text/javascript," + encodeURIComponent(streamSource)), {
-  S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : selector === "#held" ? waits : selector === "#mic-help" ? help : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
+  File, S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : selector === "#held" ? waits : selector === "#mic-help" ? help : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
   settingsProblem: () => labels, onlyTimes: m => Boolean(m?.features?.alignment && !m.features.transcription), onCard: () => card, precisionOf: () => ({available: true}), labelsLive: () => card,
   labelsWhen: () => card ? "Speaker labels appear beside finished sentences." : "Speaker labels appear when the recording is finished.",
   diarizerKey: (m, id, device) => id + {"": ":q8_0", cpu: ":f32"}[device],
   sentDevice: take => take.device === "cpu" ? {device: "cpu"} : {},
-  select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => saving(),
+  select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async (_, sound, reply, inputs) => { savedSound = sound; savedInputs = inputs; return saving(); }, inputsOf: async () => savedInputs, soundOf: async () => savedSound,
   drawBox: () => drawDrop(), drawDock() {}, manifest: async id => S.manifests[id], tagOf: () => "f32",
   api: async (_, {body, signal}) => { posted = body; sent.push(body.get("file")); const reply = await answer(signal); return {json: async () => reply, blob: async () => new Blob([JSON.stringify(reply)])}; },
   // A file whose length the page cannot read is sent as it is.
   Audio: class { set src(_) { queueMicrotask(() => this.onerror()); } },
 });
-const {useFiles, drawDrop, drawRecorder, FILES, saveMenu, unhold, record, cancelOpening, openMic, micOpen, precisionChosen, recordingNow, transcriptMatches, correct, form, hear, markerTools, paperHeading, paperLine, copyText, transcriptCommand} =
-  await import("data:text/javascript," + encodeURIComponent(source + "\nexport {form, hear, markerTools, paperHeading, paperLine};"));
+const {useFiles, again, drawDrop, drawRecorder, FILES, saveMenu, unhold, record, cancelOpening, openMic, micOpen, precisionChosen, recordingNow, transcriptMatches, correct, form, hear, markerTools, paperHeading, paperLine, copyText, transcriptCommand, split} =
+  await import("data:text/javascript," + encodeURIComponent(source + "\nexport {form, hear, markerTools, paperHeading, paperLine, split};"));
 // Transcript search counts literal, case-insensitive occurrences at their original offsets.
 assert.deepEqual(transcriptMatches(["One [a+b]. [A+B].", "[a+b]"], "[a+b]"), [
   {line: 0, start: 4, end: 9},
@@ -272,6 +272,15 @@ assert.doesNotMatch(saveMenu(), /rttm/);
   assert.equal(posted.get("response_format"), "json");
   const [take] = S.takes;
   assert.equal(FILES.txt(take), "one.wav · two.wav: 0.744\none.wav · three.wav: 0.500\n");
+  // The browser cannot decode these fixtures. Retry still sends each original file, not the empty preview.
+  assert.equal(savedSound.size, 44);
+  assert.equal(savedInputs.length, 3);
+  await again(take);
+  assert.deepEqual(posted.getAll("file").map(file => file.name), ["one.wav", "two.wav", "three.wav"]);
+  assert.deepEqual(await Promise.all(posted.getAll("file").map(file => file.text())), ["sound", "sound", "sound"]);
+  const old = split({compared: [{name: "old.wav", length: 1}]}, new Blob([new Uint8Array(46)]));
+  assert.equal(old[0].name, "old.wav");
+  assert.equal(old[0].size, 46);
   assert.match(paperHeading(take, false, false), /Speaker comparison/);
   assert.doesNotMatch(paperHeading(take, false, false), /1 speaker/);
   // The diarizer has eight names, and more voices than that share them.

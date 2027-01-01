@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, labelsLive, labelsWhen, letters, manifest, measure, meterOf, missing, note, onCard, onlyTimes, params, path, placed, play, precisionOf, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, settingsProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, inputsOf, isCold, keep, keyOf, labelsLive, labelsWhen, letters, manifest, measure, meterOf, missing, note, onCard, onlyTimes, params, path, placed, play, precisionOf, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, settingsProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -35,7 +35,7 @@ function fromMicrophone(take, m) {
   }
   return Object.assign(take, {mic: true});
 }
-async function end(take, sound, error) {
+async function end(take, sound, error, inputs) {
   const at = S.transcription;
   if (error?.name === "AbortError") error = {message: t("It was stopped before the text was ready."), hint: ""};
   else if (error?.param === "file") error = {...error, hint: ""}; // a recording has no request field to check
@@ -43,7 +43,7 @@ async function end(take, sound, error) {
   take.took = performance.now() - at.job.began;
   take.done = true;
   if (take.mic && take.text && !(take.whole && take.lines[0]?.start !== undefined)) take.voice = take.text.length > 48 ? take.text.slice(0, 48).replace(/\s+\S*$/, "") + "…" : take.text; // a recording is known by its first words, but not by its speakers' names
-  await keep(take, sound, at.job.reply);
+  await keep(take, sound, at.job.reply, inputs);
   at.job = null; // only now: until it is saved, Stop still ends the files that wait
   if (at.on === take.id) select(take);
   drawBox();
@@ -229,7 +229,8 @@ async function compare(files) {
     take.seconds = meter.count / RATE;
     take.bars = meter.heights.length ? squeeze(meter.heights) : [0];
     await post(take, files);
-    await end(take, wav(parts, meter.count * 2));
+    // Keep original files separately from the playable preview, including those the browser cannot decode.
+    await end(take, wav(parts, meter.count * 2), undefined, files);
   } catch (error) {
     at.job = null;
     drop(take);
@@ -333,10 +334,13 @@ export async function again(take) {
   const request = at.retry = {};
   const sound = await soundOf(take).catch(() => null);
   if (at.retry !== request) return; // changed or cleared the selection while reading the recording
+  if (at.on !== take.id || at.model !== model || inCloud(model) !== there) { at.retry = null; return; }
+  if (!sound) { at.retry = null; return missing(take, t("This sound is no longer in the browser.")); }
+  const inputs = take.compared && await inputsOf(take).catch(() => null);
+  const files = take.compared ? inputs?.map((blob, i) => new File([blob], take.compared[i].name, {type: blob.type})) ?? split(take, sound) : [new File([sound], take.mic ? "Recording.wav" : take.voice)];
+  if (at.retry !== request) return;
+  if (at.on !== take.id || at.model !== model || inCloud(model) !== there) { at.retry = null; return; }
   at.retry = null;
-  if (at.on !== take.id || at.model !== model || inCloud(model) !== there) return;
-  if (!sound) return missing(take, t("This sound is no longer in the browser."));
-  const files = take.compared ? split(take, sound) : [new File([sound], take.mic ? "Recording.wav" : take.voice)];
   if (!files) return note(t("This sound is no longer in the browser."));
   if (compares(model, there)) return compare(take.compared ? files : [...waiting(), ...files]);
   if (take.compared) return useFiles(files);
@@ -344,7 +348,7 @@ export async function again(take) {
   if (made?.lines.length && !take.lines.length) forget(take);
   else if (!made && at.problem) select(take); // the error is about this one, so it stays
 }
-const forget = take => { drop(take); records("readwrite", (takes, sounds) => { takes.delete(take.id); sounds.delete(take.id); sounds.delete(-take.id); }).catch(() => {}); drawBox(); };
+const forget = take => { drop(take); records("readwrite", (takes, sounds) => { takes.delete(take.id); sounds.delete(take.id); sounds.delete(-take.id); sounds.delete(`inputs:${take.id}`); }).catch(() => {}); drawBox(); };
 
 // Words while the microphone is on. Where that does not work, the connection closes and the recording is sent after Stop.
 function listen(take, m) {
@@ -804,7 +808,7 @@ export function drawPaper() {
     : take.failed ? `${problem(take.failed)}<button type="button" class="chip" data-tool="again">${icon("again")}${t("Transcribe again")}</button>`
     : take.numbers?.embedding ? `<p dir="auto">${esc(aboutNumbers(take.numbers))}</p>`
     : !take.lines.length ? `<p>${t("No speech was found in this recording.")}</p>`
-    : (take.compared ? `<p dir="auto">${esc(t("Each recording is compared with the first, {0}. The closer a score is to 1, the more alike the voices.", take.compared[0].name))}</p>` : take.numbers ? `<p dir="auto">${esc(aboutNumbers(take.numbers))}</p>` : "") + `<ol class="${timed ? "timed" : ""}${reading && !edit ? " reading" : ""}${markers && expressive ? " expressive" : ""}">${take.lines.map((line, i) => paperLine(line, i, timed, edit)).join("")}</ol>`);
+    : (take.compared ? `<p dir="auto">${esc(t("Each recording is compared with the first, {0}. The closer a score is to 1, the more alike the voices.", take.compared[0].name))}</p>${take.compared.some(({length}) => !length) ? `<p>${t("The audio preview does not include every recording.")}</p>` : ""}` : take.numbers ? `<p dir="auto">${esc(aboutNumbers(take.numbers))}</p>` : "") + `<ol class="${timed ? "timed" : ""}${reading && !edit ? " reading" : ""}${markers && expressive ? " expressive" : ""}">${take.lines.map((line, i) => paperLine(line, i, timed, edit)).join("")}</ol>`);
   $("#copy-draft", el)?.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText($("#draft", el).textContent); note(t("Draft copied.")); }
     catch { note(t("The browser did not allow copying.")); }
