@@ -628,7 +628,7 @@ A live transcription can go on for hours.
 To see who says what, add `"diarizer":"nemotron-3-diarization"` to the session. This needs an NVIDIA or AMD graphics card and a model for which `multimodal show` lists `live_speakers`.
 
 - Each finished segment comes as `transcript.text.segment`, with `start`, `end`, `text` and `speaker`.
-- `transcript.text.done` has all of them in `segments`.
+- `transcript.text.done` has all of them in `segments`. Request `"timestamp_granularities":["word"]` to get timed words with speaker labels where known, in the segment events and the final `words` array.
 - If the diarization model cannot run, for example because the card has too little free memory, the server sends `speakers.unavailable` with an `error`, and the words go on without speakers.
 
 #### Voice assistants

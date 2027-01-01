@@ -38,6 +38,28 @@ void live() {
   CHECK(named.size() == 2 && named[0]["speaker"] == "speaker_0" && named[1]["speaker"] == "speaker_1");
   CHECK(named[0]["id"] == "0" && named[1]["id"] == "1" && named[1]["type"] == ended && !named[1].contains("words"));
   CHECK(speakers.take().empty());
+  vc::LiveSpeakers timed(true);
+  const json spoken = {word(" Shall", 0.0, 0.4), word(" we?", 0.4, 0.8), word(" Yes.", 1.2, 1.9)};
+  timed.add({{"type", ended}, {"start", 0.0}, {"end", 2.0}, {"text", " Shall we? Yes."}, {"words", spoken}});
+  timed.turn(turn(ended, 0.0, 1.0, "speaker_0"));
+  timed.turn(turn(open, 1.1, 2.24, "speaker_1"));
+  CHECK(timed.take().empty());
+  timed.turn(known(2240));
+  auto finished = timed.take();
+  CHECK(finished.size() == 2 && finished[0]["words"].size() == 2 && finished[1]["words"].size() == 1);
+  CHECK(finished[0]["words"][0]["speaker"] == "speaker_0" && finished[1]["words"][0]["speaker"] == "speaker_1");
+  CHECK(finished[1]["words"][0]["start"] == 1.2);
+  const auto tail = word(" Bye.", 2.5, 2.9);
+  timed.add({{"type", ended}, {"start", 2.5}, {"end", 2.9}, {"text", " Bye."}, {"words", {tail}}});
+  auto all_words = spoken;
+  all_words.push_back(tail);
+  timed.add({{"type", "transcript.text.done"}, {"words", all_words}});
+  timed.lost();
+  finished = timed.take();
+  CHECK(finished.size() == 2 && finished[0]["words"][0] == tail);
+  CHECK(finished[1]["words"][0]["speaker"] == "speaker_0" && finished[1]["words"][2]["speaker"] == "speaker_1");
+  CHECK(finished[1]["words"][3] == tail && !finished[1]["segments"][0].contains("words"));
+
   // A turn that goes on is only counted as it stands last.
   speakers.turn(turn(open, 1.1, 3.36, "speaker_1"));
   speakers.turn(turn(ended, 1.1, 2.5, "speaker_1"));

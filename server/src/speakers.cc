@@ -59,25 +59,26 @@ std::vector<std::size_t> word_positions(const std::string& text, const json& wor
 
 // Cuts `segment` before each word, found in its text, at which the speaker changes. The pieces' texts together are the
 // segment's text, unchanged.
-void split(const json& segment, const json& words, std::size_t first, std::size_t next, json& out) {
+void split(const json& segment, const json& words, std::size_t first, std::size_t next, json& out, bool include_words) {
   const auto text = segment.value("text", "");
   const auto positions = word_positions(text, words, first, next);
   std::size_t begin = 0, from = first;  // the current piece's first byte and first word
   json speaker;
   double start = segment.value("start", 0.0);
-  const auto piece = [&](std::size_t stop, double end) {
+  const auto piece = [&](std::size_t stop, double end, std::size_t word_end) {
     json part = segment;
     part["text"] = text.substr(begin, stop - begin);
     part["speaker"] = speaker;
     part["start"] = start;
     part["end"] = end;
+    if (include_words) part["words"] = json(words.begin() + from, words.begin() + word_end);
     out.push_back(std::move(part));
   };
   for (std::size_t i = first; i < next; ++i) {
     const auto position = positions[i - first];
     if (position == std::string::npos) continue;
     if (!speaker.is_null() && words[i]["speaker"] != speaker && position > begin) {
-      piece(position, words[i - 1].value("end", 0.0));
+      piece(position, words[i - 1].value("end", 0.0), i);
       begin = position;
       from = i;
       start = words[from].value("start", 0.0);
@@ -85,12 +86,12 @@ void split(const json& segment, const json& words, std::size_t first, std::size_
     speaker = words[i]["speaker"];
   }
   if (speaker.is_null()) speaker = words[first]["speaker"];
-  piece(text.size(), segment.value("end", 0.0));
+  piece(text.size(), segment.value("end", 0.0), next);
 }
 
 }  // namespace
 
-void label_speakers(json& segments, json& words, const std::vector<SpeakerTurn>& turns, const json& segment_words) {
+void label_speakers(json& segments, json& words, const std::vector<SpeakerTurn>& turns, const json& segment_words, bool include_words) {
   if (turns.empty() || !segments.is_array()) return;
   const std::size_t count = words.is_array() ? words.size() : 0;
   for (std::size_t i = 0; i < count; ++i)
@@ -117,7 +118,7 @@ void label_speakers(json& segments, json& words, const std::vector<SpeakerTurn>&
                               words[next].value("start", 0.0) + words[next].value("end", 0.0) <= 2 * end))
         ++next;
     if (next > first) {
-      split(segment, words, first, next, out);
+      split(segment, words, first, next, out, include_words);
       continue;
     }
     json whole = segment;
@@ -173,6 +174,11 @@ std::vector<json> LiveSpeakers::take() {
     const bool known = (last ? std::numeric_limits<double>::infinity() : event.value("end", 0.0)) <= heard_;
     if (!known && !lost_) break;
     if (last) {
+      const auto words = event.find("words");
+      if (include_words_ && words != event.end() && words->is_array() && words->size() == word_speakers_.size()) {
+        for (std::size_t i = 0; i < word_speakers_.size(); ++i)
+          if (!word_speakers_[i].empty()) (*words)[i]["speaker"] = word_speakers_[i];
+      }
       event["segments"] = taken_;
       ready.push_back(std::move(event));
       continue;
@@ -183,11 +189,18 @@ std::vector<json> LiveSpeakers::take() {
       event.erase("words");
     }
     json segments = json::array({std::move(event)});
-    if (known) label_speakers(segments, words, turns, json::array({words.size()}));
+    if (known && !turns.empty()) {
+      label_speakers(segments, words, turns, json::array({words.size()}), include_words_);
+    } else if (include_words_ && !words.empty()) {
+      segments[0]["words"] = std::move(words);
+    }
     for (auto& segment : segments) {
       segment["id"] = std::to_string(next_++);
+      if (const auto spoken = segment.find("words"); spoken != segment.end())
+        for (const auto& word : *spoken) word_speakers_.push_back(word.value("speaker", ""));
       ready.push_back(segment);
       segment.erase("type");
+      segment.erase("words");
       taken_.push_back(std::move(segment));
     }
   }

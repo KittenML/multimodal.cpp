@@ -506,7 +506,7 @@ void list_microphones() {
 }
 
 void listen_to_microphone(const LiveModel& speech, const std::optional<LiveModel>& diarizer, const std::string& mic,
-                          const fs::path& log, bool json_events, bool status, bool preview,
+                          const fs::path& log, bool json_events, bool word_times, bool status, bool preview,
                           const std::function<bool()>& interrupted) {
   const auto inputs = microphones(mic);
   if (!inputs.empty()) require_ffmpeg();  // none: Windows records without it
@@ -553,7 +553,7 @@ void listen_to_microphone(const LiveModel& speech, const std::optional<LiveModel
   };
   // Each model's events come in a thread of their own, and either may complete a segment with its speakers.
   std::mutex printing;
-  vc::LiveSpeakers speakers;
+  vc::LiveSpeakers speakers(json_events && word_times);
   const auto print_known = [&] {
     for (const auto& event : speakers.take()) print(event);
   };

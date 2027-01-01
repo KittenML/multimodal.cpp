@@ -21,7 +21,7 @@ struct LiveModel {
 // `status` says when to speak, `preview` shows the words that are still being heard, and `json_events` prints every
 // event of the server instead of the text.
 void listen_to_microphone(const LiveModel& speech, const std::optional<LiveModel>& diarizer, const std::string& mic,
-                          const std::filesystem::path& log, bool json_events, bool status, bool preview,
+                          const std::filesystem::path& log, bool json_events, bool word_times, bool status, bool preview,
                           const std::function<bool()>& interrupted);
 
 }  // namespace mm

@@ -3478,7 +3478,7 @@ void relay_with_speakers(ProxyStream& client, ProxyStream& speech, std::shared_p
                          bool word_times) {
     using Clock = std::chrono::steady_clock;
     std::array<char, 16384> buffer{};
-    vc::LiveSpeakers speakers;
+    vc::LiveSpeakers speakers(word_times);
     bool speaking = true, complete = false;  // the speech model's session is open; it has sent its last event
     std::string bye;
     auto heard = Clock::now();  // when a model last said something

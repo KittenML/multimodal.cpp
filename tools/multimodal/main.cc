@@ -1167,10 +1167,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       params.erase("diarizer");
     }
     auto session = live_session(*model, params);
+    const bool word_times = session.value("timestamp_granularities", json::array()) == json::array({"word"});
     if (diarizer) session["timestamp_granularities"] = json::array({"word"});
 #if !defined(__ANDROID__)  // parse_cli refuses `listen` there, and listen.cc is not built
     listen_to_microphone({runner.port, session}, diarizer, options.mic,
-                         fs::path(runner.log_path).replace_extension(".mic.log"), options.json, show_stages, progress,
+                         fs::path(runner.log_path).replace_extension(".mic.log"), options.json, word_times, show_stages, progress,
                          interrupted);
 #endif
     stop_runner(runner);

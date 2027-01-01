@@ -3675,6 +3675,7 @@ def live_speakers(router):
         assert {"type": kind + "delta", "delta": " So"} in first, first
         first = [event for event in first if "id" in event]
         assert named(first) == [("0", 0, "Ready?", "speaker_0"), ("1", 1, "Yes. Sure.", "speaker_1")], first
+        assert all("words" not in event for event in first), first
         # What the diarization model heard is the sound that the client sent.
         say(turns, turn(3.2, "heard", "speaker_2", ".partial"), known(4))
         assert named([hear()]) == [("2", 3, "Fine.", "speaker_2")]
@@ -3696,15 +3697,20 @@ def live_speakers(router):
         hear()
         say(turns, turn(0, 1, "speaker_0", ".partial"), known(1))
         say(words, segment(0, 0, "Ready?"), segment(1, 1, "Yes."))
-        assert named([hear()]) == [("0", 0, "Ready?", "speaker_0")]
+        first = hear()
+        assert named([first]) == [("0", 0, "Ready?", "speaker_0")]
+        assert first["words"] == [{"word": "Ready?", "start": 0, "end": .9, "speaker": "speaker_0"}], first
         say(turns, "close")
         assert (lost := hear())["type"] == "speakers.unavailable", lost
         assert named([hear()]) == [("1", 1, "Yes.", None)]
         # Nobody knows who speaks from here on.
-        say(words, segment(2, 1800, "Fine."), {"type": kind + "done", "text": "Ready? Yes. Fine.", "words": [1], "segments": []}, "close")
+        all_words = [*segment(0, 0, "Ready?")["words"], *segment(1, 1, "Yes.")["words"], *segment(2, 1800, "Fine.")["words"]]
+        say(words, segment(2, 1800, "Fine."), {"type": kind + "done", "text": "Ready? Yes. Fine.",
+                                             "words": all_words, "segments": []}, "close")
         assert named([hear()]) == [("2", 1800, "Fine.", None)]
         done = hear()
-        assert (done["words"], [part.get("speaker") for part in done["segments"]]) == ([1], ["speaker_0", None, None]), done
+        assert [word.get("speaker") for word in done["words"]] == ["speaker_0", None, None], done
+        assert [part.get("speaker") for part in done["segments"]] == ["speaker_0", None, None], done
     # A session that is cancelled does not say that a model stopped.
     with talk(router) as (conn, say, hear):
         hear()
