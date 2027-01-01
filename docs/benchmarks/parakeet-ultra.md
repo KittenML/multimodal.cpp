@@ -20,10 +20,26 @@ Apple memory is physical footprint / resident memory. GPU memory is device memor
 | x86-64 CPU, 16 vCPU | bf16 | Multimodal.cpp | 226.1 / 516.4 ms | 0.0325 | 1.43 GiB |
 | x86-64 CPU, 16 vCPU | q8_0 | Multimodal.cpp | 210.9 / 510.8 ms | 0.0307 | 0.81 GiB |
 | x86-64 CPU, 16 vCPU | q4_k | Multimodal.cpp | 199.3 / 443.4 ms | 0.029 | 0.56 GiB |
-| Radeon RX 7900 XTX | f32 | Multimodal.cpp | 90.5 / 191.0 ms | 0.0123 | 2822 MiB |
-| Radeon RX 7900 XTX | f16 | Multimodal.cpp | 72.0 / 184.9 ms | 0.0104 | 1635 MiB |
-| Radeon RX 7900 XTX | q8_0 | Multimodal.cpp | 76.1 / 196.6 ms | 0.0106 | 1064 MiB |
-| Radeon RX 7900 XTX | q4_k | Multimodal.cpp | 82.9 / 172.9 ms | 0.0111 | 788 MiB |
+
+## AMD Radeon RX 7900 XTX
+
+The same 100 clips across engines. WER is word error rate.
+
+| Engine | Precision | p50 / p95 | RTF | WER | Peak GPU memory |
+| --- | --- | --- | --- | --- | --- |
+| Multimodal.cpp | f32 | 84.7 / 197.2 ms | 0.0120 | 4.42% | 2822 MiB |
+| audio.cpp | f32 | 206.5 / 314.0 ms | 0.0260 | 4.42% | – |
+| transcribe.cpp | f32 | 810.1 / 1793.6 ms | 0.1059 | 4.42% | – |
+| Multimodal.cpp | f16 | 71.2 / 156.3 ms | 0.0099 | 4.42% | 1635 MiB |
+| audio.cpp | f16 | 168.9 / 273.6 ms | 0.0219 | 4.42% | – |
+| transcribe.cpp | f16 | 806.6 / 2115.0 ms | 0.1138 | 4.38% | – |
+| audio.cpp | bf16 | 187.5 / 282.3 ms | 0.0242 | 4.38% | – |
+| Multimodal.cpp | q8_0 | 75.8 / 159.5 ms | 0.0107 | 4.38% | 1064 MiB |
+| audio.cpp | q8_0 | 170.0 / 283.4 ms | 0.0219 | 4.38% | – |
+| transcribe.cpp | q8_0 | 730.5 / 1879.6 ms | 0.1078 | 4.38% | – |
+| Multimodal.cpp | q4_k | 75.3 / 194.9 ms | 0.0110 | 4.13% | 788 MiB |
+| audio.cpp | q4_k | 193.8 / 304.6 ms | 0.0240 | 4.08% | – |
+| transcribe.cpp | q4_k_m | 903.7 / 1968.2 ms | 0.1153 | 4.18% | – |
 
 ## Linux ARM64
 
