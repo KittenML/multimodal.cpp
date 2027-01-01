@@ -170,7 +170,7 @@ const sanoChosen = () => sanoVoiceId(S.values.sano?.voice);
 const catalogVoiceLanguage = (m, voice) => {
   if (m.id !== "sano" || inCloud(m.id)) return "";
   const code = sanoVoice(sanoInventory ?? [], voice)?.language?.replaceAll("_", "-").toLowerCase() ?? "";
-  return code.startsWith("en-") ? code : code.split("-")[0];
+  return code.split("-")[0] === "en" ? "" : code.split("-")[0];
 };
 const sanoDevice = () => S.runOn.sano ?? S.models.get("sano")?.device ?? "";
 // Models and precisions
@@ -836,7 +836,11 @@ const usual = (m, name) => m.params[name] && onDevice(m, m.params[name]).default
 const usesSetting = (m, name) => !fixed(onDevice(m, m.params[name])) && onDevice(m, m.params[name]).status !== "unsupported" && (!m.params[name].needs || Boolean(value(m, m.params[name].needs)));
 // The settings of a play's line with a voice of its own: the words of a loaded recording belong to that recording.
 const withoutReference = (m, set) => Object.fromEntries(Object.entries(set).filter(([name]) => name !== SOUND_ONLY && !isRefText(m.params[name] ?? {})));
-const lineSet = (m, set, voice) => ({...withoutReference(m, set), voice});
+const lineSet = (m, set, voice) => {
+  const result = {...withoutReference(m, set), voice};
+  if (catalogVoiceLanguage(m, voice)) delete result.language;
+  return result;
+};
 // The names that a line of a play can start with. Of two voices with the same name, one of the chosen voice's region goes first.
 function names(m) {
   const all = new Map(), add = (name, x) => all.has(plain(name)) || all.set(plain(name), x), region = x => voiceName(x, false)[1];
@@ -2175,7 +2179,7 @@ function syncVoicePreviews() {
 }
 // A voice is heard as it is made here, so its model has to be downloaded. One short sentence in the voice's language.
 const canHear = m => !inCloud(m.id) && ready(m.id, false);
-const HELLO = {es: "Hola, así suena mi voz.", fr: "Bonjour, voici ma voix.", hi: "नमस्ते, यह मेरी आवाज़ है।", it: "Ciao, questa è la mia voce.",
+const HELLO = {id: "Halo, seperti inilah suara saya.", es: "Hola, así suena mi voz.", fr: "Bonjour, voici ma voix.", hi: "नमस्ते, यह मेरी आवाज़ है।", it: "Ciao, questa è la mia voce.",
   ja: "こんにちは、これが私の声です。", pt: "Olá, esta é a minha voz.", vi: "Xin chào, đây là giọng của tôi.", zh: "你好，这是我的声音。"};
 const samples = new Map(), sample = new Audio();
 let hearing; // the button of the voice that is being made or played
@@ -2194,7 +2198,7 @@ async function hearVoice(m, button) {
   button.setAttribute("aria-busy", "true");
   const language = (m.id === "vieneu-v3-turbo" ? "vi" : catalogVoiceLanguage(m, voice) || speaks(m, voice) || "en").split("-")[0], key = keyOf(m.id);
   const body = {model: key, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id), ...threadField(m.id),
-    prompt: HELLO[language] ?? "Hello, this is how I sound.", params: {...params(m, true), voice, response_format: "wav"}};
+    prompt: HELLO[language] ?? "Hello, this is how I sound.", params: {...(m.id === "sano" ? lineSet(m, params(m, true), voice) : {...params(m, true), voice}), response_format: "wav"}};
   try {
     const name = JSON.stringify(body);
     if (!samples.has(name)) samples.set(name, URL.createObjectURL(await (await api("/v1/generate", {body})).blob()));

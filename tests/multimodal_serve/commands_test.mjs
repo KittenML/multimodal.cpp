@@ -136,25 +136,42 @@ if (process.platform === "win32") {
 {
   const helperStart = app.indexOf('const catalogVoiceLanguage ='), helperEnd = app.indexOf('\n};', helperStart) + 3;
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
-  const inventory = [{id: "amy", language: "en_US"}, {id: "id", language: "id_ID"}, {id: "vi", language: "vi_VN"}];
+  const inventory = [{id: "amy", language: "en_US"}, {id: "hfc", language: "en_US"}, {id: "id", language: "id_ID"}, {id: "vi", language: "vi_VN"}];
   const voiceLanguage = new Function('sanoInventory', 'sanoVoice', 'inCloud', app.slice(helperStart, helperEnd) + '\nreturn catalogVoiceLanguage;')(
     inventory, (rows, id) => rows.find(row => row.id === id), () => false);
-  for (const [voice, language] of [["amy", "en-us"], ["id", "id"], ["vi", "vi"]]) assert.equal(voiceLanguage({id: "sano"}, voice), language);
+  for (const [voice, language] of [["amy", ""], ["hfc", ""], ["id", "id"], ["vi", "vi"]]) assert.equal(voiceLanguage({id: "sano"}, voice), language);
   assert.equal(voiceLanguage({id: "other"}, "amy"), "");
   const fieldStart = app.indexOf('function fieldInput(m, name)'), fieldEnd = app.indexOf('// Some values of a setting', fieldStart);
-  const fieldInput = new Function('usesSetting', 'micOnly', 'onDevice', 'value', 'catalogVoiceLanguage', 't', 'esc', app.slice(fieldStart, fieldEnd) + '\nreturn fieldInput;')(
-    () => true, () => false, (_, p) => p, (m, name) => name === 'voice' ? m.selected : 'en-us', voiceLanguage, text => text, String);
-  for (const [voice, language] of [["amy", "en-us"], ["id", "id"], ["vi", "vi"]]) {
+  const fieldInput = new Function('usesSetting', 'micOnly', 'onDevice', 'value', 'catalogVoiceLanguage', 'speaks', 't', 'esc', 'label', app.slice(fieldStart, fieldEnd) + '\nreturn fieldInput;')(
+    () => true, () => false, (_, p) => p, (m, name) => name === 'voice' ? m.selected : 'en-us', voiceLanguage, () => undefined, text => text, String, text => text);
+  for (const [voice, language] of [["id", "id"], ["vi", "vi"]]) {
     const html = fieldInput({id: 'sano', selected: voice, params: {voice:{}, language:{values:['en','en-us']}}}, 'language');
     assert.match(html, new RegExp(`id="f-language" disabled><option value="${language}"`));
   }
+  for (const voice of ['amy', 'hfc']) {
+    const html = fieldInput({id:'sano', kind:'speech', selected:voice, params:{voice:{}, language:{values:['en','en-us']}}}, 'language');
+    assert.match(html, /<select id="f-language" data-param="language">/);
+    assert.match(html, /<option value="en"/); assert.match(html, /<option value="en-us"/);
+  }
+  const lineStart = app.indexOf('const lineSet ='), lineEnd = app.indexOf('// The names that a line', lineStart);
+  const lineSet = new Function('withoutReference', 'catalogVoiceLanguage', app.slice(lineStart, lineEnd) + '\nreturn lineSet;')((m, set) => ({...set}), voiceLanguage);
+  for (const voice of ['id', 'vi']) assert.deepEqual(lineSet({id:'sano'}, {language:'en', speed:1}, voice), {voice, speed:1});
+  assert.deepEqual(lineSet({id:'sano'}, {language:'en', speed:1}, 'amy'), {voice:'amy', language:'en', speed:1});
+  assert.deepEqual(lineSet({id:'sano'}, {language:'en-us'}, 'hfc'), {voice:'hfc', language:'en-us'});
+  const helloStart = app.indexOf('const HELLO ='), helloEnd = app.indexOf('};', helloStart) + 2;
+  const hello = new Function(app.slice(helloStart, helloEnd) + '\nreturn HELLO;')();
+  assert.match(hello.id, /Halo/); assert.ok(hello.vi);
   const start = app.indexOf('function params(m, all)'), end = app.indexOf('// The same settings under', start);
   const S = {models: new Map(), ref: null};
   const params = new Function('S', 'usesSetting', 'inCloud', 'cloudTakes', 'PICTURES', 'needs', 'speaks', 'value', 'catalogVoiceLanguage', 'isRefText', 'soundOnly', 'copied', 'refRole', 'builtIn', app.slice(start, end) + '\nreturn params;')(
     S, () => true, () => false, () => true, {}, () => false, () => undefined, (m, name) => name === 'voice' ? m.selected : 'en-us', voiceLanguage, () => false, () => false, () => '', () => '', () => true);
-  for (const voice of ['amy', 'id', 'vi']) {
+  for (const voice of ['id', 'vi']) {
     const m = {id: 'sano', kind: 'speech', selected: voice, params: {voice: {type:'enum'}, language: {type:'enum'}}};
     assert.deepEqual(params(m, true), {voice});
+  }
+  for (const voice of ['amy', 'hfc']) {
+    const m = {id: 'sano', kind: 'speech', selected: voice, params: {voice: {type:'enum'}, language: {type:'enum'}}};
+    assert.deepEqual(params(m, true), {voice, language:'en-us'});
   }
   const other = {id: 'other', kind: 'speech', selected: 'amy', params: {voice:{type:'enum'}, language:{type:'enum'}}};
   assert.deepEqual(params(other, true), {voice:'amy', language:'en-us'});
