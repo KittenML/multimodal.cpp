@@ -41,6 +41,13 @@ constexpr uint32_t kEouToken = 12;  // the model's end-of-utterance token: not t
 std::u32string from_utf8(const std::string& s);
 std::string to_utf8(const std::u32string& s);
 bool is_alphanumeric(char32_t c);
+// The character properties of Rust's char, as the publisher uses them.
+bool is_alphabetic(char32_t c);
+bool is_numeric(char32_t c);
+bool is_uppercase(char32_t c);
+bool is_lowercase(char32_t c);
+std::u32string uppercase_of(char32_t c);
+std::u32string lowercase_of(char32_t c);
 
 std::vector<TextWord> words(const std::vector<std::string>& pieces, const std::vector<Token>& tokens, double t0);
 std::vector<TextWord> units(std::vector<TextWord> ws, const std::string& mode);

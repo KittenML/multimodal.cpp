@@ -235,6 +235,14 @@ const LanesTable& LanesTable::builtin() {
     add("wespeaker-resnet34-lm", "nvidia", "wespeaker-ggml-cuda", "X", "fp32", "");
     add("wespeaker-resnet34-lm", "amd", "wespeaker-ggml-rocm", "X", "fp32", "");
 #endif
+#if defined(MM_HAVE_MODEL_PYANNOTE)
+    add("pyannote-community-1", "cpu-x86_64", "pyannote-cpu", "X", "fp32", "");
+    add("pyannote-community-1", "nvidia", "pyannote-ggml-cuda", "X", "fp32", "");
+    add("pyannote-community-1", "cpu-arm64", "pyannote-cpu", "X", "fp32", "");
+    add("pyannote-community-1", "metal", "pyannote-ggml-metal", "X", "fp32", "");
+    add("pyannote-community-1", "android-arm64", "pyannote-cpu", "X", "fp32", "");
+    add("pyannote-community-1", "amd", "pyannote-ggml-rocm", "X", "fp32", "");
+#endif
     return t;
   }();
   return table;

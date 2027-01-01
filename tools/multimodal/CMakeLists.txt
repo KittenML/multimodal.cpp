@@ -7,6 +7,11 @@ target_link_libraries(multimodal PRIVATE mm_core_iface nlohmann_json::nlohmann_j
 target_include_directories(multimodal PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(multimodal SYSTEM PRIVATE
   "${PROJECT_SOURCE_DIR}/models/sano/hip/third_party/httplib")
+# Functions that nothing calls are left out of the program.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_options(multimodal PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(multimodal PRIVATE -Wl,--gc-sections)
+endif()
 # The frontend must reach the CPU check before any AVX2 instruction runs.
 set(MM_CPU_FLAGS "")
 mm_target(multimodal)

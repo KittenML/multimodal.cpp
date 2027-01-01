@@ -783,6 +783,32 @@ const tellsOf = m => { drawRecorder(m, false); return help.textContent; }; // wh
   answer = () => ({text: "words"});
 }
 
+// Speaker embeddings come with the turns, on each speaker's first one: the turns stay. A reply with an embedding and no
+// speaker is the numbers alone.
+{
+  const id = "pyannote-community-1", model = S.transcription.model;
+  S.manifests[id] = JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
+  S.transcription.model = id;
+  settings = {speaker_embeddings: true};
+  const turn = (start, end, speaker, embedding) => ({start, end, text: speaker, speaker, ...embedding && {embedding}});
+  reset();
+  answer = () => ({text: "speaker_0 speaker_1 speaker_0", duration: 3,
+    segments: [turn(0, 1, "speaker_0", [1, 0]), turn(1, 2, "speaker_1", [0, 1]), turn(2, 3, "speaker_0")]});
+  await useFiles([files[0]]);
+  assert.equal(posted.get("response_format"), "verbose_json");
+  const [turns] = S.takes;
+  assert.equal(turns.numbers, undefined);
+  assert.deepEqual(turns.lines.map(line => line.text), ["speaker_0", "speaker_1", "speaker_0"]);
+  assert.equal(FILES.rttm(turns).split("\n").length, 4);
+  reset();
+  answer = () => ({text: "[1,0]", duration: 3, segments: [{start: 0, end: 3, text: "[1,0]", embedding: [1, 0]}]});
+  await useFiles([files[0]]);
+  assert.deepEqual([S.takes[0].numbers, S.takes[0].lines, S.takes[0].text], [{embedding: 2}, [], ""]);
+  S.transcription.model = model;
+  settings = {};
+  answer = () => ({text: "words"});
+}
+
 // A microphone that requires the browser's rate must still supply tenths of a second at the model rate.
 for (const [native, rate] of [[48000, 16000], [44100, 16000], [48000, 24000], [44100, 24000]]) {
   let requests = 0, closes = 0, stops = 0, captured, disconnect = false, stall = false, finishNative;

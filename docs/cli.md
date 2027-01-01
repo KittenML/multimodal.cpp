@@ -213,6 +213,7 @@ speaker_1: Yes, go ahead.
 - The words are still the speech model's.
 - The [diarization model](models/nemotron-diar.md) tells up to eight speakers apart.
 - It runs on Linux x86-64 and ARM64, Android, Apple silicon Macs and Windows.
+- `--set diarizer=pyannote-community-1` does the same with [pyannote Community-1](models/pyannote.md).
 - Times of words are not exact, so a word next to a change of speaker can get the other speaker.
 
 ## Your microphone
@@ -384,12 +385,13 @@ multimodal list
 | `list` | Shows cached models |
 | `list --all` | Shows the full catalog |
 | `show` | Lists precisions, supported devices, input roles, output formats and parameters |
-| `pull` | Downloads ahead of time |
+| `pull` | Downloads ahead of time; `--set key=value` adds the files that the setting needs, `--extras` all of them |
 | `rm` | Removes a cached precision |
 
 ### Downloads
 
 - `run` downloads any missing model files.
+- Some models keep files that only some settings need out of their download; `multimodal show` lists them. `run` gets one for the first request that has the setting. Before going offline, or for `serve`, which downloads nothing by itself: `multimodal pull <model> --set key=value`, or `--extras` for all of them.
 - On a terminal, `run` and `pull` say the download size first.
 - A command typed at a shell also asks before a download of 20 GB or more; `--yes` skips the question.
 - Scripts, background jobs, containers and Windows are never asked: the download goes ahead.
