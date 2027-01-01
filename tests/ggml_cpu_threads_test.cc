@@ -89,13 +89,19 @@ double seconds(int hosts, int threads) {
 
 void record(ggml_tensor*, int thread, int, void* data) { static_cast<long*>(data)[thread] = syscall(SYS_gettid); }
 
-std::vector<long> thread_ids(ggml_backend_t backend) {
+// The threads that compute a graph, given to the backend at once or as a plan (audio.cpp computes decoder steps so).
+std::vector<long> thread_ids(ggml_backend_t backend, bool planned = false) {
   std::vector<long> ids(4);
   ggml_context* context = ggml_init({ggml_tensor_overhead() + ggml_graph_overhead_custom(1, false), nullptr, true});
   ggml_cgraph* graph = ggml_new_graph_custom(context, 1, false);
   ggml_build_forward_expand(graph, ggml_custom_4d(context, GGML_TYPE_I8, 1, 1, 1, 1, nullptr, 0, record,
                                                   GGML_N_TASKS_MAX, ids.data()));
-  if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) fail("compute");
+  ggml_backend_graph_plan_t plan = planned ? ggml_backend_graph_plan_create(backend, graph) : nullptr;
+  if (planned && !plan) fail("create graph plan");
+  if ((plan ? ggml_backend_graph_plan_compute(backend, plan) : ggml_backend_graph_compute(backend, graph)) !=
+      GGML_STATUS_SUCCESS)
+    fail("compute");
+  if (plan) ggml_backend_graph_plan_free(backend, plan);
   ggml_free(context);
   return ids;
 }
@@ -210,6 +216,7 @@ int main(int argc, char** argv) {
   }
   const std::vector<long> first = thread_ids(backend);
   if (first[0] == first[1] || thread_ids(backend) != first) fail("the threads of one graph are not those of the next");
+  if (thread_ids(backend, true) != first) fail("a planned graph does not run on the kept threads");
   ggml_backend_free(backend);
 
   check_that_others_see_the_threads();

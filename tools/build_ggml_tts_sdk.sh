@@ -129,6 +129,7 @@ git -C "$source" remote add origin https://github.com/0xShug0/audio.cpp.git
 git -C "$source" -c http.version=HTTP/1.1 fetch --depth=1 origin "$revision"
 git -C "$source" checkout -q --detach FETCH_HEAD
 git -C "$source" submodule update --init --recursive --depth=1
+cpu_barrier_wait=
 if [[ $variant != stock ]]; then
   for patch in "${patches[@]}"; do git -C "$source" apply "$patch"; done
   if [[ $backend == cpu || $backend == android || $backend == metal ]]; then
@@ -144,6 +145,13 @@ if [[ $variant != stock ]]; then
     # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn -C2 --directory=external/ggml \
       "$tool_dir/ggml_metal_report_failure.patch"
+  fi
+  # Beside busy programs, ggml's waiting threads can yield their CPUs. audio.cpp's own loops still use OpenMP.
+  if [[ $backend == cpu && $(uname -sm) == "Linux x86_64" ]]; then
+    cpu_barrier_wait=1
+    flags+=(-DGGML_OPENMP=OFF)
+    git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \
+      "$tool_dir/ggml_cpu_barrier_sleep.patch"
   fi
   # The shared ggml has this patch already.
   if [[ ($backend == cuda || $backend == rocm) && -z $shared_ggml ]]; then
@@ -161,8 +169,10 @@ fi
 # the thread count or an earlier request, and which texts of KittenTTS 2 are expressive. They need the patched ggml and a
 # few files, not the engine.
 if [[ $variant == test ]]; then
+  test_flags=(-DGGML_NATIVE=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF)
+  if [[ -n $cpu_barrier_wait ]]; then test_flags+=(-DGGML_OPENMP=OFF); fi
   cmake -S "$source/external/ggml" -B "$source/build-ggml" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
-    -DGGML_NATIVE=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+    "${test_flags[@]}"
   cmake --build "$source/build-ggml" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
   framework=("$source"/src/framework/{core/{backend,execution_context,host_memory,module},debug/trace,io/{filesystem,json}}.cpp
              "$source"/src/framework/modules/{activation_modules,linear_module,lookup_modules,norm_modules}.cpp
@@ -176,6 +186,11 @@ if [[ $variant == test ]]; then
       "$source"/build-ggml/src/{libggml.a,libggml-cpu.a,libggml-base.a} -fopenmp -lpthread -ldl -o "$source/build-ggml/$name"
     "$source/build-ggml/$name"
   done
+  if [[ -n $cpu_barrier_wait ]]; then
+    g++ -O2 -std=c++17 -I"$source/external/ggml/include" "$tool_dir/../tests/ggml_cpu_threads_test.cc" \
+      "$source"/build-ggml/src/{libggml.a,libggml-cpu.a,libggml-base.a} -fopenmp -lpthread -ldl -o "$source/build-ggml/threads"
+    MM_REQUIRE_GGML_THREADS=1 "$source/build-ggml/threads"
+  fi
   exit 0
 fi
 cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
