@@ -266,14 +266,19 @@
           "memory_gb_source": "measured"
         }
       },
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {"memory_gb": 3.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.3}
+      },
       "server_config": {
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf",
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
-        "quant": "int4"
+        "quant": "int4",
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
       },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}},
       "extra_files": {
         "TinyASR-GGUF/tinyasr-am-int4.gguf": {
           "language": [
@@ -561,14 +566,19 @@
           "memory_gb_source": "measured"
         }
       },
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {"memory_gb": 3.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.5}
+      },
       "server_config": {
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf",
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
-        "quant": "none"
+        "quant": "none",
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
       },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}},
       "extra_files": {
         "TinyASR-GGUF/tinyasr-am-f32.gguf": {
           "language": [
@@ -865,14 +875,19 @@
           "memory_gb_source": "measured"
         }
       },
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+      },
       "server_config": {
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf",
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp16",
-        "quant": "none"
+        "quant": "none",
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
       },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}},
       "extra_files": {
         "TinyASR-GGUF/tinyasr-am-f16.gguf": {
           "language": [
@@ -1169,14 +1184,19 @@
           "memory_gb_source": "measured"
         }
       },
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+      },
       "server_config": {
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf",
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "bf16",
-        "quant": "none"
+        "quant": "none",
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
       },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}},
       "extra_files": {
         "TinyASR-GGUF/tinyasr-am-bf16.gguf": {
           "language": [
@@ -1473,14 +1493,19 @@
           "memory_gb_source": "measured"
         }
       },
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {"memory_gb": 3.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+      },
       "server_config": {
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf",
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
-        "quant": "q8_0"
+        "quant": "q8_0",
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
       },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}},
       "extra_files": {
         "TinyASR-GGUF/tinyasr-am-q8_0.gguf": {
           "language": [
@@ -1777,14 +1802,19 @@
           "memory_gb_source": "measured"
         }
       },
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {"memory_gb": 3.2, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+      },
       "server_config": {
         "name": "tinyasr",
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf",
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
-        "quant": "q4_k"
+        "quant": "q4_k",
+        "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}}
       },
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}}},
       "extra_files": {
         "TinyASR-GGUF/tinyasr-am-q4_k.gguf": {
           "language": [
