@@ -18,5 +18,9 @@ Each image uses 50 steps. The latency is the median for one request.
 | NVIDIA RTX 6000 Ada | 1024x1024, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 43.7 s<br>44.6 s | 25.2 GiB<br>27.4 GiB | – |
 | NVIDIA RTX 6000 Ada | 512x512, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 9.50 s<br>10.6 s | 13.1 GiB<br>14.5 GiB | 12.8 s<br>16.3 s |
 | NVIDIA RTX 6000 Ada | 1024x1024, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 39.5 s<br>39.4 s | 15.3 GiB<br>16.3 GiB | – |
-| NVIDIA RTX 6000 Ada | 512x512, `q4_k` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 9.45 s<br>10.8 s | 7.59 GiB<br>8.96 GiB | 12.2 s<br>14.7 s |
-| NVIDIA RTX 6000 Ada | 1024x1024, `q4_k` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 39.7 s<br>39.7 s | 9.28 GiB<br>10.7 GiB | – |
+| NVIDIA RTX 6000 Ada | 512x512, `q4_k` | Multimodal.cpp | 9.45 s | 7.59 GiB | 12.2 s |
+| NVIDIA RTX 6000 Ada | 512x512, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 10.8 s | 8.96 GiB | 14.7 s |
+| NVIDIA RTX 6000 Ada | 1024x1024, `q4_k` | Multimodal.cpp | 39.7 s | 9.28 GiB | – |
+| NVIDIA RTX 6000 Ada | 1024x1024, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 39.7 s | 10.7 GiB | – |
+| AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` | Multimodal.cpp | 105 s | 6.90 GiB | 107 s |
+| AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 107 s | 8.21 GiB | 163 s |
