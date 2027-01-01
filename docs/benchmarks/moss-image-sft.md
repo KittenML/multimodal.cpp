@@ -46,6 +46,7 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 287 s | 8.07 GiB | – |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 534 s<br>336 s | 7.91 GiB RSS, 6.94 GiB swap<br>9.48 GiB | – |
 | iPhone 16 Plus, Metal | 256x256, 10 steps, `q4_k` | Multimodal.cpp `068f4089` | 85.8 s warm | 698 MiB footprint | 818 s with weight transfer |
+| iPhone 17 Pro Max, Metal | 256x256, 10 steps, `q8_0` | Multimodal.cpp `ed99ef33` | 35.3 s warm | 909 MiB footprint | 1,186 s with weight transfer |
 
 The Windows L4 rows report requested settings and two images per precision after one warmup. The Radeon Q4 runs overlapped staging other precision files. The Pixel timings each cover one first request. Multimodal.cpp loads the model during the request. stable-diffusion.cpp loads it before the request. Pixel memory is peak RSS. Swap is the highest sampled value.
 

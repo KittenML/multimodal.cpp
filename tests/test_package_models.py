@@ -237,7 +237,6 @@ GAPS = {
     ("ios-arm64", "ace-step-1.5", "bf16"),  # iPhone 17 Pro runner: ACE-Step does not fit in the device memory
     ("ios-arm64", "ace-step-1.5", "f16"),  # iPhone 17 Pro runner: ACE-Step does not fit in the device memory
 
-    ("ios-arm64", "moss-image-sft", "q8_0"),  # NOT RUN with the file reader: the full 9.41 GB text map was refused (#1269)
     ("ios-arm64", "moss-image-sft", "bf16"),  # NOT RUN: 10.17 GB transformer is over IPHONE_MAP_LIMIT (#1269)
     ("ios-arm64", "moss-image-sft", "f16"),  # NOT RUN: 10.17 GB transformer is over IPHONE_MAP_LIMIT (#1269)
     ("ios-arm64", "moss-image-sft", "f32"),  # NOT RUN: 20.33 GB transformer is over IPHONE_MAP_LIMIT (#1269)
