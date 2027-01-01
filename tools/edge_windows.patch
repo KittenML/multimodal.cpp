@@ -125,7 +125,7 @@ new file mode 100644
 index 0000000..7f2d706
 --- /dev/null
 +++ b/src/utils/windows_files.cpp
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,137 @@
 +#include "utils/windows_files.h"
 +
 +#include <algorithm>
@@ -192,9 +192,7 @@ index 0000000..7f2d706
 +        return -1;
 +    }
 +    *size = static_cast<size_t>(bytes.QuadPart);
-+    const int file = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
-+    if (file < 0) CloseHandle(h);
-+    return file;
++    return _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
 +}
 +
 +int open_scratch(size_t size) {
@@ -267,10 +265,10 @@ index 0000000..7f2d706
 +}  // namespace ed_win
 diff --git a/src/utils/windows_files.h b/src/utils/windows_files.h
 new file mode 100644
-index 0000000..2e54b49
+index 0000000..8519bb5
 --- /dev/null
 +++ b/src/utils/windows_files.h
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,56 @@
 +// What edge-dit.cpp takes from <sys/mman.h>, <unistd.h> and <stdlib.h> elsewhere, for Windows: file mappings, reads and
 +// writes at a position, setenv.
 +#pragma once
@@ -303,7 +301,6 @@ index 0000000..2e54b49
 +    void open(const std::string& path) { good_ = (file_ = open_file(path, &size_)) >= 0; }
 +    bool is_open() const { return file_ >= 0; }
 +    explicit operator bool() const { return good_; }
-+    size_t size() const { return size_; }
 +    void seekg(int64_t at) { at_ = static_cast<uint64_t>(at); }
 +    InputFile& read(char* data, int64_t n) {
 +        const uint64_t left = good_ && at_ < size_ ? size_ - at_ : 0;
@@ -331,32 +328,28 @@ index 0000000..2e54b49
 diff --git a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
 --- a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
 +++ b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
-@@ -4,6 +4,7 @@
- #include <stdexcept>
- 
- #include "utils/util.h"
-+#include "utils/windows_files.h"
- #include "ggml.h"
- #include "json.hpp"
- #include "vocab/vocab.h"
-@@ -357,11 +358,17 @@ Gemma2Tokenizer::Gemma2Tokenizer(const std::string& merges_utf8_str, const std::
+@@ -357,11 +357,20 @@
  }
  
  Gemma4Tokenizer::Gemma4Tokenizer(const std::string& tokenizer_path) {
 -    std::ifstream input(tokenizer_path, std::ios::binary);
 -    if (!input) {
-+    // One read of the whole file: Microsoft's std::ifstream reads it 4 KB at a time.
+-        throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
+-    }
+-    const auto document = nlohmann::json::parse(input);
 +    std::string text;
 +    {
-+        ed_win::InputFile input;
-+        input.open(tokenizer_path);
-+        text.resize(input ? input.size() : 0);
-+        if (!input || !input.read(text.data(), static_cast<int64_t>(text.size()))) {
--        throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
++        std::ifstream input(tokenizer_path, std::ios::binary | std::ios::ate);
++        const auto end = input.tellg();
++        if (end < 0) {
 +            throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
 +        }
-     }
--    const auto document = nlohmann::json::parse(input);
++        text.resize(static_cast<size_t>(end));
++        input.seekg(0);
++        if (!input || (!text.empty() && !input.read(text.data(), static_cast<std::streamsize>(text.size())))) {
++            throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
++        }
++    }
 +    const auto document = nlohmann::json::parse(text);
      const auto& model = document.at("model");
      const auto& vocab = model.at("vocab");
