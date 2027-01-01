@@ -235,10 +235,7 @@ GAPS = {
 
 
 
-    ("android-arm64", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
-    ("android-arm64", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
-    ("android-arm64", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
-    ("android-arm64", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
+    ("android-arm64", "ace-step-1.5", "f32"),  # Pixel 10 Pro XL: 24 GB estimated, 16 GB total; the process ended (#1215)
 
     ("ios-arm64", "ace-step-1.5", "bf16"),  # iPhone 17 Pro runner: ACE-Step does not fit in the device memory
     ("ios-arm64", "ace-step-1.5", "f16"),  # iPhone 17 Pro runner: ACE-Step does not fit in the device memory

@@ -324,6 +324,7 @@
       },
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
       "cpu_platforms": [
+        "android-arm64",
         "linux-x86_64",
         "linux-arm64",
         "darwin-arm64",
@@ -485,6 +486,7 @@
       },
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
       "cpu_platforms": [
+        "android-arm64",
         "linux-x86_64",
         "linux-arm64",
         "darwin-arm64",
@@ -568,6 +570,7 @@
       },
       "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
       "cpu_platforms": [
+        "android-arm64",
         "linux-x86_64",
         "linux-arm64",
         "darwin-arm64",
@@ -575,6 +578,7 @@
         "ios-arm64"
       ],
       "cpu_default_platforms": [
+        "android-arm64",
         "ios-arm64"
       ],
       "backend_platforms": {

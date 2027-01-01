@@ -48,7 +48,7 @@ Open a model for its chart and exact numbers on every device.
 
 | Model | NVIDIA | AMD | CPU | Mac | Phones |
 |---|---|---|---|---|---|
-| [ACE-Step 1.5](benchmarks/ace-step-1-5.md) | – | – | Graviton4 | – | iPhone 17 Pro |
+| [ACE-Step 1.5](benchmarks/ace-step-1-5.md) | – | – | Graviton4 | – | iPhone 17 Pro, Pixel 10 Pro XL |
 
 ### Transcription
 

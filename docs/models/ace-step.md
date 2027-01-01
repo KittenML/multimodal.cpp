@@ -13,9 +13,9 @@ It is [ACE-Music/Ace-Step1.5](https://huggingface.co/ACE-Music/Ace-Step1.5) (MIT
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Text to music | NVIDIA GPUs with 24 GB, an AMD Radeon RX 7900 XT and an x86-64 or ARM64 CPU on Linux; an Apple M6 Mac with 16 GB, on its GPU and CPU; an x86-64 CPU on Windows with 32 GB; an NVIDIA L4 on Windows; iPhone 17 Pro (`q8_0`) |
+| Text to music | NVIDIA GPUs with 24 GB, an AMD Radeon RX 7900 XT and an x86-64 or ARM64 CPU on Linux; an Apple M6 Mac with 16 GB, on its GPU and CPU; an x86-64 CPU on Windows with 32 GB; an NVIDIA L4 on Windows; iPhone 17 Pro (`q8_0`); Pixel 10 Pro XL with 16 GB (`q8_0`, `bf16` and `f16`) |
 
-The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), ARM64 Linux (CPU), x86-64 Windows (CPU or NVIDIA), Apple silicon Macs and iPhone. The publisher's editing modes (cover, repaint,
+The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), ARM64 Linux (CPU), x86-64 Windows (CPU or NVIDIA), Apple silicon Macs, Android and iPhone. The publisher's editing modes (cover, repaint,
 extend, track extraction), reference audio and LoRA are not supported yet.
 
 ## Run it
@@ -84,3 +84,5 @@ music differs from `bf16`'s with the same seed.
 
 On a Mac GPU the default is `q8_0`. A 16 GB Mac runs all four on its GPU, and `bf16`, `f16` and `q8_0` on its CPU;
 `f32` needs more memory on the CPU.
+
+On Android and iPhone the default is `q8_0`. On the 16 GB Pixel 10 Pro XL, `bf16` and `f16` also ran and used swap.
