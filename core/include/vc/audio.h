@@ -92,8 +92,9 @@ inline std::vector<float> resample(const std::vector<float>& in, int from, int t
 }
 
 // Resampler for audio that a model encodes as its condition: flat to 0.91 of the lower Nyquist frequency and about 100 dB
-// down above it, as soxr HQ is, which publishers load references with. `resample` above is far shorter: its 32 input
-// samples let the band above the new Nyquist fold back when it downsamples (at 48 to 16 kHz, 9 kHz returns as 7 kHz).
+// down above it, as soxr HQ is, which publishers load references with. `resample` above is far shorter: with 32 input
+// samples at 48 to 16 kHz it already takes 2 dB off at 7 kHz and 4 dB at 7.6 kHz (and lets some of what is above 8 kHz
+// fold back). VoxCPM2 given a reference with that top missing added words of its own to what it read.
 inline std::vector<float> resample_hq(const std::vector<float>& in, int from, int to) {
   if (from == to || in.empty()) return in;
   constexpr double pi = std::numbers::pi_v<double>, beta = 10.06;  // Kaiser window for 100 dB
