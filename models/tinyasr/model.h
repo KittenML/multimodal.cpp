@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tinyasr {
@@ -132,6 +133,12 @@ class Encoder {
 
   int enc_dim() const { return enc_dim_; }
   bool on_cpu() const { return ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU; }
+#if defined(__APPLE__) && TARGET_OS_OSX
+  bool on_metal() const {
+    const auto registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_));
+    return std::string_view(ggml_backend_reg_name(registry)) == "MTL";
+  }
+#endif
 
  private:
   Encoded run(const float* feats, int t, int lang, EncoderState* st, bool zap_chunked);

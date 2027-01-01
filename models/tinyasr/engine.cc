@@ -120,6 +120,10 @@ void Engine::reserve() {
   // feature frames of a 20 s piece, its left context and the silence after it
   constexpr int kFrames = (kCap + static_cast<int>(kMaxContext) * kFrame + kTail) / 160;
   if (encoder.on_cpu()) return;
+#if defined(__APPLE__) && TARGET_OS_OSX
+  // Let the first Metal INT4 recording size its arena.
+  if (model.weights.precision == "int4" && encoder.on_metal()) return;
+#endif
   try {
     encoder.full(std::vector<float>(static_cast<size_t>(kFrames) * kBins).data(), kFrames, 0);
   } catch (const std::exception&) {  // no room for it: the buffer grows as the pieces need
