@@ -695,6 +695,18 @@ def voices_unpulled(router):
     assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}, {"id": "mia", "name": "mia"}]
 
 
+def install_sano_pack(router, pack):
+    for file in pack["files"]:
+        path = router.files / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fake pack")
+
+
+def install_sano_default(router):
+    manifest = json.loads((router.catalog / "sano.json").read_text(encoding="utf-8"))
+    install_sano_pack(router, manifest["precisions"]["f32"])
+
+
 def sano_catalog(router):
     pull, cancel = "/v1/models/pull", "/v1/models/pull/cancel"
     generate = "/v1/generate"
@@ -702,19 +714,13 @@ def sano_catalog(router):
     base = manifest["precisions"]["f32"]
     hfc = base["voice_packs"]["hfc"]
 
-    def install(pack):
-        for file in pack["files"]:
-            path = router.files / file
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"fake pack")
-
     def voices(model):
         data = expect_ok(router.request(f"/v1/audio/voices?model={model}&device=cpu"))
         assert data["default_voice"] == "amy", data["default_voice"]
         assert len(data["voices"]) == 449
         return {voice["id"]: voice for voice in data["voices"]}
 
-    install(base)
+    install_sano_pack(router, base)
     assert expect_ok(router.request("/v1/models/sano-amy")) == expect_ok(router.request("/v1/models/sano")) == manifest
     catalog = voices("sano:f32")
     assert catalog.keys() == {voice["id"] for voice in manifest["voice_catalog"]} and catalog == voices("sano-amy")
@@ -762,7 +768,7 @@ def sano_catalog(router):
 
     amy = expect_ok(router.request(SPEECH, {"model": "sano-amy", "input": "Amy default"}))
     assert amy["runner"] == RUNNERS[VOICE] and amy["request"]["voice"] == "amy", amy
-    install(hfc)
+    install_sano_pack(router, hfc)
     assert voices("sano")["hfc"]["pulled"]
     made = expect_ok(router.request(generate, request))
     spoken = expect_ok(router.request(SPEECH, {"model": "sano", "input": "HFC direct", "voice": "hfc"}))
@@ -6223,6 +6229,7 @@ def page_destination(router):
 def limits(router):
     """The lowest and highest value of every setting of every model reaches its engine, and the next one is refused.
     The speech route refuses only what the engine itself does not take."""
+    install_sano_default(router)
     for name in sorted(path.stem for path in REAL_CATALOG.glob("*.json")):
         _, manifest = router.request(f"/v1/models/{name}")
         sound = base64.b64encode(short_sound()).decode()
@@ -6272,6 +6279,7 @@ def limits(router):
 
 def speech_fields(router):
     """A speech request names its settings as the catalog does, and every refusal says which field it is about."""
+    install_sano_default(router)
     say = lambda name, **fields: router.request(SPEECH, {"model": name, "input": "Hello.", **fields})
     generate = lambda name, params: router.request("/v1/generate", {"model": name, "prompt": "Hello.", "params": params})
     for name, sent, field, value in (("omnivoice", "instructions", "instruct", "female"),
@@ -6326,6 +6334,7 @@ def speech_fields(router):
 
 def limits_devices(router):
     """A setting has the limits of the engine for the hardware that the request runs on, on each route."""
+    install_sano_default(router)
     routes = (("/v1/generate", lambda name, set, on: {"model": name, "prompt": "Hello.", "params": set, "device": on}),
               (SPEECH, lambda name, set, on: {"model": name, "input": "Hello.", "device": on,
                                               **({"control": set} if name == "mithi" else set)}))
