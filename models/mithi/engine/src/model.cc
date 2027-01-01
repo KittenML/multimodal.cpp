@@ -931,7 +931,7 @@ std::vector<float> Model::synth_piece(const Piece& e, int spk, int lang, int voi
     const Impl& I = *impl_;
     auto check = [&] { if (cancel && cancel->load(std::memory_order_relaxed)) throw Cancelled{}; };
     const int threads = std::max(1, (int)cpus.size());
-    bind_team(cpus, s.pin);   // every piece starts with the request's team pinned one thread per claimed CPU
+    bind_team(cpus, s.pin);   // every piece starts with the request's team size (and pins, if any)
     double ts[7];
     ts[0] = now_s();
     if (e.ids.size() < 2) throw std::runtime_error("empty phoneme sequence");

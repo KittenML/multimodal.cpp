@@ -1,4 +1,4 @@
-// engine.cc - Multimodal.cpp Mithi CPU engine: request slots, CPU allocator (rule v7), pinned OpenMP teams, pieces.
+// engine.cc - Multimodal.cpp Mithi CPU engine: request slots, CPU allocator (rule v7), OpenMP teams, pieces.
 #include "mithi/engine.h"
 #include "../../../../core/platform/include/vc/platform/usable_cpus.h"
 
@@ -136,9 +136,10 @@ class EngineImpl final : public Engine {
         std::vector<int> compute = cpus_;
         const int wanted = cfg.threads > 0 ? cfg.threads : vc::platform::within_cpu_limit((int)compute.size());
         if (wanted < (int)compute.size()) compute.resize(wanted);
-        // Under a limit the CPUs we would pin to are only the first of those we see, and others on this computer may
-        // be pinned to the same ones, so the system places the threads.
-        pin_ = compute.size() == cpus_.size();
+        // The system places the threads. A thread held on one CPU waits there behind any other program that uses it,
+        // and the whole team waits with that thread at every barrier. Only a caller who names the CPUs ("cpus") has
+        // each thread held on one of them, and not under a limit that takes fewer than those.
+        pin_ = !cfg.cpus.empty() && compute.size() == cpus_.size();
         alloc_ = std::make_unique<CoreAllocator>(compute);
         slots_ = cfg.slots > 0 ? cfg.slots : alloc_->logical();
         if (cfg.rule.rfind("fixed:", 0) == 0) fixed_ = std::max(1, std::atoi(cfg.rule.c_str() + 6));
@@ -310,7 +311,7 @@ class EngineImpl final : public Engine {
         if (pieces.empty()) return finish(j, 400, "invalid_input", "no speakable text", Result{});
         const double t_fe = now_s();
         if (j.cancelled) return finish(j, 499, "request_cancelled", "cancelled", Result{});
-        // 2. CPUs for this request (rule v7), team pinned one thread per CPU (not under a limit)
+        // 2. CPUs for this request (rule v7): the team's size, and where the threads go when the caller named the CPUs
         int n;
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -320,7 +321,7 @@ class EngineImpl final : public Engine {
         std::vector<int> cpus = alloc_->claim(want_cpus(n), &waited);
         if (cpus.empty()) cpus = {alloc_->all()[slot % alloc_->logical()]};   // allocator timeout: never an empty team
         bind_team(cpus, pin_);
-        const int threads = (int)cpus.size();   // synth_piece re-pins the team before its parallel stages
+        const int threads = (int)cpus.size();
         Result res;
         PieceTiming tm;
         std::vector<float> audio;
@@ -380,7 +381,7 @@ class EngineImpl final : public Engine {
     std::unique_ptr<FrontEndPool> fe_;
     std::unique_ptr<CoreAllocator> alloc_;
     std::vector<int> cpus_;
-    bool pin_ = true;
+    bool pin_ = false;
     std::vector<std::unique_ptr<InferenceModel>> decoders_;
     std::vector<std::thread> threads_;
     int slots_ = 1, fixed_ = 0;
