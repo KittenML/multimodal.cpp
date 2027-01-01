@@ -947,7 +947,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (task == "retake" && (name == "width" || name == "height" || name == "size" || name == "frames" ||
                                name == "fps" || name == "strength" || name == "audio")) continue;
       if (params.contains(name)) continue;
-      if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
+      if (auto value = param_default(param, device.backend, &precision); !value.is_null()) params[name] = std::move(value);
     }
   } else if (options.command == "pull") {
     params = parse_params(*model, options.params);  // the settings whose extra files are wanted too

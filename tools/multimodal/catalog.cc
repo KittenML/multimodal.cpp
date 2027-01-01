@@ -1219,6 +1219,11 @@ namespace {
 
 std::string refused(const Model& model, const Param& param, const json& value, const Precision* precision,
                     std::string_view backend) {
+  if (param.name == "language" && precision && !precision->voice.empty()) {
+    auto language = param_on(param, backend);
+    language.values = {param_default(param, backend, precision).get<std::string>()};
+    return validate_param(model, language, value, precision);
+  }
   auto error = validate_param(model, param_on(param, backend), value, precision);
   // The engine for this hardware may be the only one that refuses it.
   if (!error.empty() && param.backend_limits.contains(backend) &&
@@ -1240,7 +1245,11 @@ std::string engine_error(const Model& model, const Param& param, const json& val
   return refused(model, own, value, nullptr, backend);
 }
 
-json param_default(const Param& param, std::string_view backend) {
+json param_default(const Param& param, std::string_view backend, const Precision* precision) {
+  if (param.name == "language" && precision && !precision->voice.empty()) {
+    const auto options = precision->server_config.find("options");
+    if (options != precision->server_config.end() && options->contains("language")) return options->at("language");
+  }
   const auto own = param.backend_def.find(std::string(backend));
   return own == param.backend_def.end() ? param.def : own->second;
 }

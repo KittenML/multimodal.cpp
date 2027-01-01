@@ -1493,14 +1493,14 @@ std::string request_model(const httplib::Request& request, std::string* device =
 // get none: their backends derive missing dimensions from the request (output_resolution, the reference image), which a
 // catalog default would override.
 template <typename Has, typename Set>
-void apply_param_defaults(const Model& model, const Has& has, const Set& set) {
+void apply_param_defaults(const Model& model, const Has& has, const Set& set, const Precision* precision = nullptr) {
   const bool size = has("size"), axes = has("width") || has("height");
   for (const auto& [name, param] : model.params) {
     if (param.def.is_null()) continue;
     const auto field = param.server.empty() ? name : param.server;
     if (field.starts_with("control.")) continue;
     if ((size && (field == "width" || field == "height")) || (axes && field == "size")) continue;
-    if (!has(field)) set(field, param.def);
+    if (!has(field)) set(field, param_default(param, {}, precision));
   }
 }
 
@@ -2082,7 +2082,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     }
     if (speech || asr)
         apply_param_defaults(model, [&](const std::string& field) { return fields.contains(field); },
-            [&](const std::string& field, const json& value) { fields[field] = value; });
+            [&](const std::string& field, const json& value) { fields[field] = value; }, &precision);
     if (asr) {
         if (fields.contains("diarizer"))
             invalid_proxy_input("speaker labels need the transcription route", "send diarizer to POST /v1/audio/transcriptions",
@@ -2210,8 +2210,9 @@ std::string runner_field(const httplib::Request& request, const std::string& nam
     return found->get<std::string>();
 }
 
-std::string speech_catalog_voice(const httplib::Request& request) {
-    const auto body = proxy_json(request);
+std::string speech_catalog_voice(const httplib::Request& request, const json* session) {
+    if (request.method == "GET" && (!session || !session->contains("voice"))) return request.get_param_value("voice");
+    const auto body = session ? *session : proxy_json(request);
     const auto fields = request.path == "/v1/generate" ? body.value("params", json::object()) : body;
     const auto voice = fields.is_object() ? fields.find("voice") : fields.end();
     if (voice == fields.end() || voice->is_null()) return {};
@@ -2362,7 +2363,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
             }
         }
         apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
-            [&](const std::string& field, const json& value) { body[field] = value; });
+            [&](const std::string& field, const json& value) { body[field] = value; }, &precision);
     }
     // OpenAI's "auto" size leaves the choice to the model, as omitting it does.
     if (const auto size = body.find("size"); image && size != body.end() && *size == "auto") body.erase(size);
@@ -3279,11 +3280,12 @@ struct SelectedRequest {
     json language;  // that the catalog names for a request without one, or null
     const Model* model = nullptr;
     std::string backend;
+    std::string voice;
 };
 
 struct WebsocketSelector {
     // The model named by the first message, on the device that it names. The function is called if it is busy.
-    std::function<std::optional<SelectedRequest>(const std::string&, const std::string&, const std::function<void()>&,
+    std::function<std::optional<SelectedRequest>(const std::string&, const std::string&, const json&, const std::function<void()>&,
                                                  httplib::Response&)> model;
     // The diarization model that names the speakers of a session with that model. A status of 500 or more says why
     // there is none for now.
@@ -3632,7 +3634,7 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
         write_websocket_frame(client, 1, event.dump());
     };
     client.answer_pings = true;
-    auto selection = select.model(model, device, waiting, error);
+    auto selection = select.model(model, device, *options, waiting, error);
     if (!selection) return websocket_error(client, error);
     request.headers.erase("Sec-WebSocket-Extensions");
     request.headers.erase("Sec-WebSocket-Protocol");
@@ -3651,6 +3653,7 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     }
     client.answer_pings = false;  // from here on the frames go to the runner, which answers them
     (*options)["model"] = selection->server_model;
+    if (!selection->voice.empty()) (*options)["voice"] = selection->voice;
     if (const auto type = message.find("type"); !realtime && type != message.end() && *type == "speech.create") {
         try {  // the body of POST /v1/audio/speech
             speech_params(*selection->model, selection->backend, *options);
@@ -4404,7 +4407,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     return {model, tag};
   };
   const auto select = [&](const httplib::Request& req, std::string_view selector, const std::string& asked,
-                          std::shared_ptr<RunnerPool::Lease> session = {}) -> PendingRequest {
+                          std::shared_ptr<RunnerPool::Lease> session = {}, const json* session_options = nullptr) -> PendingRequest {
     auto [model, tag] = named(selector);
     std::string declared;
     const auto weights = whisper_weights(req, *model, declared);
@@ -4413,8 +4416,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (const auto copying = copying_precision(*model); tag.empty() && !copying.empty() && copies_voice(req, *model)) tag = copying;
     auto encoder = model->kind == "image" ? runner_field(req, "text_encoder") : std::string();
     if (encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
-    const auto wanted_voice = model->manifest.contains("voice_catalog") ? speech_catalog_voice(req) : std::string();
-    const auto voice = req.path == "/v1/audio/speech" && vc::openai_voice(wanted_voice) && !catalog_voice(*model, wanted_voice)
+    const auto wanted_voice = model->manifest.contains("voice_catalog") ? speech_catalog_voice(req, session_options) : std::string();
+    const auto voice = req.path != "/v1/generate" && vc::openai_voice(wanted_voice) && !catalog_voice(*model, wanted_voice)
         ? std::string() : wanted_voice;
     auto device = voice_device_for(asked, *model, tag, encoder, voice);
     const auto asked_offload = runner_field(req, "offload");
@@ -4504,7 +4507,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
     const auto language = pending.model->params.find("language");
     return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model,
-            language == pending.model->params.end() ? json() : language->second.def, pending.model, pending.device.backend};
+            language == pending.model->params.end() ? json() : param_default(language->second, {}, pending.precision),
+            pending.model, pending.device.backend, pending.precision->voice};
   };
 
   // The speech model's and the diarization model's names, when the one takes speaker labels from the other.
@@ -4621,10 +4625,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
               return asked.empty() ? device_value(request.get_param_value("device")) : asked;
             };
             const auto model = [&, request, session, on](const std::string& id, const std::string& asked,
-                                                         const std::function<void()>& waiting, httplib::Response& error) {
+                                                         const json& options, const std::function<void()>& waiting,
+                                                         httplib::Response& error) {
               std::optional<SelectedRequest> upstream;
               respond(error, [&] {
-                auto pending = select(request, id, on(request, asked), session);
+                auto pending = select(request, id, on(request, asked), session, &options);
                 pending.lease->waiting = waiting;
                 upstream = acquire(pending);
               });

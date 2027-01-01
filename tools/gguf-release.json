@@ -1,6 +1,18 @@
 {
   "repository": "KittenML/multimodal.cpp-ggufs",
   "revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
+  "file_sources": {
+    "SanoTTS-GGUF/voices/hfc/config.json": {
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577",
+      "path": "gguf/hfc/config.json"
+    },
+    "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": {
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577",
+      "path": "gguf/hfc/hfc-f32.gguf"
+    }
+  },
   "file_revisions": {
     "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": "85bac6f379bc99f6070509416c22f6392eaa036a",
     "ACE-Step-1.5-GGUF/LICENSE.md": "85bac6f379bc99f6070509416c22f6392eaa036a",
@@ -840,6 +852,8 @@
     "SanoTTS-GGUF/cuda/sano-amy-f16.gguf": "682354cae8d15908e11a6cb24d4d34bdf6606775d2a4490bb3c8a13fc8449234",
     "SanoTTS-GGUF/espeak/NOTICE.md": "5752ec542f415226a9627724a606ee30f23f4d9d8e18e7a2f9517564e68429bf",
     "SanoTTS-GGUF/espeak/espeak-ng-data.tar": "bfad014ac433e29684cb581a028850b45558f208d32779eae1abb7590ebefebd",
+    "SanoTTS-GGUF/voices/hfc/config.json": "efe89a538552742252b1a94e404d30bcebe907829669298b5783ca3b874a745f",
+    "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": "0cfdf86140c83822bf5d5c1aecffa1081bb98c6b0b6c15ab3493426d50315629",
     "VieNeu-TTS-v3-Turbo-GGUF/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/NOTICE.md": "12ab8ec6f2fff00d9a682f6a55117e6b6a43ebd3eb172074fd6c35464442f5ff",
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/manifest.json": "c06a64302fb624a3fc2cbeb5ed017ec7061e65d18238595bedba4b1bc95b8300",
@@ -1524,6 +1538,8 @@
     "SanoTTS-GGUF/cuda/sano-amy-f16.gguf": 2918400,
     "SanoTTS-GGUF/espeak/NOTICE.md": 618,
     "SanoTTS-GGUF/espeak/espeak-ng-data.tar": 18698240,
+    "SanoTTS-GGUF/voices/hfc/config.json": 2722,
+    "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": 7358208,
     "VieNeu-TTS-v3-Turbo-GGUF/LICENSE": 11357,
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/NOTICE.md": 616,
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/manifest.json": 984,

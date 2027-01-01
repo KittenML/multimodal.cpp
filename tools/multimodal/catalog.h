@@ -192,7 +192,7 @@ Param param_on(const Param& param, std::string_view backend);
 // Why the engine refuses this value, or nothing. The speech route sends on every other number, also one that the
 // command line and the page do not offer.
 std::string engine_error(const Model& model, const Param& param, const json& value, std::string_view backend);
-json param_default(const Param&, std::string_view backend);
+json param_default(const Param&, std::string_view backend, const Precision* precision = nullptr);
 std::map<std::string, std::string> runner_environment(const Precision&, std::string_view backend,
                                                       const std::filesystem::path& files_dir);
 // The catalog name of a parameter given by that name or by its API name ("num_frames" for Wan's "frames"); an unknown
