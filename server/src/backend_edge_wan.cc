@@ -103,6 +103,7 @@ bool decode_png(std::string_view input, ReferenceImage& out) {
   if (!png_image_begin_read_from_memory(&image, input.data(), input.size()) ||
       !image.width || !image.height || image.width > 4096 || image.height > 4096) return false;
   image.format = PNG_FORMAT_RGB;
+  image.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;  // 16-bit with no gamma chunk is sRGB, not linear light
   out.rgb.resize(PNG_IMAGE_SIZE(image));
   if (!png_image_finish_read(&image, nullptr, out.rgb.data(), 0, nullptr)) return false;
   out.width = image.width;

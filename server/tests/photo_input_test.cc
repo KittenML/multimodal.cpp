@@ -1,4 +1,5 @@
 #include "photo_input.h"
+#include "png16.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -130,9 +131,36 @@ std::string corners(std::string jpeg) {
   return result;
 }
 
+// kBase with a colour profile of the given colour space, in two APP2 segments written second first.
+std::string with_profile(const std::string& space) {
+  std::string profile(132, '\0');
+  profile[3] = char(132);
+  profile.replace(12, 4, "mntr").replace(16, 4, space).replace(20, 4, "XYZ ").replace(36, 4, "acsp");
+  profile.replace(68, 12, std::string("\x00\x00\xf6\xd6\x00\x01\x00\x00\x00\x00\xd3\x2d", 12));  // D50
+  std::string segments;
+  for (const int part : {2, 1}) {
+    const std::string body = std::string("ICC_PROFILE\0", 12) + char(part) + char(2) + profile.substr((part - 1) * 66, 66);
+    segments += std::string("\xff\xe2", 2) + char((body.size() + 2) >> 8) + char(body.size() + 2) + body;
+  }
+  return kBase.substr(0, 2) + segments + kBase.substr(2);
+}
+
 }  // namespace
 
 int main() {
+  // A picture that is the answer keeps its size and its RGB colour profile; one that is only drawn from does not.
+  for (const bool whole : {true, false}) {
+    std::string photo = with_profile("RGB ");
+    CHECK(vc::photo_to_png(photo, whole));
+    CHECK(vc::png_profile(photo).empty() != whole);
+    CHECK(decode(photo).width == 32);
+  }
+  std::string printed = with_profile("CMYK");
+  CHECK(vc::photo_to_png(printed, true) && vc::png_profile(printed).empty());
+  Decoded broad{5000, 40, std::string(5000 * 40 * 4, '\x7f')};
+  std::string kept = encode(broad);
+  const std::string sent = kept;
+  CHECK(vc::photo_to_png(kept, true) && kept == sent);
   CHECK(corners(kBase) == "32x16 rbgw");
   CHECK(corners(bytes_of(kProgressive, sizeof(kProgressive))) == "32x16 rbgw");
   const char* upright[] = {"32x16 rbgw", "32x16 brwg", "32x16 wgbr", "32x16 gwrb",
@@ -170,6 +198,10 @@ int main() {
   CHECK(pixel(0, 0) == std::string("\xff\x00\x00\xff", 4) && pixel(4095, 15) == pixel(0, 0));
   CHECK(pixel(4095, 32) == std::string("\x00\x00\xff\x80", 4) && pixel(0, 32)[3] == 0);
   CHECK(pixel(100, 16).substr(0, 3) == std::string("\xff\x00\x00", 3));  // the green under the transparent half stays hidden
+  // Shrinking a 16-bit PNG that names no gamma keeps its values.
+  std::string deep = png16(4100, 2, PNG_COLOR_TYPE_GRAY, std::vector<int>(4100 * 2, 98));
+  CHECK(vc::photo_to_png(deep));
+  CHECK(decode(deep).width == 4096 && static_cast<unsigned char>(decode(deep).pixels[0]) == 98);
   Decoded many_pixels{9000, 8000, std::string(size_t(9000) * 8000 * 4, '\0')};
   std::string bomb = encode(many_pixels);
   CHECK(!vc::photo_to_png(bomb));

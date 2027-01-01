@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Self-check without a model file: the SIMD helpers against plain formulas, and the re-decode's audio compression.
+#include "context.h"
 #include "host.h"
+#include "packs.h"
 #include "pieces.h"
 
 #include <algorithm>
@@ -237,6 +239,60 @@ int main() {
     check(c.map.size() == 25 + 25 + 40 + 25, "compress keeps 1 s before speech and 1.6 s of a long pause");
     check(c.map.front() == 1000 + 25 && c.map.back() == 1000 + 174, "compress maps kept frames to their places");
     check(c.audio.size() == c.map.size() * kFrame + kTail, "compress pads 0.8 s");
+  }
+  {  // context biasing, as the publisher's own tests: a whole phrase keeps its bonus, a part of one gives it back
+    const std::vector<std::string> pieces{"<blk>", "\xe2\x96\x81x", "y", "z", "\xe2\x96\x81q"};
+    ContextText hot;
+    hot.phrases = {"xyz"};
+    hot.score = 1.5f;
+    const auto g = ContextGraph::make(pieces, {0, 1, 2, 3, 4}, hot);
+    check(g.has_value(), "context graph");
+    const auto total = [&g](const std::vector<uint32_t>& ids) {
+      uint16_t state = 0;
+      float sum = 0;
+      for (const uint32_t id : ids) {
+        const auto [next, delta] = g->step(state, id);
+        state = next, sum += delta;
+      }
+      return sum + g->finalize(state);
+    };
+    near(total({1, 2, 3, 4}), 4.5f, "a whole phrase");
+    near(total({1, 2, 4}), 0.f, "an abandoned phrase");
+    near(total({1, 2}), 0.f, "a phrase cut off at the end");
+    near(total({1, 2, 1, 2, 3}), 4.5f, "a phrase that starts again inside itself");
+    hot.phrases = {"x", "unknown"};
+    check(!ContextGraph::make(pieces, {0, 1, 2, 3, 4}, hot), "a single piece and an unknown word give no graph");
+  }
+  {  // rare words are taken from a text, common words of one piece are not
+    const std::vector<std::string> pieces{"<blk>",   "\xe2\x96\x81the", "\xe2\x96\x81" "channel", "\xe2\x96\x81official",
+                                          "\xe2\x96\x81hello", "\xe2\x96\x81video", "\xe2\x96\x81t", "iny", "as", "r",
+                                          "\xe2\x96\x81z", "ap", "<eou>", "form", "er"};
+    std::vector<uint32_t> ids(pieces.size());
+    std::iota(ids.begin(), ids.end(), 0);
+    ContextText text;
+    text.title = "TinyASR";
+    text.description = "hello the official channel video about Zapformer https://t.me/test";
+    const std::vector<std::string> found = context_phrases(pieces, ids, text);
+    check(found == std::vector<std::string>{"TinyASR", "Zapformer"}, "rare words of a text");
+  }
+  {  // the fewest pieces for a word, not the longest first piece
+    const std::vector<std::string> pieces{"<blk>", "\xe2\x96\x81" "Avias", "\xe2\x96\x81" "Avia", "sales", "a", "l", "e", "s"};
+    ContextText hot;
+    hot.phrases = {"Aviasales"};
+    const auto g = ContextGraph::make(pieces, {0, 1, 2, 3, 4, 5, 6, 7}, hot);
+    check(g.has_value(), "DP graph");
+    const auto [first, a] = g->step(0, 2);
+    near(a, kContextScore, "first of two pieces");
+    near(g->step(first, 3).second, kContextScore, "second of two pieces");
+  }
+  {  // which file a language code chooses
+    check(pack_for("uk") == "en-ru-uk" && pack_for("en") == "en-ru-uk", "English and Ukrainian: the default file");
+    check(pack_for("es") == "en-es-it-pt" && pack_for("km") == "en-km" && pack_for("fa") == "fa", "a language's file");
+    check(pack_for("ar_eg") == "ar" && pack_for("ZH-hant") == "zh", "case and _ do not matter");
+    check(pack_for("xx").empty() && pack_for("").empty() && is_pack("en-fa") && !is_pack("en"), "unknown names");
+    check(has_file("fr-de", "q4_k") && !has_file("ja", "q4_k") && !has_file("vi", "q4_k"), "the files without q4_k");
+    check(!has_file("hi-mr-ur", "int4") && has_file("hi-mr-ur", "q8_0") && has_file("uz", "int4"), "the files without int4");
+    check(file_code("nb") == "no-Bokmål" && file_code("nn") == "no-Nynorsk" && file_code("no") == "no", "Norwegian");
   }
   std::puts("tinyasr self-check OK");
   return 0;
