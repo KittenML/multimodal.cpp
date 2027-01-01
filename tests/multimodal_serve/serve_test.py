@@ -6346,27 +6346,34 @@ def page_dictate(router):
         until("""(real => (window.sent = [], window.fetch = async (url, options) => {
                    if (!String(url).endsWith('/v1/audio/transcriptions')) return real(url, options);
                    const reply = await real(url, options);
-                   window.sent.push([reply.status, options.body.get('model'), options.body.get('file').size]);
-                   return Response.json({text: 'Um, the the plan works.'});
+                   window.sent.push([reply.status, options.body.get('model'), options.body.get('file').size,
+                                     options.body.get('response_format')]);
+                   return Response.json({text: 'Uh, the the plan works.', language: 'en'});
                  }, true))(window.fetch.bind(window))""")
         until("""(box => (box.value = 'Hello. Bye.', box.dispatchEvent(new Event('input', {bubbles: true})),
                   box.setSelectionRange(6, 6), true))(document.querySelector('#text'))""")
         listen()
         click("#dictate")
         until("document.querySelector('#text').value !== 'Hello. Bye.'")
-        assert value() == "Hello. Um, the the plan works. Bye.", value()
-        [[status, model, size]] = until("window.sent")
-        assert status == 200 and model.startswith("whisper:") and size > 16000, (status, model, size)
+        original = "Hello. Uh, the the plan works. Bye."
+        assert value() == original, value()
+        [[status, model, size, response_format]] = until("window.sent")
+        assert status == 200 and model.startswith("whisper:") and size > 16000 and response_format == "json", (status, model, size, response_format)
         until("!document.querySelector('.dictation') && document.querySelector('#dictate').getAttribute('aria-pressed') === 'false'")
         until("(document.querySelector('#text').focus(), document.execCommand('undo'), true)")
         assert value() == "Hello. Bye.", value()
-        # With the tick, without the ums and the word said twice.
+        # Opting in offers a separate edit. The words stay as heard until the user accepts it.
         until("(document.querySelector('#text').setSelectionRange(6, 6), true)")
         listen()
         click(".dictation input")
         click("#dictate")
-        until("document.querySelector('#text').value !== 'Hello. Bye.'")
-        assert value() == "Hello. The plan works. Bye.", value()
+        until("document.querySelector('.dictation-preview')?.textContent === 'The the plan works.'")
+        assert value() == original, value()
+        assert until("window.sent[1][3]") == "verbose_json"
+        click(".dictation-preview + button")
+        assert value() == "Hello. The the plan works. Bye.", value()
+        until("(document.querySelector('#text').focus(), document.execCommand('undo'), true)")
+        assert value() == original, value()
         # Cancel, Escape and another screen type nothing and send nothing.
         for end in ("document.querySelector('.dictation .chip').click()",
                     "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))",

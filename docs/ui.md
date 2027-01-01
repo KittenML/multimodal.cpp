@@ -23,7 +23,7 @@ The **Playground** has four screens: **Speech**, **Transcribe**, **Images** and 
 | Control | What it does |
 | --- | --- |
 | Model button, under the text or audio box | Lists the models for the screen. Type a name or a task to find one. If nothing on this screen matches, choose **Show matches across all tasks**. |
-| Microphone in a text box | Types what you say, with a speech-to-text model you have downloaded. **Remove ums and repeats** leaves out hesitations and doubled words. |
+| Microphone in a text box | Types what you say using a downloaded speech-to-text model. You can review a suggestion to remove some English hesitation sounds. |
 | **i** beside a model | Shows how to run it, with commands to copy |
 | **GPU** or **CPU** button in the header | Shows where the model runs. Press it to choose the graphics card or the processor. |
 | Globe in the sidebar | Choose English, Español, 简体中文 or العربية. Save your work first: changing the interface language reloads the page. |

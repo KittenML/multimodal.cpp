@@ -1,4 +1,4 @@
-// Dictation (tools/multimodal/ui/dictate.js): what "Remove ums and repeats" takes out, and what it leaves.
+// Dictation: suggestions only remove supported English hesitation sounds.
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 
@@ -6,24 +6,24 @@ const source = readFileSync(new URL("../../tools/multimodal/ui/dictate.js", impo
 const tidied = new Function(source.slice(source.indexOf("export function tidied"), source.indexOf("// The model of the Transcribe screen")).replace("export ", "") + " return tidied;")();
 
 for (const [said, typed] of [
-  ["Um, so we meet at three.", "So we meet at three."],
-  ["So, uh, we meet, um, at three.", "So we meet at three."],
-  ["Um, so the the meeting is, uh, moved.", "So the meeting is moved."],
-  ["I uh think it's, erm, fine.", "I think it's fine."],
-  ["We leave on Monday, uh.", "We leave on Monday."],
-  ["Yes. Um. Go on.", "Yes. Go on."],
-  ["uh so we start", "So we start"],
-  ["I I I think the the plan works.", "I think the plan works."],
-  ["Th- the meeting, and and I-I-I agree.", "The meeting, and I agree."],
-  ["Hmm.", ""],
-  ["呃，我们三点见。", "我们三点见。"],
-  ["我们，呃，三点见。", "我们，三点见。"],
-  ["امم، نلتقي غدا.", "نلتقي غدا."],
-  // Left as they are: words that only look like a hesitation or a stutter.
-  ["Er kam um acht Uhr und kehrte um.", "Er kam um acht Uhr und kehrte um."],
-  ["Tenho um carro.", "Tenho um carro."],
-  ["The summer umbrella is 5 mm thick, uh-huh.", "The summer umbrella is 5 mm thick, uh-huh."],
+  ["Uh, we meet at three.", "We meet at three."],
+  ["erm, everything is fine.", "Everything is fine."],
+  ["I uh think it's erm fine.", "I think it's fine."],
+  ["Uhm, uh, so we start", "So we start"],
+  ["We need milk, uh, eggs, and bread.", "We need milk, eggs, and bread."],
+  ["They studied at UM, then moved to Boston.", "They studied at UM, then moved to Boston."],
+  ["I study at UH. We trained an HMM on it.", "I study at UH. We trained an HMM on it."],
+  ["The width is 5 um, not 10 um, overall.", "The width is 5 um, not 10 um, overall."],
+  ["It is made of, of course, steel.", "It is made of, of course, steel."],
+  ["La-La-Land and win-win-win.", "La-La-Land and win-win-win."],
   ["I know that that is so so good, no no no.", "I know that that is so so good, no no no."],
-  ["Please re-read the pre- and post-war notes.", "Please re-read the pre- and post-war notes."],
-  ["我们看看妈妈。", "我们看看妈妈。"],
-]) assert.equal(tidied(said), typed, said);
+  ["We said uh-huh.", "We said uh-huh."],
+]) assert.equal(tidied(said, "en"), typed, said);
+
+for (const [text, language] of [
+  ["Er kehrte um, weil es regnete.", "de"],
+  ["Um, dois, três. Quero um, por favor.", "pt"],
+  ["呃逆", "zh"],
+  ["امم المتحدة", "ar"],
+  ["uh could be anything", undefined],
+]) assert.equal(tidied(text, language), text);

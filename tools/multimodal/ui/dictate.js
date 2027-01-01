@@ -9,27 +9,16 @@ const TIDY = "dictation-tidy";
 let tidy = false;
 try { tidy = localStorage.getItem(TIDY) === "on"; } catch { /* private window */ }
 
-// Sounds of hesitation and words said twice by accident, found by plain rules. A sentence that was begun again stays.
-// "um" is also a German and Portuguese word, so it goes only where a comma or dots follow. Doubled words are English only.
-export function tidied(text) {
-  const edge = "(?<![\\p{L}\\p{N}'’-])", end = "(?![\\p{L}\\p{N}'’-])", gap = "\u0000";
-  const sound = `${edge}(?:uh+m*|um{2,}|erm|ehm|äh+m*|euh|hmm+|mmm+|امم+|um(?=\\s*(?:,|…|\\.\\.\\.)))${end}`;
-  const filler = new RegExp(`${sound}(?:\\s*(?:\\.\\.\\.|…|[,，、،]))?`, "giu");
-  const out = text
-    .replace(new RegExp(`${edge}(\\p{L}{1,3})(?:-(?:\\1-)+\\s*|-\\s+)(?=\\1)(\\p{L})`, "giu"), // "th- the", "I-I-I"
-      (_, part, first) => part[0] === part[0].toUpperCase() ? first.toUpperCase() : first)
-    .replace(new RegExp(`${edge}(I|the|a|an|and|to|of|we|he|she|they|my|but)(?:,?\\s+\\1)+${end}`, "giu"), "$1")
-    .replace(/(^|[.!?]\s+)um[.!?…]+(?:\s+|$)/giu, "$1") // a sentence that was "Um." and nothing else
-    .replace(/呃/g, gap) // Chinese has no spaces around it
-    .replace(new RegExp(`,\\s*${sound}\\s*,(?=\\s)`, "giu"), "") // "is, uh, moved": both commas were for it
-    .replace(filler, gap)
-    .replace(new RegExp(`(^|[.!?。！？؟])\\s*(?:${gap}\\s*)+[.!?。！？؟]`, "gu"), "$1") // a sentence that was nothing else
-    .replace(new RegExp(`(^|[.!?。！？؟]\\s*)(?:${gap}[，、,]?\\s*)+(\\p{Ll})?`, "gu"), (_, head, first) => head + (first?.toUpperCase() ?? ""))
-    .replace(new RegExp(`\\s*[,，、،]?\\s*${gap}(?=\\s*(?:[.!?。！？؟]|$))`, "gu"), "")
-    .replace(new RegExp(`\\s*${gap}`, "gu"), "")
-    .replace(/[，、]{2,}/g, "，")
-    .trim();
-  return /[\p{L}\p{N}]/u.test(out) ? out : "";
+// The suggestion only handles a few English hesitation sounds. Repeats, acronyms and punctuation before the sound stay.
+export function tidied(text, language) {
+  if (language !== "en" && language !== "english") return text;
+  const filler = /(?:^|(?<=[ \t]))(?:[Uu]hm?|[Uu]mm+|[Ee]rm),?(?:[ \t]+|$)/g;
+  let startsWithFiller = false;
+  const out = text.replace(filler, (_, offset) => {
+    if (offset === 0) startsWithFiller = true;
+    return "";
+  }).trimEnd();
+  return startsWithFiller ? out.replace(/^\p{Ll}/u, first => first.toUpperCase()) : out;
 }
 
 // The model of the Transcribe screen when it is here, or another that is.
@@ -49,6 +38,7 @@ function type(box, words) {
     box.setRangeText(text, from, to, "end");
     box.dispatchEvent(new Event("input", {bubbles: true}));
   }
+  return {from, to: box.selectionEnd, value: box.value};
 }
 
 let at = null; // the dictation that runs
@@ -67,6 +57,20 @@ function say(bar, text, link = "") {
 }
 const show = (button, on) => { button.setAttribute("aria-pressed", on); button.innerHTML = icon(on ? "stop" : "record"); };
 
+function offerCleanup(bar, box, draft, cleaned, wanted) {
+  bar.innerHTML = `<p class="dictation-preview" role="status"></p><button type="button" class="chip">${t("Use suggestion")}</button><button type="button" class="chip">${t("Keep original")}</button>`;
+  const [preview, use, keep] = bar.children;
+  preview.textContent = cleaned;
+  use.onclick = () => {
+    bar.remove();
+    if (!wanted() || box.value !== draft.value) return;
+    box.setSelectionRange(draft.from, draft.to);
+    type(box, cleaned);
+  };
+  keep.onclick = () => { bar.remove(); box.focus(); };
+  box.addEventListener("input", () => bar.remove(), {once: true});
+}
+
 async function dictate(button) {
   if (at?.button === button) return at.finish();
   at?.cancel();
@@ -75,7 +79,7 @@ async function dictate(button) {
   const bar = barAfter(button), m = writer();
   if (!m) return say(bar, t("Dictation needs a speech-to-text model. Download one first."), `<a class="chip" href="#transcribe">${t("Speech to text")}</a>`);
   hush();
-  bar.innerHTML = `<span role="status"></span><time dir="ltr"></time><label class="check"><input type="checkbox" ${tidy ? "checked" : ""}> ${t("Remove ums and repeats")}</label><button type="button" class="chip">${t("Cancel")}</button>`;
+  bar.innerHTML = `<span role="status"></span><time dir="ltr"></time><label class="check"><input type="checkbox" ${tidy ? "checked" : ""}> ${t("Suggest removing hesitations")}</label><button type="button" class="chip">${t("Cancel")}</button>`;
   const [status, time] = bar.children, check = bar.querySelector("input");
   check.addEventListener("change", () => {
     tidy = check.checked;
@@ -114,22 +118,24 @@ async function dictate(button) {
     button.disabled = true;
     status.textContent = t("Writing it down…");
     time.textContent = "";
-    let text = "";
+    let text = "", language = "";
     if (samples >= RATE / 2) {
       const full = await manifest(m.id), set = S.values[m.id] ?? {}, body = new FormData();
       const quiet = leavesOutSilence(full) && set.vad !== false;
-      for (const [name, value] of Object.entries({model: keyOf(m.id), ...deviceField(m.id), ...threadField(m.id), response_format: "json",
+      const response_format = check.checked ? "verbose_json" : "json";
+      for (const [name, value] of Object.entries({model: keyOf(m.id), ...deviceField(m.id), ...threadField(m.id), response_format,
         ...set.language && {language: set.language}, ...quiet && {vad: true, ...set.vad_threshold && {vad_threshold: set.vad_threshold}}}))
         body.append(name, value);
       body.append("file", new Blob([wavHeader(samples * 2, RATE), ...parts], {type: "audio/wav"}), "sound.wav");
-      ({text} = await (await api("/v1/audio/transcriptions", {body, signal})).json());
+      ({text = "", language = set.language} = await (await api("/v1/audio/transcriptions", {body, signal})).json());
     }
     if (!wanted()) return me.cancel();
-    const words = (check.checked ? tidied(text) : text).trim();
+    const words = text.trim(), cleaned = check.checked ? tidied(words, language?.toLowerCase()) : words;
     over();
     if (!words) return say(bar, t("No words were heard."));
-    bar.remove();
-    type(box, words);
+    const draft = type(box, words);
+    if (cleaned && cleaned !== words) offerCleanup(bar, box, draft, cleaned, wanted);
+    else bar.remove();
   } catch (error) {
     if (signal.aborted) return;
     over();

@@ -143,6 +143,7 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .dictation{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 0;color:var(--dim);font-size:13px}
 .dictation .chip{min-height:32px;font-size:12px}
 .dictation time{font-variant-numeric:tabular-nums}
+.dictation-preview{flex-basis:100%;margin:0;max-height:8em;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
 #text{display:block;width:100%;min-height:150px;padding:6px 0;border:0;outline:0;background:none;resize:none;font-size:16px;line-height:1.55}
 .io #text{min-height:92px;padding:9px 11px;border:1px solid var(--edge);border-radius:9px;background:var(--card);box-shadow:var(--lift);font-size:14px}
 .box:focus-within #text{outline:0}
