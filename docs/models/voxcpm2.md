@@ -26,6 +26,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 The model takes the language from the text; there is no language setting. It has no preset voices: without a description or a recording it picks a voice, and the seed changes it.
 
+On an [iPhone connected by USB](../hardware/iphone.md), run `multimodal run voxcpm2:q8_0 'Hello there.' --device iphone -o speech.wav`. The iPhone runner also supports `bf16` and `f16`.
+
 ### Voice design
 
 Describe the voice in your own words.
