@@ -412,7 +412,7 @@ struct MossImage::Impl {
   std::vector<float> encode(const std::vector<int32_t>& ids, const std::function<void()>& cancel) {
     const int64_t tokens = int64_t(ids.size());
     if (!tokens) throw std::invalid_argument("MOSS-Image needs at least one token");
-    const auto& embedding = text_weights_file->at("embed_tokens.weight");
+    const auto& embedding = text_weights->source("embed_tokens.weight");
     if (embedding.type != GGML_TYPE_BF16 && embedding.type != GGML_TYPE_F32)
       throw std::runtime_error("unexpected MOSS-Image embedding type");
     std::vector<float> embedded(size_t(tokens * kText));
@@ -586,7 +586,6 @@ struct MossImage::Impl {
     return rgb;
   }
 
-  std::unique_ptr<MiniMaxH3Weights> text_weights_file;  // the embedding table, read on the host
   ggml_tensor* final_norm = nullptr;
   Buffer final_buffer{nullptr, &ggml_backend_buffer_free};
 };
@@ -616,7 +615,6 @@ MossImage::MossImage(const std::filesystem::path& transformer, const std::filesy
   }
   m.text_weights.emplace(text_encoder, backend);
   m.encoder.declare(*m.text_weights);
-  m.text_weights_file = std::make_unique<MiniMaxH3Weights>(text_encoder, false);
   m.final_norm = m.encoder.final_norm;
   if (m.stream_text) {  // only the last norm stays on the device; each layer is copied in while it runs
     std::array<ggml_tensor*, 1> last{m.final_norm};
