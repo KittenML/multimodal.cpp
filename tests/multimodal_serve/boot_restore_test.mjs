@@ -287,3 +287,16 @@ console.log("PASS Sano voice cards gate pending and unsupported voices");
   assert.deepEqual(sanoSpeechPlan([{...rows[0], sample_rate: undefined}], "amy", [], "cuda"), {error: "rate", voice: "amy"});
 }
 console.log("PASS Sano script voice and rate planning");
+
+// A selected Sano voice with unknown terms must not inherit the base model's commercial-use statement.
+{
+  const block = source.slice(source.indexOf('const licenseUse ='), source.indexOf('const nonCommercialTag ='));
+  const render = new Function('inCloud', 'sanoChosen', 'sanoVoice', 'sanoInventory', 'esc', 't', `${block}\nreturn licenseUse;`);
+  const base = {id: 'sano', license_use: 'Free to use, also for business.'};
+  const run = (selected, rows, remote = false) => render(() => remote, () => selected, (all, id) => all.find(row => row.id === id), rows, x => x, x => x)(base);
+  assert.match(run('hfc', [{id: 'hfc', license: ''}]), /License unverified/);
+  assert.doesNotMatch(run('hfc', [{id: 'hfc', license: ''}]), /Free to use/);
+  assert.match(run('amy', []), /Free to use/);
+  assert.match(run('other', [{id: 'other', license: 'MIT'}]), /Free to use/);
+  assert.match(run('hfc', [], true), /Free to use/);
+}

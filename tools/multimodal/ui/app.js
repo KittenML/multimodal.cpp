@@ -2854,7 +2854,11 @@ function setupModel() {
   return one && one.fit !== "no" ? one.m : undefined;
 }
 // What the model's license allows, as the server says it, and the mark of one that is not for business use.
-const licenseUse = (m, look = "dim") => m.license_use ? `<p class="${look}">${esc(t(m.license_use))}</p>` : "";
+const licenseUse = (m, look = "dim") => {
+  const unknownVoice = m.id === "sano" && !inCloud(m.id) && sanoChosen() !== "amy" && !sanoVoice(sanoInventory ?? [], sanoChosen())?.license;
+  const use = unknownVoice ? "License unverified" : m.license_use;
+  return use ? `<p class="${look}">${esc(t(use))}</p>` : "";
+};
 const nonCommercialTag = m => m.license_terms === "noncommercial" ? ` <em class="tag">${t("Non-commercial")}</em>` : "";
 let setup = ""; // "first" while the screen of a new install is up, "asked" when it was opened from the hardware menu
 const anyHere = () => [...S.models.values()].some(m => m.pulled);
