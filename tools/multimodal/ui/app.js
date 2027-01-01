@@ -131,6 +131,31 @@ function sanoVoicePull(model, device, voice, voices) {
   if (!row || row.status !== "available" || !sanoSupports(row, device)) return null;
   return {model, ...device && {device}, ...id !== "amy" && {voice: id}};
 }
+// Plan before sending any speech: every voice must already be ready on this device.
+function sanoSpeechPlan(voices, chosen, lines, device) {
+  const wanted = [...new Set((lines.length ? lines.map(line => line.voice || chosen) : [chosen]).map(sanoVoiceId))];
+  const rows = wanted.map(id => ({id, row: sanoVoice(voices, id)}));
+  for (const {id, row} of rows) {
+    if (!row || row.status !== "available" || !sanoSupports(row, device)) return {error: "unavailable", voice: id};
+    if (!row.pulled) return {error: "missing", voice: id};
+    if (!Number.isInteger(row.sample_rate) || row.sample_rate <= 0) return {error: "rate", voice: id};
+  }
+  const rates = new Set(rows.map(({row}) => row.sample_rate));
+  return {rate: rows[0].row.sample_rate, mixed: rates.size > 1};
+}
+function sanoSpeechProblem(plan) {
+  if (plan.error === "missing") return {message: t("Download voice {0} before using it.", plan.voice), hint: t("Choose it in the voice list and press Download.")};
+  if (plan.error === "rate") return {message: t("The sample rate for voice {0} is unknown.", plan.voice), hint: ""};
+  return {message: t("Voice {0} is not available on this device.", plan.voice), hint: ""};
+}
+async function checkSanoSpeech(chosen, lines, device, expectedRate, signal) {
+  const query = new URLSearchParams({model: "sano", ...device && {device}});
+  const {voices} = await (await api("/v1/audio/voices?" + query, {signal})).json();
+  const plan = sanoSpeechPlan(Array.isArray(voices) ? voices : [], chosen, lines, device);
+  if (plan.error) throw sanoSpeechProblem(plan);
+  if (plan.rate !== expectedRate) throw sanoSpeechProblem({error: "rate", voice: chosen});
+  return plan;
+}
 let sanoInventory = null, sanoInventoryVersion = 0;
 async function refreshSano() {
   const version = ++sanoInventoryVersion, device = S.runOn.sano ?? "";
@@ -1188,8 +1213,11 @@ function speak(replay, borrowed) { // borrowed: a sample of the page's own, neve
   if (!text) return box.focus();
   at.problem = copyProblem(m, lines);
   if (at.problem) return drawDock();
-  const tag = tagOf(m.id), options = speechOptions(m, tag, streamOn(m), format);
+  const sanoPlan = m.id === "sano" && !inCloud(m.id) ? sanoSpeechPlan(sanoInventory ?? [], sanoChosen(), lines, sanoDevice()) : null;
+  if (sanoPlan?.error) { at.problem = sanoSpeechProblem(sanoPlan); return drawDock(); }
+  const tag = tagOf(m.id), options = speechOptions(m, tag, sanoPlan?.mixed ? false : streamOn(m), format);
   const take = speechTake(m, key, text, lines, format);
+  if (sanoPlan) take.rate = sanoPlan.rate;
   const usesReference = !!role && !!S.ref && (!lines.length || lines.some(line => !line.voice));
   if (!usesReference) {
     take.ref = "";
@@ -1199,7 +1227,7 @@ function speak(replay, borrowed) { // borrowed: a sample of the page's own, neve
   const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...sentDevice(take), params: {...params(m, true), ...options}};
   if (!usesReference) body.params = withoutReference(m, body.params);
   const saved = savedVoices(m, lines, body.params.voice);
-  const item = {id: ++speechQueueId, m, take, body, borrowed, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, streamOn(m)), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
+  const item = {id: ++speechQueueId, m, take, body, borrowed, lines, saved, ...sanoPlan && {sanoVoice: sanoChosen(), sanoDevice: sanoDevice()}, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, streamOn(m)), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
   if (replay === undefined) keepText();
   if (!at.job) return runSpeech(item, true);
   speechQueue.push(item);
@@ -1253,8 +1281,14 @@ async function runSpeech(item, foreground = false) {
   try {
     if (foreground) {
       hush();
-      openLive(rate);
+      openLive(rate); // create the audio context while the user's gesture is still active
       if (piecewise && watch) { live.take = take; live.next = 0; }
+    }
+    if (item.sanoVoice) {
+      const plan = await checkSanoSpeech(item.sanoVoice, lines, item.sanoDevice, rate, stop.signal);
+      if (plan.mixed && stream) throw sanoSpeechProblem({error: "rate", voice: item.sanoVoice});
+    }
+    if (foreground) {
       await checkVoiceWords(m, item.saved, stop.signal);
     } else if (item.saved.length) {
       checkVoiceTokens(item.voiceTokens);
@@ -1360,7 +1394,10 @@ async function speakEditable(text = box.value.trim(), previous = null) {
   if (lines.length < (previous ? 1 : 2)) return note(t("Write at least two spoken lines."));
   const missing = copyProblem(m, lines);
   if (missing) { at.problem = missing; return drawDock(); }
+  const sanoPlan = m.id === "sano" ? sanoSpeechPlan(sanoInventory ?? [], sanoChosen(), lines, sanoDevice()) : null;
+  if (sanoPlan?.error) { at.problem = sanoSpeechProblem(sanoPlan); return drawDock(); }
   const take = speechTake(m, keyOf(m.id), text, lines, "wav"), all = params(m, true);
+  if (sanoPlan) take.rate = sanoPlan.rate;
   take.id = nextSpeechTakeId();
   if (lines.every(line => line.voice)) take.ref = "";
   take.lineEdit = {revision: 0, tail, params: all, reference: !!take.ref, defaultVoice: voiceOf(m) || m.name};
@@ -1374,6 +1411,7 @@ async function speakEditable(text = box.value.trim(), previous = null) {
   drawDock();
   isCold(at.job);
   try {
+    if (sanoPlan) await checkSanoSpeech(sanoChosen(), lines, sanoDevice(), take.rate, stop.signal);
     await checkVoiceWords(m, savedVoices(m, lines, all.voice), stop.signal);
     const inputs = take.ref ? await speechInputs(m, reference, referenceText) : undefined;
     const body = {model: take.key, ...sentDevice(take), params: {...all, response_format: "wav"}, inputs};
@@ -1481,6 +1519,7 @@ async function remakeLine(take, line, signal) {
   const m = await manifest(take.model);
   if (!line.voice && take.ref && !sameSound(take)) throw Error(lostSound(take));
   const voice = line.voice || take.set.voice || take.lineEdit.params.voice;
+  if (m.id === "sano") await checkSanoSpeech(voice, [], take.device || sanoDevice(), take.rate, signal);
   const copies = voice && refRole(m) && !builtIn(m, voice);
   if (copies) await checkSavedVoices(m, [voice], signal);
   let set = take.lineEdit.params;

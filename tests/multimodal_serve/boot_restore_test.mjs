@@ -269,3 +269,21 @@ console.log("PASS Sano inventory discards stale device responses");
   assert.match(wrong, / disabled/); assert.doesNotMatch(wrong, /data-sano-pull/);
 }
 console.log("PASS Sano voice cards gate pending and unsupported voices");
+
+// Sano plans every script voice and keeps mixed sample rates out of raw streaming.
+{
+  const start = source.indexOf("const sanoFamily ="), end = source.indexOf("function sanoSpeechProblem(", start);
+  const {sanoSpeechPlan} = new Function(source.slice(start, end) + "\nreturn {sanoSpeechPlan};")();
+  const rows = [{id: "amy", status: "available", pulled: true, devices: ["cuda"], sample_rate: 22050},
+    {id: "nano", status: "available", pulled: true, devices: ["cuda"], sample_rate: 24000},
+    {id: "later", status: "available", pulled: false, devices: ["cuda"], sample_rate: 24000},
+    {id: "pending", status: "pending", pulled: false, devices: ["cuda"], sample_rate: 22050}];
+  assert.deepEqual(sanoSpeechPlan(rows, "default", [], "cuda:0"), {rate: 22050, mixed: false});
+  assert.deepEqual(sanoSpeechPlan(rows, "nano", [], "cuda:0"), {rate: 24000, mixed: false});
+  assert.deepEqual(sanoSpeechPlan(rows, "amy", [{voice: "amy"}, {voice: "nano"}], "cuda:0"), {rate: 22050, mixed: true});
+  assert.deepEqual(sanoSpeechPlan(rows, "amy", [{voice: "amy"}, {voice: "later"}], "cuda:0"), {error: "missing", voice: "later"});
+  assert.deepEqual(sanoSpeechPlan(rows, "pending", [], "cuda:0"), {error: "unavailable", voice: "pending"});
+  assert.deepEqual(sanoSpeechPlan(rows, "amy", [], "cpu"), {error: "unavailable", voice: "amy"});
+  assert.deepEqual(sanoSpeechPlan([{...rows[0], sample_rate: undefined}], "amy", [], "cuda"), {error: "rate", voice: "amy"});
+}
+console.log("PASS Sano script voice and rate planning");
