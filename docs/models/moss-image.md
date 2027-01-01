@@ -12,7 +12,7 @@ It is [OpenMOSS-Team/MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-I
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Text to image | NVIDIA GPUs with 48 GB, an AMD GPU with 24 GB, x86-64 and ARM64 CPUs on Linux, x86-64 CPUs on Windows, and an Apple M6 Mac with 16 GB (`q4_k` and `q8_0`, with Metal or on its CPU) |
+| Text to image | NVIDIA GPUs with 48 GB, an AMD GPU with 24 GB, x86-64 and ARM64 CPUs on Linux, x86-64 CPUs on Windows, an Apple M6 Mac with 16 GB (`q4_k` and `q8_0`, with Metal or on its CPU), and a Pixel 10 Pro Android phone with 16 GB (`q4_k` and `q8_0`) |
 
 ## Run it
 
@@ -70,3 +70,4 @@ The text encoder stays beside the transformer when the card has room. With less 
 
 On an AMD card with 24 GB every precision runs; `bf16`, `f16` and `f32` warn that they need more, and read part of the model from the file.
 On a 16 GB Mac use `q4_k`; `q8_0` also runs, with a memory warning.
+On a 16 GB Android phone use `q4_k`, which is the default there. A 512x512 picture at 10 steps takes about 20 minutes with `q4_k` and 37 with `q8_0`. `q4_k` uses 7 GiB of memory and up to 4 GiB of swap; `q8_0` leaves no memory free.

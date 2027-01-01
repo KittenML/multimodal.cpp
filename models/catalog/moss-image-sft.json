@@ -423,7 +423,8 @@
         "linux-x86_64",
         "linux-arm64",
         "darwin-arm64",
-        "windows"
+        "windows",
+        "android-arm64"
       ],
       "cpu_memory_by_platform": {
         "linux-x86_64": {
@@ -443,6 +444,12 @@
           "memory_gb_source": "measured",
           "memory_gb_scope": "physical footprint, 512x512",
           "minimum_gb": 13.0
+        },
+        "android-arm64": {
+          "memory_gb": 16.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident plus peak swapped, 512x512",
+          "minimum_gb": 16.5
         }
       }
     },
@@ -517,7 +524,8 @@
         "linux-x86_64",
         "linux-arm64",
         "darwin-arm64",
-        "windows"
+        "windows",
+        "android-arm64"
       ],
       "cpu_memory_by_platform": {
         "linux-x86_64": {
@@ -537,10 +545,17 @@
           "memory_gb_source": "measured",
           "memory_gb_scope": "host RSS, 512x512",
           "minimum_gb": 9.6
+        },
+        "android-arm64": {
+          "memory_gb": 11.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident plus peak swapped, 512x512",
+          "minimum_gb": 11.1
         }
       },
       "cpu_default_platforms": [
-        "darwin-arm64"
+        "darwin-arm64",
+        "android-arm64"
       ]
     }
   },
