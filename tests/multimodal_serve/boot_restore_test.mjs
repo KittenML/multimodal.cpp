@@ -309,3 +309,31 @@ console.log("PASS Sano script voice and rate planning");
   assert.match(dock, /!has\(m\.id, p\.id\).*licenseText\(model\)/);
   assert.equal(terms({id:'sano', license_use:'Free to use, also for business.'}), 'License unverified');
 }
+
+// A cold Sano model can enter the existing voice picker without pulling Amy.
+{
+  const code = source.slice(source.indexOf('const sanoCanChoose ='), source.indexOf('function modelChoices('));
+  const helper = code.slice(0, code.indexOf('// The model of each task'));
+  const choices = source.slice(source.indexOf('function modelChoices('), source.indexOf('// /v1/system lists', source.indexOf('function modelChoices(')));
+  let inventory = [{id: 'id', status: 'available', pulled: false, devices: ['cpu']}], blocked = false;
+  const sano = {id:'sano', name:'Sano', kind:'speech'}, other = {id:'other', name:'Other', kind:'speech'};
+  const get = new Function('catalogReason', 'inventory', 'sanoSupports', 'sanoDevice', 'goodFirst', 'searchWords', 'onTop', 'list', 'matchesModel', 'S', 'esc', 'inCloud', 't', 'videoSoundKey', 'goodTag', 'icon', 'ready', 'precisionOf', 'otherDevice', 'has', 'tagOf', 'listedSize', 'cloud', 'emptyModelSearch', `const sanoInventory = inventory; ${helper} ${choices} return {sanoCanChoose, modelChoices};`);
+  const create = () => get(() => blocked ? 'Unavailable' : '', inventory, (row, device) => row.devices.includes(device), () => 'cpu', () => [], () => [], x => x, () => [sano, other], () => true, {kind:'speech', model:'other'}, x => x, () => false, x => x, () => '', '', () => '', () => false, () => ({}), () => null, () => false, () => 'f32', () => 'size', {models:new Set(), url:''}, () => '');
+  let ui = create();
+  assert.match(ui.modelChoices(''), /data-pick="sano"/);
+  assert.match(ui.modelChoices(''), /data-catalog="other"/);
+  assert.match(ui.modelChoices(''), /Choose a voice/);
+  blocked = true; assert.doesNotMatch(create().modelChoices(''), /data-pick="sano"/);
+  blocked = false; inventory = [{id:'id', status:'pending', devices:['cpu']}]; assert.doesNotMatch(create().modelChoices(''), /data-pick="sano"/);
+  inventory = [{id:'id', status:'available', devices:['cuda']}]; assert.doesNotMatch(create().modelChoices(''), /data-pick="sano"/);
+  assert.match(source, /else if \(d\.pick\) \{ where\(d\.pick, !!d\.cloud\); await pickModel\(d\.pick\)/);
+  assert.match(source, /data-open="\$\{esc\(m.id\)\}">\$\{t\("Choose a voice"\)\}/);
+}
+{
+  const chooseCode = source.slice(source.indexOf('async function choose(id,'), source.indexOf('// Background removal', source.indexOf('async function choose(id,')));
+  const requests = [], state = {models:new Map([['sano', {kind:'speech'}]]), speech:{model:'other'}, manifests:{sano:{}}, deviceChange:null};
+  const choose = new AsyncFunction('S', 'cloud', 'otherDevice', 'useDevice', 'findVoices', 'manifest', 'PICTURES', 'WORDLESS', 'resetPreview', 'store', 'refRole', 'stopMic', 'refreshSano', 'cancelOpening', 'drawBox', `${chooseCode}\nawait choose('sano');`);
+  await choose(state, {models:new Set()}, () => null, async()=>{}, async()=>{}, async()=>({}), {}, [], ()=>{}, {set:()=>{}}, ()=>false, ()=>{}, async()=>requests.push('GET voices'), ()=>{}, ()=>{});
+  assert.equal(state.speech.model, 'sano');
+  assert.deepEqual(requests, ['GET voices'], 'selection must only refresh voice inventory, never pull');
+}

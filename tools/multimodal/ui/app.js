@@ -341,7 +341,7 @@ const refresh = () => refreshing ??= (async () => {
       if (S[kind].model) await manifest(S[kind].model);
     }
     await findVoices(S.manifests[S.speech.model]);
-    if (S.speech.model === "sano") await refreshSano();
+    if (S.models.has("sano")) await refreshSano();
     $("#offline").hidden = true;
     api("/v1/system").then(reply => reply.json()).then(found => { S.computer = found; drawComputer(); drawRows(); drawDock(); const other = $("#other-server"); other.hidden = !found.other_server; other.textContent = found.other_server ? t("Another multimodal server runs on port {0}. Your history is there.", found.other_server) : ""; if (found.cloud) { cloud.url = found.cloud; if (S.menu === "model") openMenu("model", true); } }, () => {});
   } catch { $("#offline").hidden = false; }
@@ -2338,6 +2338,7 @@ function catalogReason(m) {
   if (other) return t("Choose {0}", deviceName(other));
   return blocked(p) || p.needs_conversion ? setupLabel(p) : "";
 }
+const sanoCanChoose = m => m.id === "sano" && !catalogReason(m) && !!sanoInventory?.some(row => row.status === "available" && sanoSupports(row, sanoDevice()));
 // The model of each task that the setup screen suggests for this computer, and that will run here.
 const goodFirst = () => S.computer ? suggestions().filter(one => one.fit !== "no").map(one => one.m.id) : [];
 const onTop = (models, first) => [...first.map(id => models.find(m => m.id === id)).filter(Boolean), ...models.filter(m => !first.includes(m.id))];
@@ -2358,6 +2359,7 @@ function modelChoices(query) {
     if (ready(m.id, false)) local.push(row(m, cloud.opened ? t("Runs here") : "", "pick"));
     else if (precisionOf(m.id).missing_runner && !otherDevice(m)) missing.push(row(m, has(m.id, tagOf(m.id)) ? t("Files on disk") : listedSize(precisionOf(m.id)), "catalog"));
     else if (reason) unavailable.push(row(m, reason, "catalog"));
+    else if (sanoCanChoose(m)) downloads.push(row(m, t("Choose a voice"), "pick"));
     else downloads.push(row(m, listedSize(precisionOf(m.id)), "catalog"));
     if (cloud.models.has(m.id)) remote.push(row(m, t("Cloud"), "pick", true));
   }
@@ -2705,13 +2707,14 @@ function modelRow(m, good) {
     : has(m.id, tag) ? `<button type="button" class="quiet" id="b-${k}" data-ask="${k}">${t("Delete")}</button>${blocked(p) ? !p.available ? `<span>${deviceHint}</span>` : `<span>${t("For instructions, run {0}", `<code>${esc(prepareCommand(m, p))}</code>`)}</span>` : m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}">${t("Use")}</button>` : ""}`
     : (held ? `<button type="button" class="quiet" id="x-${k}" data-ask="${k}">${t("Delete")}</button>` : "") + (p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${esc(get)}"${changingDevice(m.id) ? " disabled" : ""}>${part ? t("Resume") : t("Download")}</button>`
     : `<span>${!p.available ? deviceHint : t("For instructions, run {0}", `<code>${esc(prepareCommand(m, p))}</code>`)}</span>`);
+  const chooseVoice = !has(m.id, tag) && sanoCanChoose(m) ? `<button type="button" data-open="${esc(m.id)}">${t("Choose a voice")}</button>` : "";
   const sound = videoSoundKey(m);
   const about = [sound !== "Video only" && KIND[m.kind], t(sound), m.license, p.memory_gb && (p.minimum_memory_gb ? t("about {0} to {1} GB of memory", gbFigure(p.minimum_memory_gb), gbFigure(p.memory_gb)) : t("about {0} GB of memory", gbFigure(p.memory_gb))), m.gated && t("needs approval on Hugging Face")].filter(Boolean).join(", ");
   const warn = usable(m).length ? advice(m) : "", elsewhere = !blocked(p) && placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu";
   const loaded = placesOf(m), there = cloud.models.has(m.id), tags = !cloud.opened ? "" : (ready(m.id, false) ? ` <em class="tag">${t("Runs here")}</em>` : "") + (there ? ` <em class="tag">${t("Cloud")}</em>` : "");
   const remote = there && m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}" data-cloud="on">${t("Use in cloud")}</button>` : "";
   const terms = m.license_terms !== "open" && m.license_use ? `<span>${esc(t(m.license_use))}</span>` : "";
-  return `<li id="model-row-${esc(m.id)}" tabindex="-1"><i>${icon(m.kind)}</i><div><b>${esc(m.name)}${nonCommercialTag(m)}${good ? ` ${goodTag}` : ""}${tags}</b><span>${esc(elsewhere ? t("{0}, runs on the processor", about) : about)}</span>${terms}${part ? `<span>${t("Downloaded in part: {0}", size(part))}</span>` : ""}${loaded ? `<span>${esc(t("Loaded: {0}", loaded))}</span>` : ""}${others}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, true)}</div><div class="acts">${acts}${remote}<button type="button" class="quiet" data-how-model="${esc(m.id)}" aria-haspopup="dialog">${t("How to run")}</button></div>${failed ? problem(failed) : ""}</li>`;
+  return `<li id="model-row-${esc(m.id)}" tabindex="-1"><i>${icon(m.kind)}</i><div><b>${esc(m.name)}${nonCommercialTag(m)}${good ? ` ${goodTag}` : ""}${tags}</b><span>${esc(elsewhere ? t("{0}, runs on the processor", about) : about)}</span>${terms}${part ? `<span>${t("Downloaded in part: {0}", size(part))}</span>` : ""}${loaded ? `<span>${esc(t("Loaded: {0}", loaded))}</span>` : ""}${others}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, true)}</div><div class="acts">${acts}${chooseVoice}${remote}<button type="button" class="quiet" data-how-model="${esc(m.id)}" aria-haspopup="dialog">${t("How to run")}</button></div>${failed ? problem(failed) : ""}</li>`;
 }
 function browseModels(kind, id = "", query = id) {
   S.find = query;
