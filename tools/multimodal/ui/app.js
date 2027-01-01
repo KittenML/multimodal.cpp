@@ -5,7 +5,7 @@ import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, cuts
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, builtIn, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, strangers, wavHeader} from "./cast.js";
 import {designChip, drawDesign, keepable, keepVoice} from "./design.js";
-import {hearsLive, speechOptions, switchShown, watching} from "./stream.js";
+import {hearsLive, redoes, speechOptions, switchOn, switchShown, watching} from "./stream.js";
 import {leavesOutSilence} from "./transcribe.js";
 import {cloud, cloudFetch, cloudReady, cloudRequest, cloudSet, cloudTakes, deploy, forgetKey, openCloud, saveKey} from "./cloud.js";
 import {captureVoiceTokens, checkVoiceTokens, copied, drawCopy, dropCopy, findVoices, gone, linkQueuedReference, lostSound, pickVoice, quiet, sameSound, stopMic, trackReference, useRecording, useVoices} from "./voices.js";
@@ -727,6 +727,8 @@ function streamShown(m, lines) {
   if (m.params.diarizer && value(m, "diarizer")) return hearsLive(m); // a file waits for its speakers, the microphone does not
   return switchShown(m, tagOf(m.id), (lines ?? cast(box.value, names(m))).length ? "wav" : formatOf(m)); // a play is always WAV
 }
+// Whether "Play while it is made" is ticked for this model.
+const streamOn = m => switchOn(m, value(m, "retry_badcase"), store.get("stream-" + m.id), S[m.kind].stream);
 // Noise levels as they are typed, or with the brackets of the command line
 const levels = text => String(text).split(/[\s,;\[\]،，、]+/).filter(Boolean).map(Number);
 // What the user set, by parameter name. With `all`, the catalog defaults too, as `multimodal run` sends them.
@@ -1078,7 +1080,7 @@ function speak(replay, borrowed) { // borrowed: a sample of the page's own, neve
   if (!text) return box.focus();
   at.problem = copyProblem(m, lines);
   if (at.problem) return drawDock();
-  const tag = tagOf(m.id), options = speechOptions(m, tag, at.stream, format);
+  const tag = tagOf(m.id), options = speechOptions(m, tag, streamOn(m), format);
   const take = speechTake(m, key, text, lines, format);
   const usesReference = !!role && !!S.ref && (!lines.length || lines.some(line => !line.voice));
   if (!usesReference) {
@@ -1089,7 +1091,7 @@ function speak(replay, borrowed) { // borrowed: a sample of the page's own, neve
   const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...sentDevice(take), params: {...params(m, true), ...options}};
   if (!usesReference) body.params = withoutReference(m, body.params);
   const saved = savedVoices(m, lines, body.params.voice);
-  const item = {id: ++speechQueueId, m, take, body, borrowed, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, at.stream), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
+  const item = {id: ++speechQueueId, m, take, body, borrowed, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, streamOn(m)), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
   if (replay === undefined) { box.value = ""; grow(); }
   if (!at.job) return runSpeech(item, true);
   speechQueue.push(item);
@@ -2205,7 +2207,7 @@ function settingsHTML(m) {
   const speech = S.kind === "speech";
   const controls = speech ? speechControls(m, order, format, device, set)
     : `${modelFields(m, order)}${translates(m) && !remote ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> ${t("Translate to English")}</label>` : ""}${device}${remote ? "" : saving(m.id)}${format}`;
-  return `<div class="fields">${saved.length ? `<h2>${t("Saved settings")}</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${controls}${S.kind === "speech" || S.kind === "transcription" ? `<label class="check" id="stream-row" ${streamShown(m) ? "" : "hidden"}><input type="checkbox" id="stream" ${S[S.kind].stream ? "checked" : ""}> ${S.kind === "speech" ? t("Play while it is made") : t("Show words as they come")}</label>` : ""}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="${t("Name of these settings")}" placeholder="${t("Name these settings")}" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">${t("Save")}</button></div>${!speech && set || saved.some(p => p.name === S.preset) ? `<div class="chips">${!speech && set ? `<button type="button" class="chip" data-act="defaults">${t("Use the defaults")}</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">${esc(t("Delete {0}", S.preset))}</button>` : ""}</div>` : ""}</div>`;
+  return `<div class="fields">${saved.length ? `<h2>${t("Saved settings")}</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${controls}${S.kind === "speech" || S.kind === "transcription" ? `<label class="check" id="stream-row" ${streamShown(m) ? "" : "hidden"}><input type="checkbox" id="stream" ${streamOn(m) ? "checked" : ""}> ${S.kind === "speech" ? t("Play while it is made") : t("Show words as they come")}</label>` : ""}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="${t("Name of these settings")}" placeholder="${t("Name these settings")}" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">${t("Save")}</button></div>${!speech && set || saved.some(p => p.name === S.preset) ? `<div class="chips">${!speech && set ? `<button type="button" class="chip" data-act="defaults">${t("Use the defaults")}</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">${esc(t("Delete {0}", S.preset))}</button>` : ""}</div>` : ""}</div>`;
 }
 // Ctrl+K: every screen, model, voice and saved set of settings by its name.
 const pageOf = kind => Object.keys(PAGES).find(page => PAGES[page][1] === (kind === "upscale" ? S.media : kind));
@@ -3215,7 +3217,11 @@ document.addEventListener("change", ({target: el}) => {
   }
   else if (el.id === "image-preview" || el.id === "video-preview") setPreview(el.checked);
   else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
-  else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
+  else if (el.id === "stream") {
+    const m = S.manifests[S.model];
+    if (redoes(m, value(m, "retry_badcase"))) store.set("stream-" + m.id, el.checked ? "on" : "");
+    else { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
+  }
   else if (el.dataset.ref && el.files.length) addRefs([...el.files], el.dataset.ref);
   else if (el.id === "cutout-files" && el.files.length) { const files = [...el.files]; el.value = ""; imagesWith(remover(), files); }
   else if (el.id === "upscale-files" && el.files.length) { const files = [...el.files]; el.value = "";
@@ -3251,7 +3257,10 @@ document.addEventListener("change", ({target: el}) => {
   else if (el.dataset.runOn) changeDevice(el.dataset.runOn, el.value, !!el.closest("#fields"));
   if (S.kind === "transcription" && S.manifests[S.model]) { drawDrop(); drawRecorder(S.manifests[S.model], active(S.pulls[keyOf(S.model)])); }
   const choice = $("#stream-row"); // the file type and the precision decide whether it shows
-  if (choice) choice.hidden = !streamShown(S.manifests[S.model]);
+  if (choice) {
+    choice.hidden = !streamShown(S.manifests[S.model]);
+    $("#stream").checked = streamOn(S.manifests[S.model]); // turning retry_badcase on or off moves it
+  }
   if (el.id === "f-offload") drawDock(); // whether the model fits
 });
 async function changeDevice(id, device, beside) { // `beside`: chosen in the settings panel

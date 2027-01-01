@@ -78,7 +78,7 @@ With `multimodal run`, `--seed` and `--instructions` are options; give the other
 | `chunk_chars` | 800 | Longer text is read in parts, in one voice: whole sentences where they fit, else up to a clause or word; 0 reads it in one piece |
 | `inference_timesteps` | 10 | Flow-matching steps, 1 to 100 |
 | `min_len` | 2 | Shortest answer, in patches |
-| `retry_badcase` | true | Redo an answer that runs far too long; a streamed answer cannot be redone |
+| `retry_badcase` | true | Redo an answer that runs far too long; a streamed answer cannot be redone, so on the page **Play while it is made** starts off |
 | `retry_badcase_max_times` | 3 | |
 | `retry_badcase_ratio_threshold` | 6.0 | Patches per text token that count as too long; speech that still reaches it is an error |
 | `clone_mode` | see above | |
