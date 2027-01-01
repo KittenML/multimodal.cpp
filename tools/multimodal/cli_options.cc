@@ -879,6 +879,7 @@ CliOptions parse_cli(int argc, char** argv) {
     }
     else if (!literal && (run || listen || serve) && arg == "--offload") options.offload = next();
     else if (!literal && (run || options.command == "pull") && (arg == "-y" || arg == "--yes")) options.yes = true;
+    else if (!literal && options.command == "pull" && arg == "--extras") options.extras = true;
     else if (!literal && (run || serve || options.command == "pull") && arg == "--text-encoder") options.text_encoder = next();
     else if (!literal && run && (arg == "-o" || arg == "--output")) options.output = next();
     else if (!literal && run && arg == "--task") options.task = next();
@@ -888,10 +889,10 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && (run || listen || serve) && arg == "--threads") {
       options.threads = number(next(), arg, 1, std::numeric_limits<int>::max());
     } else if (!literal && run && arg == "--in") options.inputs.push_back(assignment(next(), arg));
-    else if (!literal && (run || listen || serve) && arg == "--set") options.params.push_back(assignment(next(), arg));
+    else if (!literal && (run || listen || serve || options.command == "pull") && arg == "--set") options.params.push_back(assignment(next(), arg));
     else if (!literal && listen && arg == "--mic") options.mic = next();
     else if (!literal && listen && arg == "--list-mics") options.list_mics = true;
-    else if (!literal && (run || listen) && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
+    else if (!literal && (run || listen || options.command == "pull") && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
                                  arg == "--voice" || arg == "--language" || arg == "--instructions" || arg == "--speed")) {
       options.params.push_back({arg.substr(2), next(), arg});
     } else if (!literal && (serve || router) && arg == "--host") options.host = next();
