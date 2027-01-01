@@ -117,6 +117,46 @@ console.log("PASS a hidden tab keeps the server of a model run");
 }
 console.log("PASS only the page of a model run stays awake");
 
+// Amy pulls with different files keep independent progress and completion while sharing a logical model.
+{
+  const selector = "sano:f32", cpu = `${selector} --file-set cpu-family`, cuda = `${selector} --file-set cuda`;
+  const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>"));
+  const S = {pulls: {}, kind: "speech", page: "create", model: "sano", speech: {}, runOn: {sano: "cpu"},
+    after: {key: cpu, kind: "speech", device: "cpu"}, sanoPullDevices: {}};
+  const stream = {}, calls = [];
+  const follow = new Function("S", "EventSource", "active", "progress", "refreshing", "refresh", "syncVoicePreviews",
+    "drawPulls", "syncSanoCards", "changingDevice", "jobOf", "ready", "speak", code + "\nreturn follow;")(
+    S, function () { return stream; }, row => row.state !== "done", () => {}, null, async () => {}, () => {},
+    () => {}, () => {}, () => false, () => cpu, () => true, () => calls.push("speech"));
+  const event = (download_id, state) => stream.onmessage({data: JSON.stringify({type: "pull", model: selector, download_id, state, done: 0})});
+  follow();
+  await event(cpu, "downloading");
+  await event(cuda, "queued");
+  assert.equal(S.pulls[cpu].state, "downloading");
+  assert.equal(S.pulls[cuda].state, "queued");
+  await event(cuda, "done");
+  assert.equal(S.after.key, cpu);
+  assert.deepEqual(calls, []);
+  await event(cpu, "done");
+  assert.equal(S.after, null);
+  assert.deepEqual(calls, ["speech"]);
+
+  // A reloaded page can cancel the server-owned CUDA download while the user is viewing CPU.
+  const pullCode = source.slice(source.indexOf("async function pull(key"), source.indexOf("async function unload("));
+  const requests = [];
+  S.pulls[cuda].state = "downloading";
+  const pull = new Function("S", "sanoInventory", "api", "active", "downloadKey", "drawPulls", pullCode + "\nreturn pull;")(
+    S, [], async (url, {body}) => {
+      requests.push({url, body});
+      return {json: async () => ({model: selector, download_id: cuda, state: "cancelling"})};
+    }, row => row?.state === "downloading", row => row.download_id ?? row.model, () => {});
+  await pull(cuda, true);
+  assert.deepEqual(requests, [{url: "/v1/models/pull/cancel", body: {model: selector, download_id: cuda}}]);
+  assert.equal(S.pulls[cuda].state, "cancelling");
+  assert.equal(S.pulls[cpu].state, "done");
+}
+console.log("PASS backend file sets keep independent progress, completion and cancellation");
+
 // Download and generate: with another task open when the download ends, nothing starts and the page says why.
 {
   const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>"));

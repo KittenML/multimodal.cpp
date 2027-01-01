@@ -5009,7 +5009,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
             if (model.contains("ram_gb")) model["ram_gb"] = std::ceil(model["ram_gb"].template get<double>() * 100) / 100;
           }
           send("", {{"type", "loaded"}, {"models", std::move(loaded)}});
-          for (auto& job : pulls.status()) send(job.at("model").template get<std::string>(), job);
+          for (auto& job : pulls.status()) send(job.value("download_id", job.at("model").template get<std::string>()), job);
           return events.empty() || sink.write(events.data(), events.size());
         });
       };
