@@ -167,6 +167,12 @@ if(TARGET mm_model_cohere_asr OR TARGET kt2n_ggml)
   mm_add_test(mm_ggml_cpu_attention_test
     SOURCES ggml_cpu_attention_test.cc ../models/kitten_tts/kt2n/src/ggml/device.cc
     LIBS ggml::ggml mm_platform LABELS cpu)
+  # The CPU threads of tools/ggml_cpu_barrier_sleep.patch; skipped on a ggml without it, unless CI requires it.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Threads REQUIRED)
+    mm_add_test(mm_ggml_cpu_threads_test SOURCES ggml_cpu_threads_test.cc LIBS ggml::ggml Threads::Threads LABELS cpu)
+    set_tests_properties(mm_ggml_cpu_threads_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)  # it counts processors
+  endif()
   # tools/ggml_alloc_topology.patch; on a ggml without it the test fails.
   mm_add_test(mm_ggml_alloc_topology_test SOURCES ggml_alloc_topology_test.cc LIBS ggml::ggml LABELS cpu)
   # The speech engines' kernels (tools/ggml_round_bf16.patch), which only the release CUDA ggml has.

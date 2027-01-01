@@ -636,6 +636,26 @@ for platform, runners in platforms.items():
             or recipe.get("shared_ggml"), \
             f"{platform} {name} builds audio.cpp for CUDA without the long-attention patch"
 
+# The shared ggml of Linux x64 CPU runners has its own threads, which give way beside busy programs. OpenMP's wait differs.
+applied = []
+
+
+def patches_only(argv, *_, **__):
+    if str(argv[0]) == "cmake":
+        raise StopIteration
+    if "apply" in argv:
+        applied.append(Path(argv[-1]).name)
+
+
+profile = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["ggml_sdk"]["linux-x64-cpu"]
+assert "-DGGML_OPENMP=OFF" in profile
+with mock.patch.object(package_release, "run", patches_only), TemporaryDirectory() as cache:
+    try:
+        package_release.shared_ggml_sdk(profile, Path(cache), {"backend": "cpu", "platform": "linux-x64", "jobs": 1}, {}, None)
+    except StopIteration:
+        pass
+assert "ggml_cpu_barrier_sleep.patch" in applied, applied
+
 # The out-of-memory patch fails a graph on CUDA's own message, so a patch that raises any other one ends the runner again.
 for patch in (ROOT / "tools").glob("*.patch"):
     assert not re.search(r"^\+.*\bggml_cuda_error\(", patch.read_text(encoding="utf-8", errors="replace"), re.M), \
