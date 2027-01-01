@@ -136,6 +136,9 @@ class Encoder {
   ggml_backend_t backend_;
   ggml_gallocr_t alloc_;
   std::unique_ptr<uint8_t[]> meta_;  // graph headers, reused by every run; left unzeroed so unused pages stay unmapped
+#ifdef __APPLE__
+  std::vector<float> half_workspace_;  // the leased encoder's widening buffer, reused across worker threads
+#endif
   size_t meta_size_ = 0;
   int enc_dim_ = 0;
 };

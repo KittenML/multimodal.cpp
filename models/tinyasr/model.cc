@@ -712,6 +712,7 @@ struct Graph {
   std::array<ConvOp, 3> conv_ops{};  // read while the graph runs, like norms
   std::deque<Norm> norms{};
   std::deque<Edges> edges{};
+  std::vector<float>* half_workspace = nullptr;
 
   ggml_tensor* input(std::vector<float> v, int64_t a, int64_t b = 1, int64_t d = 1) {
     ggml_tensor* t = ggml_new_tensor_3d(c, GGML_TYPE_F32, a, b, d);
@@ -750,7 +751,7 @@ struct Graph {
     if (const Weights::Panels* p = w.panels(name + ".w")) return host_linear(x, name, p->in, p->out, panel_op, p);
     ggml_tensor* m = weight(name + ".w");
     if (m->ne[0] != x->ne[0]) fail("bad shape of " + name + ".w: " + std::to_string(m->ne[0]) + " inputs for " + std::to_string(x->ne[0]));
-    ggml_tensor* y = mm::mul_mat(c, m, x, cpu);
+    ggml_tensor* y = mm::mul_mat(c, m, x, cpu, false, true, half_workspace);
     return w.has(name + ".b") ? ggml_add(c, y, weight(name + ".b")) : y;
   }
 
@@ -1167,7 +1168,7 @@ struct Graph {
       const int chunk_s = chunk >= ds ? chunk / static_cast<int>(ds) : 0;
       const std::vector<float>& residual = w.host(stack + ".residual");
       ggml_tensor* full = ggml_reshape_2d(c, x, full_dim, t);
-      ggml_tensor* src = mm::mul_mat(c, weight(stack + ".proj.w"), full, cpu);
+      ggml_tensor* src = mm::mul_mat(c, weight(stack + ".proj.w"), full, cpu, false, true, half_workspace);
       ggml_tensor* bypass = ggml_scale(c, src, residual[0]);
       src = ggml_scale(c, src, w.host(stack + ".input_scale")[0]);
 
@@ -1244,7 +1245,7 @@ struct Graph {
         src = ggml_clamp(c, src, -5.f, 5.f);
         bypass = ggml_add(c, bypass, ggml_scale(c, src, residual[l + 1]));
       }
-      ggml_tensor* delta = mm::mul_mat(c, weight(stack + ".proj_t.w"), bypass, cpu);  // [d0 ds, t]
+      ggml_tensor* delta = mm::mul_mat(c, weight(stack + ".proj_t.w"), bypass, cpu, false, true, half_workspace);  // [d0 ds, t]
       x = ggml_reshape_2d(c, ggml_add(c, full, delta), d0, t_pad);
     }
     const int64_t width = d0 * cfg.out_ds, t_out = (tc + cfg.out_ds - 1) / cfg.out_ds;
@@ -1618,6 +1619,9 @@ Encoded Encoder::run(const float* feats, int t, int lang, EncoderState* st, bool
   // Not Metal: it shares memory with the CPU, and there these kernels cost more than building the factor.
   const std::string_view api = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_)));
   Graph g{ctx.get(), graph, w_, cpu, api == "CUDA" || api == "ROCm", {}, {}};
+#ifdef __APPLE__
+  if (cpu) g.half_workspace = &half_workspace_;
+#endif
   ggml_context* c = ctx.get();
 
   ggml_tensor* x = g.input(std::vector<float>(feats, feats + static_cast<size_t>(t) * kBins), kBins, t);
