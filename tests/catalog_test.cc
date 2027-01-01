@@ -44,6 +44,7 @@ static void test_voice_packs(const mm::Model& sano) {
   const Fixture fixture{dir};
   auto manifest = sano.manifest;
   manifest["params"]["voice"]["values"] = {"amy", "default", "hfc", "cs"};
+  manifest["voice_catalog"].push_back({{"id", "hfc-alias"}, {"canonical_id", "hfc"}, {"license", nullptr}});
   auto& packs = manifest["precisions"]["f32"]["voice_packs"];
   packs = json::object();
   auto& hfc_pack = packs["hfc"];
@@ -73,6 +74,16 @@ static void test_voice_packs(const mm::Model& sano) {
   require(linux_base.files == amy.files && linux_base.server_config == amy.server_config,
           "alternate voices must preserve the existing Amy assets and config");
   const auto* hfc = mm::with_voice(linux_base, "HFC");
+  require(mm::select_voice_pack(linux_sano, linux_base, "hfc-alias") == hfc,
+          "a voice alias must use the canonical pack and its license");
+  require(hfc && mm::download_license_notice(linux_sano, *hfc) == "voice license unverified" &&
+              mm::download_license_notice(linux_sano, linux_base).starts_with("GPL-3.0:"),
+          "voice packs must use their own terms without changing Amy's notice");
+  auto licensed = linux_sano;
+  for (auto& voice : licensed.manifest["voice_catalog"])
+    if (voice.at("id") == "hfc") voice["license"] = "CC-BY-4.0";
+  require(mm::download_license_notice(licensed, *hfc).starts_with("CC-BY-4.0:"),
+          "a listed voice license must replace the model license");
   require(hfc && hfc->voice == "hfc" && hfc->tag == "f32" && hfc->backends == std::vector<std::string>{"cpu"} &&
               hfc->files == std::vector<std::string>{"voices/hfc.gguf", "voices/hfc.json", "shared/espeak.tar"},
           "an alternate voice must project just its own full file list and eligible backends");

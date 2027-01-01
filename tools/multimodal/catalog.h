@@ -113,6 +113,7 @@ struct LicenseUse {
   std::string_view license, terms, use;  // terms: "open", "conditions" or "noncommercial"
 };
 const LicenseUse* license_use(std::string_view license);  // null for a license the table does not have
+std::string download_license_notice(const Model& model, const Precision& precision);
 
 struct Catalog {
   static Catalog load(const std::filesystem::path& dir);

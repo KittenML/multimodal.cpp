@@ -1029,9 +1029,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   auto wanted = precision.files;
   for (const auto& extra : extras) wanted.push_back(extra.file);
   // Before a download under a license that limits use: what it allows. No question is asked, so scripts keep working.
-  if (const auto* use = show_stages && published ? license_use(model->license) : nullptr;
-      use && use->terms != "open" && !files_cached(model_files, wanted))
-    std::cerr << "license  " << model->license << ": " << use->use << '\n';
+  if (const auto notice = show_stages && published ? download_license_notice(*model, precision) : std::string{};
+      !notice.empty() && !files_cached(model_files, wanted))
+    std::cerr << "license  " << notice << '\n';
   // The size before anything starts, on a terminal. Only a person at a shell is asked; others go ahead.
   if (progress && published && !download.offline) {
     auto missing = wanted;

@@ -1521,6 +1521,20 @@ const LicenseUse* license_use(std::string_view license) {
   return found == std::end(licenses) ? nullptr : found;
 }
 
+std::string download_license_notice(const Model& model, const Precision& precision) {
+  if (model.id == "sano" && !precision.voice.empty()) {
+    const auto* voice = catalog_voice(model, precision.voice);
+    if (!voice || !voice->contains("license") || !voice->at("license").is_string() ||
+        voice->at("license").get<std::string>().empty()) return "voice license unverified";
+    const auto license = voice->at("license").get<std::string>();
+    if (const auto* use = license_use(license)) return license + ": " + std::string(use->use);
+    return license;
+  }
+  if (const auto* use = license_use(model.license); use && use->terms != "open")
+    return model.license + ": " + std::string(use->use);
+  return {};
+}
+
 std::string render_show(const Model& model) {
   std::ostringstream out;
   out << model.name << " (" << model.id << ")\n\n";
