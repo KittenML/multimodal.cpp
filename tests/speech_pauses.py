@@ -33,12 +33,14 @@ def main(server):
         port = probe.getsockname()[1]
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "server.json"
-        config.write_text(json.dumps({"engines": {name: {"device_kind": "cpu"} for name in ("default", "second", "third", "fourth")},
+        config.write_text(json.dumps({"engines": {name: {"device_kind": "cpu"} for name in ("default", "second", "third", "fourth", "fifth")},
                                       "models": [{"name": "stub-tts", "backend": "multimodal", "max_inflight": 1},
                                                  {"name": "brief", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "third", "max_chunk_chars": 12},
                                                  {"name": "moody", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "fourth", "expression_tags": True},
+                                                 {"name": "designed", "plugin": "stub-tts", "backend": "multimodal",
+                                                  "engine": "fifth", "max_chunk_chars": 12, "parts_go_on": True},
                                                  {"name": "slow", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "second", "options": {"chunk_delay_ms": 1200}}]}))
         process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port),
@@ -96,6 +98,12 @@ def main(server):
                 sound = b"".join(silence(1) if piece is None else post(port, piece) for piece in pieces)
                 assert post(port, text, model="brief", stream=False) == sound, text
             assert post(port, "Hello.", model="brief") == hello
+            # VoiceDesign makes its voice up for each text: every later part goes on from the first.
+            on = {"continue_audio_b64": "UklGR", "continue_text": "Hello."}
+            later = [post(port, piece, control=on) for piece in ("Bye now.", "See you.")]
+            assert later[0] != bye, "the stub ignores the control"
+            for stream in (True, False):
+                assert post(port, "Hello. Bye now. See you.", model="designed", stream=stream) == hello + b"".join(later), stream
             assert post(port, "Hello. [voice:alpha] Bye now.", voice="beta") == post(port, "Hello.", voice="beta") + bye
             # KittenTTS 2: a tag anywhere counts for every part of the text, and a feeling alone is nothing to say.
             def part(text, emotion=True, **fields):
@@ -122,6 +130,11 @@ def main(server):
             # OpenAI's voice names, which apps send unasked, get the default voice of a model without them.
             assert post(port, "Bye now.", voice="alloy") == post(port, "Bye now.", voice="onyx") == bye
             assert b"deadline" in post(port, "a[pause:1s]b", status=504, model="slow", stream=False), "the second part takes too long"
+            # A long text has more time: a second for every ten characters, so these 60 get 6 s, not the server's 2.
+            assert post(port, "a" * 25 + "[pause:1s]" + "b" * 25, model="slow", stream=False)
+            # Every model takes 50,000 characters unless --max-input-chars says otherwise.
+            assert len(post(port, "a " * 25_000, stream=False)) == half_a_minute
+            assert b"longer than 50000" in post(port, "a " * 25_000 + "a", status=413)
             for text in ("a[pause:61s]b", "a[pause:40s][pause:40s]b", "a[pause:60s]" * 11):
                 assert b"10 minutes" in post(port, text, status=400), text
         finally:

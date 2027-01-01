@@ -1,0 +1,39 @@
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index f711e6a..33f25ce 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -775,7 +775,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+         }
+         ref_spk_emb_ptr = lat_spk_emb;
+         qt_log(QT_LOG_INFO, "[Pipeline] Latent speaker embedding: %d values", lat_spk_dim);
+-    } else if (has_ref_audio) {
++    } else if (has_ref_audio && pt->model_type != "voice_design") {
+         if (!pt->has_speaker_encoder) {
+             qt_set_error("tts_engine_admit: --ref-wav requires a model with a speaker encoder (Base only)");
+             qt_log(QT_LOG_ERROR, "[Pipeline] --ref-wav requires a model with a speaker encoder (Base only)");
+diff --git a/src/prompt-builder.h b/src/prompt-builder.h
+index b5380fc..1b09421 100644
+--- a/src/prompt-builder.h
++++ b/src/prompt-builder.h
+@@ -384,7 +384,7 @@ static bool prompt_builder_build(PipelineTTS *         pt,
+     // Voice clone mode B: ref_text and ref_codes drive an ICL prefix.
+     // Mode B requires ref_spk_emb so the speaker slot is also filled.
+     const bool icl = !ref_text.empty() && ref_codes != NULL && ref_codes_T > 0;
+-    if (icl && ref_spk_emb == NULL) {
++    if (icl && ref_spk_emb == NULL && instruct_text.empty()) {
+         qt_log(QT_LOG_ERROR, "[Prompt] FATAL: ICL mode requires ref_spk_emb (no --ref-wav?)");
+         return false;
+     }
+diff --git a/src/qwen.cpp b/src/qwen.cpp
+index 0974624..9b5dc78 100644
+--- a/src/qwen.cpp
++++ b/src/qwen.cpp
+@@ -684,7 +684,7 @@ enum qt_status qt_synthesize(struct qt_context * q, const struct qt_tts_params *
+     const bool has_lat_spk   = params->ref_spk_emb && params->ref_spk_dim > 0;
+     const bool has_lat_codes = params->ref_codes && params->ref_T > 0;
+ 
+-    if ((params->ref_audio_24k || has_lat_spk) && mt != "base") {
++    if ((has_lat_spk || (params->ref_audio_24k && mt != "voice_design")) && mt != "base") {
+         qt_set_error("--ref-wav / --ref-spk is only valid for base models (loaded: %s)", mt.c_str());
+         if (out) {
+             qt_audio_free(out);

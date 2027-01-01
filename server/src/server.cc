@@ -76,6 +76,7 @@
 #include "realtime.h"
 #include "video_input.h"
 #include "vc/ready.h"
+#include "vc/words.h"
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -124,7 +125,7 @@ struct Options {
   int port = 8000, threads = 4;
   std::vector<std::string> api_keys;
   bool allow_no_auth = false, metrics_auth = false;
-  size_t max_body = 25u << 20, max_speech_body = 1u << 20, max_input_chars = 40000;
+  size_t max_body = 25u << 20, max_speech_body = 1u << 20, max_input_chars = 50000;
   size_t max_buffered = 32u << 20;  // per-connection unsent bytes before a slow reader is dropped
   int request_timeout_s = 600, drain_timeout_s = 30, idle_timeout_s = 75, write_stall_s = 30;
   int retry_after_s = 1;
@@ -149,6 +150,12 @@ struct Metrics {
                                            "histogram", {.0005, .001, .002, .005, .01, .02, .05, .1}};
   std::atomic<int64_t> connections{0}, ws_sessions{0}, active_http_audio{0};
 };
+
+// When speech for `input` must be done. A long text takes longer to speak than a short one, so it gets at least a
+// second for every ten characters, which is more than its speech lasts.
+int64_t speech_deadline(int64_t from_ns, int timeout_s, const std::string& input) {
+  return from_ns + std::max<int64_t>(timeout_s, int64_t(vc::utf8_chars(input) / 10)) * 1000000000LL;
+}
 
 class Server;
 
@@ -1047,7 +1054,7 @@ void HttpSession::speech() {
   if (!srv_.host->has_model(p.model))
     return send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + p.model + " is not served here", "model"));
   p.request_id = rid_;
-  p.deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
+  p.deadline_ns = speech_deadline(t0_, srv_.opt.request_timeout_s, p.input);
   voice_ = p.voice;
   format_ = p.response_format;
   sse_ = p.stream_format == "sse";
@@ -2284,7 +2291,7 @@ void WsSession::on_message() {
       return fail(e, websocket::close_code::policy_error);
     p.stream_asked = p.stream;  // a socket takes the audio as it comes unless told otherwise
     p.request_id = rid_;
-    p.deadline_ns = vc::now_ns() + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
+    p.deadline_ns = speech_deadline(vc::now_ns(), srv_.opt.request_timeout_s, p.input);
     oneshot_ = true;
     auto sink = std::make_shared<WsSink>(weak_from_this(), ws_.get_executor());
     vc::Error e = srv_.host->submit_tts(p, sink, &id_);
@@ -2682,7 +2689,7 @@ int usage() {
   std::cerr << "usage: multimodal-server (--config models.json | --model NAME [--backend cpu|cuda|rocm|metal|vulkan])\n"
                "  [--check-config] [--host 127.0.0.1] [--port 8000] [--threads 4]\n"
                "  [--api-keys-file FILE | env MM_API_KEYS=k1,k2] [--allow-no-auth] [--metrics-auth]\n"
-               "  [--max-body-mb 25] [--max-speech-body-mb 1] [--max-input-chars 40000] [--request-timeout-s 600] [--drain-timeout-s 30]\n"
+               "  [--max-body-mb 25] [--max-speech-body-mb 1] [--max-input-chars 50000] [--request-timeout-s 600] [--drain-timeout-s 30]\n"
                "  [--max-buffered-mb 32] [--ffmpeg /usr/bin/ffmpeg] [--no-exit-on-device-lost] [--lanes-json PATH|none]\n"
                "  --lanes-json: lanes.json for engines whose config has none; default: <bin>/../share/multimodal/lanes.json\n"
                "    or <bin>/../../config/lanes.json (source tree) when present, else the core's built-in table\n"

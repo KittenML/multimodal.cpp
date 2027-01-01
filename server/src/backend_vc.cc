@@ -219,9 +219,10 @@ class VcBackend final : public Backend {
       return false;
     }
     rate_ = info_.sample_rate > 0 ? info_.sample_rate : 24000;
-    max_input_chars_ = cfg.value("max_input_chars", size_t(40000));
+    max_input_chars_ = cfg.value("max_input_chars", size_t(50000));
     max_chunk_chars_ = cfg.value("max_chunk_chars", size_t(0));
     expression_tags_ = cfg.value("expression_tags", plugin_ == "kitten2" || plugin_ == "kitten-tts-2-gguf");
+    parts_go_on_ = cfg.value("parts_go_on", plugin_ == "qwen3-tts-design-native");
     default_voice_ = str("default_voice");
     effective_ = {{"model", name_}, {"model_revision", info_.revision}, {"engine_version", MM_GIT_SHA}};
     for (const char* key : {"dtype", "quant"}) {
@@ -398,6 +399,7 @@ class VcBackend final : public Backend {
     // Without a seed Qwen3-TTS and VoxCPM2 draw one for each call; the parts of one text are spoken with the same one.
     if (!p.seed && (plugin_ == "voxcpm2" || (plugin_.starts_with("qwen3-tts-") && plugin_.ends_with("-native"))))
       req->speech.seed = std::random_device{}();
+    if (parts_go_on_) req->going_on = true;
     return submit_piece(req, handle);
   }
 
@@ -672,6 +674,8 @@ class VcBackend final : public Backend {
     std::vector<std::string> voices;   // of each part
     double wait = 0;                   // the silence that comes before the next sound
     std::string held;                  // the sound of all parts, if the client wants it at once
+    bool going_on = false;             // VoiceDesign: later parts go on from the first, whose sound is kept
+    std::string first_sound;
     double offset_s = 0;               // where the running piece starts
     std::string before;                // the text of the pieces before it
     bool piece_text = false;           // text of the running piece was sent
@@ -912,6 +916,14 @@ class VcBackend final : public Backend {
     if (req->tts) {
       req->wait += req->pauses[req->next];
       req->speech.voice = req->voices[req->next];
+      // A model that makes its voice up for each text reads the first part again before every later one.
+      if (req->next == 1 && !req->first_sound.empty()) {
+        const auto [from, to] = req->pieces[0];
+        req->speech.control["continue_audio_b64"] =
+            base64(wav_header(req->rate, uint32_t(req->first_sound.size())) + req->first_sound);
+        req->speech.control["continue_text"] = req->speech.input.substr(from, to - from);
+        std::string().swap(req->first_sound);
+      }
     }
     const auto [begin, end] = req->pieces[req->next++];
     if (req->tts) return submit_text(req, req->speech, std::string_view(req->speech.input).substr(begin, end - begin), handle);
@@ -1112,6 +1124,7 @@ class VcBackend final : public Backend {
         }
         if (ev.data_len) silence(r);
         r.samples += ev.samples;
+        if (r.going_on && r.next == 1) r.first_sound.append(reinterpret_cast<const char*>(ev.data), ev.data_len);
         sound(r, std::string(reinterpret_cast<const char*>(ev.data), ev.data_len), ev.is_final != 0, ev.at_ns);
         break;
       }
@@ -1282,8 +1295,9 @@ class VcBackend final : public Backend {
   mm_model_info info_{};
   json effective_;
   int rate_ = 24000;
-  size_t max_input_chars_ = 40000;
+  size_t max_input_chars_ = 50000;
   bool expression_tags_ = false;  // KittenTTS 2: [sad], <sigh> and (((word))) in the text
+  bool parts_go_on_ = false;      // Qwen3-TTS VoiceDesign: the parts of a long text keep the first part's voice
   size_t max_chunk_chars_ = 0;  // longer text for speech is read sentence by sentence; 0 = never
   double load_ms_ = 0;
   json voices_ = json::array();
