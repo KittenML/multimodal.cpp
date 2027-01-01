@@ -26,3 +26,40 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
           cl /nologo /O2 /std:c++20 /fp:precise /EHsc /W4 /Iprobe probe\portable_random_test.cc /Fe:t.exe && t.exe && cl /nologo /O2 /DNDEBUG /std:c++20 /fp:precise /EHsc /Iprobe probe\bench.cc /Fe:b.exe && echo MSVC && b.exe && clang-cl /nologo /O2 /std:c++20 /clang:-ffp-contract=off /EHsc /Iprobe probe\portable_random_test.cc /Fe:tc.exe && tc.exe && clang-cl /nologo /O2 /DNDEBUG /std:c++20 /clang:-ffp-contract=off /EHsc /Iprobe probe\bench.cc /Fe:bc.exe && echo CLANGCL && bc.exe
+  audit-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Get release Arm compiler
+        if: matrix.image == 'ubuntu-24.04-arm'
+        run: sudo apt-get update -qq && sudo apt-get install -y g++-14
+      # In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
+      - name: Record library versions and check normal and uniform across contraction and glibc dispatch
+        run: |
+          uname -m
+          getconf GNU_LIBC_VERSION
+          dpkg-query -W libc6 'libstdc++6' || true
+          for cc in c++ $(command -v g++-14 || true) $(command -v clang++ || true); do
+            "$cc" --version | head -1
+            for contract in off fast; do
+              echo "fp-contract=$contract"
+              flags=(-O3 -DNDEBUG -std=c++20 "-ffp-contract=$contract" -Iprobe)
+              if [[ $(uname -m) == x86_64 && $contract == fast ]]; then flags+=(-mfma); fi
+              "$cc" "${flags[@]}" probe/audit.cc -o audit
+              "$cc" "${flags[@]}" probe/bench.cc -o bench
+              ./audit
+              ./bench
+              if [[ $(uname -m) == x86_64 ]]; then
+                GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA ./audit
+                GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA ./bench
+              fi
+            done
+          done
