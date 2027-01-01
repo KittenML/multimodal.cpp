@@ -770,6 +770,19 @@ int main(int argc, char** argv) {
     const auto& kitten2 = find(catalog, "kitten-tts-2-gguf");
     require(kitten2.precisions.at("ternary").runner == "kitten2" && kitten2.precisions.at("q8_0").runner == "ggml-tts",
             "KittenTTS 2 precisions should name their runners");
+    const auto& kitten2_q8 = kitten2.precisions.at("q8_0");
+    const auto& kitten2_ternary = kitten2.precisions.at("ternary");
+    constexpr const char* graph_switch = "GGML_CUDA_DISABLE_GRAPHS";
+    const char* user_graph_value = std::getenv(graph_switch);
+    const std::map<std::string, std::string> kitten2_rocm_env{{graph_switch, user_graph_value ? user_graph_value : "1"}};
+    require(mm::runner_environment(kitten2_q8, "rocm", path) == kitten2_rocm_env,
+            "KittenTTS 2 Q8_0 should give its ROCm runner the graph switch default");
+    for (const auto* backend : {"cpu", "cuda", "metal"})
+      require(mm::runner_environment(kitten2_q8, backend, path).empty(),
+              "KittenTTS 2 Q8_0 should keep the CPU, CUDA and Metal runner defaults");
+    for (const auto& backend : kitten2_ternary.backends)
+      require(mm::runner_environment(kitten2_ternary, backend, path).empty(),
+              "KittenTTS 2 ternary should keep its runner environment");
     require(mm::default_precision(kitten2, "cpu") == "q8_0", "KittenTTS 2 should default to q8_0 on CPU");
     require(mm::unknown_tags(kitten2, "[Joyful] Well <laugh> [pause:1s] (((so))) x < 5 [3]").empty(),
             "a tag that KittenTTS 2 knows, a mark or plain text was called unknown");
