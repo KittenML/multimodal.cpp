@@ -63,8 +63,8 @@ Put a cue such as `[laugh]` in the English text.
 
 | Platform | Packs that accept the cue |
 | --- | --- |
-| Linux x86-64 and Windows CPUs | Preset and clone |
-| Linux ARM64 and Android | Clone |
+| Linux x86-64, Linux ARM64 and Windows CPUs | Preset and clone |
+| Android | Clone |
 | Mac CPU | Preset and clone |
 
 CLI:

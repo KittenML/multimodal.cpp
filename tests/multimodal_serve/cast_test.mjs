@@ -214,3 +214,10 @@ box.setSelectionRange(0, 0);
 page["#script-pause"].on.click();
 assert.equal(box.value, "[pause:1s] One.\nTwo. ((())) ");
 assert.equal(undo.length, 2);
+// Chatterbox Turbo writes its sounds in brackets: they go to the cursor, and none takes another's place.
+const turbo = JSON.parse(readFileSync(new URL("../../models/catalog/chatterbox-turbo.json", import.meta.url), "utf8"));
+assert.deepEqual(JSON.parse(readFileSync(new URL("../../models/catalog/chatterbox-turbo-clone.json", import.meta.url), "utf8")).text_tags, turbo.text_tags);
+page["#tags"].dataset.model = "";
+kitten.text_tags = turbo.text_tags; // the model on screen
+assert.equal(press("[laugh]", "We won| the grant!"), "We won [laugh]| the grant!");
+assert.equal(press("[clear throat]", "[laugh] Well.|"), "[laugh] Well. [clear throat] |");

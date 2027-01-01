@@ -57,6 +57,7 @@ for (const use of uses.values()) assert.ok(use in translations, use);
 // The page shows what a tag means beside it.
 const tags = JSON.parse(readFileSync(new URL("../../models/catalog/kitten-tts-2-gguf.json", import.meta.url), "utf8")).text_tags;
 for (const word of [...tags.slice(0, -1).map(tag => tag.slice(1, -1)), "emphasis"]) assert.ok(word in translations, word);
+for (const tag of JSON.parse(readFileSync(new URL("../../models/catalog/chatterbox-turbo.json", import.meta.url), "utf8")).text_tags) assert.ok(tag.slice(1, -1) in translations, tag);
 picker.value = "en";
 change();
 assert.equal(asked, 0);
