@@ -20,3 +20,14 @@
 | AMD Radeon RX 7900 XTX | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.90 s**<br>4.34 s<br>17.6 s | 0.24<br>0.56<br>1.1 | **5.07 GiB**<br>5.47 GiB<br>7.28 GiB | **13**<br>1<br>0 | **3.3 s**<br>8.9 s<br>42.9 s |
 | AMD Radeon RX 7900 XTX | 16-bit, F16 | Multimodal.cpp | 2.24 s | 0.28 | 5.07 GiB | 12 | 3.4 s |
 | AMD Radeon RX 7900 XTX | 8-bit | Multimodal.cpp<br>audio.cpp | **1.50 s**<br>3.78 s | 0.21<br>0.52 | **3.06 GiB**<br>3.61 GiB | **18**<br>1 | **2.3 s**<br>7.1 s |
+
+## iPhone 17 Pro
+
+Eight English requests per precision on Metal. RTF uses the total request time and the total duration of the generated audio.
+Speech noninferiority remains unproven.
+
+| Precision | Time to finish p50 / p95 | RTF | Cold first request |
+|---|---|---|---|
+| Q8_0 | 3.44 / 5.44 s | 0.97 | 9.54 s |
+| BF16 | 4.82 / 6.80 s | 1.23 | 13.03 s |
+| F16 | 5.02 / 6.97 s | 1.26 | 13.08 s |

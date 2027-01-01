@@ -151,7 +151,8 @@
           "windows"
         ],
         "metal": [
-          "darwin-arm64"
+          "darwin-arm64",
+          "ios-arm64"
         ]
       },
       "cpu_platforms": [
@@ -159,7 +160,8 @@
         "linux-arm64",
         "darwin-arm64",
         "windows",
-        "android-arm64"
+        "android-arm64",
+        "ios-arm64"
       ],
       "default_on": [
         "cpu",
@@ -226,7 +228,8 @@
           "windows"
         ],
         "metal": [
-          "darwin-arm64"
+          "darwin-arm64",
+          "ios-arm64"
         ]
       },
       "cpu_platforms": [
@@ -234,7 +237,8 @@
         "linux-arm64",
         "darwin-arm64",
         "windows",
-        "android-arm64"
+        "android-arm64",
+        "ios-arm64"
       ],
       "default_on": [],
       "files": [
@@ -296,7 +300,8 @@
           "windows"
         ],
         "metal": [
-          "darwin-arm64"
+          "darwin-arm64",
+          "ios-arm64"
         ]
       },
       "cpu_platforms": [
@@ -304,7 +309,8 @@
         "linux-arm64",
         "darwin-arm64",
         "windows",
-        "android-arm64"
+        "android-arm64",
+        "ios-arm64"
       ],
       "default_on": [],
       "files": [
