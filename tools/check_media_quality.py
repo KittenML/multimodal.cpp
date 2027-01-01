@@ -401,16 +401,17 @@ def report(captures, output, args):
     scored = {(row["id"], row["round"]): row for row in engine_score.get("per_clip", [])}
     validity = [arm.record.get("data", {}).get("claim_validity", {}).get("violations", []) for arm in captures]
     gate_verdict = gates.get("data", {}).get("verdict") if gates else None
-    score_failed = quality["verdict"] == "FAIL" and (policy is not None or engine_score.get("shape_mismatch"))
-    failed = (bool(score_failed) or review.get("verdict") == "not_acceptable"
+    # The pinned media benchmarks cannot bind a pre-capture policy to their records.
+    # Retrospective thresholds remain diagnostic, while structural failures still fail.
+    failed = (bool(engine_score.get("shape_mismatch")) or review.get("verdict") == "not_acceptable"
               or gate_verdict == "FAIL" or bool(validity[-1]))
-    missing = []
+    missing = ["InferenceKit media captures lack a bound pre-capture quality policy"]
     if any(validity[:-1]):
         missing.append("InferenceKit reported a violation in the reference or its repeat")
     if kind == "clip_benchmark" and gate_verdict not in ("PASS", "FAIL"):
         missing.append("No passing InferenceKit clip gates for the candidate capture")
     if not policy:
-        missing.append("No registered model policy")
+        missing.append("No retrospective model policy supplied")
     if not review_bound or review.get("verdict") != "acceptable":
         missing.append("No accepted review for this candidate capture")
     reference_format = record["identity"]["model"]
@@ -418,6 +419,17 @@ def report(captures, output, args):
     if args.track == "regression" and any(reference_format.get(key) != candidate_format.get(key)
                                            for key in ("id", "dtype", "quant")):
         missing.append("Regression comparisons require the same precision")
+    if args.track == "regression":
+        hardware = [(arm.record["identity"].get("gpu"), arm.record["identity"].get("cpu")) for arm in captures]
+        if not any(hardware[0]) or any(item != hardware[0] for item in hardware[1:]):
+            missing.append("Regression captures lack matching hardware evidence")
+        if any(reference_format.get(key) in (None, "") for key in ("dtype", "quant")):
+            missing.append("Regression captures lack a declared precision")
+        if any(sample and sample.request.get("ok") and (
+            (sample.request.get("effective") or {}).get("steps_run") if kind == "image_benchmark"
+            else sample.request.get("steps_run")
+        ) is None for _, samples, _, _ in pairs for sample in samples):
+            missing.append("Regression captures lack effective step counts")
     if args.track == "precision" and (reference_format.get("dtype") not in ("bf16", "f16", "fp16")
                                       or reference_format.get("quant") not in ("none", "bf16", "f16", "fp16")):
         missing.append("Precision comparisons require an unquantized 16-bit reference")
@@ -429,7 +441,7 @@ def report(captures, output, args):
     if not pairs or not all(comparable for _, _, _, comparable in pairs):
         missing.append("Incomplete matched inputs or outputs")
     if kind == "clip_benchmark" and (not policy or "motion_margin" not in policy):
-        missing.append("No registered video motion margin")
+        missing.append("No retrospective video motion margin supplied")
     for case in items:
         arms = case["arms"]
         candidate = arms["candidate"]
@@ -448,7 +460,7 @@ def report(captures, output, args):
                     case["motion_delta_from_reference"] = distance
                     case["motion_repeat_floor"] = floor
                     if policy and "motion_margin" in policy:
-                        case_failed |= distance > floor + policy["motion_margin"]
+                        case["retrospective_motion_exceeded"] = distance > floor + policy["motion_margin"]
                     case_failed |= any(ref) and any(repeat) and not any(result)
                 else:
                     case_failed = True
@@ -456,7 +468,7 @@ def report(captures, output, args):
                 failed |= case_failed
             else:
                 missing.append("Some clips lack decoded motion measurements")
-    verdict = "FAIL" if failed else "PASS" if not missing and quality["verdict"] == "PASS" else "UNPROVEN"
+    verdict = "FAIL" if failed else "UNPROVEN"
     identities = {label: capture.record["identity"] for label, capture in zip(LABELS, captures)}
     comparison = {"model": model, "kind": kind, "track": args.track, "quality": verdict, "captures": identities,
                   "inferencekit_commit": INFERENCEKIT_COMMIT, "inferencekit_quality": quality,
