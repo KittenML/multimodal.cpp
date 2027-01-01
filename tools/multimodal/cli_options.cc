@@ -1362,30 +1362,67 @@ static bool smi_is_silent() {
 }
 #endif
 
+#ifdef _WIN32
+// Whether an NVIDIA GPU drives a display here, with or without its driver.
+static bool nvidia_adapter() {
+  DISPLAY_DEVICEA adapter{};
+  adapter.cb = sizeof(adapter);
+  for (DWORD i = 0; EnumDisplayDevicesA(nullptr, i, &adapter, 0); ++i)
+    if (std::string_view(adapter.DeviceID).find("VEN_10DE") != std::string_view::npos) return true;
+  return false;
+}
+#endif
+
 std::string gpu_note() {
 #if defined(__linux__) && !defined(__ANDROID__) && defined(__x86_64__)  // where there are GPU downloads
   const auto build = build_backend();
-  if (build == "cuda" && smi_is_silent()) return "nvidia-smi fails or does not answer here; run it to see why";
-  if (build != "cpu") return {};
+  if (build == "cuda" && smi_is_silent())
+    return "nvidia-smi fails or does not answer here; run it to see why. After a driver update, restart the computer";
   for (const std::string backend : {"cuda", "rocm"}) {
-    const std::string vendor = backend == "cuda" ? "NVIDIA" : "AMD";
+    if (build != "cpu" && build != backend) continue;
+    const std::string vendor = backend == "cuda" ? "NVIDIA" : "AMD", package = backend == "cuda" ? "CUDA" : "ROCm";
     if (!pci_gpu(backend == "cuda" ? "0x10de" : "0x1002")) continue;
-    if (const auto fix = driver_fix(backend); !fix.empty())
-      return "the " + vendor + " GPU here has no working driver, so the CPU is used. To use it, " + fix +
-             ", then run the installer again";
+    // The installer gives a system too old for the GPU download the CPU one, whatever the driver does.
+    if (build == "cpu") {
+      int major = 2, minor = 38;
+#if defined(__GLIBC__)
+      std::sscanf(gnu_get_libc_version(), "%d.%d", &major, &minor);
+#endif
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for an older system
+      if (const char* old = std::getenv("MULTIMODAL_TEST_GLIBC")) std::sscanf(old, "%d.%d", &major, &minor);
+#endif
+      if (std::pair{major, minor} < std::pair{2, 38})
+        return "the " + vendor + " GPU here is not used: the " + package +
+               " package needs a newer Linux system (glibc 2.38 or newer)";
+    }
+    const std::string again = build == "cpu" ? ", then run the installer again" : "";
+    if (const auto fix = driver_fix(backend); !fix.empty()) {
+      if (fix.starts_with("run: sudo usermod"))  // the driver works
+        return "the AMD GPU here is not used: this user has no access to it. To use it, " + fix + again;
+      // A GPU package refuses to run a model here, so it does not say that the CPU is used.
+      return "the " + vendor + " GPU here has no working driver" + (build == "cpu" ? ", so the CPU is used" : "") +
+             ". To use it, " + fix + again;
+    }
+    if (build != "cpu") continue;
     if (backend == "cuda" && smi_is_silent())
       return "the NVIDIA GPU here is not used: nvidia-smi fails or does not answer, run it to see why. After a driver "
              "update, restart the computer. Then run the installer again for the CUDA package";
-    // Only where the installer would take the GPU download: glibc 2.38, and compute capability 7.5 on NVIDIA.
-    int major = 2, minor = 38;
-#if defined(__GLIBC__)
-    std::sscanf(gnu_get_libc_version(), "%d.%d", &major, &minor);
-#endif
-    if (std::pair{major, minor} < std::pair{2, 38}) continue;
+    // The CUDA download needs compute capability 7.5.
     if (backend == "cuda" && !(cuda_capability(0) >= std::optional(std::pair{7, 5}))) continue;
-    return "the " + vendor + " GPU here is not used, as this is the CPU package. For the " +
-           (backend == "cuda" ? "CUDA" : "ROCm") + " package run the installer again";
+    return "the " + vendor + " GPU here is not used, as this is the CPU package. For the " + package +
+           " package run the installer again";
   }
+#elif defined(_WIN32)
+  const auto build = build_backend();
+  if ((build != "cpu" && build != "cuda") || !nvidia_adapter()) return {};
+  if (!cuda_uuids())
+    return std::string("the NVIDIA GPU here is not used: nvidia-smi lists no GPU. Install or update the NVIDIA driver "
+                       "and restart the computer") + (build == "cpu" ? ", then run the installer again" : "");
+  if (build != "cpu") return {};
+  // The Windows CUDA download has GPU code for compute capability 8.9 and newer only (install.ps1).
+  if (const auto capability = cuda_capability(0); capability && *capability < std::pair{8, 9})
+    return "the NVIDIA GPU here is not used: the Windows CUDA package needs an RTX 40 series card or newer";
+  return "the NVIDIA GPU here is not used, as this is the CPU package. For the CUDA package run the installer again";
 #endif
   return {};
 }

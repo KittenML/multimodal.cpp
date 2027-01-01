@@ -454,16 +454,23 @@ def gpu_without_a_driver(root, env, check, backend, binary):
             # A download needs no driver (a Docker build has none): said, not refused.
             check(["pull", "kokoro"], 3, "could not download '",
                   warning=f"the {name} GPU here has no working driver. To run the model, {fix}")
+            with serving(binary, env, device=()) as call:  # and the page says so
+                assert call("GET", "/v1/system")["gpu_note"] == f"the {name} GPU here has no working driver. To use it, {fix}"
         elif backend == "cpu" and os.uname().machine == "x86_64":
             note = (f"the {name} GPU here has no working driver, so the CPU is used. To use it, {fix}, then run the "
                     "installer again (--device cpu hides this)")
             check(["pull", "kokoro"], 3, "could not download '", note=note)
+            env["MULTIMODAL_TEST_GLIBC"] = "2.36"  # Debian 12: the installer has no GPU package for it
+            check(["pull", "kokoro"], 3, "could not download '",
+                  note=f"the {name} GPU here is not used: the {'ROCm' if name == 'AMD' else 'CUDA'} package needs a newer "
+                       "Linux system (glibc 2.38 or newer) (--device cpu hides this)")
+            del env["MULTIMODAL_TEST_GLIBC"]
             check(["pull", "kokoro", "--device", "cpu"], 3, "could not download '")
             check(["pull", "kokoro", "--device", "cuda:0"], 2, "CUDA is not available in this package",
                   fix + ", then install the cuda package or use --device cpu")
         if name == "AMD" or (backend == "cpu" and os.uname().machine != "x86_64") or backend not in ("cpu", "cuda"):
             return
-        # A loaded driver whose nvidia-smi fails, or hangs, may well work: said, never refused, and no reboot advised.
+        # A loaded driver whose nvidia-smi fails, or hangs, may well work: said, never refused, and no reboot command is given.
         loaded = system / "proc/driver/nvidia/version"
         loaded.parent.mkdir(parents=True)
         loaded.write_text("NVRM\n")
@@ -471,7 +478,8 @@ def gpu_without_a_driver(root, env, check, backend, binary):
         for smi in ("exit 9\n", "exec sleep 5\n"):
             command(broken / "nvidia-smi", smi)
             check(["pull", "kokoro"], 3, "could not download '",
-                  note="nvidia-smi fails or does not answer here; run it to see why" if backend == "cuda" else
+                  note="nvidia-smi fails or does not answer here; run it to see why. After a driver update, restart the "
+                  "computer" if backend == "cuda" else
                   "the NVIDIA GPU here is not used: nvidia-smi fails or does not answer, run it to see why. After a "
                   "driver update, restart the computer. Then run the installer again for the CUDA package "
                   "(--device cpu hides this)")

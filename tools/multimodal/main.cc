@@ -952,7 +952,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   // No note about an NVIDIA GPU that has told its kind: nvidia-smi works, and is not started again to see that.
   if (show_stages &&
-      (device.backend == "cuda" ? gpu_kind(device).empty() : options.device.empty() && device.backend == "cpu")) {
+      (device.backend == "cuda" ? gpu_kind(device).empty() : options.device.empty() && device.backend == "cpu") &&
+      driver_fix(device.backend).empty()) {  // a missing driver has its own warning
     if (const auto note = gpu_note(); !note.empty())
       std::cerr << "note     " << note << (device.backend == "cpu" ? " (--device cpu hides this)" : "") << '\n';
   }
