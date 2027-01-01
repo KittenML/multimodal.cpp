@@ -128,6 +128,7 @@ struct Options {
   size_t max_body = 25u << 20, max_speech_body = 1u << 20, max_input_chars = 50000;
   size_t max_buffered = 32u << 20;  // per-connection unsent bytes before a slow reader is dropped
   int request_timeout_s = 600, drain_timeout_s = 30, idle_timeout_s = 75, write_stall_s = 30;
+  bool request_timeout_explicit = false;
   int retry_after_s = 1;
   bool check_config = false;      // load every model, print /v1/models, exit (0 = the config is deployable)
   bool exit_on_device_lost = true;  // sticky device error -> unhealthy, drain, exit 75 (the supervisor restarts us)
@@ -151,9 +152,11 @@ struct Metrics {
   std::atomic<int64_t> connections{0}, ws_sessions{0}, active_http_audio{0};
 };
 
-// A long request gets at least a second for every ten characters. Slower models can use a higher server timeout.
-int64_t speech_deadline(int64_t from_ns, int timeout_s, const std::string& input) {
-  return from_ns + std::max<int64_t>(timeout_s, int64_t(vc::utf8_chars(input) / 10)) * 1000000000LL;
+// Give long text more time when the server is using its default deadline.
+int64_t speech_deadline(int64_t from_ns, const Options& opt, std::string_view input) {
+  int64_t seconds = opt.request_timeout_s;
+  if (!opt.request_timeout_explicit) seconds = std::max(seconds, int64_t(vc::utf8_chars(input) / 10));
+  return from_ns + seconds * 1000000000LL;
 }
 
 class Server;
@@ -1053,7 +1056,7 @@ void HttpSession::speech() {
   if (!srv_.host->has_model(p.model))
     return send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + p.model + " is not served here", "model"));
   p.request_id = rid_;
-  p.deadline_ns = speech_deadline(t0_, srv_.opt.request_timeout_s, p.input);
+  p.deadline_ns = speech_deadline(t0_, srv_.opt, p.input);
   voice_ = p.voice;
   format_ = p.response_format;
   sse_ = p.stream_format == "sse";
@@ -2294,7 +2297,7 @@ void WsSession::on_message() {
       return fail(e, websocket::close_code::policy_error);
     p.stream_asked = p.stream;  // a socket takes the audio as it comes unless told otherwise
     p.request_id = rid_;
-    p.deadline_ns = speech_deadline(vc::now_ns(), srv_.opt.request_timeout_s, p.input);
+    p.deadline_ns = speech_deadline(vc::now_ns(), srv_.opt, p.input);
     oneshot_ = true;
     auto sink = std::make_shared<WsSink>(weak_from_this(), ws_.get_executor());
     vc::Error e = srv_.host->submit_tts(p, sink, &id_);
@@ -2754,8 +2757,10 @@ int main(int argc, char** argv) {
           throw std::runtime_error("--max-speech-body-mb expects a positive integer in range");
         o.max_speech_body = amount * mib;
       } else if (a == "--max-input-chars") o.max_input_chars = std::stoul(next());
-      else if (a == "--request-timeout-s") o.request_timeout_s = std::stoi(next());
-      else if (a == "--drain-timeout-s") o.drain_timeout_s = std::stoi(next());
+      else if (a == "--request-timeout-s") {
+        o.request_timeout_s = std::stoi(next());
+        o.request_timeout_explicit = true;
+      } else if (a == "--drain-timeout-s") o.drain_timeout_s = std::stoi(next());
       else if (a == "--max-buffered-mb") o.max_buffered = size_t(std::stoul(next())) << 20;
       else if (a == "--ffmpeg") o.ffmpeg = next();
       else if (a == "--check-config") o.check_config = true;

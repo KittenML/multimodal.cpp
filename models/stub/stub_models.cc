@@ -145,6 +145,12 @@ class StubTts final : public vc::ModelInstance {
     if (p.speed != 0 && p.speed != 1)
       return Status::Error(MM_ERR_UNSUPPORTED, "stub-tts supports speed 1.0 only", "speed");
     if (p.voice > 2) return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
+    if (p.control_json && std::strstr(p.control_json, "\"require_extended_deadline\":true")) {
+      using namespace std::chrono;
+      const auto now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+      if (p.deadline_ns - now < duration_cast<nanoseconds>(minutes(15)).count())
+        return Status::Error(MM_ERR_INVALID_INPUT, "the default speech deadline was not extended", "input");
+    }
     auto job = std::make_shared<TtsJob>();
     job->id = h.id;
     job->text.assign(p.text, p.text_len);
