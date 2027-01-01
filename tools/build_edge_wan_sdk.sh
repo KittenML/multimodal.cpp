@@ -474,6 +474,9 @@ patches+=(edge_ltx_keyframe_two_pass.patch)
 # Retake is written against the keyframe and distilled-audio patches; apply it after both below.
 # A graph the GPU could not run (out of memory) fails its own request, and the next one runs.
 [[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(ggml_cuda_report_failure.patch)
+# Batched matmuls without hipBLAS's pointer-array GEMM, which allocates host memory on every call. This ggml's
+# version of the shared ggml's ggml_hip_broadcast_mul_mat.patch.
+[[ $gpu != rocm ]] || ggml_patches+=(edge_ggml_hip_broadcast_mul_mat.patch)
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"

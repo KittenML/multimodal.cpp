@@ -1,0 +1,48 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -5600,6 +5600,44 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
+     const int64_t r2 = ne12/ne02;
+     const int64_t r3 = ne13/ne03;
+ 
++#if defined(GGML_USE_HIP)
++    // The last branch below, the pointer-array GEMM, makes rocBLAS allocate and free host memory on every call, and
++    // hipFree waits for the GPU. Every batch that would go there is one product or a few strided ones instead.
++    if (!(r2 == 1 && r3 == 1 && is_src0_cont_2 && is_src1_cont_2)) {
++        const int64_t s01 = nb01/nb00, s02 = nb02/nb00, s03 = nb03/nb00;
++        if (ne02 == 1 && ne03 == 1 && (ne12 == 1 || s12 == ne11*s11) && (ne13 == 1 || s13 == ne11*ne12*s11)) {
++            // One matrix broadcast over the batch, the batches' columns evenly spaced: more columns of one product.
++            CUBLAS_CHECK(
++                cublasGemmEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
++                        ne01, ne11*ne12*ne13, ne10,
++                        alpha, src0_ptr, cu_data_type_a, s01,
++                               src1_ptr, cu_data_type_b, s11,
++                        beta,    dst_t,  cu_data_type,   ne0,
++                        cu_compute_type,
++                        CUBLAS_GEMM_DEFAULT_TENSOR_OP));
++        } else {
++            // One strided call per index of dim 3, whose stride need not continue dim 2's. With A broadcast along
++            // dim 2, one call per A matrix, which stays put (stride 0).
++            const int64_t run = r2 == 1 ? ne12 : r2;
++            const int64_t sma = r2 == 1 ? s02 : 0;
++            const size_t dst_ts = cu_data_type == CUDA_R_32F ? sizeof(float) : sizeof(cuda_t);
++
++            for (int64_t i13 = 0; i13 < ne13; i13++) {
++                for (int64_t i12 = 0; i12 < ne12; i12 += run) {
++                    CUBLAS_CHECK(
++                    cublasGemmStridedBatchedEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N,
++                            ne01, ne11, ne10,
++                            alpha, src0_ptr + (i12/r2)*s02 + (i13/r3)*s03, cu_data_type_a, s01, sma,
++                                   src1_ptr + i12*s12 + i13*s13,           cu_data_type_b, s11, s12,
++                            beta,  dst_t + (i12 + i13*ne12)*ne1*ne0*dst_ts, cu_data_type, ne0, ne1*ne0,
++                            run,
++                            cu_compute_type,
++                            CUBLAS_GEMM_DEFAULT_TENSOR_OP));
++                }
++            }
++        }
++    } else
++#endif
+     if (r2 == 1 && r3 == 1 && is_src0_cont_2 && is_src1_cont_2) {
+         // with a [0, 2, 1, 3] perm. and ne02==1 the matrix strides need to be determined from dim 3:
+         const int64_t sma = ne02 == 1 ? nb03/nb00 : nb02/nb00;

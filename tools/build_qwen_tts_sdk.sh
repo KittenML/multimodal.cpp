@@ -150,6 +150,8 @@ if [[ $backend == rocm ]]; then
   # A graph the GPU could not run (out of memory) fails its own request, and the next one runs. (The shared ggml of
   # Linux CUDA has these patches already.)
   git -C "$source/ggml" apply "$tool_dir"/ggml_cuda_report_failure{,_chunks,_cublas}.patch
+  # One matrix broadcast over a batch is one product, not a pointer-array GEMM that allocates on every call.
+  git -C "$source/ggml" apply "$tool_dir/ggml_hip_broadcast_mul_mat.patch"
 fi
 if [[ $backend == rocm ]]; then
   # Buffered ICL decode: reference frames skip the upsample + DAC stack beyond its 12-frame receptive field.
