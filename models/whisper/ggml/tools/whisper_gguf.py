@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert the pinned whisper.cpp ggml-large-v3-turbo.bin into the one Whisper GGUF pack, and verify it.
+"""Convert a whisper.cpp ggml .bin (base, small, large-v3 or large-v3-turbo) into the Whisper GGUF pack, and verify it.
 
 The GGUF keeps every tensor exactly (name, shape, type, bytes) and stores the legacy header parts as data:
   KV       whisper.<hparam> (int32) for the 11 hparams, whisper.source_sha256
@@ -91,7 +91,8 @@ def convert(source, output, native=None):
 
     hparams, mel, vocab, tensors = read_legacy(source)
     writer = gguf.GGUFWriter(output, "whisper")
-    writer.add_name("whisper-large-v3-turbo")
+    sizes = {(6, 6): "base", (12, 12): "small", (32, 32): "large-v3"}
+    writer.add_name("whisper-" + sizes.get((hparams["n_audio_layer"], hparams["n_text_layer"]), "large-v3-turbo"))
     for key in HPARAMS:
         writer.add_int32(f"whisper.{key}", hparams[key])
     writer.add_string("whisper.source_sha256", file_sha256(source))

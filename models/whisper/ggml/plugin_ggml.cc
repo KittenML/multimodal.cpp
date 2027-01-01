@@ -35,6 +35,7 @@
 #include "../../../core/src/registry/json_lite.h"
 #include "whisper.h"
 #include "context_memory.h"
+#include "languages.h"
 #include "segment_text.h"
 #include "word_timing.h"
 #include "vc/platform/usable_cpus.h"
@@ -370,6 +371,17 @@ Status no_memory(const ModelSource& source, const std::string& what, uint64_t ne
                            std::to_string(need >> 20) + " MiB needed, " + std::to_string(free >> 20) + " MiB free");
 }
 
+// whisper.cpp's alignment heads for a multilingual pack of a known size, else WHISPER_AHEADS_NONE.
+whisper_alignment_heads_preset alignment_heads(const GgufStream& pack) {
+  if (pack.hparam("n_vocab") < 51865) return WHISPER_AHEADS_NONE;  // English only
+  const int audio = pack.hparam("n_audio_layer"), text = pack.hparam("n_text_layer");
+  if (audio == 6 && text == 6) return WHISPER_AHEADS_BASE;
+  if (audio == 12 && text == 12) return WHISPER_AHEADS_SMALL;
+  if (audio == 32 && text == 32 && pack.hparam("n_mels") == 128) return WHISPER_AHEADS_LARGE_V3;
+  if (audio == 32 && text == 4) return WHISPER_AHEADS_LARGE_V3_TURBO;
+  return WHISPER_AHEADS_NONE;
+}
+
 // `aligns` returns whether the context holds the alignment heads that word timestamps need.
 Context open_model(const ModelSource& load, const Options& options, std::shared_ptr<Mapping>* mapping, bool* aligns) {
 #ifdef MM_WHISPER_LOAD_GGML_BACKENDS
@@ -384,12 +396,6 @@ Context open_model(const ModelSource& load, const Options& options, std::shared_
   config.use_gpu = gpu != nullptr;
   config.gpu_device = load.device;
   config.flash_attn = options.flash_attention;
-  const auto align = [&config](bool on) {
-    config.dtw_token_timestamps = on;
-    if (on) config.dtw_aheads_preset = WHISPER_AHEADS_LARGE_V3_TURBO;
-    return on;
-  };
-  *aligns = align(options.word_timestamps);
   if (gpu) {
     const std::string name = gpu + std::to_string(load.device);
     const auto device = ggml_backend_dev_by_name(name.c_str());
@@ -408,17 +414,27 @@ Context open_model(const ModelSource& load, const Options& options, std::shared_
   Context context(nullptr, whisper_free);
   if (model.extension() == ".gguf") {
     GgufStream stream(model.string(), options.f32_weights, options.mmap);
+    const auto heads = alignment_heads(stream);
+    bool align = options.word_timestamps;
 #ifdef WHISPER_HAS_SKIP_DTW  // whisper.cpp built with tools/whisper_dtw_per_call.patch
     // One context serves requests with and without words, unless it uses flash attention, which DTW cannot, or the
-    // turbo alignment heads do not fit the model.
-    if (options.words_on_demand && !options.flash_attention && stream.hparam("n_text_layer") >= 4 &&
-        stream.hparam("n_text_head") >= 15)
-      *aligns = align(true);
+    // model is of no known size.
+    if (options.words_on_demand && !options.flash_attention && heads != WHISPER_AHEADS_NONE) align = true;
 #endif
+    if (align) {
+      config.dtw_token_timestamps = true;
+      config.dtw_aheads_preset = heads != WHISPER_AHEADS_NONE ? heads : WHISPER_AHEADS_LARGE_V3_TURBO;
+    }
+    *aligns = align;
     auto loader = stream.loader();
     context.reset(whisper_init_with_params(&loader, config));
     *mapping = stream.mapping();  // whisper.cpp may hold weights in place: the mapping outlives the context
   } else {
+    if (options.word_timestamps) {
+      config.dtw_token_timestamps = true;
+      config.dtw_aheads_preset = WHISPER_AHEADS_LARGE_V3_TURBO;
+    }
+    *aligns = options.word_timestamps;
     const auto path = model.u8string();
     context.reset(whisper_init_from_file_with_params(reinterpret_cast<const char*>(path.c_str()), config));
   }
@@ -480,7 +496,8 @@ class Instance final : public ModelInstance {
  public:
   Instance(const LoadContext& load, const Options& options)
       : sink_(load.sink), options_(options), source_{load.desc->pack, load.device_kind, load.device},
-        context_(open_model(source_, options, &mapping_, &aligns_)), worker_([this] { work(); }) {}
+        context_(open_model(source_, options, &mapping_, &aligns_)), n_vocab_(whisper_n_vocab(context_.get())),
+        worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* output) const override {
@@ -635,8 +652,11 @@ class Instance final : public ModelInstance {
     job->temperature = static_cast<float>(request.temperature);
     if (request.prompt) job->prompt = request.prompt;
     if (request.language && *request.language && std::strcmp(request.language, "auto") != 0) {
-      if (whisper_lang_id(request.language) < 0)
-        return Status::Error(MM_ERR_INVALID_LANGUAGE, "unknown Whisper language", "language");
+      const int id = whisper_lang_id(request.language);
+      if (id < 0) return Status::Error(MM_ERR_INVALID_LANGUAGE, "unknown Whisper language", "language");
+      if (!has_language(id, n_vocab_))
+        return Status::Error(MM_ERR_INVALID_LANGUAGE,
+                             "this Whisper model has no language '" + std::string(request.language) + "'", "language");
       job->language = request.language;
     }
     *out = std::move(job);
@@ -695,8 +715,9 @@ class Instance final : public ModelInstance {
     const int decoders = job.temperature > 0 ? 1 : job.beam;  // whisper.cpp samples with one decoder
     int& beams = context == words_context_.get() ? words_beams_ : beams_;
     if (decoders > beams) {
-      // The new cache holds decoders + 2 copies of turbo's 10 MiB; the old one is freed first, which is the margin.
-      const uint64_t need = static_cast<uint64_t>(decoders + 2) * (10 << 20);
+      // The new cache holds decoders + 2 copies; the old one is freed first, which is the margin.
+      const uint64_t need = static_cast<uint64_t>(decoders + 2) *
+                            beam_cache_bytes(whisper_model_n_text_layer(context), whisper_model_n_text_state(context));
       if (const uint64_t free = free_memory_bytes(source_); free < need)
         return no_memory(source_, "for beam_size " + std::to_string(job.beam), need, free);
     }
@@ -844,6 +865,7 @@ class Instance final : public ModelInstance {
   std::shared_ptr<Mapping> mapping_, words_mapping_;  // declared before the contexts: unmapped after whisper_free
   bool aligns_ = false;                               // the main context gives word timestamps
   Context context_;
+  const int n_vocab_;  // says which languages the model has
   Context words_context_{nullptr, whisper_free};  // worker thread only
   int beams_ = 1, words_beams_ = 1;               // decoders each context's KV cache holds; worker thread only
   std::mutex mutex_;

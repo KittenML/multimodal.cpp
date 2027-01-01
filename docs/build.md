@@ -166,7 +166,7 @@ multimodal run kokoro "Hello" -o hello.wav
 | `kitten-tts` | Kitten TTS 0.8, Kitten TTS 2 (mini, nano, pico) |
 | `kitten-asr` | Kitten ASR |
 | `kokoro` | Kokoro |
-| `whisper` | Whisper large-v3 turbo |
+| `whisper` | Whisper base, small, large-v3 and large-v3 turbo |
 | `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux, macOS, Android and Windows packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux, macOS, Android and Windows packages and the iPhone framework) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
