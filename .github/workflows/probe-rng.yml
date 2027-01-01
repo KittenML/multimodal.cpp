@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, macos-15, windows-2022]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     defaults:
@@ -19,17 +19,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - if: runner.os != 'Windows'
         run: |
-          c++ --version
-          c++ -O2 -std=c++20 -ffp-contract=off probe/probe.cc -o p && mkdir -p out/cxx && ./p out/cxx
+          c++ -O3 -DNDEBUG -std=c++20 -ffp-contract=off -Iprobe probe/portable_random_test.cc -o t && ./t
+          c++ -O3 -DNDEBUG -std=c++20 -ffp-contract=off -Iprobe probe/bench.cc -o b && ./b
       - if: runner.os == 'Windows'
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          mkdir out\msvc out\clangcl
-          cl /nologo /O2 /std:c++20 /fp:precise /EHsc probe\probe.cc /Fe:msvc.exe && msvc.exe out\msvc
-          clang-cl /nologo /O2 /std:c++20 /clang:-ffp-contract=off /EHsc probe\probe.cc /Fe:clangcl.exe && clangcl.exe out\clangcl
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: rng-${{ matrix.runner }}
-          path: out
-          retention-days: 2
+          cl /nologo /O2 /std:c++20 /fp:precise /EHsc /W4 /Iprobe probe\portable_random_test.cc /Fe:t.exe && t.exe && cl /nologo /O2 /DNDEBUG /std:c++20 /fp:precise /EHsc /Iprobe probe\bench.cc /Fe:b.exe && echo MSVC && b.exe && clang-cl /nologo /O2 /std:c++20 /clang:-ffp-contract=off /EHsc /Iprobe probe\portable_random_test.cc /Fe:tc.exe && tc.exe && clang-cl /nologo /O2 /DNDEBUG /std:c++20 /clang:-ffp-contract=off /EHsc /Iprobe probe\bench.cc /Fe:bc.exe && echo CLANGCL && bc.exe
