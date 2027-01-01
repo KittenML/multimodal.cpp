@@ -55,7 +55,7 @@ Models that clone voices copy a recording of one person, from a file or the micr
 
 ### Design a voice
 
-With Qwen3-TTS VoiceDesign, BreezeTTS 2 and OmniVoice, choose **Design a voice** to describe a voice in words and try it. OmniVoice takes only the traits shown. BreezeTTS 2 and OmniVoice are for non-commercial use.
+With Qwen3-TTS VoiceDesign, VoxCPM2, BreezeTTS 2 and OmniVoice, choose **Design a voice** to describe a voice in words and try it. OmniVoice takes only the traits shown. BreezeTTS 2 and OmniVoice are for non-commercial use.
 
 **Keep this voice**, under a result, saves its sound and words as a voice for the models that clone voices.
 
@@ -66,7 +66,7 @@ With Qwen3-TTS VoiceDesign, BreezeTTS 2 and OmniVoice, choose **Design a voice**
 
 ### Recording lines
 
-Write at least two spoken lines and choose **Make editable lines** to make one recording.
+Write at least two spoken lines and choose **Edit line by line** to make one recording.
 
 - Under **Recording lines**, play, redo, edit, move or remove a line.
 - **Stop** cancels a redo and keeps the previous recording.

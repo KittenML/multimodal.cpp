@@ -43,6 +43,17 @@ for (const file of readdirSync(ui).filter(name => name.endsWith(".js"))) {
   for (const [, key] of readFileSync(new URL(file, ui), "utf8").matchAll(/\bt\("([^"\\]+)"/g))
     assert.ok(key in translations || ["KittenML Cloud"].includes(key), `${file}: ${key}`);
 }
+// Every license in the catalog has its line in catalog.cc, which the server sends and the page translates.
+const table = readFileSync(new URL("../../tools/multimodal/catalog.cc", import.meta.url), "utf8")
+  .split("const LicenseUse* license_use(")[1].split("ranges::find")[0];
+const shared = Object.fromEntries([...table.matchAll(/std::string_view (\w+) = "([^"]+)";/g)].map(found => [found[1], found[2]]));
+const uses = new Map([...table.matchAll(/\{"([^"]+)", "\w+", (?:"([^"]+)"|(\w+))\}/g)].map(([, name, own, other]) => [name, own ?? shared[other]]));
+const catalog = new URL("../../models/catalog/", import.meta.url);
+for (const file of readdirSync(catalog).filter(name => name.endsWith(".json"))) {
+  const {license} = JSON.parse(readFileSync(new URL(file, catalog), "utf8"));
+  if (license) assert.ok(uses.has(license), `${file}: catalog.cc does not say what ${license} allows`);
+}
+for (const use of uses.values()) assert.ok(use in translations, use);
 // The page shows what a tag means beside it.
 const tags = JSON.parse(readFileSync(new URL("../../models/catalog/kitten-tts-2-gguf.json", import.meta.url), "utf8")).text_tags;
 for (const word of [...tags.slice(0, -1).map(tag => tag.slice(1, -1)), "emphasis"]) assert.ok(word in translations, word);

@@ -49,6 +49,24 @@ def check_kitten_voices(manifests, root):
             raise ValueError(f"kitten-tts-2-gguf:{tag}: the catalog's voices differ from the ggml_tts plugin's")
 
 
+def check_tinyasr_packs(manifest, root):
+    """The engine picks a language's file from its own table (models/tinyasr/packs.h): the catalog must download the
+    same file for the same language."""
+    text = (root / "models/tinyasr/packs.h").read_text(encoding="utf-8")
+    packs = {name: codes.split() for name, codes in re.findall(r'\{"([a-z-]+)", "([^"]*)"\},', text)}
+    without = {tag: " ".join(re.findall(r'"([^"]*)"', re.search(rf"{name} =(.*?);", text, re.S)[1])).split()
+               for tag, name in (("int4", "kNoInt4"), ("q4_k", "kNoQ4K"))}
+    listed = manifest["params"]["language"]["values"]
+    if unknown := sorted(set(listed) - {code for codes in packs.values() for code in codes}):
+        raise ValueError(f"tinyasr: languages {unknown} have no file in packs.h")
+    for tag, precision in manifest["precisions"].items():
+        want = {f"TinyASR-GGUF/tinyasr-{name}-{tag}.gguf": {"language": codes} if codes else {"pack": name}
+                for name, codes in packs.items() if f"TinyASR-GGUF/tinyasr-{name}-{tag}.gguf" not in precision["files"]
+                and name not in without.get(tag, ())}
+        if precision.get("extra_files") != want:
+            raise ValueError(f"tinyasr:{tag}: the catalog's extra_files differ from models/tinyasr/packs.h")
+
+
 def check_kitten_tags(manifest, root):
     """The page and the CLI name the tags of the catalog, so both runners and the server must know exactly those."""
     listed = sorted(tag[1:-1] for tag in manifest["text_tags"] if tag != "(((word)))")
@@ -241,10 +259,12 @@ def check_manifests(manifests, checksums, runners_path):
             # ZONOS3 drops passages of a long text that it is given whole, so the server gives it the text in parts.
             if model == "zonos3-mini" and precision.get("server_config", {}).get("max_chunk_chars") != 300:
                 raise ValueError(f"{model}:{tag}: long texts need max_chunk_chars 300")
-            # More CPU seats hold more requests in memory; measured on x86-64 servers, not on a phone or other CPU.
-            if "cpu_max_inflight" in precision.get("server_config", {}) and cpu_platforms != ["linux-x86_64"]:
-                raise ValueError(f"{model}:{tag}: cpu_max_inflight was measured on linux-x86_64 only; "
-                                 "measure latency and memory on the other CPU platforms first")
+            # More CPU seats hold more requests in memory, so every CPU that offers them needs a measured figure.
+            if "cpu_max_inflight" in precision.get("server_config", {}) and not (
+                    cpu_platforms and all(precision.get("cpu_memory_by_platform", {}).get(platform, {}).get(
+                        "memory_gb_source") == "measured" for platform in cpu_platforms)):
+                raise ValueError(f"{model}:{tag}: cpu_max_inflight needs latency and memory measured on every "
+                                 "CPU platform it lists, in cpu_memory_by_platform")
             for backend, peak in precision.get("memory_by_backend", {}).items():
                 if backend.removesuffix("-windows") not in precision["backends"]:
                     raise ValueError(f"{model}:{tag}: memory peak for unavailable backend {backend}")
@@ -425,6 +445,15 @@ def check_upscale_seats(manifests):
                 raise ValueError(f"{manifest['id']}:{tag}: CUDA needs max_inflight 2, not {seats}")
 
 
+def check_reference_words(manifests):
+    # `--voice NAME` and the page send a saved voice's words through this parameter; with the input alone they are lost.
+    for path, manifest in manifests.items():
+        takes = any(entry.get("server") == "reference_text" for entry in manifest.get("inputs", {}).values())
+        sends = any(entry.get("server") == "reference_text" for entry in manifest.get("params", {}).values())
+        if manifest.get("kind") == "speech" and takes and not sends:
+            raise ValueError(f"{path.name}: the reference_text input needs a reference_text parameter for saved voices")
+
+
 def check_iphone_bf16(manifests):
     """BF16 Parakeet and Qwen3-ASR use Metal on the iPhone only; every other platform keeps them on the CPU."""
     for model in ("parakeet", "qwen3-asr"):
@@ -502,9 +531,11 @@ def main():
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
             check_upscale_seats(manifests)
             check_memory_order(manifests)
+            check_reference_words(manifests)
             check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
             check_mac_memory({manifest["id"]: manifest for manifest in manifests.values()}, sizes)
             check_kitten_voices({manifest["id"]: manifest for manifest in manifests.values()}, root)
+            check_tinyasr_packs(next(manifest for manifest in manifests.values() if manifest["id"] == "tinyasr"), root)
             check_kitten_tags(next(manifest for manifest in manifests.values() if manifest["id"] == "kitten-tts-2-gguf"), root)
         else:
             check_runner_configs(root, args.config.resolve(), manifests, checksums)

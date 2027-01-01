@@ -105,6 +105,12 @@ struct Model {
   bool accepts_local_weights() const { return id == "whisper-turbo" || id == "kokoro"; }
 };
 
+// What a license lets a user do, in one line. The page translates these lines (ui/i18n.js).
+struct LicenseUse {
+  std::string_view license, terms, use;  // terms: "open", "conditions" or "noncommercial"
+};
+const LicenseUse* license_use(std::string_view license);  // null for a license the table does not have
+
 struct Catalog {
   static Catalog load(const std::filesystem::path& dir);
   const Model* find(std::string_view id_or_alias) const;

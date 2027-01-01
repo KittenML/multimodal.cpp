@@ -1479,6 +1479,28 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
       worst = std::max(worst, std::abs(got[i] - vc::resample_at(noise, double(i) / ratio, std::min(1.0, ratio))));
     CHECK(got.size() == size_t(std::floor(double(noise.size()) * ratio)) && worst < 1e-6f);
   }
+  // resample_hq keeps what the new rate can carry and removes what it cannot, also where its weights are interpolated
+  const auto level = [](int from, int to, double hz) {  // of a tone after resampling, against the tone, in dB
+    std::vector<float> tone(static_cast<size_t>(from));
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = float(0.5 * std::sin(2 * std::numbers::pi * hz * double(i) / from));
+    const auto got = vc::resample_hq(tone, from, to);
+    double power = 0;
+    for (size_t i = got.size() / 4; i < got.size() * 3 / 4; ++i) power += double(got[i]) * got[i];
+    return 10 * std::log10(power / double(got.size() / 2) / 0.125 + 1e-30);
+  };
+  for (const int from : {48000, 44100, 24000, 47999}) {
+    CHECK(std::abs(level(from, 16000, 1000)) < 0.01 && std::abs(level(from, 16000, 6800)) < 0.01);
+    CHECK(level(from, 16000, 9000) < -90 && level(from, 16000, 11000) < -90);
+  }
+  CHECK(std::abs(level(8000, 16000, 3000)) < 0.01);
+  CHECK(vc::resample_hq(noise, 48000, 16000).size() == noise.size() / 3 && vc::resample_hq(noise, 16000, 16000) == noise);
+  CHECK(std::abs(vc::resample_hq(dc, 8000, 16000)[8000] - 0.5f) < 1e-4);
+  // a request's own "stream" is told apart from the default
+  {
+    vc::TtsParams unasked, asked;
+    CHECK(!vc::TtsParams::parse({{"model", "m"}, {"input", "x"}}, &unasked, 100) && unasked.stream && !unasked.stream_asked);
+    CHECK(!vc::TtsParams::parse({{"model", "m"}, {"input", "x"}, {"stream", true}}, &asked, 100) && asked.stream_asked);
+  }
   // timestamps
   CHECK(vc::fmt_ts(3661.5, ',') == "01:01:01,500");
   // TtsParams validation
