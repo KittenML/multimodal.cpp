@@ -711,6 +711,7 @@ def sano_catalog(router):
     manifest = json.loads((router.catalog / "sano.json").read_text(encoding="utf-8"))
     base = manifest["precisions"]["f32"]
     hfc = base["voice_packs"]["hfc"]
+    kristin = base["voice_packs"]["kristin"]
 
     def voices(model):
         data = expect_ok(router.request(f"/v1/audio/voices?model={model}&device=cpu"))
@@ -723,10 +724,11 @@ def sano_catalog(router):
     catalog = voices("sano:f32")
     assert catalog.keys() == {voice["id"] for voice in manifest["voice_catalog"]} and catalog == voices("sano-amy")
     assert (catalog["amy"]["status"], catalog["amy"]["pulled"], catalog["amy"]["license"]) == ("available", True, "GPL-3.0")
-    hfc_supported = sys.platform.startswith("linux") and platform.machine() == "x86_64"
-    assert (catalog["hfc"]["status"], catalog["hfc"]["pulled"]) == (
-        "available" if hfc_supported else "pending", False), catalog["hfc"]
-    assert catalog["kristin"]["status"] == "pending" and catalog["kristin"]["blocker"]
+    alternate_supported = sys.platform.startswith("linux") and platform.machine() == "x86_64"
+    for voice in ("hfc", "kristin"):
+        row = catalog[voice]
+        assert (row["status"], row["pulled"], row["license"]) == (
+            "available" if alternate_supported else "pending", False, None), row
     assert catalog["heart-nano-s"]["canonical_id"] == "heart-nano" and not catalog["heart-nano-s"]["pulled"]
     assert catalog["cs-nano"]["license"] == "CC0"
 
@@ -738,9 +740,10 @@ def sano_catalog(router):
         ):
             error = expect_error(router.request(route, body), 400)
             assert (error["code"], error["param"]) == (code, "voice"), (route, error)
-    if not hfc_supported:
-        error = expect_error(router.request(pull, {"model": "sano", "voice": "hfc"}), 400)
-        assert error["code"] == "voice_device_unavailable" and not router.mirror.ranges
+    if not alternate_supported:
+        for voice in ("hfc", "kristin"):
+            error = expect_error(router.request(pull, {"model": "sano", "voice": voice}), 400)
+            assert error["code"] == "voice_device_unavailable" and not router.mirror.ranges
         return
     request = {"model": "sano", "prompt": "hello", "params": {"voice": "HFC"}}
     missing = expect_error(router.request(generate, request), 503)
@@ -778,6 +781,21 @@ def sano_catalog(router):
     entry = json.loads(config.read_text())["models"][0]
     gguf = hfc["server_config"]["options"]["gguf"].removeprefix("$file:")
     assert entry["default_voice"] == "hfc" and Path(entry["options"]["gguf"]) == router.files / gguf, entry
+
+    selected = {"model": "sano-amy", "input": "Kristin direct", "voice": "kristin"}
+    missing = expect_error(router.request(SPEECH, selected), 503)
+    assert missing["code"] == "model_not_pulled" and "--voice kristin" in missing["hint"], missing
+    install_sano_pack(router, kristin)
+    assert voices("sano-amy")["kristin"]["pulled"]
+    result = expect_ok(router.request(SPEECH, selected))
+    assert (result["route"], result["runner"], result["request"]["voice"]) == (SPEECH, RUNNERS[VOICE], "kristin"), result
+    assert result["port"] not in {amy["port"], made["port"]}, result
+    config = next((router.home / "runners").glob("*sano-f32-voice-kristin*.json"))
+    entry = json.loads(config.read_text())["models"][0]
+    assert (entry["default_voice"], entry["revision"]) == ("kristin", kristin["server_config"]["revision"]), entry
+    for option in ("gguf", "config"):
+        relative = kristin["server_config"]["options"][option].removeprefix("$file:")
+        assert Path(entry["options"][option]) == router.files / relative, entry
 
 
 def routing(router):

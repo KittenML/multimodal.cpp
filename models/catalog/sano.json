@@ -26,7 +26,7 @@
     {"id": "amy-1p1m", "name": "amy-en-1p1m", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/amy-en-1p1m", "canonical_id": "amy-1p1m", "blocker": "A matching raw FP16 pack is available from the publisher. CPU integration for this voice is pending."},
     {"id": "amy-1p8m", "name": "amy-en-1p8m", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/amy-en-1p8m", "canonical_id": "amy-1p8m", "blocker": "A matching raw FP16 pack is available from the publisher. CPU integration for this voice is pending."},
     {"id": "hfc", "name": "HFC", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": "https://huggingface.co/ampixa/sanoTTS/blob/a72e8fba9d1e9bc84433d95403f8ab37463de577/README.md", "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/hfc-en-1p8m", "canonical_id": "hfc", "pack_source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/gguf/hfc", "pack_format": "GGUF F32"},
-    {"id": "kristin", "name": "kristin-en-1p4m", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/kristin-en-1p4m", "canonical_id": "kristin", "blocker": "The pinned GGUF uses an eight-channel post-filter and needs a separate installed test.", "pack_source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/gguf/kristin", "pack_format": "GGUF F32"},
+    {"id": "kristin", "name": "kristin-en-1p4m", "language": "en_US", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/kristin-en-1p4m", "canonical_id": "kristin", "pack_source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/gguf/kristin", "pack_format": "GGUF F32"},
     {"id": "vi", "name": "vi-vais1000-1p46m", "language": "vi_VN", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/vi-vais1000-1p46m", "canonical_id": "vi", "blocker": "The matching official GGUF needs installed validation.", "pack_source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/gguf/vi", "pack_format": "GGUF F32"},
     {"id": "id", "name": "id-newstts-1p46m", "language": "id_ID", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/id-newstts-1p46m", "canonical_id": "id", "blocker": "The matching official GGUF needs installed validation.", "pack_source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/gguf/id", "pack_format": "GGUF F32"},
     {"id": "ar", "name": "ar-kareem-1p57m", "language": "ar_JO", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/ar-kareem-1p57m", "canonical_id": "ar", "blocker": "The raw manifest names ar_JO-kareem-medium as the voice and lists ar_JO-flores-20260908 as the package. Publisher clarification and installed validation are pending."},
@@ -473,7 +473,7 @@
     {"id": "udm-nano", "name": "mms-udm-nano", "language": "udm", "architecture": "mms-nano-shared-dsp", "format": "q8-frontend-shared-f16-dsp", "sample_rate": 24000, "license": "CC-BY-NC-4.0 (teacher/distilled; card)", "license_url": "https://huggingface.co/ampixa/sanoTTS/blob/a72e8fba9d1e9bc84433d95403f8ab37463de577/README.md", "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/mms-udm-nano", "canonical_id": "udm-nano", "blocker": "The MMS frontend and shared DSP vocoder need installed validation."}
   ],
   "params": {
-    "voice": {"type": "enum", "values": ["amy", "default", "hfc", "id", "vi"], "default": "amy", "flag": "--voice", "server": "voice"},
+    "voice": {"type": "enum", "values": ["amy", "default", "hfc", "id", "vi", "kristin"], "default": "amy", "flag": "--voice", "server": "voice"},
     "language": {"type": "enum", "values": ["en", "en-us"], "default": "en-us", "flag": "--language", "server": "language"},
     "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "$backend": {"cuda": {"min": 1, "max": 1}}, "server": "speed"}
   },
@@ -541,6 +541,26 @@
               "config": "$file:SanoTTS-GGUF/voices/id/config.json",
               "voice": "id",
               "language": "id"
+            }
+          }
+        },
+        "kristin": {
+          "backends": ["cpu"],
+          "cpu_platforms": ["linux-x86_64"],
+          "files": [
+            "SanoTTS-GGUF/voices/kristin/kristin-f32.gguf",
+            "SanoTTS-GGUF/voices/kristin/config.json",
+            "SanoTTS-GGUF/espeak/NOTICE.md",
+            "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
+          ],
+          "server_config": {
+            "pack": "$dir:SanoTTS-GGUF/voices/kristin/kristin-f32.gguf",
+            "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577",
+            "options": {
+              "gguf": "$file:SanoTTS-GGUF/voices/kristin/kristin-f32.gguf",
+              "config": "$file:SanoTTS-GGUF/voices/kristin/config.json",
+              "voice": "kristin",
+              "language": "en-us"
             }
           }
         },

@@ -22,6 +22,16 @@
       "repository": "ampixa/sanoTTS",
       "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
     },
+    "SanoTTS-GGUF/voices/kristin/config.json": {
+      "path": "gguf/kristin/config.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/kristin/kristin-f32.gguf": {
+      "path": "gguf/kristin/kristin-f32.gguf",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
     "SanoTTS-GGUF/voices/vi/config.json": {
       "path": "gguf/vi/config.json",
       "repository": "ampixa/sanoTTS",
@@ -885,6 +895,8 @@
     "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": "0cfdf86140c83822bf5d5c1aecffa1081bb98c6b0b6c15ab3493426d50315629",
     "SanoTTS-GGUF/voices/id/config.json": "e93d194707cd96a810c455d18ac78398457cc6452c897dcdeb5f7592cb4e248b",
     "SanoTTS-GGUF/voices/id/id-f32.gguf": "6eb7c447e31e337987a05c71c00e5d9dfd06368f8cc012fbe9b0cacbb1b77488",
+    "SanoTTS-GGUF/voices/kristin/config.json": "299f51b020fc0982da562e30befd7d88fdb9a384d2783721e314bc473bc1b494",
+    "SanoTTS-GGUF/voices/kristin/kristin-f32.gguf": "7ae11f19a04e38ae4844d5d198a0f91f245676a1c44edc55e3430ecafca5365c",
     "SanoTTS-GGUF/voices/vi/config.json": "d72b29f8c5dad7e442ba7fdf40232d6fd7cab0a9afd306e6d8ab2894ca0722f0",
     "SanoTTS-GGUF/voices/vi/vi-f32.gguf": "a0bb03936b3f1be81e412e24d620cf273f9999264c89ecdb8fffc6b9f6200a58",
     "VieNeu-TTS-v3-Turbo-GGUF/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -1583,6 +1595,8 @@
     "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": 7358208,
     "SanoTTS-GGUF/voices/id/config.json": 2749,
     "SanoTTS-GGUF/voices/id/id-f32.gguf": 6269312,
+    "SanoTTS-GGUF/voices/kristin/config.json": 2700,
+    "SanoTTS-GGUF/voices/kristin/kristin-f32.gguf": 5607296,
     "SanoTTS-GGUF/voices/vi/config.json": 2661,
     "SanoTTS-GGUF/voices/vi/vi-f32.gguf": 6282752,
     "VieNeu-TTS-v3-Turbo-GGUF/LICENSE": 11357,
