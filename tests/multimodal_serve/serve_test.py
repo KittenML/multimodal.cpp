@@ -195,8 +195,6 @@ class Router:
             stand_in = json.loads((self.catalog / f"{like}.json").read_text())
             if name == "sano":
                 manifest.update(runner=stand_in["runner"], server_model=stand_in["server_model"])
-                # Allow the stand-in on any test CPU. The installed HFC engine still has its platform restriction.
-                manifest["precisions"]["f32"]["voice_packs"]["hfc"].pop("cpu_platforms", None)
                 (self.catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
                 continue
             precision = {**stand_in["precisions"]["q8_0"], "aliases": [], "source": "hf"}
@@ -726,7 +724,8 @@ def sano_catalog(router):
     assert catalog.keys() == {voice["id"] for voice in manifest["voice_catalog"]} and catalog == voices("sano-amy")
     assert (catalog["amy"]["status"], catalog["amy"]["pulled"], catalog["amy"]["license"]) == ("available", True, "GPL-3.0")
     hfc_supported = sys.platform.startswith("linux") and platform.machine() == "x86_64"
-    assert catalog["hfc"]["status"] == ("available" if hfc_supported else "pending") and not catalog["hfc"]["pulled"]
+    assert (catalog["hfc"]["status"], catalog["hfc"]["pulled"]) == (
+        "available" if hfc_supported else "pending", False), catalog["hfc"]
     assert catalog["kristin"]["status"] == "pending" and catalog["kristin"]["blocker"]
     assert catalog["heart-nano-s"]["canonical_id"] == "heart-nano" and not catalog["heart-nano-s"]["pulled"]
     assert catalog["cs-nano"]["license"] == "CC0"
