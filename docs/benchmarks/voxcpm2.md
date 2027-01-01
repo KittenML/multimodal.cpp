@@ -24,6 +24,7 @@
 ## iPhone 17 Pro
 
 Eight English requests per precision on Metal. RTF uses the total request time and the total duration of the generated audio.
+Speech noninferiority remains unproven.
 
 | Precision | Time to finish p50 / p95 | RTF | Cold first request |
 |---|---|---|---|
