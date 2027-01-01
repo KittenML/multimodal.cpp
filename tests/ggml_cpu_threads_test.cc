@@ -97,6 +97,7 @@ std::vector<long> thread_ids(ggml_backend_t backend, bool planned = false) {
   ggml_build_forward_expand(graph, ggml_custom_4d(context, GGML_TYPE_I8, 1, 1, 1, 1, nullptr, 0, record,
                                                   GGML_N_TASKS_MAX, ids.data()));
   ggml_backend_graph_plan_t plan = planned ? ggml_backend_graph_plan_create(backend, graph) : nullptr;
+  if (planned && !plan) fail("create graph plan");
   if ((plan ? ggml_backend_graph_plan_compute(backend, plan) : ggml_backend_graph_compute(backend, graph)) !=
       GGML_STATUS_SUCCESS)
     fail("compute");
