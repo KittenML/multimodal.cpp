@@ -151,6 +151,52 @@ void add_text_encoders(Model& model, const json& encoders) {
   }
 }
 
+// Optional file sets are inert until a caller explicitly selects one. Their stable names can later identify
+// separate cache records and pull jobs; backends with identical files must share a set.
+void add_backend_file_sets(Precision& precision, const json& entry) {
+  const auto sets = entry.find("backend_file_sets");
+  if (sets == entry.end()) return;
+  if (!sets->is_object() || sets->empty()) throw std::runtime_error("backend_file_sets needs a nonempty object");
+  if (precision.earlier || !precision.other_encoders.empty())
+    throw std::runtime_error("backend_file_sets cannot combine with converted or text encoder variants");
+  const auto listed = entry.at("backends").get<std::vector<std::string>>();
+  std::set<std::string> used_backends, used_files;
+  std::vector<std::set<std::string>> file_sets;
+  std::map<std::string, std::shared_ptr<const Precision>, std::less<>> variants;
+  for (const auto& [name, spec] : sets->items()) {
+    if (name.empty() || name.front() == '-' || name.front() == '_' ||
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != name.npos || !spec.is_object())
+      throw std::runtime_error("invalid backend file set name or object: " + name);
+    if (spec.size() != 2 || !spec.contains("backends") || !spec.contains("files"))
+      throw std::runtime_error("backend file set accepts only backends and files: " + name);
+    const auto backends = spec.at("backends").get<std::vector<std::string>>();
+    const auto files = spec.at("files").get<std::vector<std::string>>();
+    if (backends.empty() || files.empty()) throw std::runtime_error("backend file set needs backends and files: " + name);
+    std::set<std::string> unique_files;
+    for (const auto& file : files) {
+      if (!contains(precision.files, file) || !unique_files.insert(file).second)
+        throw std::runtime_error("backend file set must contain unique listed files: " + name);
+      used_files.insert(file);
+    }
+    if (std::ranges::find(file_sets, unique_files) != file_sets.end())
+      throw std::runtime_error("identical backend file sets must share a name");
+    file_sets.push_back(std::move(unique_files));
+    auto copy = std::make_shared<Precision>(precision);
+    copy->backend_file_set = name;
+    copy->backend_file_set_backends = backends;
+    copy->files = files;
+    std::erase_if(copy->sha256_sidecars, [&](const auto& file) { return !contains(files, file); });
+    for (const auto& backend : backends) {
+      if (!contains(listed, backend) || !used_backends.insert(backend).second)
+        throw std::runtime_error("backend file set has an unknown or repeated backend: " + backend);
+      variants.emplace(backend, copy);
+    }
+  }
+  if (used_backends.size() != listed.size() || used_files.size() != precision.files.size())
+    throw std::runtime_error("backend file sets must cover all listed backends and files");
+  precision.backend_file_variants = std::move(variants);
+}
+
 // A voice can narrow a precision's platforms, including when loaded for a different platform.
 void narrow_voice_platforms(std::vector<std::string>& platforms, std::vector<std::string> requested) {
   if (!platforms.empty())
@@ -441,6 +487,9 @@ Model load_model(const std::filesystem::path& path) {
       precision.earlier = std::move(earlier);
     }
     add_voice_packs(model, precision, entry);
+    if (entry.contains("backend_file_sets") && !doc.value("text_encoders", json::object()).empty())
+      throw std::runtime_error("backend_file_sets cannot combine with text encoders");
+    add_backend_file_sets(precision, entry);
     model.precisions.emplace(tag, std::move(precision));
   }
   add_text_encoders(model, doc.value("text_encoders", json::object()));
@@ -889,6 +938,14 @@ const Precision* with_voice(const Precision& precision, std::string_view name) {
   if (precision.voice.empty() && (voice == "amy" || voice == "default")) return &precision;
   const auto found = precision.voice_packs.find(voice);
   return found == precision.voice_packs.end() ? nullptr : found->second.get();
+}
+
+const Precision* with_backend_files(const Precision& precision, std::string_view backend) {
+  if (!precision.backend_file_set.empty())
+    return contains(precision.backend_file_set_backends, backend) ? &precision : nullptr;
+  if (precision.backend_file_variants.empty()) return &precision;
+  const auto found = precision.backend_file_variants.find(backend);
+  return found == precision.backend_file_variants.end() ? nullptr : found->second.get();
 }
 
 std::string Extra::setting() const {

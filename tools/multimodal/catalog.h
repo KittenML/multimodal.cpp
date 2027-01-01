@@ -87,6 +87,10 @@ struct Precision {
   // A voice that loads its own weights. The default keeps the unmodified precision.
   std::string voice;
   std::map<std::string, std::shared_ptr<const Precision>, std::less<>> voice_packs;
+  // Catalog-owned backend file sets. Backends in one set share one durable projection and identity.
+  std::string backend_file_set;
+  std::vector<std::string> backend_file_set_backends;
+  std::map<std::string, std::shared_ptr<const Precision>, std::less<>> backend_file_variants;
   // Itself as it ran from a pack converted on this computer, before the files it lists were published
   // ("converted_config" in the catalog). Null without one.
   std::shared_ptr<const Precision> earlier;
@@ -136,6 +140,9 @@ std::string default_precision(const Model&, std::string_view backend);
 const Precision* with_text_encoder(const Precision&, std::string_view name);
 // Select a voice pack from a listed precision. An omitted voice, Amy or default keeps that precision.
 const Precision* with_voice(const Precision&, std::string_view name);
+// Select a catalog-owned file projection after voice selection. An unconfigured precision stays unchanged;
+// an unknown backend on a configured precision returns null. This does not change download or cache behavior.
+const Precision* with_backend_files(const Precision&, std::string_view backend);
 // Metadata for a named upstream voice, including voices without a runnable pack.
 const json* catalog_voice(const Model&, std::string_view name);
 const Precision* select_voice_pack(const Model&, const Precision&, std::string_view name);
