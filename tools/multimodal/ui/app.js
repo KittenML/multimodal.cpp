@@ -1635,12 +1635,15 @@ function drawScript(m) {
 }
 // The directions that a model takes in its text: [an emotion], <a sound> and emphasis. A click adds one. Another word in the same brackets may be spoken.
 const EMPHASIS = "(((word)))";
+// "[sad]" is an emotion where the sounds are written as "<sigh>". A model with brackets alone, as "[laugh]", has sounds only.
+const emotionTags = tags => tags.some(tag => tag.startsWith("<")) ? tags.filter(tag => tag.startsWith("[")) : [];
 const unknownTags = (tags, text) => [...new Set(text.match(/\[[a-z][a-z -]*\]|<[a-z]+>/gi))].filter(tag => !tags.includes(tag.toLowerCase()));
 function drawTags(m) {
   const menu = $("#tags"), note = $("#unknown-tags"), tags = m && !inCloud(m.id) && m.text_tags || [];
   menu.hidden = !tags.length;
   if (tags.length && menu.dataset.model !== m.id) {
     menu.dataset.model = m.id;
+    $("summary", menu).textContent = emotionTags(tags).length ? t("Emotions and sounds") : t("Sounds");
     $(".chips", menu).innerHTML = tags.map(tag => {
       const word = tag === EMPHASIS ? "emphasis" : tag.slice(1, -1), meaning = t(word);
       return `<button type="button" class="chip" data-tag="${esc(tag)}"><bdi>${esc(tag)}</bdi>${tag.includes(meaning) ? "" : `<small>${esc(meaning)}</small>`}</button>`;
@@ -1682,8 +1685,9 @@ $("#tags").addEventListener("click", event => {
     if (value.slice(0, at).endsWith("(((") && value.startsWith(")))", end)) return box.focus(); // has it already
     return /^[^()\n]{1,80}$/.test(words) ? insert(`(((${words})))`, at, end) : addMark("((()))", 3);
   }
-  if (!tag.startsWith("[")) return addMark(tag); // a sound goes where the cursor is
-  const {from, to, words} = placeEmotion(value, selectionStart, tag, m.text_tags.filter(x => x.startsWith("[")), names(m));
+  const emotions = emotionTags(m.text_tags);
+  if (!emotions.includes(tag)) return addMark(tag); // a sound goes where the cursor is
+  const {from, to, words} = placeEmotion(value, selectionStart, tag, emotions, names(m));
   insert(words, from, to, from + words.length + Math.max(0, selectionEnd - to));
 });
 function grow() {

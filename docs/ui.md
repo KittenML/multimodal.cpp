@@ -34,6 +34,7 @@ Pick a model and a voice, type the text and press **Generate**.
 - Where a model has many voices, search them by name.
 - The page shows when the model is loading, when speech is being made and when it is playing.
 - With models that can stream, choose WAV to hear speech while it is made.
+- With KittenTTS 2 and Chatterbox Turbo, buttons under the text add a sound, such as a laugh.
 
 ### Queue
 

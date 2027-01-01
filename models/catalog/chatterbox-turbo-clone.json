@@ -9,6 +9,7 @@
   "license": "MIT",
   "license_url": "https://huggingface.co/ResembleAI/chatterbox-turbo/tree/749d1c1a46eb10492095d68fbcf55691ccf137cd",
   "gated": false,
+  "text_tags": ["[laugh]", "[chuckle]", "[sigh]", "[gasp]", "[cough]", "[clear throat]", "[groan]", "[sniff]", "[shush]"],
   "tasks": ["clone"],
   "inputs": {
     "text": {"types": ["txt"], "main": true},
