@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// SanoTTS piperlite model (amy): weights, config and the staged forward pass.
+// SanoTTS PiperLite weights, config and the staged forward pass.
 #pragma once
 #include <cstdint>
 #include <atomic>
@@ -31,6 +31,12 @@ struct ResBlockW {
     k::ConvW c1, c2;
     float scale = 1.0f;
 };
+struct PostFilterW {
+    k::ConvW input, output;
+    ResBlockW unit;
+    float scale = 0.0f;
+    int radius() const { return input.k / 2 + unit.c1.k / 2 + unit.c2.k / 2 + output.k / 2; }
+};
 struct FrontW {
     std::vector<float> embedding;  // [vocab][hidden]
     int64_t vocab = 0, hidden = 0;
@@ -44,11 +50,15 @@ struct Weights {
     k::ConvW frame_input_proj, ac_output;
     std::vector<ResBlockW> frame_blocks;
     k::ConvW pre, post;
+    PostFilterW post_filter;
     std::vector<k::ConvW> up_phases[3];
     int up_stride[3] = {8, 8, 4};
     int up_pad[3] = {4, 4, 2};
     k::ConvW bank[3][3][2];  // [stage][branch][conv1/conv2]
 };
+
+// Render [t0, t1) of the waveform, with total utterance length and decoder input including the required halo.
+void render_audio(const Weights & w, const k::Act & in, int total, int t0, int t1, float * audio);
 
 class Model {
 public:

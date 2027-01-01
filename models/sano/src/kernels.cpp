@@ -141,6 +141,7 @@ MkFn pick(int k) {
         case 3: return mk4x24<3>;
         case 5: return mk4x24<5>;
         case 7: return mk4x24<7>;
+        case 9: return mk4x24<9>;
         default: throw std::runtime_error("unsupported conv kernel size");
     }
 }

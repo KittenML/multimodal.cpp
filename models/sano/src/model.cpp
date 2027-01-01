@@ -231,6 +231,13 @@ constexpr int kBankKernels[3] = {3, 5, 7};
 constexpr int kBankD1[3] = {1, 2, 3};
 constexpr int kBankD2[3] = {2, 6, 12};
 constexpr int32_t kSchwaFallbackId = 59;
+constexpr int kPostFilterChannels = 8;
+constexpr int kPostFilterKernel = 9;
+constexpr const char * kPostFilterInput = "decoder.post_filter.in_conv";
+constexpr const char * kPostFilterConv1 = "decoder.post_filter.units.0.conv1";
+constexpr const char * kPostFilterConv2 = "decoder.post_filter.units.0.conv2";
+constexpr const char * kPostFilterUnitScale = "decoder.post_filter.units.0.scale";
+constexpr const char * kPostFilterOutput = "decoder.post_filter.out_conv";
 
 int round24(int64_t v) { return int((v + 23) / 24 * 24); }
 
@@ -264,8 +271,18 @@ Model::Model(const std::string & gguf_path, const std::string & config_path) {
         if (br.size() != 3 || br[0].num != 0 || br[1].num != 1 || br[2].num != 2)
             throw std::runtime_error("only full 3-branch residual banks are supported");
     }
-    if (const auto * pf = dec.find("post_filter_channels"); pf && pf->num != 0)
-        throw std::runtime_error("post filter voices are not supported yet");
+    const auto * post_channels = dec.find("post_filter_channels");
+    const bool has_post_filter = post_channels && (post_channels->kind != json::Value::Number || post_channels->num != 0);
+    if (has_post_filter) {
+        const auto matches = [&](const char * key, double expected) {
+            const auto * value = dec.find(key);
+            return value && value->kind == json::Value::Number && value->num == expected;
+        };
+        if (cfg_.voice != "kristin" || root.at("package").str != "kristin-en-1p4m" ||
+            !matches("post_filter_channels", kPostFilterChannels) || !matches("post_filter_layers", 1) ||
+            !matches("post_filter_kernel", kPostFilterKernel) || !matches("post_filter_scale", 0.1))
+            throw std::runtime_error("unsupported PiperLite post-filter configuration");
+    }
     if (root.find("acoustic_adapter")) {
         const auto & ad = root.at("acoustic_adapter");
         if (ad.kind == json::Value::Object) throw std::runtime_error("acoustic adapters are not supported yet");
@@ -313,6 +330,16 @@ Model::Model(const std::string & gguf_path, const std::string & config_path) {
                                              int(ch[s + 1]), int(ch[s + 1]), kBankKernels[b]);
     }
     w_.post = load_conv(g, "decoder.post", 1, int(ch[3]), kernel_of(g, "decoder.post", 1, int(ch[3])));
+    if (has_post_filter) {
+        auto & filter = w_.post_filter;
+        filter.input = load_conv(g, kPostFilterInput, kPostFilterChannels, 1, kPostFilterKernel);
+        filter.unit.c1 = load_conv(g, kPostFilterConv1, kPostFilterChannels, kPostFilterChannels, 3);
+        filter.unit.c2 = load_conv(g, kPostFilterConv2, kPostFilterChannels, kPostFilterChannels, 3);
+        filter.unit.scale = g.f32(kPostFilterUnitScale, 1)[0];
+        if (!std::isfinite(filter.unit.scale)) throw std::runtime_error("invalid PiperLite post-filter unit scale");
+        filter.output = load_conv(g, kPostFilterOutput, 1, kPostFilterChannels, kPostFilterKernel);
+        filter.scale = float(dec.at("post_filter_scale").num);
+    }
     load_ms_[1] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl1).count();
 }
 
@@ -397,6 +424,13 @@ void Model::write_packed(const std::string & path) const {
                          w_.bank[s][b][c]);
     }
     add_conv(w, "decoder.post", w_.post);
+    if (const auto & filter = w_.post_filter; filter.input.cout != 0) {
+        add_conv(w, kPostFilterInput, filter.input);
+        add_conv(w, kPostFilterConv1, filter.unit.c1);
+        add_conv(w, kPostFilterConv2, filter.unit.c2);
+        w.add(kPostFilterUnitScale, &filter.unit.scale, 1);
+        add_conv(w, kPostFilterOutput, filter.output);
+    }
     w.write(path);
 }
 
@@ -677,6 +711,77 @@ int ChunkJob::begin_stage(int i) {
     return tiles_of(s);
 }
 
+void render_audio(const Weights & w, const k::Act & in, int total, int t0, int t1, float * audio) {
+    const auto & filter = w.post_filter;
+    if (filter.input.cout == 0) {
+        k::Epi e;
+        e.tanh_out = audio;
+        k::conv1d(in, w.post, 1, w.post.k / 2, t0, t1, e);
+        return;
+    }
+
+    const int out_radius = filter.output.k / 2;
+    const int conv1_radius = out_radius + filter.unit.c2.k / 2;
+    const int input_radius = conv1_radius + filter.unit.c1.k / 2;
+    const int pcm_radius = filter.radius();
+    const int channels = filter.input.cout;
+    constexpr int tile_size = 384;
+    thread_local k::Buf scratch;
+    for (int a = t0; a < t1; a += tile_size) {
+        const int b = std::min(t1, a + tile_size);
+        const int origin = std::max(0, a - pcm_radius);
+        const int length = std::min(total, b + pcm_radius) - origin;
+        const size_t stride = k::stride_for(length);
+        const size_t needed = size_t(2 + 4 * channels) * stride;
+        if (scratch.n < needed) scratch = k::Buf(needed);
+        std::fill_n(scratch.p, needed, 0.0f);
+
+        float * storage = scratch.p;
+        const auto take = [&](int c) {
+            const auto act = k::make_window(storage, c, 0, length);
+            storage += size_t(c) * stride;
+            return act;
+        };
+        const auto pcm = take(1);
+        const auto hidden = take(channels);
+        const auto hidden_activated = take(channels);
+        const auto unit_activated = take(channels);
+        const auto residual = take(channels);
+        const auto correction = take(1);
+
+        // Translate the decoder view to the scratch origin, retaining its utterance-edge zero padding.
+        k::Act local_input = in;
+        local_input.off -= origin;
+        k::Epi post;
+        post.tanh_out = pcm.row(0);
+        k::conv1d(local_input, w.post, 1, w.post.k / 2, 0, length, post);
+
+        const auto conv = [&](const k::Act & input, const k::ConvW & weight, int radius, const k::Epi & e) {
+            // Clip at the utterance edges before applying each layer so its bias never fills the zero padding.
+            k::conv1d(input, weight, 1, weight.k / 2, std::max(0, a - radius) - origin,
+                      std::min(total, b + radius) - origin, e);
+        };
+        k::Epi project;
+        project.out = &hidden;
+        project.out_lrelu = &hidden_activated;
+        conv(pcm, filter.input, input_radius, project);
+        k::Epi first;
+        first.out_lrelu = &unit_activated;
+        conv(hidden_activated, filter.unit.c1, conv1_radius, first);
+        k::Epi second;
+        second.has_scale = true;
+        second.scale = filter.unit.scale;
+        second.residual = &hidden;
+        second.out = &residual;
+        conv(unit_activated, filter.unit.c2, out_radius, second);
+        k::Epi output;
+        output.out = &correction;
+        conv(residual, filter.output, 0, output);
+        for (int t = a; t < b; ++t)
+            audio[t] = std::tanh(pcm.row(0)[t - origin] + filter.scale * correction.row(0)[t - origin]);
+    }
+}
+
 void ChunkJob::run_tile(int stage, int tile) {
     const Step s = steps_[size_t(stage)];  // by value: the Front stage appends to steps_
     const Weights & w = m_.weights();
@@ -740,11 +845,7 @@ void ChunkJob::run_tile(int stage, int tile) {
             stream_->cv.notify_all();
             break;
         }
-        case Post: {
-            k::Epi e; e.tanh_out = audio_.data();
-            k::conv1d(S_[2], w.post, 1, w.post.k / 2, t0, t1, e);
-            break;
-        }
+        case Post: render_audio(w, S_[2], s.T, t0, t1, audio_.data()); break;
     }
     if (profile) {
         static const int group[16] = {0, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7, 11};
@@ -902,8 +1003,9 @@ void ChunkJob::run_unit(int u) {
     const int U0 = units_[size_t(u)].first * 256, U1 = units_[size_t(u)].second * 256;
     // backward ranges
     int Ba[3], Bb[3], Xa[3], Xb[3], qa[3], qb[3];
-    Ba[2] = std::max(0, U0 - 3);
-    Bb[2] = std::min(Tst[2], U1 + 3);
+    const int post_reach = w.post.k / 2 + w.post_filter.radius();
+    Ba[2] = std::max(0, U0 - post_reach);
+    Bb[2] = std::min(Tst[2], U1 + post_reach);
     for (int st = 2; st >= first; --st) {
         const int S = w.up_stride[st], P = w.up_pad[st];
         Xa[st] = std::max(0, Ba[st] - 45);
@@ -945,9 +1047,8 @@ void ChunkJob::run_unit(int u) {
         bank_range(w, st, Xw, LXw, Bw[st], Ba[st], Bb[st], Tst[st]);
         zero_outside(Bw[st], Ba[st] - 25, Bb[st] + 25, Tst[st]);
     }
-    zero_outside(Bw[2], U0 - 3 - 24, U1 + 3 + 24, Tst[2]);
-    k::Epi e; e.tanh_out = audio_.data();
-    k::conv1d(Bw[2], w.post, 1, w.post.k / 2, U0, U1, e);
+    zero_outside(Bw[2], U0 - post_reach - 24, U1 + post_reach + 24, Tst[2]);
+    render_audio(w, Bw[2], Tst[2], U0, U1, audio_.data());
 }
 
 void ChunkJob::enable_streaming(std::shared_ptr<StreamState> st, std::vector<int> unit_frames, int64_t arrival_ns,

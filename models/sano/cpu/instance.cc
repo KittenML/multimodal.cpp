@@ -94,9 +94,9 @@ struct Req {
 class SanoCpu final : public vc::ModelInstance {
  public:
   SanoCpu(vc::EventSink* sink, std::unique_ptr<::sano::Engine> engine, int64_t chunk_size, int max_inflight,
-          std::string backend, std::string voice, std::string language)
+          std::string backend, std::string voice, std::string language, std::string revision)
       : sink_(sink), engine_(std::move(engine)), chunk_size_(chunk_size), max_inflight_(max_inflight),
-        backend_(std::move(backend)), voice_(std::move(voice)), language_(std::move(language)) {}
+        backend_(std::move(backend)), voice_(std::move(voice)), language_(std::move(language)), revision_(std::move(revision)) {}
   ~SanoCpu() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -105,7 +105,7 @@ class SanoCpu final : public vc::ModelInstance {
                 MM_CAP_SEEDED_DETERMINISM;
     out->sample_rate = int32_t(engine_ ? engine_->config().sample_rate : 22050);
     out->precision_tier = MM_TIER_X;
-    std::snprintf(out->revision, sizeof out->revision, "%s", voice_ == "amy" ? kRevision : "");
+    std::snprintf(out->revision, sizeof out->revision, "%s", revision_.c_str());
     std::snprintf(out->backend, sizeof out->backend, "%s", backend_.c_str());
     out->host_bytes = 0;
   }
@@ -380,7 +380,7 @@ class SanoCpu final : public vc::ModelInstance {
   std::unique_ptr<::sano::Engine> engine_;
   int64_t chunk_size_;
   int max_inflight_;
-  std::string backend_, voice_, language_;
+  std::string backend_, voice_, language_, revision_;
   std::mutex mu_;
   std::condition_variable idle_;
   std::condition_variable work_cv_;
@@ -467,7 +467,8 @@ Status load_cpu(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
   } catch (const std::exception& e) {
     return Status::Error(MM_ERR_INTERNAL, std::string("sano load: ") + e.what(), "pack");
   }
-  *out = std::make_unique<SanoCpu>(ctx.sink, std::move(engine), o.default_chunk, max_inflight, backend, voice, language);
+  const auto* revision = voice == "amy" ? kRevision : (ctx.desc && ctx.desc->revision ? ctx.desc->revision : "");
+  *out = std::make_unique<SanoCpu>(ctx.sink, std::move(engine), o.default_chunk, max_inflight, backend, voice, language, revision);
   return Status::Ok();
 }
 
