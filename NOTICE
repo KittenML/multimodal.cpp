@@ -23,6 +23,10 @@ See LICENSE. Third-party code carries its own copyright and license notices.
 - TinyASR (models/tinyasr) is a C++ port of the TinyASR runtime
   (https://github.com/dkaraush/tinyasr), Copyright the tinyasr authors,
   Apache-2.0; see models/tinyasr/NOTICE.
+- Pokka Mini (models/pokka_mini) is a C++ port of the inference code and
+  English text front end of Pokka (https://github.com/bgub/pokka), Copyright
+  Ben Gubler, Apache-2.0. Its number and abbreviation reading follows intone
+  (Apache-2.0).
 - The page of multimodal serve uses the Figtree typeface
   (https://github.com/erikdkennedy/figtree), Copyright 2022 The Figtree Project
   Authors, SIL Open Font License 1.1. See tools/multimodal/ui/OFL.txt, or
@@ -39,6 +43,19 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   merging of clusters and of windows into turns follows WeSpeaker
   (https://github.com/wenet-e2e/wespeaker), Copyright (c) 2022-2023 Xu Xiang,
   Apache-2.0.
+- The pyannote Community-1 pipeline (models/pyannote) is a C++ translation of
+  parts of pyannote.audio (https://github.com/pyannote/pyannote-audio),
+  Copyright (c) 2020 CNRS, MIT. Its VBx clustering follows VBx
+  (https://github.com/BUTSpeechFIT/VBx) by Brno University of Technology,
+  Apache-2.0. The model's weights are CC BY 4.0, by the pyannote authors; its
+  PLDA model was trained by BUT Speech@FIT. See packaging/licenses/pyannote.txt,
+  or share/licenses/pyannote in binary archives.
+- BiRefNet Lite (models/media/birefnet.cc and its converter) follows the
+  reference implementation of BiRefNet (https://github.com/ZhengPeng7/BiRefNet),
+  Copyright (c) 2024 ZhengPeng, MIT. Its CPU GELU uses the rational
+  approximation of erf from Eigen (https://eigen.tuxfamily.org), MPL-2.0, in
+  models/media/eigen_erf.h. See packaging/licenses, or share/licenses/birefnet
+  and share/licenses/eigen in binary archives.
 - The Metal flash attention for long attentions (tools/ggml_metal_fa_sg.patch) is
   adapted from PyTorch's MPS kernel (https://github.com/pytorch/pytorch), BSD-3-Clause,
   which adapts MLX (https://github.com/ml-explore/mlx), Copyright (c) 2023 Apple Inc.,
@@ -78,10 +95,12 @@ See LICENSE. Third-party code carries its own copyright and license notices.
 - KittenTTS 2 text processing includes OpenFst (https://www.openfst.org), Apache-2.0.
 - The turbo runner includes SIMDe (https://github.com/simd-everywhere/simde),
   Copyright (c) 2017 Evan Nemerson, MIT.
+- Chatterbox and Chatterbox Multilingual (models/chatterbox) are a C++ port of chatterbox
+  (https://github.com/resemble-ai/chatterbox), Copyright (c) 2025 Resemble AI, MIT.
 - Chatterbox Multilingual's Chinese word segmenter (models/chatterbox/segment.cc) is a C++ port of the
   inference code of spacy-pkuseg (https://github.com/explosion/spacy-pkuseg), Copyright (c) 2020 ExplosionAI
   GmbH and the pkuseg authors, MIT; its model and word list are downloaded for Chinese requests.
-- VieNeu's watermarker is a C++ port of resemble-perth (https://github.com/resemble-ai/Perth),
+- The watermarker of VieNeu, Chatterbox and Chatterbox Multilingual is a C++ port of resemble-perth (https://github.com/resemble-ai/Perth),
   Copyright (c) 2025 Resemble AI, MIT.
 - Binary archives bundle eSpeak NG 1.52.0 (GPL-3.0-or-later, source:
   https://github.com/espeak-ng/espeak-ng/tree/1.52.0). Only separate helper

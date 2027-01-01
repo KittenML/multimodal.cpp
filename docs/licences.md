@@ -15,6 +15,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Mithi V1 Flash | [Apache-2.0](https://huggingface.co/Oomni/mithi-v1-flash/tree/01716823f690fe90d986d2deeb2d52e589fbf157) | Open download. Its text data includes eSpeak NG's, which is GPL-3.0-or-later. |
 | AST AudioSet | [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593/tree/f826b80d28226b62986cc218e5cec390b1096902) | Open download |
 | WeSpeaker ResNet34-LM | [CC BY 4.0](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/tree/f0c48c298fd835726c27956a5d617bad7115627e) | Open download |
+| pyannote Community-1 | [CC BY 4.0](https://huggingface.co/pyannote/speaker-diarization-community-1/tree/3533c8cf8e369892e6b79ff1bf80f7b0286a54ee) | Open download. The converted files carry the publisher's credits, with WeSpeaker's (CC BY 4.0) and BUT Speech@FIT's for the parts inside. |
 | Cohere Transcribe 2.0 | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/e7a14c47621a0b2f905fe22e42f601ac0e218201) | Open download |
 | Cohere Transcribe 2.0 Nano | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0) | Open download |
 | Nemotron 3.5 ASR | [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/tree/ea30d66debe3740a08b573244286791d423d6b3e) | Open download |
@@ -25,6 +26,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | IndicConformer 600M | [MIT](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual/tree/2a77d305038dfc502fd9464e7d028b90381976cb) | Default ONNX pack is gated and requires Hugging Face approval and login. [Public NeMo Hindi CPU pack](models/indicconformer.md) is openly available. |
 | KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download. KittenTTS 2: [Stellon Labs Community License](https://huggingface.co/KittenML/kitten-tts-2/blob/main/LICENSE.md), which limits commercial use. |
 | KittenASR | [Publisher checkpoints](https://huggingface.co/KittenML/models) | Small Enhanced: Apache-2.0. The others list no weight licence. |
+| Pokka Mini 1.1 | [Apache-2.0](https://huggingface.co/bgub/pokka/tree/1d01f1defb43f71f35869675f0dd00be3a366ed1); the voices keep their [own terms](https://github.com/bgub/pokka/blob/2a3e42b859165804536a8299b20c634f89fbf79a/docs/voice-attribution.md) (CC0 or CC BY 4.0) | [KittenML GGUF](https://huggingface.co/KittenML/multimodal.cpp-ggufs/tree/main/Pokka-Mini-GGUF) |
 | Qwen3-TTS and Qwen3-ASR | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) and [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) | Open downloads |
 | ZONOS3-Mini | [Apache-2.0](https://huggingface.co/Zyphra/ZONOS3-Mini/tree/8843977b1f3340c2bd8d7082692809ad5189e33c) | Open download |
 | TinyASR | [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239) | Open download |

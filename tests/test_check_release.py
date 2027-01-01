@@ -841,7 +841,7 @@ class CatalogChecks(unittest.TestCase):
         self.assertLessEqual(set(kinds.values()), {"asr", "classify", "embed", "diarize", "speech", "image", "upscale", "video"})
         others = {name: kind for name, kind in kinds.items() if kind in ("classify", "embed", "diarize")}
         self.assertEqual(others, {"ast-audioset": "classify", "wespeaker-resnet34-lm": "embed",
-                                  "nemotron-3-diarization": "diarize"})
+                                  "nemotron-3-diarization": "diarize", "pyannote-community-1": "diarize"})
 
     def test_list_output_is_read(self):
         text = ("MODEL          KIND           PRECISIONS   STATUS\n"

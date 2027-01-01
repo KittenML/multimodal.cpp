@@ -17,7 +17,7 @@ ALIGN = 32
 # ggml's block layout (64 values in 36 bytes), which the FLUX.2 converter writes.
 TYPES = {"F32": 0, "F16": 1, "BF16": 30, "I64": 27, "F8_E4M3": 43, "NVFP4": 40}
 # Bytes per element; Q8_0 is 34 per 32, Q4_0 18 per 32 and Q4_K 144 per 256.
-SIZES = {"F32": 4, "BF16": 2, "I64": 8, "F16": 2, "Q8_0": 34 / 32, "Q4_0": 18 / 32, "Q4_K": 144 / 256,
+SIZES = {"F32": 4, "F64": 8, "BF16": 2, "I64": 8, "F16": 2, "Q8_0": 34 / 32, "Q4_0": 18 / 32, "Q4_K": 144 / 256,
          "F8_E4M3": 1, "NVFP4": 36 / 64}
 
 
