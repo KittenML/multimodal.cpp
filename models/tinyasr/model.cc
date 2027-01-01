@@ -1619,7 +1619,7 @@ Encoded Encoder::run(const float* feats, int t, int lang, EncoderState* st, bool
   // Not Metal: it shares memory with the CPU, and there these kernels cost more than building the factor.
   const std::string_view api = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_)));
   Graph g{ctx.get(), graph, w_, cpu, api == "CUDA" || api == "ROCm", {}, {}};
-#ifdef __APPLE__
+#if defined(__APPLE__) && TARGET_OS_OSX
   if (cpu) g.half_workspace = &half_workspace_;
 #endif
   ggml_context* c = ctx.get();

@@ -6,6 +6,7 @@
 #ifdef __APPLE__
 #define ACCELERATE_NEW_LAPACK
 #include <Accelerate/Accelerate.h>
+#include <TargetConditionals.h>
 #ifdef __aarch64__
 #include <arm_neon.h>
 #endif
@@ -46,12 +47,13 @@ inline void widen(const void* from, ggml_type type, float* out, int64_t n) {
 // and for the small or stacked products where the call costs more than it saves, this is ggml_mul_mat.
 // w: [k, m] or [k, m, heads], x: [k, n, ...] with that many heads -> [m, n, ...].
 // strided_x: take x also when its rows lie apart (a view with a row stride, such as a convolution tap's input).
-// half: also FP16 and BF16 weights, widened to f32 a block of outputs at a time (x stays f32, where ggml would round
-// it to the weights' type).
+// half: on macOS, also FP16 and BF16 weights, widened to f32 a block of outputs at a time (x stays f32, where ggml
+// would round it to the weights' type).
 inline ggml_tensor* mul_mat(ggml_context* c, ggml_tensor* w, ggml_tensor* x, bool cpu, bool strided_x = false, bool half = false,
                             std::vector<float>* half_workspace = nullptr) {
 #ifdef __APPLE__
-  const bool type = w->type == GGML_TYPE_F32 || (half && (w->type == GGML_TYPE_F16 || w->type == GGML_TYPE_BF16));
+  const bool type = w->type == GGML_TYPE_F32 ||
+                    (TARGET_OS_OSX && half && (w->type == GGML_TYPE_F16 || w->type == GGML_TYPE_BF16));
   if (cpu && type && x->type == GGML_TYPE_F32 && ggml_is_contiguous(w) &&
       (ggml_is_contiguous(x) || (strided_x && x->nb[0] == sizeof(float))) && w->ne[0] == x->ne[0] && w->ne[0] >= 64 &&
       w->ne[1] >= 64 && x->ne[1] >= 16 && w->ne[3] == 1 && (w->ne[2] == 1 || w->ne[2] == x->ne[2])) {
