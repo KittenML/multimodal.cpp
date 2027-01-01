@@ -52,10 +52,21 @@ if(TARGET mm_model_pokka_mini)
   mm_add_test(mm_pokka_model_test SOURCES pokka_model_test.cc "${pokka}/english_frontend.cc" "${pokka}/english_numbers.cc"
     "${pokka}/english_pos.cc" "${pokka}/english_tokens.cc" "${pokka}/flow_graph.cc" "${pokka}/frame_noise.cc"
     "${pokka}/lm_graph.cc" "${pokka}/synthesis.cc" "${pokka}/vocos_decoder.cc" "${pokka}/vocos_graph.cc"
-    "${pokka}/vocos_istft.cc" "${pokka}/weights.cc" "${kt2n}/src/core/json.cc" "${kt2n}/src/textplan/tokenizer.cc"
+    "${pokka}/vocos_istft.cc" "${pokka}/weights.cc" "${pokka}/cpu_engine.cc" "${pokka}/cpu_kernels.cc"
+    "${kt2n}/src/core/json.cc" "${kt2n}/src/textplan/tokenizer.cc"
     "${kt2n}/src/textplan/unicode.cc" LIBS mm_core_iface mm_platform mm_gguf_pack ggml::ggml LABELS cpu)
   target_include_directories(mm_pokka_model_test PRIVATE "${PROJECT_SOURCE_DIR}/models" "${kt2n}/include"
     "${kt2n}/src/core")
+  # The CPU engine's kernels as the model builds them (models/pokka_mini/CMakeLists.txt).
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+    set_source_files_properties("${pokka}/cpu_kernels.cc" PROPERTIES COMPILE_OPTIONS
+                                "$<IF:$<CXX_COMPILER_ID:MSVC>,/arch:AVX2,-mavx2;-mfma;-mf16c>")
+  endif()
+  find_package(Threads REQUIRED)
+  target_link_libraries(mm_pokka_model_test PRIVATE Threads::Threads)
+  if(APPLE)
+    target_link_libraries(mm_pokka_model_test PRIVATE "-framework Accelerate")
+  endif()
   set_tests_properties(mm_pokka_model_test PROPERTIES SKIP_RETURN_CODE 77)  # no MM_POKKA_GGUF
 endif()
 # the HIP pool is Linux code: it starts its helpers with pipes and poll

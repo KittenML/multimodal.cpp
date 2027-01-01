@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -77,9 +78,10 @@ void append_pcm(std::vector<uint8_t>& bytes, std::span<const float> samples) {
 
 class Instance final : public vc::ModelInstance {
  public:
-  Instance(vc::EventSink* sink, Backend backend, const std::filesystem::path& pack, const gguf_context* metadata)
+  Instance(vc::EventSink* sink, Backend backend, const std::filesystem::path& pack, const gguf_context* metadata,
+           int cpu_threads, int gpu_device)
       : sink_(sink), backend_(std::move(backend)), weights_(pack, backend_.get()),
-        runner_(backend_.get(), weights_.get()) {
+        runner_(backend_.get(), weights_.get(), cpu_threads, gpu_device) {
     const auto registry = json::parse(gguf_string(metadata, "pokka_mini.voices.registry_json"));
     const auto preferred = registry.at("default_by_lang").at("en").get<std::string>();
     for (const auto& voice : registry.at("voices")) {
@@ -190,10 +192,9 @@ class Instance final : public vc::ModelInstance {
       {
         std::lock_guard lock(mutex_);
         if (stopping_) return Status::Error(MM_ERR_NOT_READY, "Pokka is unloading");
-        // A cancelled request may still be finishing its step: the next one waits for it instead of being refused.
-        if (pending_ || (active_ && cancellation(*active_) == MM_OK))
-          return Status::Error(MM_ERR_OVERLOADED, "Pokka is busy");
-        pending_ = std::move(job);
+        // One request runs at a time, far faster than real time; the ones that arrive meanwhile wait their turn.
+        if (queue_.size() >= kWaiting) return Status::Error(MM_ERR_OVERLOADED, "Pokka is busy");
+        queue_.push_back(std::move(job));
       }
       ready_.notify_one();
       return Status::Ok();
@@ -205,7 +206,8 @@ class Instance final : public vc::ModelInstance {
   Status cancel(uint64_t id, int32_t reason) override {
     std::lock_guard lock(mutex_);
     const int32_t status = reason == MM_CANCEL_DEADLINE ? MM_ERR_DEADLINE_EXCEEDED : MM_ERR_CANCELLED;
-    if (pending_ && pending_->id == id) mark_cancel(*pending_, status);
+    for (const auto& job : queue_)
+      if (job->id == id) mark_cancel(*job, status);
     if (active_ && active_->id == id) mark_cancel(*active_, status);
     return Status::Ok();
   }
@@ -215,7 +217,7 @@ class Instance final : public vc::ModelInstance {
       std::lock_guard lock(mutex_);
       if (stopping_) return;
       stopping_ = true;
-      if (pending_) mark_cancel(*pending_, MM_ERR_CANCELLED);
+      for (const auto& job : queue_) mark_cancel(*job, MM_ERR_CANCELLED);
       if (active_) mark_cancel(*active_, MM_ERR_CANCELLED);
     }
     ready_.notify_one();
@@ -308,9 +310,10 @@ class Instance final : public vc::ModelInstance {
       std::unique_ptr<Request> job;
       {
         std::unique_lock lock(mutex_);
-        ready_.wait(lock, [this] { return stopping_ || pending_; });
-        if (!pending_) return;
-        job = std::move(pending_);
+        ready_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
+        if (queue_.empty()) return;
+        job = std::move(queue_.front());
+        queue_.pop_front();
         active_ = job.get();
       }
 
@@ -351,7 +354,8 @@ class Instance final : public vc::ModelInstance {
   mm_pokka::SynthesisOptions defaults_;
   std::mutex mutex_;
   std::condition_variable ready_;
-  std::unique_ptr<Request> pending_;
+  static constexpr std::size_t kWaiting = 32;
+  std::deque<std::unique_ptr<Request>> queue_;
   Request* active_ = nullptr;
   bool stopping_ = false;
   std::thread worker_;
@@ -397,6 +401,7 @@ class Plugin final : public vc::ModelPlugin {
 
       mm_cohere_asr::load_backends();  // release packages build ggml with its backends as modules
       Backend backend(nullptr, ggml_backend_free);
+      int cpu_threads = 0;  // not zero on the CPU alone, which runs on the CPU engine
       if (!wanted) {
         backend.reset(mm_cohere_asr::init_cpu_backend());
         if (backend) {
@@ -406,8 +411,8 @@ class Plugin final : public vc::ModelPlugin {
           // At most half the CPUs: ggml's OpenMP threads spin while they wait, and with a thread on every CPU one other
           // busy program stalls each of its barriers.
           const int half = std::max(1, static_cast<int>(vc::platform::usable_cpus() / 2));
-          if (set_threads)
-            set_threads(backend.get(), threads ? threads : std::min(mm_nemotron::default_threads(), half));
+          cpu_threads = threads ? threads : std::min(mm_nemotron::default_threads(), half);
+          if (set_threads) set_threads(backend.get(), cpu_threads);
         }
       } else if (const auto registry = ggml_backend_reg_by_name(wanted);
                  registry && ctx.device >= 0 && static_cast<size_t>(ctx.device) < ggml_backend_reg_dev_count(registry)) {
@@ -418,7 +423,8 @@ class Plugin final : public vc::ModelPlugin {
                              std::string("Pokka Mini cannot use ") + (wanted ? wanted : "CPU") + " device " +
                                  std::to_string(ctx.device) + ". Check the driver or run on the CPU.",
                              "backend");
-      *out = std::make_unique<Instance>(ctx.sink, std::move(backend), pack, metadata.get());
+      *out = std::make_unique<Instance>(ctx.sink, std::move(backend), pack, metadata.get(), cpu_threads,
+                                        wanted && (std::string_view(wanted) == "CUDA" || std::string_view(wanted) == "MTL") ? ctx.device : -1);
       return Status::Ok();
     } catch (const std::bad_alloc&) {
       return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for Pokka Mini", "backend");

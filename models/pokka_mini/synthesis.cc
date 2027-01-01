@@ -1,5 +1,9 @@
 #include "synthesis.h"
 
+#include "cpu_engine.h"
+#if defined(MM_POKKA_GPU)
+#include "gpu_step.h"
+#endif
 #include "flow_graph.h"
 #include "frame_noise.h"
 #include "graph_run.h"
@@ -10,11 +14,13 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mm_pokka {
@@ -140,11 +146,30 @@ struct SynthesisRunner::Data {
   std::vector<float> scale;
   std::vector<float> bos;
   std::unique_ptr<StepGraph> step;
+  // On the CPU the frames and the Vocos run on the engine.
+  std::unique_ptr<CpuEngine> engine;
+  // The cache a ggml prefill writes when the frames run outside ggml (on CUDA, and on the CPU engine).
+  std::unique_ptr<KvStorage> prefix;
+#if defined(MM_POKKA_GPU)
+  // On a GPU the frames run as the model's own kernels over the prefix cache.
+  int gpu_device = -1;
+  std::unique_ptr<gpu::Step> gpu_step;
+  std::unique_ptr<gpu::Vocoder> gpu_vocos;
+#endif
   std::mutex mutex;
 };
 
-SynthesisRunner::SynthesisRunner(ggml_backend_t backend, ggml_context* weights)
-    : data_(std::make_unique<Data>(backend, weights)) {}
+SynthesisRunner::SynthesisRunner(ggml_backend_t backend, ggml_context* weights, int cpu_threads, int gpu_device)
+    : data_(std::make_unique<Data>(backend, weights)) {
+#if defined(MM_POKKA_GPU)
+  data_->gpu_device = gpu_device;
+#else
+  (void)gpu_device;
+#endif
+  const char* chosen = std::getenv("MM_POKKA_ENGINE");
+  if (cpu_threads > 0 && !(chosen && std::string_view(chosen) == "ggml"))
+    data_->engine = CpuEngine::create(weights, cpu_threads);
+}
 
 SynthesisRunner::~SynthesisRunner() = default;
 
@@ -167,17 +192,57 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
   if (!data_->time_computed) {
     data_->time_graph.run({});
     data_->time_computed = true;
+    if (data_->engine) data_->engine->set_time(floats(data_->time));
+#if defined(MM_POKKA_GPU)
+    const char* chosen = std::getenv("MM_POKKA_ENGINE");
+    if (data_->gpu_device >= 0 && !(chosen && std::string_view(chosen) == "ggml")) {
+      data_->gpu_step = make_gpu_step(data_->weights, data_->time, data_->gpu_device);
+      data_->gpu_vocos = make_gpu_vocoder(data_->weights, data_->gpu_device);
+    }
+#endif
   }
   const auto capacity = (length + options.max_frames + kCacheRows - 1) / kCacheRows * kCacheRows;
-  // Never more than this text needs: attention covers every row of the cache, so one long text would slow the rest.
-  if (!data_->step || data_->step->storage.cache.capacity != capacity) {
+  auto* engine = data_->engine.get();
+  bool own_gpu = false;
+#if defined(MM_POKKA_GPU)
+  // The attention kernel keeps a score per cache row in shared memory: longer streams run on ggml.
+  auto* own = data_->gpu_step && capacity <= data_->gpu_step->limit() ? data_->gpu_step.get() : nullptr;
+  own_gpu = own != nullptr;
+#endif
+  // Every cache is sized to this request and never more: the ggml step attends over all of its rows, so one long
+  // text would slow the rest, and its memory would stay held.
+  const bool ggml_prefill = !(engine && engine->runs_prefill());
+  if (((engine && ggml_prefill) || own_gpu) && (!data_->prefix || data_->prefix->cache.capacity != capacity)) {
+    data_->prefix.reset();
+    data_->prefix = std::make_unique<KvStorage>(data_->device, capacity);
+#if defined(MM_POKKA_GPU)
+    if (own_gpu) {
+      const auto& held = data_->prefix->cache;
+      gpu::Cache pointers;
+      for (int layer = 0; layer < LmCache::kLayers; ++layer) {
+        pointers.keys[layer] = static_cast<float*>(held.keys[layer]->data);
+        pointers.values[layer] = static_cast<float*>(held.values[layer]->data);
+      }
+      pointers.region = {ggml_backend_buffer_get_base(held.keys[0]->buffer),
+                         ggml_backend_buffer_get_size(held.keys[0]->buffer)};
+      ggml_backend_synchronize(data_->device);
+      own->prepare(pointers, static_cast<int>(capacity));
+    }
+#endif
+  }
+  if (!engine && !own_gpu && (!data_->step || data_->step->storage.cache.capacity != capacity)) {
     data_->step.reset();
     data_->step = std::make_unique<StepGraph>(data_->device, data_->weights, capacity, data_->time);
   }
-  auto& step = *data_->step;
-  const auto& cache = step.storage.cache;
-  stats.cache_rows = cache.capacity;
-  {
+  StepGraph* step = data_->step.get();
+  stats.cache_rows = capacity;
+  if (engine) engine->reserve(capacity);
+  if (!ggml_prefill) {
+    std::vector<float> latents(static_cast<std::size_t>(ggml_nelements(voice)));
+    ggml_backend_tensor_get(voice, latents.data(), 0, ggml_nbytes(voice));
+    engine->prefill(tokens, latents);
+  } else {
+    const auto& cache = engine || own_gpu ? data_->prefix->cache : step->storage.cache;
     GraphRun graph(data_->device);
     std::vector<int32_t> positions(length);
     std::iota(positions.begin(), positions.end(), 0);
@@ -185,7 +250,14 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
     auto* ids = graph.input(static_cast<int64_t>(tokens.size()), 1, GGML_TYPE_I32);
     build_lm_prefill(graph.get(), graph.execution(), data_->weights, cache, pos, ids, voice);
     graph.compute({}, {make_input(pos, positions), {ids, tokens.data(), tokens.size_bytes()}});
+    if (engine)
+      for (int layer = 0; layer < LmCache::kLayers; ++layer) {
+        const auto bytes = static_cast<std::size_t>(length) * ggml_row_size(GGML_TYPE_F32, cache.keys[layer]->ne[0]);
+        ggml_backend_tensor_get(cache.keys[layer], engine->keys(layer), 0, bytes);
+        ggml_backend_tensor_get(cache.values[layer], engine->values(layer), 0, bytes);
+      }
   }
+  if (own_gpu) ggml_backend_synchronize(data_->device);  // the frames run on another stream
   stats.prefill_ms = elapsed_ms(started);
   if (cancelled && cancelled()) {
     stats.cancelled = true;
@@ -193,13 +265,27 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
     return stats;
   }
 
-  VocosDecoder decoder(data_->device, data_->weights);
+  VocosDecoder::Stream vocos;
+  CpuEngine::VocoderState vocos_state;
+  if (engine) {
+    engine->reset(vocos_state);
+    vocos = [&](std::span<const float> rows, bool flush) { return engine->vocode(vocos_state, rows, flush); };
+  }
+#if defined(MM_POKKA_GPU)
+  if (auto* stream = data_->gpu_vocos.get()) {  // a feed-forward stream: any length
+    stream->reset();
+    vocos = [stream](std::span<const float> rows, bool flush) { return stream->push(rows, flush); };
+  }
+#endif
+  VocosDecoder decoder(data_->device, data_->weights, std::move(vocos));
   FrameNoise random(options.seed);
   const float sigma = std::sqrt(options.temperature);
   std::array<float, kWidth> last;
   std::copy(data_->bos.begin(), data_->bos.end(), last.begin());
-  std::fill(step.mask_values.begin(), step.mask_values.end(), -std::numeric_limits<float>::infinity());
-  std::fill_n(step.mask_values.begin(), length, 0.0f);
+  if (!engine && !own_gpu) {
+    std::fill(step->mask_values.begin(), step->mask_values.end(), -std::numeric_limits<float>::infinity());
+    std::fill_n(step->mask_values.begin(), length, 0.0f);
+  }
   std::vector<float> pending;
   bool speech = false;
   const auto emit = [&](const std::vector<float>& wave, bool final = false) {
@@ -218,16 +304,27 @@ SynthesisStats SynthesisRunner::synthesize(std::span<const int32_t> tokens, ggml
       break;
     }
     const auto position = static_cast<int32_t>(length + frame);
-    step.mask_values[static_cast<std::size_t>(position)] = 0.0f;
     std::array<float, kWidth> random_frame;
     if (noise.empty()) random_frame = random.next(sigma);
     const auto* draw = noise.empty() ? random_frame.data() : noise.data() + std::size_t(frame) * kWidth;
-    step.graph.run({{step.position, &position, sizeof(position)}, make_input(step.mask, step.mask_values),
-                    {step.noise, draw, sizeof(random_frame)}, {step.previous, last.data(), sizeof(last)}});
-
     float eos = 0.0f;
-    ggml_backend_tensor_get(step.eos, &eos, 0, sizeof(eos));
-    ggml_backend_tensor_get(step.latent, last.data(), 0, sizeof(last));
+    if (engine) {
+      std::array<float, kWidth> next;
+      eos = engine->step(position, last.data(), draw, next.data());
+      last = next;
+#if defined(MM_POKKA_GPU)
+    } else if (own) {
+      std::array<float, kWidth> next;
+      eos = own->run(position, last.data(), draw, next.data());
+      last = next;
+#endif
+    } else {
+      step->mask_values[static_cast<std::size_t>(position)] = 0.0f;
+      step->graph.run({{step->position, &position, sizeof(position)}, make_input(step->mask, step->mask_values),
+                       {step->noise, draw, sizeof(random_frame)}, {step->previous, last.data(), sizeof(last)}});
+      ggml_backend_tensor_get(step->eos, &eos, 0, sizeof(eos));
+      ggml_backend_tensor_get(step->latent, last.data(), 0, sizeof(last));
+    }
     if (stats.eos_frame < 0 && frame >= options.min_steps_before_eos && eos > options.eos_threshold) stats.eos_frame = frame;
     ++stats.frames;
     std::array<float, kWidth> denormalized;
