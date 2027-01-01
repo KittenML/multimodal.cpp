@@ -1096,7 +1096,6 @@ json runner_config(const Model& model, const Precision& precision, std::string_v
   auto engine = entry.value("$engine", json::object());
   entry.erase("$engine");
   entry["name"] = model.server_model;
-  if (model.kind == "transcription") entry["precision_selector"] = model.id + ":" + precision.tag;
   if (!entry.contains("backend")) entry["backend"] = "multimodal";
   const auto root = std::filesystem::absolute(files_dir);
   resolve_config(entry, root);

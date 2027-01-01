@@ -438,6 +438,7 @@ class RunnerPool {
         const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
         select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
+        if (model.kind == "transcription") entry["precision_selector"] = model.id + ":" + precision.tag;
         if (engine_checks) keep_engine_check(entry);
         if (!slot.weights.empty()) {
           entry["pack"] = utf8(slot.weights);
