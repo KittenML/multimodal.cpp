@@ -3618,8 +3618,9 @@ def websocket_deferred(router):
 
 
 @contextmanager
-def talk(router, **session):
-    """A live transcription. say() has the runner of a model answer with events, and hear() is what reaches the client."""
+def talk(router, past_waiting=True, **session):
+    """A live transcription. say() has the runner of a model answer with events, and hear() is what reaches the client,
+    past the notice that the model is busy unless past_waiting is False."""
     with ws_connect(router, f"{ASR}/stream") as (conn, stream):
         ws_frame(stream)
         chosen = {"model": "nemotron-3.5-asr-streaming", "diarizer": "nemotron-3-diarization", "device": "cuda:0", **session}
@@ -3630,7 +3631,7 @@ def talk(router, **session):
             ws_send(conn, 1, json.dumps({"to": model, "say": events}).encode())
 
         def hear(opcode=1):
-            while (frame := ws_frame(stream))[0] == 1 and json.loads(frame[1]).get("type") == "session.waiting":
+            while (frame := ws_frame(stream))[0] == 1 and past_waiting and json.loads(frame[1]).get("type") == "session.waiting":
                 pass  # the session before this one may not have left the model yet
             return frame[0] == opcode and (json.loads(frame[1]) if opcode == 1 else frame[1])
 
@@ -3716,7 +3717,7 @@ def live_turns(router, places):
         return held[-1].enter_context(connected)
 
     def spoken():
-        return begin(talk(router, model="whisper", diarizer=None, device=None))[2]
+        return begin(talk(router, past_waiting=False, model="whisper", diarizer=None, device=None))[2]
 
     def realtime():
         conn, stream = begin(ws_connect(router, "/v1/realtime"))
@@ -3762,7 +3763,7 @@ def live_speakers_memory(router):
         assert "session" in hear()
         # Another model waits for that memory, and its session hears so.
         late = ExitStack()
-        _, _, heard = late.enter_context(talk(router, model="parakeet", diarizer=None))
+        _, _, heard = late.enter_context(talk(router, past_waiting=False, model="parakeet", diarizer=None))
         assert (waits := heard())["type"] == "session.waiting", waits
     assert "session" in (goes_on := heard()), goes_on
     late.close()
