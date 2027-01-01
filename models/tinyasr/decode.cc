@@ -265,6 +265,7 @@ Decoder::Decoder(const Weights& w) : w_(w) {
     out_.push_back(matrix("join.out", true, &ids));
     ids_.push_back(std::move(ids));
   }
+  w.drop_codes();
 }
 
 // The decoder output before the joiner's projection: the gated convolutions over the last `context` tokens.

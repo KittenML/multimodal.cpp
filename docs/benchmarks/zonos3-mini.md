@@ -33,12 +33,12 @@
 | GB10 Arm CPU, 10 cores | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **3.36 s**<br>4.35 s<br>5.15 s | **2.10 GiB**<br>2.64 GiB<br>3.17 GiB | 1<br>1<br>0 | **1.6 s**<br>2.4 s<br>15.9 s |
 | GB10 Arm CPU, 10 cores | 8-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 3.53 s<br>**2.84 s**<br>4.71 s | **1.41 GiB**<br>1.91 GiB<br>2.46 GiB | 1<br>1<br>1 | **1.6 s**<br>2.0 s<br>14.7 s |
 | GB10 Arm CPU, 10 cores | 4-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **3.00 s**<br>3.13 s<br>5.02 s | **1.08 GiB**<br>1.58 GiB<br>2.10 GiB | 0<br>1<br>1 | **1.4 s**<br>2.1 s<br>14.7 s |
-| Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 903 ms<br>1.33 s<br>**578 ms** | **2.05 GiB**<br>2.63 GiB<br>3.35 GiB | 4<br>3<br>**8+** | **0.5 s**<br>0.9 s<br>1.5 s |
-| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 869 ms<br>1.21 s<br>**496 ms** | **1.36 GiB**<br>2.16 GiB<br>2.80 GiB | 4<br>3<br>**8+** | **0.4 s**<br>1.0 s<br>1.6 s |
-| Apple M6 Mac CPU | 4-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 876 ms<br>1.21 s<br>**480 ms** | **1.02 GiB**<br>1.80 GiB<br>2.44 GiB | 3<br>1<br>**8+** | **0.5 s**<br>0.9 s<br>1.4 s |
-| Apple M6 Mac GPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 474 ms<br>449 ms<br>452 ms | **2.07 GiB**<br>2.24 GiB<br>2.75 GiB | 7<br>8+<br>8+ | **0.3 s**<br>0.6 s<br>0.8 s |
-| Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 446 ms<br>**380 ms**<br>390 ms | **1.38 GiB**<br>1.76 GiB<br>2.20 GiB | – | **0.3 s**<br>0.5 s<br>0.7 s |
-| Apple M6 Mac GPU | 4-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 446 ms<br>**353 ms**<br>370 ms | **1.04 GiB**<br>1.41 GiB<br>1.83 GiB | – | **0.3 s**<br>0.4 s<br>0.6 s |
+| Apple M6 Mac CPU | 16-bit, F16, footprint / resident | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 903 ms<br>1.33 s<br>**578 ms** | **0.13 / 1.90 GiB**<br>2.64 / 3.37 GiB<br>3.36 / 3.40 GiB | 4<br>3<br>**8+** | **0.5 s**<br>0.9 s<br>1.5 s |
+| Apple M6 Mac CPU | 8-bit, footprint / resident | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 869 ms<br>1.21 s<br>**496 ms** | **0.13 / 1.28 GiB**<br>2.16 / 2.41 GiB<br>2.80 / 2.84 GiB | 4<br>3<br>**8+** | **0.4 s**<br>1.0 s<br>1.6 s |
+| Apple M6 Mac CPU | 4-bit, footprint / resident | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 876 ms<br>1.21 s<br>**480 ms** | **0.13 / 0.97 GiB**<br>1.80 / 2.05 GiB<br>2.45 / 2.48 GiB | 3<br>1<br>**8+** | **0.5 s**<br>0.9 s<br>1.4 s |
+| Apple M6 Mac GPU | 16-bit, F16, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 474 ms<br>449 ms<br>452 ms | **0.13 / 2.07 GiB**<br>2.25 / 2.25 GiB<br>2.76 / 2.76 GiB | 7<br>8+<br>8+ | **0.3 s**<br>0.6 s<br>0.8 s |
+| Apple M6 Mac GPU | 8-bit, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 446 ms<br>**380 ms**<br>390 ms | **0.13 / 1.38 GiB**<br>1.77 / 1.77 GiB<br>2.21 / 2.21 GiB | – | **0.3 s**<br>0.5 s<br>0.7 s |
+| Apple M6 Mac GPU | 4-bit, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | 446 ms<br>**353 ms**<br>370 ms | **0.13 / 1.04 GiB**<br>1.42 / 1.42 GiB<br>1.84 / 1.84 GiB | – | **0.3 s**<br>0.4 s<br>0.6 s |
 
 ## Streaming
 
@@ -71,9 +71,9 @@ Paragraphs of text with `stream` on: the time until the first audio arrives, and
 | GB10 Arm CPU, 10 cores | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **472 ms**<br>763 ms<br>1.21 s | **12.5 s**<br>13.6 s<br>24.1 s | **2.14 GiB**<br>2.62 GiB<br>3.17 GiB |
 | GB10 Arm CPU, 10 cores | 8-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **365 ms**<br>682 ms<br>960 ms | 11.7 s<br>**11.1 s**<br>22.0 s | **1.45 GiB**<br>1.91 GiB<br>2.46 GiB |
 | GB10 Arm CPU, 10 cores | 4-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **437 ms**<br>663 ms<br>1.05 s | 12.2 s<br>**10.7 s**<br>22.7 s | **1.11 GiB**<br>1.58 GiB<br>2.10 GiB |
-| Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **96.2 ms**<br>342 ms<br>178 ms | 3.41 s<br>5.20 s<br>**2.09 s** | **2.07 GiB**<br>2.59 GiB<br>3.35 GiB |
-| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **82.6 ms**<br>342 ms<br>141 ms | 3.24 s<br>4.87 s<br>**1.90 s** | **1.38 GiB**<br>2.11 GiB<br>2.79 GiB |
-| Apple M6 Mac CPU | 4-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **86.3 ms**<br>357 ms<br>139 ms | 3.21 s<br>5.19 s<br>**1.87 s** | **1.04 GiB**<br>1.76 GiB<br>2.44 GiB |
-| Apple M6 Mac GPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **50.3 ms**<br>258 ms<br>76.4 ms | 1.65 s<br>1.68 s<br>**1.37 s** | **2.07 GiB**<br>2.24 GiB<br>2.65 GiB |
-| Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **47.8 ms**<br>252 ms<br>73.0 ms | 1.52 s<br>1.46 s<br>**1.22 s** | **1.38 GiB**<br>1.75 GiB<br>2.09 GiB |
-| Apple M6 Mac GPU | 4-bit | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **47.1 ms**<br>275 ms<br>71.6 ms | 1.47 s<br>1.39 s<br>**1.11 s** | **1.04 GiB**<br>1.40 GiB<br>1.73 GiB |
+| Apple M6 Mac CPU | 16-bit, F16, footprint / resident | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **96.2 ms**<br>342 ms<br>178 ms | 3.41 s<br>5.20 s<br>**2.09 s** | **0.14 / 1.94 GiB**<br>2.59 / 3.37 GiB<br>3.39 / 3.40 GiB |
+| Apple M6 Mac CPU | 8-bit, footprint / resident | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **82.6 ms**<br>342 ms<br>141 ms | 3.24 s<br>4.87 s<br>**1.90 s** | **0.14 / 1.30 GiB**<br>2.12 / 2.41 GiB<br>2.81 / 2.85 GiB |
+| Apple M6 Mac CPU | 4-bit, footprint / resident | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **86.3 ms**<br>357 ms<br>139 ms | 3.21 s<br>5.19 s<br>**1.87 s** | **0.14 / 0.98 GiB**<br>1.75 / 2.05 GiB<br>2.45 / 2.49 GiB |
+| Apple M6 Mac GPU | 16-bit, F16, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **50.3 ms**<br>258 ms<br>76.4 ms | 1.65 s<br>1.68 s<br>**1.37 s** | **0.13 / 2.07 GiB**<br>2.24 / 2.24 GiB<br>2.70 / 2.70 GiB |
+| Apple M6 Mac GPU | 8-bit, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **47.8 ms**<br>252 ms<br>73.0 ms | 1.52 s<br>1.46 s<br>**1.22 s** | **0.13 / 1.38 GiB**<br>1.76 / 1.76 GiB<br>2.14 / 2.14 GiB |
+| Apple M6 Mac GPU | 4-bit, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>Zyphra GGML | **47.1 ms**<br>275 ms<br>71.6 ms | 1.47 s<br>1.39 s<br>**1.11 s** | **0.13 / 1.04 GiB**<br>1.40 / 1.40 GiB<br>1.78 / 1.78 GiB |
