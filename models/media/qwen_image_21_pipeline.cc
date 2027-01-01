@@ -1508,10 +1508,13 @@ struct QwenImage21Pipeline::Model {
           // the next one to stream loads while this block and the resident ones after it compute
           if (++taken < streamed.size() * steps) stream->prefetch(transformer.block_sources(streamed[taken % streamed.size()]));
         }
-        if (step == 0 && block == first_spare && convert_spare) {
+        // The first spare block waits for the copy, with or without weights to convert.
+        if (step == 0 && block == first_spare && copied) {
           ggml_backend_event_wait(backend, copied.get());
-          submit(convert_spare);
-          transformer.spare_converted();
+          if (convert_spare) {
+            submit(convert_spare);
+            transformer.spare_converted();
+          }
         }
         if (step == 0) submit(prefix.blocks[block]);
         submit(image.blocks[block]);
