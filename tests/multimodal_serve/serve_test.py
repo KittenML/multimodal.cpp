@@ -767,6 +767,11 @@ def routing(router):
     transcribed = expect_ok(router.request(ASR, multipart, "multipart/form-data; boundary=serve-test"))
     assert transcribed["route"] == ASR and transcribed["multipart"], transcribed
     assert RUNNERS["whisper"] in transcribed["contents"] and "RIFF\x00sample" in transcribed["contents"], transcribed
+    assert 'name="precision_selector"' not in transcribed["contents"], transcribed
+    selected = multipart.replace(b"\r\nwhisper\r\n", b"\r\nwhisper:q8_0\r\n")
+    qualified = expect_ok(router.request(ASR, selected, "multipart/form-data; boundary=serve-test"))
+    assert 'name="precision_selector"\r\n\r\nwhisper:q8_0\r\n' in qualified["contents"], qualified
+    assert RUNNERS["whisper"] in qualified["contents"] and qualified["port"] == transcribed["port"], qualified
     alignment = multipart.replace(b"--serve-test--", b'--serve-test\r\nContent-Disposition: form-data; name="text"\r\n\r\nsaid words\r\n--serve-test--')
     aligned = expect_ok(router.request("/v1/audio/alignments", alignment, "multipart/form-data; boundary=serve-test"))
     assert aligned["route"] == "/v1/audio/alignments" and "said words" in aligned["contents"], aligned

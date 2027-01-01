@@ -2262,11 +2262,14 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
             // speaker_turns is what this router adds after running the diarizer; a client names the diarizer instead.
-            if (key == "device" || key == "offload" || key == "threads" || key == "diarizer" || key == "speaker_turns" || key == "weights") continue;
+            if (key == "device" || key == "offload" || key == "threads" || key == "diarizer" || key == "speaker_turns" ||
+                key == "weights" || key == "precision_selector") continue;
             if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
         }
+        if (request.get_file_value("model").content.find(':') != std::string::npos)
+            form.push_back({"precision_selector", model.id + ":" + precision.tag, "", ""});
         apply_param_defaults(model, [&](const std::string& field) { return request.files.count(field) > 0; },
             [&](const std::string& field, const json& value) {
                 form.push_back({field, value.is_string() ? value.get<std::string>() : value.dump(), "", ""});

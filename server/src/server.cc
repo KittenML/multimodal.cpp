@@ -1133,6 +1133,7 @@ void HttpSession::transcriptions() {
     if (part.name == "file") files.push_back(std::move(part));
     else if (part.name == "text" && aligning) transcript = std::move(part.data);
     else if (part.name == "model") p.model = part.data;
+    else if (part.name == "precision_selector") p.precision_selector = std::move(part.data);
     else if (part.name == "language") p.language = part.data;
     else if (part.name == "prompt") p.prompt = part.data;
     else if (part.name == "response_format") asr_format_ = part.data;
