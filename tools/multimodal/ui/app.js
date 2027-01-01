@@ -2009,7 +2009,7 @@ function drawDock() {
       : setup ? `<button type="button" class="get end" id="go" data-how-model="${esc(m.id)}" aria-haspopup="dialog" aria-controls="how-model" aria-describedby="media-setup" title="${esc(t("How to run {0}", m.name))}">${icon("info")}${verb}</button>`
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="get end" id="go" data-act="${{speech: "speak", music: "compose"}[S.kind] ?? "create"}">${icon("send")}${verb}${matchMedia("(pointer:fine)").matches ? ` <kbd aria-hidden="true">${t("Enter")}</kbd>` : ""}</button>` : ""
       : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go"${sanoBlocked ? " disabled" : ""}>${icon("save")}<span>${esc(m.id === "sano" ? t("Download {0}", sanoVoice(sanoInventory ?? [], sanoChosen())?.name ?? sanoChosen()) : load(p, m.name))}${media ? `<span id="after-download"${asked() ? "" : " hidden"}> ${S.kind === "upscale" ? t("and upscale") : t("and generate")}</span>` : ""}</span></button>` : "")
-    + (!remote && model.license_terms !== "open" && model.license_use && !has(m.id, p.id) ? `<span id="license-line">${esc(t(model.license_use))}</span>` : "")
+    + (!remote && model.license_terms !== "open" && model.license_use && !has(m.id, p.id) ? `<span id="license-line">${esc(t(licenseText(model)))}</span>` : "")
     + (setup ? `<span id="media-setup">${esc(m.name)} · ${esc(reason)} ${S.kind === "upscale" ? t("Upscale opens setup.") : t("Generate opens setup.")}</span>` : ""));
   if (S.kind === "transcription") drawRecorder(m, active(job));
   if (changingDevice(m.id)) {
@@ -2854,9 +2854,12 @@ function setupModel() {
   return one && one.fit !== "no" ? one.m : undefined;
 }
 // What the model's license allows, as the server says it, and the mark of one that is not for business use.
-const licenseUse = (m, look = "dim") => {
+const licenseText = m => {
   const unknownVoice = m.id === "sano" && !inCloud(m.id) && sanoChosen() !== "amy" && !sanoVoice(sanoInventory ?? [], sanoChosen())?.license;
-  const use = unknownVoice ? "License unverified" : m.license_use;
+  return unknownVoice ? "License unverified" : m.license_use;
+};
+const licenseUse = (m, look = "dim") => {
+  const use = licenseText(m);
   return use ? `<p class="${look}">${esc(t(use))}</p>` : "";
 };
 const nonCommercialTag = m => m.license_terms === "noncommercial" ? ` <em class="tag">${t("Non-commercial")}</em>` : "";

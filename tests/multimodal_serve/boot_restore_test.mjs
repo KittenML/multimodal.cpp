@@ -290,7 +290,7 @@ console.log("PASS Sano script voice and rate planning");
 
 // A selected Sano voice with unknown terms must not inherit the base model's commercial-use statement.
 {
-  const block = source.slice(source.indexOf('const licenseUse ='), source.indexOf('const nonCommercialTag ='));
+  const block = source.slice(source.indexOf('const licenseText ='), source.indexOf('const nonCommercialTag ='));
   const render = new Function('inCloud', 'sanoChosen', 'sanoVoice', 'sanoInventory', 'esc', 't', `${block}\nreturn licenseUse;`);
   const base = {id: 'sano', license_use: 'Free to use, also for business.'};
   const run = (selected, rows, remote = false) => render(() => remote, () => selected, (all, id) => all.find(row => row.id === id), rows, x => x, x => x)(base);
@@ -299,4 +299,13 @@ console.log("PASS Sano script voice and rate planning");
   assert.match(run('amy', []), /Free to use/);
   assert.match(run('other', [{id: 'other', license: 'MIT'}]), /Free to use/);
   assert.match(run('hfc', [], true), /Free to use/);
+}
+
+// The dock uses the same selected-voice terms when only HFC is installed and the base is absent.
+{
+  const block = source.slice(source.indexOf('const licenseText ='), source.indexOf('const licenseUse ='));
+  const terms = new Function('inCloud', 'sanoChosen', 'sanoVoice', 'sanoInventory', `${block}\nreturn licenseText;`)(() => false, () => 'hfc', rows => rows[0], [{id:'hfc', license:''}]);
+  const dock = source.slice(source.indexOf('function drawDock('), source.indexOf('function sanoVoiceCard('));
+  assert.match(dock, /!has\(m\.id, p\.id\).*licenseText\(model\)/);
+  assert.equal(terms({id:'sano', license_use:'Free to use, also for business.'}), 'License unverified');
 }
