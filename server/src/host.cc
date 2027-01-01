@@ -202,7 +202,7 @@ Error TtsParams::parse(const json& b, TtsParams* p, size_t max_input_chars) {
   }
   if ((it = b.find("stream")) != b.end() && !it->is_null()) {
     if (!it->is_boolean()) return bad("stream", "stream must be a boolean");
-    p->stream = it->get<bool>();
+    p->stream = p->stream_asked = it->get<bool>();
   }
   if ((it = b.find("speed")) != b.end() && !it->is_null()) {
     if (!it->is_number()) return bad("speed", "speed must be a number");

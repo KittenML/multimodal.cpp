@@ -179,7 +179,7 @@ class Router:
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
                  real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False,
-                 turbo=False):
+                 turbo=False, nvidia_card=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -417,7 +417,7 @@ class Router:
                 path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
-            for model in (VOICE, "whisper", *(name for name in real if name in SETUP_MODELS)):
+            for model in (VOICE, "whisper", *(name for name in real if name in (*SETUP_MODELS, "omnivoice"))):
                 path = self.catalog / f"{model}.json"
                 manifest = json.loads(path.read_text(encoding="utf-8"))
                 for precision in manifest["precisions"].values():
@@ -516,6 +516,15 @@ class Router:
             env["MULTIMODAL_TEST_PLATFORM"] = "linux-x86_64"
         if driver:  # one that fails or does not answer; HELD_SMI answers, however long a busy computer takes to start it
             env["MULTIMODAL_TEST_DRIVER_WAIT_MS"] = "1000"
+        if nvidia_card:  # an NVIDIA card on the bus with its driver loaded, as gpu_note() looks for one
+            device = state / "system/sys/bus/pci/devices/0000:01:00.0"
+            loaded = state / "system/proc/driver/nvidia/version"
+            device.mkdir(parents=True)
+            loaded.parent.mkdir(parents=True)
+            (device / "vendor").write_text("0x10de\n")
+            (device / "class").write_text("0x030000\n")
+            loaded.write_text("NVRM\n")
+            env["MULTIMODAL_SYSTEM_ROOT"] = str(state / "system")
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
@@ -758,6 +767,9 @@ def routing(router):
     transcribed = expect_ok(router.request(ASR, multipart, "multipart/form-data; boundary=serve-test"))
     assert transcribed["route"] == ASR and transcribed["multipart"], transcribed
     assert RUNNERS["whisper"] in transcribed["contents"] and "RIFF\x00sample" in transcribed["contents"], transcribed
+    alignment = multipart.replace(b"--serve-test--", b'--serve-test\r\nContent-Disposition: form-data; name="text"\r\n\r\nsaid words\r\n--serve-test--')
+    aligned = expect_ok(router.request("/v1/audio/alignments", alignment, "multipart/form-data; boundary=serve-test"))
+    assert aligned["route"] == "/v1/audio/alignments" and "said words" in aligned["contents"], aligned
     # A recording may be larger than any other request.
     large = expect_ok(router.request(ASR, multipart.replace(b"sample\r\n", b"sample" * 5_000_000 + b"\r\n"), "multipart/form-data; boundary=serve-test"))
     assert len(large["contents"]) > 30_000_000, len(large["contents"])
@@ -6977,6 +6989,62 @@ def page_no_gpu(router):
     with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
         until(f"""!!document.querySelector('#rows [data-pull="{VOICE}:q8_0"]')""")
         until("""location.hash = "create", !!document.querySelector('#go[data-act="pull-go"]')""")
+        # The hardware list says why the card is not used, where this server was built to look for one.
+        note = expect_ok(router.request("/v1/system")).get("gpu_note")
+        assert bool(note) == (sys.platform == "linux" and os.uname().machine == "x86_64"), note
+        if note:
+            until("document.querySelector('#run-target').click(), true")
+            said = until("document.querySelector('#menu').textContent")
+            assert "nvidia-smi fails or does not answer here" in said, said
+
+
+def page_license(router):
+    """What a license allows is said before a download, in the page and on the command line. A model that is not for
+    business use is marked, and the page asks once before its first download. The command line does not ask."""
+    listed = {m["id"]: m for m in expect_ok(router.request("/v1/models"))["data"]}
+    assert listed["omnivoice"]["license_terms"] == "noncommercial" and listed[VOICE]["license_terms"] == "open", listed
+    use = listed["omnivoice"]["license_use"]
+    assert use == "For non-commercial use only. Not for business.", use
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if browser:
+        with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+            row = "document.querySelector('#model-row-omnivoice')"
+            pulls = "performance.getEntriesByType('resource').filter(e => e.name.endsWith('/v1/models/pull')).length"
+            asked = "document.querySelector('#license-ask').open"
+            # The same line stands by the Download button of the model that is chosen, if its license limits use.
+            def choose(model):
+                until("(b => b && (b.click(), true))(document.querySelector('#c-model'))")
+                until(f"""(b => b && (b.click(), true))(document.querySelector('#menu [data-pick="{model}"], #menu [data-catalog="{model}"]'))""")
+
+            until(f"!!{row}")  # the page is up
+            until("(location.hash = 'create', true)")
+            until("!!document.querySelector('#bar #c-model')?.offsetParent")
+            choose("omnivoice")
+            until(f"document.querySelector('#bar #license-line')?.textContent === {json.dumps(use)}")
+            until("(location.hash = 'models', true)")
+            until(f"{row}?.querySelector('.tag')?.textContent === 'Non-commercial'")
+            assert use in until(f"{row}.textContent")
+            assert until(f"!document.querySelector('#model-row-{VOICE} .tag')")
+            for answer in ("", "download"):
+                until(f"(el => el && (el.click(), true))({row}.querySelector('[data-pull]'))")
+                until(asked)
+                assert use in until("document.querySelector('#license-ask').textContent")
+                assert until(f"String({pulls})") == "0"
+                until(f"""(document.querySelector('#license-ask button[value="{answer}"]').click(), true)""")
+                until("!" + asked)
+            until(f"{pulls} === 1")
+            until(f"!!{row}.querySelector('[data-open]')")  # it is here
+            until("(location.hash = 'create', true)")  # and no line by a button that has nothing to download
+            until("!!document.querySelector('#bar #c-model')?.offsetParent && !document.querySelector('#license-line')")
+    else:
+        print("no browser here: the page was not opened")
+    # Said before a download, and not again when the model is here. Quiet runs do not say it.
+    for home, quiet, said in (("terms", [], True), ("terms", [], False), ("quiet", ["--json"], False)):
+        env = dict(router.start["env"], MULTIMODAL_HOME=str(Path(router.start["env"]["MULTIMODAL_HOME"]).with_name(home)))
+        result = subprocess.run([str(router.cli), "pull", "omnivoice", *quiet], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=30, env=env)
+        assert result.returncode == 0, result
+        assert (f"license  CC BY-NC: {use}\n" in result.stderr) == said, result
 
 
 SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8", "parakeet", "z-image-turbo", "wan2.1-t2v-1.3b")
@@ -7270,7 +7338,7 @@ def main():
         "virtual_mac": (virtual_mac, [], {"virtual_mac": True, "mirror": True}),
         "page_old_card": (page_old_card, [], {"gpus": True, "old_card": True, "missing": {VOICE}}),
         "page_offload": (page_offload, [], {"gpus": True, "streams": True, "card_mib": 8192, "sized": True, "missing": {"flux"}}),
-        "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "missing": {VOICE}}),
+        "page_no_gpu": (page_no_gpu, [], {"driver": FAILING_SMI, "nvidia_card": True, "missing": {VOICE}}),
         **{case: (page, [], {"real": SETUP_MODELS, "missing": {VOICE, "whisper", "flux", "ltx", *SETUP_MODELS},
                              "mirror": True, **more})
            for case, page, more in (("page_setup", page_setup, {}),
@@ -7278,6 +7346,7 @@ def main():
                                     ("page_setup_small", lambda router: page_setup(router, small=True),
                                      {"gpus": True, "card_mib": 2048, "no_invites": True}))},
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
+        "page_license": (page_license, [], {"real": ("omnivoice",), "missing": {"omnivoice"}, "mirror": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
         "page_textfile": (page_textfile, [], {"real": ("kokoro",)}),

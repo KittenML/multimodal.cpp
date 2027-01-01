@@ -1,0 +1,123 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "qwen3-forced-aligner",
+  "aliases": ["qwen3-forced-aligner-0.6b"],
+  "name": "Qwen3-ForcedAligner 0.6B",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "qwen3-forced-aligner",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B/tree/c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {
+    "audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}
+  },
+  "params": {
+    "align_text": {"type": "string", "server": "control.align_text"},
+    "language": {
+      "type": "enum",
+      "values": ["de", "en", "es", "fr", "it", "ja", "ko", "pt", "ru", "yue", "zh"],
+      "flag": "--language",
+      "server": "language"
+    },
+    "timestamps": {"type": "enum", "values": ["word"], "default": "word", "server": "timestamp_granularities[]"}
+  },
+  "outputs": {"formats": ["json", "verbose_json", "srt", "vtt"], "default": "verbose_json", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
+      "files": ["Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-bf16.gguf"],
+      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 1.59, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 1.67, "memory_gb_source": "measured"}, "windows": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "ios-arm64": {"memory_gb": 3.23, "memory_gb_source": "measured", "memory_gb_scope": "footprint, 300 s recording"}, "darwin-arm64": {"memory_gb": 1.71, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}},
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 2.23, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 2.23, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 2.89, "memory_gb_source": "measured", "memory_gb_scope": "resident"}
+      },
+      "server_config": {
+        "name": "qwen3-forced-aligner",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-bf16.gguf",
+        "revision": "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
+        "dtype": "bf16",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 256}, "rocm": {"max_inflight": 256}}
+      }
+    },
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
+      "files": ["Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-f32.gguf"],
+      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 1.58, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 1.67, "memory_gb_source": "measured"}, "windows": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "ios-arm64": {"memory_gb": 3.23, "memory_gb_source": "measured", "memory_gb_scope": "footprint, 300 s recording"}, "darwin-arm64": {"memory_gb": 4.58, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}},
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 6.06, "memory_gb_source": "measured", "memory_gb_scope": "5 minute recording"},
+        "rocm": {"memory_gb": 3.54, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 1.8, "memory_gb_source": "measured", "memory_gb_scope": "footprint plus mapped weights"}
+      },
+      "server_config": {
+        "name": "qwen3-forced-aligner",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-f32.gguf",
+        "revision": "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
+        "dtype": "f32",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 256}, "rocm": {"max_inflight": 256}}
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
+      "files": ["Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-f16.gguf"],
+      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 1.58, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 1.66, "memory_gb_source": "measured"}, "windows": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 1.51, "memory_gb_source": "measured"}, "ios-arm64": {"memory_gb": 3.23, "memory_gb_source": "measured", "memory_gb_scope": "footprint, 300 s recording"}, "darwin-arm64": {"memory_gb": 1.7, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}},
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 2.23, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 2.21, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 2.9, "memory_gb_source": "measured", "memory_gb_scope": "resident"}
+      },
+      "server_config": {
+        "name": "qwen3-forced-aligner",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-f16.gguf",
+        "revision": "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
+        "dtype": "f16",
+        "quant": "none",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 256}, "rocm": {"max_inflight": 256}}
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"],
+      "backend_platforms": {"cuda": ["linux-x86_64", "windows"], "rocm": ["linux-x86_64"]},
+      "files": ["Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf"],
+      "cpu_memory_by_platform": {"linux-x86_64": {"memory_gb": 0.91, "memory_gb_source": "measured"}, "linux-arm64": {"memory_gb": 0.99, "memory_gb_source": "measured"}, "windows": {"memory_gb": 0.85, "memory_gb_source": "measured"}, "android-arm64": {"memory_gb": 0.85, "memory_gb_source": "measured"}, "ios-arm64": {"memory_gb": 3.23, "memory_gb_source": "measured", "memory_gb_scope": "footprint, 300 s recording"}, "darwin-arm64": {"memory_gb": 1.04, "memory_gb_source": "measured", "memory_gb_scope": "host RSS"}},
+      "memory_by_backend": {
+        "cuda": {"memory_gb": 1.55, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 1.51, "memory_gb_source": "measured"},
+        "metal": {"memory_gb": 1.58, "memory_gb_source": "measured", "memory_gb_scope": "resident"}
+      },
+      "server_config": {
+        "name": "qwen3-forced-aligner",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-ForcedAligner-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf",
+        "revision": "c7cbfc2048c462b0d63a45797104fc9db3ad62b7",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "cpu_max_inflight": 8,
+        "$backend": {"cuda": {"max_inflight": 256}, "rocm": {"max_inflight": 256}}
+      }
+    }
+  },
+  "features": {"alignment": "now", "language": "now", "timestamps": "now", "batch": "now", "quantized_precisions": "now"}
+}

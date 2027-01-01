@@ -29,6 +29,8 @@ if(Python3_Interpreter_FOUND)
 endif()
 mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_voxcpm2_text_test SOURCES voxcpm2_text_test.cc ../models/voxcpm2/text.cc LABELS cpu)
+mm_add_test(mm_voxcpm2_limit_test SOURCES voxcpm2_limit_test.cc LABELS cpu)
 mm_add_test(mm_gguf_files_test SOURCES core/gguf_files_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_file_range_test SOURCES core/file_range_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_read_ahead_test SOURCES core/read_ahead_test.cc LIBS mm_core_static LABELS cpu)
@@ -37,6 +39,27 @@ mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audi
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_zonos3_irfft_test SOURCES zonos3_irfft_test.cc LABELS cpu)
 mm_add_test(mm_zonos3_limit_test SOURCES zonos3_limit_test.cc LABELS cpu)
+mm_add_test(mm_pokka_numbers_test SOURCES pokka_numbers_test.cc ../models/pokka_mini/english_numbers.cc
+    ../models/kitten_tts/kt2n/src/textplan/unicode.cc ../models/kitten_tts/kt2n/src/textplan/tokenizer.cc
+    ../models/kitten_tts/kt2n/src/core/json.cc LABELS cpu)
+target_include_directories(mm_pokka_numbers_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src/core)
+mm_add_test(mm_pokka_long_text_test SOURCES pokka_long_text_test.cc ../models/pokka_mini/english_numbers.cc
+    ../models/pokka_mini/english_tokens.cc ../models/kitten_tts/kt2n/src/textplan/unicode.cc
+    ../models/kitten_tts/kt2n/src/textplan/tokenizer.cc ../models/kitten_tts/kt2n/src/core/json.cc LABELS cpu)
+target_include_directories(mm_pokka_long_text_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src/core)
+if(TARGET mm_model_pokka_mini)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  set(pokka "${PROJECT_SOURCE_DIR}/models/pokka_mini")
+  set(kt2n "${PROJECT_SOURCE_DIR}/models/kitten_tts/kt2n")
+  mm_add_test(mm_pokka_model_test SOURCES pokka_model_test.cc "${pokka}/english_frontend.cc" "${pokka}/english_numbers.cc"
+    "${pokka}/english_pos.cc" "${pokka}/english_tokens.cc" "${pokka}/flow_graph.cc" "${pokka}/frame_noise.cc"
+    "${pokka}/lm_graph.cc" "${pokka}/synthesis.cc" "${pokka}/vocos_decoder.cc" "${pokka}/vocos_graph.cc"
+    "${pokka}/vocos_istft.cc" "${pokka}/weights.cc" "${kt2n}/src/core/json.cc" "${kt2n}/src/textplan/tokenizer.cc"
+    "${kt2n}/src/textplan/unicode.cc" LIBS mm_core_iface mm_platform mm_gguf_pack ggml::ggml LABELS cpu)
+  target_include_directories(mm_pokka_model_test PRIVATE "${PROJECT_SOURCE_DIR}/models" "${kt2n}/include"
+    "${kt2n}/src/core")
+  set_tests_properties(mm_pokka_model_test PROPERTIES SKIP_RETURN_CODE 77)  # no MM_POKKA_GGUF
+endif()
 # the HIP pool is Linux code: it starts its helpers with pipes and poll
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   mm_add_test(mm_mithi_fe_pool_timeout_test SOURCES mithi_fe_pool_timeout_test.cc ../models/mithi/hip/fe_pool.cc LIBS mm_core_iface LABELS cpu)
@@ -88,6 +111,8 @@ if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND MM_C
       PROPERTIES COMPILE_OPTIONS -Wno-unused-variable)  # the engine builds without -Wall
   endforeach()
 endif()
+mm_add_test(mm_qwen3_aligner_test SOURCES qwen3_aligner_test.cc ../models/qwen3_aligner/frontend.cc
+  ../models/qwen3_aligner/timing.cc LABELS cpu)
 if(WIN32)
   add_library(mm_win_pipe_holder SHARED core/win_pipe_holder.cc)
   target_link_libraries(mm_win_pipe_holder PRIVATE mm_core_iface)
@@ -111,6 +136,15 @@ if(TARGET mm_model_nemotron_diar AND (MM_GPU STREQUAL "CUDA" OR APPLE))
   endif()
   # 77: not a Mac, and no GPU with a fused F32 attention.
   set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+if(TARGET mm_model_qwen3_aligner)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_cpu_gemm_test SOURCES cpu_gemm_test.cc ../models/qwen3_aligner/gelu.cc
+    LIBS mm_cpu_gemm mm_core_iface ggml::ggml LABELS cpu)
+  if(GGML_BACKEND_DL)
+    target_compile_definitions(mm_cpu_gemm_test PRIVATE MM_COHERE_GGML_DISPATCH)
+  endif()
 endif()
 
 find_package(ggml 1.2 CONFIG QUIET)
