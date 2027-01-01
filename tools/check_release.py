@@ -840,19 +840,28 @@ def saved_options(row):
         if not isinstance(value, dict):
             raise ValueError("invalid saved request-option identity")
         return value
-    # Older successful media rows retain the actual request settings and output path.
+    # The display-only settings string loses quoting; the command retains the actual argv.
     if row["case"] == "live":
         return {}
-    command, settings = row.get("command"), row.get("settings")
+    command = row.get("command")
     if command:
         parts = shlex.split(command)
-        if "-o" in parts and parts.index("-o") + 1 < len(parts):
-            suffix = Path(parts[parts.index("-o") + 1]).suffix.lower()
-            if suffix in (".png", ".mp4") and settings and "--offload" not in settings:
+        if "without_offload_s" in row and parts[-2:] == ["--offload", "8GB"]:
+            parts = parts[:-2]  # checker-added retry, not an original request option
+        if (len(parts) >= 9 and parts[:2] == ["multimodal", "run"]
+                and parts[-5] == "--device" and parts[-4] == row["device"]
+                and parts[-3] == "-o" and parts[-1] == "--json"):
+            suffix = Path(parts[-2]).suffix.lower()
+            args = parts[3:-5]
+            if suffix == ".png" and len(args) == 1 and \
+                    args[0].replace("\\", "/").endswith("/upscale-input.png"):
+                return {}  # upscale ignores image arguments
+            if suffix in (".png", ".mp4") and len(args) >= 3 and args[1:3] == ["--seed", "42"]:
                 kind = "image" if suffix == ".png" else "video"
-                return {kind + "_args": [] if settings == "model defaults" else shlex.split(settings)}
+                return {kind + "_args": args[3:]}
             if suffix in (".txt", ".json", ".verbose_json"):
                 return {}
+
     raise ValueError(f"saved {row['case']} {row['model']} lacks request or judge provenance")
 
 

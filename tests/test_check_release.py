@@ -754,14 +754,51 @@ class WholeRuns(unittest.TestCase):
         _, rows = self.run_check(models, "--cases", "request", "--image-args=--size 512x512")
         row = rows[0]
         row.pop("resume_options")
-        row.update(command="multimodal run mine --size 512x512 -o out.png --json", settings="--size 512x512")
+        row.update(command="multimodal run mine:q8 prompt --seed 42 --size 512x512 --device cpu -o out.png --json",
+                   settings="--size 512x512")
         results = self.work / "results.jsonl"
         results.write_text(json.dumps(row) + "\n")
         self.assertEqual(self.run_check(models, "--cases", "request", "--image-args=--size 512x512", "--resume")[0], 0)
         with self.assertRaisesRegex(SystemExit, "different image_args"):
             self.run_check(models, "--cases", "request", "--image-args=--size 1024x1024", "--resume")
-        row.update(command="multimodal run mine -o out.wav --json")
+        row.update(command="multimodal run mine:q8 prompt --device cpu -o out.wav --json")
         row.pop("settings")
+        results.write_text(json.dumps(row) + "\n")
+        with self.assertRaisesRegex(SystemExit, "lacks request or judge provenance"):
+            self.run_check(models, "--cases", "request", "--resume")
+
+    def test_resume_legacy_media_uses_shell_quoted_argv(self):
+        models = {"mine": listed_model(q8=[])}
+        models["mine"]["kind"] = "image"
+        original = "--set 'negative_prompt=one two'"
+        _, rows = self.run_check(models, "--cases", "request", f"--image-args={original}")
+        row = rows[0]
+        row.pop("resume_options")
+        row.update(command="multimodal run mine:q8 prompt --seed 42 --set 'negative_prompt=one two' "
+                           "--device cpu -o out.png --json", settings="--set negative_prompt=one two")
+        results = self.work / "results.jsonl"
+        results.write_text(json.dumps(row) + "\n")
+        self.assertEqual(self.run_check(models, "--cases", "request", f"--image-args={original}", "--resume")[0], 0)
+        before = {p.relative_to(self.work): p.read_bytes() for p in self.work.rglob("*") if p.is_file()}
+        with self.assertRaisesRegex(SystemExit, "different image_args"):
+            self.run_check(models, "--cases", "request", "--image-args=--set negative_prompt=one two", "--resume")
+        self.assertEqual(before, {p.relative_to(self.work): p.read_bytes() for p in self.work.rglob("*") if p.is_file()})
+        row["command"] += " --offload 8GB"
+        row["without_offload_s"] = 1.2
+        results.write_text(json.dumps(row) + "\n")
+        self.assertEqual(self.run_check(models, "--cases", "request", f"--image-args={original}", "--resume")[0], 0)
+
+    def test_resume_legacy_upscale_ignores_image_arguments(self):
+        models = {"mine": listed_model(q8=[])}
+        models["mine"]["kind"] = "upscale"
+        _, rows = self.run_check(models, "--cases", "request")
+        row = rows[0]
+        row.pop("resume_options")
+        row["command"] = "multimodal run mine:q8 /work/out/upscale-input.png --device cpu -o /work/out/result.png --json"
+        results = self.work / "results.jsonl"
+        results.write_text(json.dumps(row) + "\n")
+        self.assertEqual(self.run_check(models, "--cases", "request", "--image-args=--size 1024x1024", "--resume")[0], 0)
+        row["command"] = row["command"].replace("upscale-input.png", "other.png")
         results.write_text(json.dumps(row) + "\n")
         with self.assertRaisesRegex(SystemExit, "lacks request or judge provenance"):
             self.run_check(models, "--cases", "request", "--resume")
