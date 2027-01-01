@@ -84,7 +84,7 @@
       "type": "int",
       "min": 0,
       "max": 65536,
-      "default": 800,
+      "default": 240,
       "server": "control.chunk_chars"
     },
     "min_len": {

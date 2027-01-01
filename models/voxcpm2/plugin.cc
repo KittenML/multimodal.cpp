@@ -9,7 +9,7 @@
 //   clone_mode           reference | ultimate | continuation (default: ultimate with a transcript, else reference)
 //   instructions         the voice or style description  inference_timesteps (10), min_len (2)
 //   retry_badcase (true), retry_badcase_max_times (3), retry_badcase_ratio_threshold (6)
-//   chunk_chars (800)    longer text is read in parts of whole sentences; 0: in one piece, as the publisher does
+//   chunk_chars (240)    longer text is read in parts of whole sentences; 0: in one piece, as the publisher does
 // One worker thread owns the device: it admits requests into free slots, makes one patch of every active stream per
 // step in one batch and decodes it at once, so streamed audio arrives 160 ms of speech at a time.
 #include <algorithm>
@@ -44,7 +44,7 @@ using vc::Status;
 constexpr uint32_t kCaps = MM_CAP_TTS | MM_CAP_STREAM_AUDIO_OUT | MM_CAP_TTS_REFERENCE_AUDIO;
 constexpr int kMaxPatches = 4096;      // the publisher's max_len
 constexpr int kContextPatches = 3;     // prompt patches that prime the decoder when it continues a clip
-constexpr int kChunkChars = 800;       // longer text is read in parts (chunk.h)
+constexpr int kChunkChars = 240;       // shorter parts reduce repeated and omitted sentences (chunk.h)
 constexpr int kMaxReferenceSeconds = 60;  // shortcut: the encoder runs a clip in one pass; chunk it to lift this
 
 // RIFF/WAVE header of mono 16-bit PCM at 48 kHz; 0xFFFFFFFF bytes for a stream of unknown length.
