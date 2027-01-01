@@ -59,6 +59,8 @@ GAPS = {
 
 
 
+
+
     ("macos-arm64-cpu", "flux-2-klein-4b", "f32"),  # NOT RUN to the end: swap filled the disk of a 16 GB Mac
 
 
@@ -78,6 +80,8 @@ GAPS = {
 
 
     ("macos-arm64-cpu", "z-image-turbo", "f32"),  # NOT RUN to the end: swap filled the disk of a 16 GB Mac
+
+
 
     ("windows-x64-cpu", "ast-audioset", "q8_0"),  # the engine sometimes crashes on x86-64 CPUs (#451)
 
@@ -106,6 +110,8 @@ GAPS = {
     ("android-arm64", "z-image-turbo", "f32"),  # a 16 GB phone ran out of memory
     ("android-arm64", "z-image-turbo", "f16"),  # a 16 GB phone ran out of memory
     ("android-arm64", "z-image-turbo", "q8_0"),  # a 16 GB phone ran out of memory
+
+
 
     # ios-arm64 is the iPhone app. Measured on an iPhone 17 Pro (iOS 26.3.1) with a test app without Apple's
     # increased memory limit (3376 MiB per app). The CLI's signing asks for the increased limit, so a memory failure
@@ -214,6 +220,12 @@ GAPS = {
     ("ios-arm64", "z-image-turbo", "f16"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
+
+
+
+
+
+
 }
 
 
