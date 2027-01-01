@@ -166,6 +166,12 @@ async function refreshSano() {
   } catch { if (version === sanoInventoryVersion) sanoInventory = null; }
 }
 const sanoChosen = () => sanoVoiceId(S.values.sano?.voice);
+// The selected local voice owns its language; the server supplies its matching default.
+const catalogVoiceLanguage = (m, voice) => {
+  if (m.id !== "sano" || inCloud(m.id)) return "";
+  const code = sanoVoice(sanoInventory ?? [], voice)?.language?.replaceAll("_", "-").toLowerCase() ?? "";
+  return code.startsWith("en-") ? code : code.split("-")[0];
+};
 const sanoDevice = () => S.runOn.sano ?? S.models.get("sano")?.device ?? "";
 // Models and precisions
 const list = kind => [...S.models.values()].filter(m => m.kind === kind);
@@ -772,6 +778,8 @@ function fieldInput(m, name) {
     return `<label>${t("Speaker labels")}<select ${at} aria-describedby="diarizer-help"><option value="">${t("Off")}</option>${options.join("")}</select></label>`
       + `<p class="dim" id="diarizer-help">${missing.length ? esc(t("Download {0} from Models first.", missing.join(t(" or ")))) + " " : ""}${labelsWhen(m)}</p>`;
   }
+  const voiceLanguage = name === "language" && catalogVoiceLanguage(m, value(m, "voice"));
+  if (voiceLanguage) return `<label>${t("Language")}<select id="f-language" disabled><option value="${esc(voiceLanguage)}">${esc(voiceLanguage)}</option></select></label>`;
   if (p.values?.length === 1) return "";
   if (name === "language" && speaks(m, value(m, "voice"))) {
     const names = languageNames(), spoken = speaks(m, value(m, "voice"));
@@ -852,7 +860,7 @@ function params(m, all) {
   const out = {};
   for (const [name, p] of Object.entries(m.params)) {
     if (!usesSetting(m, name) || ["sigmas", "boxes"].includes(name) && inCloud(m.id) && !cloudTakes(m, name)) continue; // Cloud goes by Steps
-    if (m.kind in PICTURES && needs(m, name) || name === "language" && speaks(m, value(m, "voice"))) continue;
+    if (m.kind in PICTURES && needs(m, name) || name === "language" && (speaks(m, value(m, "voice")) || catalogVoiceLanguage(m, value(m, "voice")))) continue;
     const v = isRefText(p) ? S.ref && S.refText : value(m, name);
     if (v === "" || v == null || v === false && !p.default || (!all && v === p.default && !(name === "timestamps" && v === "word"))) continue; // without word times asked for, the reply has none
     out[name] = p.type === "int" || p.type === "float" ? Number(v) : v;
@@ -2184,7 +2192,7 @@ async function hearVoice(m, button) {
   hush();
   hearing = button;
   button.setAttribute("aria-busy", "true");
-  const language = (m.id === "vieneu-v3-turbo" ? "vi" : speaks(m, voice) ?? "en").split("-")[0], key = keyOf(m.id);
+  const language = (m.id === "vieneu-v3-turbo" ? "vi" : catalogVoiceLanguage(m, voice) || speaks(m, voice) || "en").split("-")[0], key = keyOf(m.id);
   const body = {model: key, ...deviceField(m.id), ...encoderField(m.id), ...offloadField(m.id), ...threadField(m.id),
     prompt: HELLO[language] ?? "Hello, this is how I sound.", params: {...params(m, true), voice, response_format: "wav"}};
   try {

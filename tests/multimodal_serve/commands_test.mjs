@@ -131,3 +131,32 @@ if (process.platform === "win32") {
   for (const [format, type] of [["opus", "audio/ogg"], ["wav", "audio/wav"]]) download(new Blob(["sound"], {type}), "Good morning.", format);
   assert.deepEqual(types, ["good-morning.opus", "application/octet-stream", "good-morning.wav", "audio/wav"]);
 }
+
+// A catalog voice owns its language; each request lets that voice choose its server default.
+{
+  const helperStart = app.indexOf('const catalogVoiceLanguage ='), helperEnd = app.indexOf('\n};', helperStart) + 3;
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const inventory = [{id: "amy", language: "en_US"}, {id: "id", language: "id_ID"}, {id: "vi", language: "vi_VN"}];
+  const voiceLanguage = new Function('sanoInventory', 'sanoVoice', 'inCloud', app.slice(helperStart, helperEnd) + '\nreturn catalogVoiceLanguage;')(
+    inventory, (rows, id) => rows.find(row => row.id === id), () => false);
+  for (const [voice, language] of [["amy", "en-us"], ["id", "id"], ["vi", "vi"]]) assert.equal(voiceLanguage({id: "sano"}, voice), language);
+  assert.equal(voiceLanguage({id: "other"}, "amy"), "");
+  const fieldStart = app.indexOf('function fieldInput(m, name)'), fieldEnd = app.indexOf('// Some values of a setting', fieldStart);
+  const fieldInput = new Function('usesSetting', 'micOnly', 'onDevice', 'value', 'catalogVoiceLanguage', 't', 'esc', app.slice(fieldStart, fieldEnd) + '\nreturn fieldInput;')(
+    () => true, () => false, (_, p) => p, (m, name) => name === 'voice' ? m.selected : 'en-us', voiceLanguage, text => text, String);
+  for (const [voice, language] of [["amy", "en-us"], ["id", "id"], ["vi", "vi"]]) {
+    const html = fieldInput({id: 'sano', selected: voice, params: {voice:{}, language:{values:['en','en-us']}}}, 'language');
+    assert.match(html, new RegExp(`id="f-language" disabled><option value="${language}"`));
+  }
+  const start = app.indexOf('function params(m, all)'), end = app.indexOf('// The same settings under', start);
+  const S = {models: new Map(), ref: null};
+  const params = new Function('S', 'usesSetting', 'inCloud', 'cloudTakes', 'PICTURES', 'needs', 'speaks', 'value', 'catalogVoiceLanguage', 'isRefText', 'soundOnly', 'copied', 'refRole', 'builtIn', app.slice(start, end) + '\nreturn params;')(
+    S, () => true, () => false, () => true, {}, () => false, () => undefined, (m, name) => name === 'voice' ? m.selected : 'en-us', voiceLanguage, () => false, () => false, () => '', () => '', () => true);
+  for (const voice of ['amy', 'id', 'vi']) {
+    const m = {id: 'sano', kind: 'speech', selected: voice, params: {voice: {type:'enum'}, language: {type:'enum'}}};
+    assert.deepEqual(params(m, true), {voice});
+  }
+  const other = {id: 'other', kind: 'speech', selected: 'amy', params: {voice:{type:'enum'}, language:{type:'enum'}}};
+  assert.deepEqual(params(other, true), {voice:'amy', language:'en-us'});
+}
+console.log('PASS catalog voice language follows the selected voice');
