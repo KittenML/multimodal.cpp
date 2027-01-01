@@ -41,9 +41,9 @@ Encoded Engine::encode(const float* audio, size_t n, int lang) {
   return encoder.full(feats.data(), static_cast<int>(t), lang);
 }
 
-std::vector<Token> Engine::full(const float* audio, size_t n, int lang, int beam) {
+std::vector<Token> Engine::full(const float* audio, size_t n, int lang, int beam, const ContextGraph* context) {
   const Encoded e = encode(audio, n, lang);
-  return e.t ? model.decoder.search(e, lang, beam) : std::vector<Token>{};
+  return e.t ? model.decoder.search(e, lang, beam, context) : std::vector<Token>{};
 }
 
 std::optional<float> Engine::head(const Encoded& e, int lang) {
@@ -125,7 +125,7 @@ void Engine::reserve() {
 }
 
 void transcribe(Engine& engine, const float* audio, size_t n_samples, int lang, int beam,
-                const std::function<bool(const std::vector<Word>&)>& piece) {
+                const std::function<bool(const std::vector<Word>&)>& piece, const ContextGraph* context) {
   const Weights& w = engine.model.weights;
   const Lang& language = w.langs[lang];
   // whole 40 ms frames, the last one zero padded
@@ -211,11 +211,11 @@ void transcribe(Engine& engine, const float* audio, size_t n_samples, int lang, 
     std::vector<Token> tokens;
     std::vector<int64_t> map;
     if (shared) {
-      tokens = engine.model.decoder.search(shared->second, lang, beam);
+      tokens = engine.model.decoder.search(shared->second, lang, beam, context);
       map = std::move(shared->first);
     } else {
       Compressed c = compress(x.data() + a * kFrame, b - a, slice(a, b), static_cast<int64_t>(a));
-      tokens = engine.full(c.audio.data(), c.audio.size(), lang, beam);
+      tokens = engine.full(c.audio.data(), c.audio.size(), lang, beam, context);
       map = std::move(c.map);
     }
     if (map.empty()) tokens.clear();
