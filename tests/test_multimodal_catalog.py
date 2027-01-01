@@ -213,8 +213,9 @@ def check_manifests(manifests, checksums, runners_path):
                 raise ValueError(f"{model}: no valid SHA-256 for the extra file {file} in tools/gguf-release.json")
             if len(when) != 1 or not set(when) <= set(manifest["params"]):
                 raise ValueError(f"{model}: extra file {file} needs one of the params and its value")
-        defaults = set()  # (backend, platform-limited)
-        for tag, precision in manifest["precisions"].items():
+        defaults = set()  # backends with a general default
+        limited = {}  # backend: the platforms that platform-limited defaults serve
+        for tag, precision in sorted(manifest["precisions"].items()):  # the order in which the command looks
             source = precision.get("source", manifest.get("source"))
             if (source != "convert" and precision.get("memory_gb", 0) > 0
                     and precision.get("memory_gb_source") not in ("measured", "estimate")):
@@ -224,11 +225,16 @@ def check_manifests(manifests, checksums, runners_path):
                     and precision.get("backend_platforms", {}).get("metal") != ["ios-arm64"]):
                 raise ValueError(f"{model}:{tag}: Metal was checked on the iPhone only")
             for backend in precision["default_on"]:
-                # One general default per backend, plus at most one that replaces it on some platforms.
-                limited = backend in precision.get("backend_platforms", {})
-                if (backend, limited) in defaults or backend not in precision["backends"]:
+                # One general default per backend. Platform-limited ones replace it where they ship; the first by tag wins,
+                # so a later one must ship somewhere that the earlier ones do not.
+                platforms = set(precision.get("backend_platforms", {}).get(backend, []))
+                taken = platforms <= limited.get(backend, set()) if platforms else backend in defaults
+                if taken or backend not in precision["backends"]:
                     raise ValueError(f"{model}:{tag}: invalid or duplicate default for {backend}")
-                defaults.add((backend, limited))
+                if platforms:
+                    limited.setdefault(backend, set()).update(platforms)
+                else:
+                    defaults.add(backend)
             for backend, platforms in precision.get("backend_platforms", {}).items():
                 if (backend == "cpu" or backend not in precision["backends"] or not platforms
                         or not set(platforms) <= PLATFORMS):

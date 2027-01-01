@@ -12,7 +12,7 @@ It is [OpenMOSS-Team/MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-I
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Text to image | NVIDIA GPUs with 48 GB, an AMD GPU with 24 GB, x86-64 and ARM64 CPUs on Linux, x86-64 CPUs on Windows, an Apple M6 Mac with 16 GB (`q4_k` and `q8_0`, with Metal or on its CPU), and a Pixel 10 Pro Android phone with 16 GB (`q4_k` and `q8_0`) |
+| Text to image | NVIDIA GPUs with 48 GB, an NVIDIA GPU with 24 GB on Windows (`q4_k` and `q8_0`), an AMD GPU with 24 GB, x86-64 and ARM64 CPUs on Linux, x86-64 CPUs on Windows, an Apple M6 Mac with 16 GB (`q4_k` and `q8_0`, with Metal or on its CPU), and a Pixel 10 Pro Android phone with 16 GB (`q4_k` and `q8_0`) |
 
 ## Run it
 
@@ -57,6 +57,8 @@ Peak GPU memory at 1024x1024:
 | `bf16` | `f16` | `f32` | `q8_0` | `q4_k` |
 | --- | --- | --- | --- | --- |
 | 25.7 GiB | 25.2 GiB | 35.1 GiB | 15.3 GiB | 9.3 GiB |
+
+On Windows an NVIDIA card uses `q4_k` by default; `q8_0` also runs there.
 
 The text encoder stays beside the transformer when the card has room. With less free memory, or with `--offload auto`, its layers are read from the file one at a time for each prompt, and the transformer stays on the card. With `bf16` that takes 12.7 GiB at 1024x1024.
 
