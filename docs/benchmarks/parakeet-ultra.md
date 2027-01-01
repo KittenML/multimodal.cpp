@@ -74,10 +74,10 @@ Five English clips, 32.8 seconds total. Android includes the complete command. i
 
 Median complete command over five runs on an 11-second clip. The CPU BF16 run shared the machine with a GPU job.
 
-| Precision | L4 CUDA | RTF | x86-64 CPU | RTF |
-| --- | --- | --- | --- | --- |
-| f32 | 2.72 s | 0.25 | 3.55 s | 0.32 |
-| f16 | 1.83 s | 0.17 | 2.46 s | 0.22 |
-| bf16 | – | – | 3.42 s | 0.31 |
-| q8_0 | 1.52 s | 0.14 | 1.69 s | 0.15 |
-| q4_k | 1.30 s | 0.12 | 1.36 s | 0.12 |
+| Precision | L4 CUDA | x86-64 CPU |
+| --- | --- | --- |
+| f32 | 2.72 s | 3.55 s |
+| f16 | 1.83 s | 2.46 s |
+| bf16 | – | 3.42 s |
+| q8_0 | 1.52 s | 1.69 s |
+| q4_k | 1.30 s | 1.36 s |
