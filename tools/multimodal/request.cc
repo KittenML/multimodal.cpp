@@ -745,7 +745,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             if (live_text || !text_stdout) destination.write("\n");
             if (live_text || !text_stdout) result.text.clear();
         } else {
-            if (text_stdout && (format == "json" || format == "verbose_json")) {
+            const bool aligned = format == "verbose_json" && params.contains("align_text");  // the text was given, the times are the answer
+            if (text_stdout && !aligned && (format == "json" || format == "verbose_json")) {
                 const auto body = json::parse(buffered, nullptr, false);
                 if (!body.is_object()) throw std::runtime_error("runner returned invalid transcription JSON");
                 result.text = body.value("text", "");

@@ -17,7 +17,7 @@ let saving = () => {}, downloaded = true, card = false, sent = [], posted, setti
 Object.assign(globalThis, await import("data:text/javascript," + encodeURIComponent(streamSource)), {
   S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : selector === "#held" ? waits : selector === "#mic-help" ? help : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
-  speakerProblem: () => labels, onCard: () => card, precisionOf: () => ({available: true}), labelsLive: () => card,
+  settingsProblem: () => labels, onlyTimes: m => Boolean(m?.features?.alignment && !m.features.transcription), onCard: () => card, precisionOf: () => ({available: true}), labelsLive: () => card,
   labelsWhen: () => card ? "Speaker labels appear beside finished sentences." : "Speaker labels appear when the recording is finished.",
   diarizerKey: (m, id, device) => id + {"": ":q8_0", cpu: ":f32"}[device],
   sentDevice: take => take.device === "cpu" ? {device: "cpu"} : {},
@@ -232,6 +232,17 @@ assert.equal(FILES.rttm(labelled), "SPEAKER one 1 0.000 1.000 <NA> <NA> speaker_
   const take = {key: "asr", voice: "one.wav", set: {timestamps: "word", align_text: "Hello again."}, lines: [{start: 0, end: 1, text: "Hello again."}]};
   assert.equal(transcriptCommand(take, {params: {}}, "Command"), "multimodal run asr one.wav --set timestamps=word --set align_text=Hello again. -o transcript.verbose_json");
   assert.match(transcriptCommand({...take, set: {timestamps: "word"}}, {params: {}}, "Command"), /--set timestamps=segment -o transcript\.srt$/);
+}
+
+// A model that only times a given text: each word is a line with its own time and subtitle, and Text keeps the text.
+{
+  S.manifests.times = {id: "times", features: {alignment: "now"}, params: {}, outputs: {formats: ["json", "srt"]}};
+  const take = {model: "times", set: {align_text: "Hello, again."}, lines: []};
+  const words = [{word: "Hello", start: 0.32, end: 0.8}, {word: "again", start: 0.8, end: 0.8}];
+  hear(take, {type: "transcript.text.done", text: "Hello, again.", words, segments: [{start: 0.32, end: 0.8, text: "Hello, again."}]});
+  assert.equal(FILES.srt(take), "1\n00:00:00,320 --> 00:00:00,800\nHello\n\n2\n00:00:00,800 --> 00:00:01,000\nagain\n");
+  assert.equal(FILES.txt(take), "Hello, again.\n");
+  delete S.manifests.times;
 }
 
 reset();

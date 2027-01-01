@@ -223,6 +223,20 @@ const LanesTable& LanesTable::builtin() {
     add("nemotron-3.5-asr-streaming", "nvidia", "nemotron-asr-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
     add("nemotron-3.5-asr-streaming", "amd", "nemotron-asr-ggml-rocm", "X", "fp32", "");
 #endif
+#if defined(MM_HAVE_MODEL_CHATTERBOX)
+    add("chatterbox", "cpu-x86_64", "chatterbox-ggml-cpu", "X", "fp32", "");
+    add("chatterbox", "nvidia", "chatterbox-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
+    add("chatterbox", "amd", "chatterbox-ggml-rocm", "X", "fp32", "");
+    add("chatterbox", "metal", "chatterbox-ggml-metal", "X", "fp32", "");
+    add("chatterbox", "cpu-arm64", "chatterbox-ggml-cpu", "X", "fp32", "");
+    add("chatterbox", "android-arm64", "chatterbox-ggml-cpu", "X", "fp32", "");
+    add("chatterbox-multilingual", "cpu-x86_64", "chatterbox-ggml-cpu", "X", "fp32", "");
+    add("chatterbox-multilingual", "nvidia", "chatterbox-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
+    add("chatterbox-multilingual", "amd", "chatterbox-ggml-rocm", "X", "fp32", "");
+    add("chatterbox-multilingual", "metal", "chatterbox-ggml-metal", "X", "fp32", "");
+    add("chatterbox-multilingual", "cpu-arm64", "chatterbox-ggml-cpu", "X", "fp32", "");
+    add("chatterbox-multilingual", "android-arm64", "chatterbox-ggml-cpu", "X", "fp32", "");
+#endif
 #if defined(MM_HAVE_MODEL_MOONSHINE_ASR)
     add("moonshine-streaming-tiny", "cpu-x86_64", "moonshine-asr-ggml-cpu", "X", "fp32", "");
     add("moonshine-streaming-tiny", "nvidia", "moonshine-asr-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
@@ -242,6 +256,12 @@ const LanesTable& LanesTable::builtin() {
     add("moonshine-streaming-medium", "metal", "moonshine-asr-ggml-metal", "X", "fp32", "");
     add("moonshine-streaming-medium", "cpu-arm64", "moonshine-asr-ggml-cpu", "X", "fp32", "");
     add("moonshine-streaming-medium", "android-arm64", "moonshine-asr-ggml-cpu", "X", "fp32", "");
+#endif
+#if defined(MM_HAVE_MODEL_QWEN3_ALIGNER)
+    for (const char* lane : {"cpu-x86_64", "cpu-arm64", "android-arm64"}) add("qwen3-forced-aligner", lane, "qwen3-aligner-ggml-cpu", "X", "fp32", "");
+    add("qwen3-forced-aligner", "metal", "qwen3-aligner-ggml-metal", "X", "fp32", "");
+    add("qwen3-forced-aligner", "nvidia", "qwen3-aligner-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
+    add("qwen3-forced-aligner", "amd", "qwen3-aligner-ggml-rocm", "X", "fp32", "");
 #endif
 #if defined(MM_HAVE_MODEL_WESPEAKER)
     add("wespeaker-resnet34-lm", "cpu-arm64", "wespeaker-cpu", "X", "fp32", "");

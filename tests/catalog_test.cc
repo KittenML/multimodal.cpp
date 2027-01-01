@@ -175,6 +175,7 @@ int main(int argc, char** argv) {
             "show should list the local weights option for Whisper Turbo and Kokoro");
     for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization" &&
+               model->id != "qwen3-forced-aligner" &&
                model->id != "pyannote-community-1") ==
                   model->params.contains("vad"),
               model->id + " has the wrong answer to vad");

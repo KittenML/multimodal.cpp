@@ -123,15 +123,11 @@ if(MM_SERVER_WITH_MINIMAX_H3_IMAGE OR MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_
   target_sources(mm_server_host PRIVATE "${media_root}/qwen_image_21_preprocess.cc")
 endif()
 if(MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_WITH_FLUX_IMAGE_3)
-  target_sources(mm_server_host PRIVATE "${media_root}/qwen_image_21.cc" "${media_root}/cpu_gemm.cc" "${media_root}/qwen3_vl_text.cc")
+  target_sources(mm_server_host PRIVATE "${media_root}/qwen_image_21.cc" "${media_root}/qwen3_vl_text.cc")
 endif()
-if(MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_WITH_FLUX_IMAGE_3 OR MM_SERVER_WITH_WAN)  # they build cpu_gemm.cc
-  # clang's __builtin_cpu_supports reads symbols from compiler-rt, which the Windows linker does not add by itself.
-  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
-    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:--print-libgcc-file-name /clang:--rtlib=compiler-rt
-      OUTPUT_VARIABLE compiler_rt OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-    target_link_libraries(mm_server_host PUBLIC "${compiler_rt}")
-  endif()
+if(MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_WITH_FLUX_IMAGE_3 OR MM_SERVER_WITH_WAN)  # they use cpu_gemm.cc
+  include("${media_root}/cpu_gemm.cmake")
+  target_link_libraries(mm_server_host PUBLIC mm_cpu_gemm)
 endif()
 if(MM_SERVER_WITH_QWEN_IMAGE_21)
   target_sources(mm_server_host PRIVATE src/backend_qwen_image_21.cc
@@ -142,7 +138,7 @@ endif()
 if(MM_SERVER_WITH_WAN)
   find_package(ICU REQUIRED COMPONENTS i18n uc)  # NFC for the umT5 tokenizer
   target_sources(mm_server_host PRIVATE src/backend_wan.cc "${media_root}/wan.cc" "${media_root}/wan_text.cc"
-    "${media_root}/wan_vae.cc" "${media_root}/cpu_gemm.cc")
+    "${media_root}/wan_vae.cc")
   target_link_libraries(mm_server_host PUBLIC PkgConfig::MM_EDGE_WAN_CODEC ICU::i18n ICU::uc)
   if(ANDROID)  # as below: the static common library needs the data archive after it
     find_package(ICU REQUIRED COMPONENTS data)
