@@ -137,6 +137,10 @@ if(MM_SERVER_WITH_QWEN_IMAGE_21)
   target_sources(mm_server_host PRIVATE src/backend_qwen_image_21.cc
     "${media_root}/qwen_image_21_checkpoint.cc" "${media_root}/qwen_image_21_pipeline.cc"
     "${media_root}/qwen_image_21_vae.cc")
+  # Qwen Image Edit 2511 ships with the same option: it shares the tokenizer and the picture resizer.
+  target_sources(mm_server_host PRIVATE src/backend_qwen_image_edit.cc "${media_root}/qwen_image_edit.cc"
+    "${media_root}/qwen_image_edit_text.cc" "${media_root}/qwen_image_edit_transformer.cc"
+    "${media_root}/qwen_image_edit_vae.cc")
   target_compile_definitions(mm_server_host PRIVATE MM_QWEN_IMAGE_21=1)
 endif()
 if(MM_SERVER_WITH_WAN)
