@@ -7,6 +7,7 @@ from email.parser import BytesParser
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
+import inspect
 import json
 import os
 from pathlib import Path
@@ -1157,10 +1158,26 @@ if __name__ == "__main__":
         print('{"event":"ready"}', flush=True)
         server.serve_forever()
     else:
+        # CTest captures these flushed milestones even if it terminates this process.
+        sys.stdout.reconfigure(line_buffering=True)
+        original_run = subprocess.run
+
+        def logged_run(*args, **kwargs):
+            caller = inspect.currentframe().f_back
+            if caller.f_code.co_name == "cli":
+                caller = caller.f_back
+            print(f"starting routes subprocess at line {caller.f_lineno}", file=sys.stderr, flush=True)
+            return original_run(*args, **kwargs)
+
+        subprocess.run = logged_run
         with tempfile.TemporaryDirectory(prefix="multimodal-cli-routes-") as temp:
             executable = str(Path(sys.argv[1]).resolve())
             root = Path(temp).resolve()  # macOS's temporary folder is a link
+            print("starting routes")
             test(executable, root)
+            print("starting split upload")
             test_split_upload(executable, root)
+            print("starting MCP")
             test_mcp(executable, root)
+            print("starting installed package")
             test_installed(executable, root, *sys.argv[2:])

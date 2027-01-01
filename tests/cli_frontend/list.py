@@ -71,6 +71,7 @@ def check_cards(executable, catalog, env, temp):
     env.pop("CUDA_VISIBLE_DEVICES", None)
 
     def run(*args, timeout=30):
+        print(f"starting package=linux-x64-{backend} command={' '.join(args)}", file=sys.stderr, flush=True)
         return subprocess.run([str(executable), *args], env=env, capture_output=True, text=True, timeout=timeout,
                               check=False)
 
@@ -81,6 +82,7 @@ def check_cards(executable, catalog, env, temp):
 
     name, script = TOOLS[backend]
     for cards in CARDS[f"linux-x64-{backend}"]:
+        print(f"checking {backend} cards {', '.join(cards)}", flush=True)
         env.update(stand_in(temp / "bin", name, f"#!{sys.executable}\nCARDS = {cards}\n{script}"),
                    MULTIMODAL_TEST_CUDA_ORDER=",".join(f"GPU-{slot}" for slot in range(len(cards))))  # as the driver
         fits = [card in NEW_ENOUGH for card in cards]
@@ -171,6 +173,8 @@ def main(executable, catalog):
             )
 
             def run(*args):
+                # Arguments here are fixture commands and selectors, never environment or child output.
+                print(f"starting package={package} command={' '.join(args)}", file=sys.stderr, flush=True)
                 return subprocess.run([str(executable), *args], env=env, capture_output=True, text=True,
                                       encoding="utf-8", timeout=30, check=False)
 
@@ -199,7 +203,7 @@ def main(executable, catalog):
                 if (status != "other platforms") != (taken is not None):
                     wrong.append(f"{package}: {model} is listed '{status}', "
                                  + (f"and pull accepts {taken}" if taken else "and pull refuses it"))
-            print(f"checked {package}: {len(statuses[package])} models")
+            print(f"checked {package}: {len(statuses[package])} models", flush=True)
             # The stand-ins are scripts, and a real Radeon would answer in place of rocminfo.
             if os.name != "nt" and (package == "linux-x64-cuda" or (
                     package == "linux-x64-rocm" and sys.platform == "linux" and not Path("/dev/kfd").exists())):
