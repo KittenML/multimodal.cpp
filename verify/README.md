@@ -23,6 +23,7 @@ plus Kokoro (which makes the test recordings) and Whisper Turbo (which listens t
 | task | the check | how strong |
 |---|---|---|
 | transcription | writes the words that were spoken (at most 15% wrong) | good |
+| forced alignment | every word is timed, in order, near where an even reading would say it | basic |
 | speech, voice cloning | Whisper hears the given sentence in it (at most 25% wrong), and its length is sensible | good |
 | sound classification | names speech as speech | basic |
 | speaker embeddings | the same voice scores closer than a different voice | basic |

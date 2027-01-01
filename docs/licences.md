@@ -20,6 +20,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Cohere Transcribe 2.0 Nano | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0) | Open download |
 | Nemotron 3.5 ASR | [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/tree/ea30d66debe3740a08b573244286791d423d6b3e) | Open download |
 | Moonshine Streaming | [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny/tree/f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a) | Open download |
+| Qwen3-ForcedAligner 0.6B | [Apache-2.0](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B/tree/c7cbfc2048c462b0d63a45797104fc9db3ad62b7) | Open download. The files include the Korean word list of [qwen-asr](https://github.com/QwenLM/Qwen3-ASR) (Apache-2.0) and the Japanese word splitter of [nagisa](https://github.com/taishi-i/nagisa) ([MIT](https://github.com/taishi-i/nagisa/blob/master/LICENSE.txt), Copyright 2018 taishi-i). |
 | Nemotron 3 Diarization | [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba) | Open download |
 | Whisper large-v3-turbo | [MIT](https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9) | Open download |
 | Whisper base, small and large-v3 | [Apache-2.0](https://huggingface.co/openai/whisper-large-v3/tree/06f233fe06e710322aca913c1bc4249a0d71fce1) | Open download |

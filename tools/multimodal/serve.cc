@@ -2217,7 +2217,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     }
     const bool speech = path == "/v1/audio/speech" || path == "/v1/audio/speech/stream";
     const bool asr = path == "/v1/audio/transcriptions" || path == "/v1/audio/translations" ||
-                     path == "/v1/audio/transcriptions/stream" || path == "/v1/realtime";
+                     path == "/v1/audio/alignments" || path == "/v1/audio/transcriptions/stream" || path == "/v1/realtime";
     const bool image = path == "/v1/images/generations" || path == "/v1/images/edits";
     const bool upscale = path == "/v1/images/upscale" || path == "/v1/videos/upscale";
     if ((speech && model.kind != "speech") || (asr && model.kind != "transcription") ||
@@ -3895,8 +3895,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                     "invalid_request");
     }
     // A server that anyone on the network can use keeps the smaller limit, because an upload is held in memory.
-    const bool recording = local_only && (req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations" ||
-                                          req.path == "/v1/videos/upscale");
+    const bool uploads = req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations" || req.path == "/v1/audio/alignments";
+    const bool recording = local_only && (uploads || req.path == "/v1/videos/upscale");
     const auto limit = (recording ? max_recording_mb : max_request_mb) << 20;
     if (lengths && req.get_header_value_u64("Content-Length", limit + 1) > limit) {
       return reject(413, "request body exceeds " + std::to_string(limit >> 20) + " MiB",
@@ -3911,8 +3911,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                     "retry without the Range header", "range_not_supported");
     }
     if (req.method == "POST") {
-      const bool multipart = req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations" ||
-                             req.path == "/v1/audio/voices";
+      const bool multipart = uploads || req.path == "/v1/audio/voices";
       auto type = req.get_header_value("Content-Type");
       if (const auto semicolon = type.find(';'); semicolon != type.npos) type.resize(semicolon);
       type.resize(type.find_last_not_of(" \t") + 1);
@@ -4828,7 +4827,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     });
   });
   server.Get(R"(/v1/(realtime|audio/(speech|transcriptions)/stream))", route);
-  server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations)|images/(generations|edits|upscale)|clips|videos|videos/upscale))", route);
+  server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations|alignments)|images/(generations|edits|upscale)|clips|videos|videos/upscale))", route);
 
   interrupted.clear(std::memory_order_relaxed);
   std::signal(SIGINT, on_signal);

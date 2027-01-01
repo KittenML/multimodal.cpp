@@ -152,6 +152,7 @@ jobs:
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
           models='stub;cohere_asr;moonshine_asr;ast_audioset;nemotron_asr;wespeaker;nemotron_diar;pyannote;zonos3;pokka_mini;tinyasr;voxcpm2'
+          if [[ $RUNNER_OS == Linux ]]; then models+=';qwen3_aligner'; fi
           # The Qwen3-TTS sampler with its patch, for mm_ggml_qwen_tts_sampler_test.
           git init -q build/qwentts
           git -C build/qwentts fetch --depth 1 https://github.com/ServeurpersoCom/qwentts.cpp.git 2edb35f87b709a070b2d5379f77e5c52a1daa585
@@ -170,7 +171,7 @@ jobs:
             config=(-C Release)
             export PATH="$PWD/build/ggml-sdk/bin:$PATH"
           fi
-          ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|mm_moonshine|mm_kitten_text_numbers|wespeaker|mm_pyannote|mm_sha256|mm_nemotron_diar_attention|multimodal_log_lines|tinyasr_self_test' --no-tests=error --output-on-failure
+          ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast|mm_ggml|mm_moonshine|mm_kitten_text_numbers|wespeaker|mm_pyannote|mm_sha256|mm_nemotron_diar_attention|multimodal_log_lines|tinyasr_self_test|mm_cpu_gemm|qwen3_aligner' --no-tests=error --output-on-failure
           # No other job runs the server on a Mac, where Apple's C++ library reads the log of a runner.
           if [[ $RUNNER_OS == macOS ]]; then
             ctest --test-dir build/cohere -R '^mm_serve_(routing|port_taken|ready_signs)$' --no-tests=error --output-on-failure

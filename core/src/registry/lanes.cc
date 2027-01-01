@@ -243,6 +243,12 @@ const LanesTable& LanesTable::builtin() {
     add("moonshine-streaming-medium", "cpu-arm64", "moonshine-asr-ggml-cpu", "X", "fp32", "");
     add("moonshine-streaming-medium", "android-arm64", "moonshine-asr-ggml-cpu", "X", "fp32", "");
 #endif
+#if defined(MM_HAVE_MODEL_QWEN3_ALIGNER)
+    for (const char* lane : {"cpu-x86_64", "cpu-arm64", "android-arm64"}) add("qwen3-forced-aligner", lane, "qwen3-aligner-ggml-cpu", "X", "fp32", "");
+    add("qwen3-forced-aligner", "metal", "qwen3-aligner-ggml-metal", "X", "fp32", "");
+    add("qwen3-forced-aligner", "nvidia", "qwen3-aligner-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
+    add("qwen3-forced-aligner", "amd", "qwen3-aligner-ggml-rocm", "X", "fp32", "");
+#endif
 #if defined(MM_HAVE_MODEL_WESPEAKER)
     add("wespeaker-resnet34-lm", "cpu-arm64", "wespeaker-cpu", "X", "fp32", "");
     add("wespeaker-resnet34-lm", "metal", "wespeaker-ggml-metal", "X", "fp32", "");

@@ -259,10 +259,12 @@ def check_manifests(manifests, checksums, runners_path):
             # ZONOS3 drops passages of a long text that it is given whole, so the server gives it the text in parts.
             if model == "zonos3-mini" and precision.get("server_config", {}).get("max_chunk_chars") != 300:
                 raise ValueError(f"{model}:{tag}: long texts need max_chunk_chars 300")
-            # More CPU seats hold more requests in memory; measured on x86-64 servers, not on a phone or other CPU.
-            if "cpu_max_inflight" in precision.get("server_config", {}) and cpu_platforms != ["linux-x86_64"]:
-                raise ValueError(f"{model}:{tag}: cpu_max_inflight was measured on linux-x86_64 only; "
-                                 "measure latency and memory on the other CPU platforms first")
+            # More CPU seats hold more requests in memory, so every CPU that offers them needs a measured figure.
+            if "cpu_max_inflight" in precision.get("server_config", {}) and not (
+                    cpu_platforms and all(precision.get("cpu_memory_by_platform", {}).get(platform, {}).get(
+                        "memory_gb_source") == "measured" for platform in cpu_platforms)):
+                raise ValueError(f"{model}:{tag}: cpu_max_inflight needs latency and memory measured on every "
+                                 "CPU platform it lists, in cpu_memory_by_platform")
             for backend, peak in precision.get("memory_by_backend", {}).items():
                 if backend.removesuffix("-windows") not in precision["backends"]:
                     raise ValueError(f"{model}:{tag}: memory peak for unavailable backend {backend}")

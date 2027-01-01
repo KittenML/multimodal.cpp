@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, labelsLive, labelsWhen, letters, manifest, measure, meterOf, missing, note, onCard, params, path, placed, play, precisionOf, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, speakerProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, curl, current, decode, diarizerKey, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, inCloud, isCold, keep, keyOf, labelsLive, labelsWhen, letters, manifest, measure, meterOf, missing, note, onCard, onlyTimes, params, path, placed, play, precisionOf, problem, quote, ready, records, replyOf, said, select, sentDevice, soundOf, settingsProblem, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {cloudFetch} from "./cloud.js";
 import {t} from "./i18n.js";
 import {listed, star} from "./library.js";
@@ -121,7 +121,8 @@ function hear(take, event) {
   else if (event.transcripts) { take.lines = scores(event.transcripts, take.compared); take.text = take.lines.map(transcriptLine).join("\n"); return true; }
   else if (event.type === "transcript.text.done") {
     const language = event.language || event.effective?.detected_language;
-    Object.assign(take, {text: event.text.trim(), lines: lines(event, take.set.diarizer), ...language && {language}});
+    const byWord = onlyTimes(S.manifests[take.model]);
+    Object.assign(take, {text: event.text.trim(), lines: lines(event, take.set.diarizer, byWord), ...byWord && {byWord}, ...language && {language}});
     return true;
   }
   const draft = $("#draft");
@@ -155,7 +156,12 @@ function turnsSoFar({type, start, end, speaker}) {
 // How alike the first recording and each of the others are
 const scores = (transcripts, files) => transcripts.slice(1).map(({similarity}, i) => ({speaker: `${files[0].name} · ${files[i + 1].name}`, text: similarity.toFixed(3)}));
 // Lines with their times. A line is cut into its words only where every word is found in it, so that no text is lost.
-function lines({text, segments = [], words = []}, diarizer) {
+function lines({text, segments = [], words = []}, diarizer, byWord) {
+  // A given text is timed word by word: each word is a line, with its own time and its own subtitle, as the API writes it.
+  if (byWord && words.length) return words.map(({word, start, end}, i) => {
+    const after = words[i + 1]?.start; // a word that ends where it starts would never show
+    return {start, end: end > start ? end : after > start ? Math.min(start + .2, after) : start + .2, text: word.trim()};
+  });
   let next = 0;
   const all = segments.map((segment, i) => {
     const line = {start: segment.start, end: segment.end, text: segment.text.trim()}, until = segments[i + 1]?.start ?? Infinity, cuts = [];
@@ -274,7 +280,7 @@ async function useFile(file, mic, there) {
   const at = S.transcription;
   if (at.job) return note(t("Stop the other recording first, or wait for it."));
   if (!ready(at.model, there)) { S.files = Object.assign([file, ...more.splice(0)], {cloud: there}); at.problem = null; away = false; return drawBox(); } // they start by themselves after the download
-  const labels = !there && speakerProblem(S.manifests[at.model]);
+  const labels = !there && settingsProblem(S.manifests[at.model]);
   if (labels) { more = []; S.files = []; at.problem = labels; select(undefined, "transcription"); drawBox(); return null; }
   const take = begin(file.name, "Transcribing", there), {signal} = at.job.stop;
   if (mic) fromMicrophone(take, S.manifests[at.model]);
@@ -453,7 +459,7 @@ export function cancelOpening() {
 export async function record() {
   const at = S.transcription, model = at.model, there = inCloud(model), early = [];
   if (at.job || at.opening || micOpen()) return;
-  const labels = !there && speakerProblem(S.manifests[at.model]);
+  const labels = !there && settingsProblem(S.manifests[at.model]);
   if (labels) { at.problem = labels; return drawDock(); }
   let close, stop, heard = data => early.push(data);
   const stopped = new Promise(done => { stop = done; });
@@ -473,7 +479,7 @@ export async function record() {
   if (signal.aborted) return;
   at.opening = null;
   if (!close || !wanted()) { close?.(); return drawBox(); }
-  const m = S.manifests[at.model], currentLabels = !there && speakerProblem(m);
+  const m = S.manifests[at.model], currentLabels = !there && settingsProblem(m);
   if (currentLabels) { close(); at.problem = currentLabels; return drawBox(); }
   const take = fromMicrophone(begin("Recording", "Listening", there), m), {job} = at, parts = [], meter = meterOf(RATE), session = live(m, take) ? listen(take, m) : null;
   job.stop = {abort: stop};
@@ -520,7 +526,7 @@ export async function record() {
 
 // What is on the screen
 export function drawRecorder(m, loading) {
-  const reason = !inCloud(m.id) && speakerProblem(m);
+  const reason = !inCloud(m.id) && settingsProblem(m);
   const {job, opening} = S.transcription, busy = job?.doing === "Listening", {available, needs_conversion} = precisionOf(m.id);
   // The button is cached by its markup, so a device change must be part of that render.
   const switching = S.deviceChange?.id === m.id, enabled = !job && !loading && !reason && !switching && ready(m.id);
@@ -757,7 +763,7 @@ function paperHeading(take, timed, edit) {
   if (timed) info.push(take.lines.length === 1 ? t("1 segment") : t("{0} segments", take.lines.length));
   if (speakers.size) info.push(noMoreNames(take, speakers) || (speakers.size === 1 ? t("1 speaker") : t("{0} speakers", speakers.size)));
   const tools = !take.done ? `<button type="button" id="copy-draft" class="chip" disabled>${icon("copy")}${t("Copy draft")}</button>`
-    : timed && !edit && !take.failed ? `<div class="paper-view" role="group" aria-label="${esc(t("Transcript view"))}">
+    : timed && !edit && !take.failed && !take.byWord ? `<div class="paper-view" role="group" aria-label="${esc(t("Transcript view"))}">
         <button type="button" aria-pressed="${!reading}" data-reading="false">${t("Timeline")}</button>
         <button type="button" aria-pressed="${reading}" data-reading="true">${t("Text")}</button></div>` : "";
   const clear = take.done && !edit ? `<button type="button" class="chip" id="clear-transcript" data-tool="clear-transcript" aria-label="${esc(t("Clear transcript from view"))}" title="${esc(t("Clear this view and keep the transcript in history"))}" ${S.transcription.job || S.transcription.opening ? "disabled" : ""}>${t("Clear")}</button>` : "";
@@ -861,7 +867,7 @@ export const FILES = {
   // Who spoke when, as `multimodal run ... -o x.rttm` writes it. A speaker model's lines are the names themselves.
   rttm: take => take.lines.filter(line => line.speaker || !take.set?.diarizer).map(line =>
     `SPEAKER ${oneWord(take.mic ? "recording" : take.voice.replace(/\.[^.]*$/, "")) || "audio"} 1 ${line.start.toFixed(3)} ${(line.end - line.start).toFixed(3)} <NA> <NA> ${oneWord(line.speaker || line.text)} <NA> <NA>\n`).join(""),
-  txt: take => take.lines.map(transcriptLine).join("\n") + "\n",
+  txt: take => (take.byWord ? take.text : take.lines.map(transcriptLine).join("\n")) + "\n", // the given text, with its punctuation
   markers: take => take.lines.map(line => transcriptLine({...line, text: line.enrich_text || line.text})).join("\n") + "\n",
   srt: take => take.lines.map((line, i) => `${i + 1}\n${stamp(line.start, ",")} --> ${stamp(line.end, ",")}\n${transcriptLine(line)}\n`).join("\n"),
   vtt: take => "WEBVTT\n\n" + take.lines.map(line => `${stamp(line.start, ".")} --> ${stamp(line.end, ".")}\n${transcriptLine(line).replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n`).join("\n"),

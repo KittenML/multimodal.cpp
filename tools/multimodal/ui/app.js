@@ -234,8 +234,8 @@ function fitting(m) {
 }
 const load = p => p.download_bytes ? t("Download {0}", size(p.missing_bytes || p.download_bytes)) : t("Download");
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
-// Sounds and voices, not words, and a picture model that takes no words: never a screen's default or suggestion.
-const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "pyannote-community-1", "wespeaker-resnet34-lm", "birefnet-lite"];
+// Sounds and voices, not words, words that are already known, and a picture model that takes no words: never a screen's default or suggestion.
+const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "pyannote-community-1", "wespeaker-resnet34-lm", "qwen3-forced-aligner", "birefnet-lite"];
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
@@ -602,7 +602,7 @@ const hasVoice = (m, voice) => presetVoices(m).includes(voice) || blends(m) && p
 // Some models name no default voice: the first one is chosen, and its card shows it.
 // Transcripts have times, so that they can play in step with their sound: for every word where the model gives them freely.
 const value = (m, name) => (name === "voice" && m.params.voice?.values && !refRole(m) && !hasVoice(m, S.values[m.id]?.voice)
-  ? undefined : chosen(m, name)) ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : usual(m, name)) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
+  ? undefined : chosen(m, name)) ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default && m.params[name].values.includes("segment") ? "segment" : m.params[name].values[0] : usual(m, name)) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
 // Settings that have one possible value, that another setting covers, or that belong to a video to change, which has them beside it.
 const fixed = p => p.type === "array" && !["sigmas", "boxes"].includes(p.server) || p.type === "size" || p.status === "planned" || p.min != null && p.min === p.max || Boolean(p.server?.startsWith("retake_"));
 const isRefText = param => param.server === "reference_text";
@@ -642,7 +642,10 @@ export function diarizerKey(m, id, device) {
   const tag = diarizers(m, device).filter(model => model.id === id).map(downloaded)[0];
   return tag ? `${id}:${tag}` : id;
 }
-export function speakerProblem(m) {
+// A model that only times the words of a given text cannot run without one.
+export const onlyTimes = m => Boolean(m?.features?.alignment && !m.features.transcription);
+export function settingsProblem(m) {
+  if (onlyTimes(m) && !String(value(m, "align_text")).trim()) return {message: t("This model needs the words of the recording."), hint: t("Paste them under Align text in Settings.")};
   if (!m.params.diarizer) return;
   const id = value(m, "diarizer");
   if (!id) return;
@@ -703,6 +706,7 @@ function fieldInput(m, name) {
   }
   if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? p.step ?? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="${name === "seed" && m.id !== "kokoro" ? t("A new one every time") : t("Automatic")}"></label>`;
   if (name === "boxes") return boxList(m);
+  if (name === "align_text") return `<label>${esc(label(name))}<textarea ${at} rows="4" dir="auto" placeholder="${esc(onlyTimes(m) ? t("The words of the recording (required)") : t("Optional"))}">${esc(v)}</textarea></label>`;
   if (name === "sigmas") return `<label>${t("Noise levels")}<input type="text" ${at} value="${esc(v)}" placeholder="${t("Automatic")}" dir="ltr" aria-describedby="sigmas-help"></label><p class="dim" id="sigmas-help">${t("For example {0}. Their count replaces Steps.", ltr("1, 0.6, 0.2"))}</p>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(t(p.placeholder ?? (name !== "language" ? "Optional" : "Automatic")))}"></label>`;
 }
@@ -764,7 +768,7 @@ function params(m, all) {
     if (!usesSetting(m, name) || ["sigmas", "boxes"].includes(name) && inCloud(m.id) && !cloudTakes(m, name)) continue; // Cloud goes by Steps
     if (m.kind in PICTURES && needs(m, name) || name === "language" && speaks(m, value(m, "voice"))) continue;
     const v = isRefText(p) ? S.ref && S.refText : value(m, name);
-    if (v === "" || v == null || v === false && !p.default || (!all && v === p.default)) continue;
+    if (v === "" || v == null || v === false && !p.default || (!all && v === p.default && !(name === "timestamps" && v === "word"))) continue; // without word times asked for, the reply has none
     out[name] = p.type === "int" || p.type === "float" ? Number(v) : v;
   }
   if (out.boxes && !(out.boxes = sentBoxes(out.boxes)).length) delete out.boxes;
@@ -3199,9 +3203,11 @@ document.addEventListener("input", ({target: el}) => {
       }
     }
     const m = S.manifests[S.model], quiet = m && leavesOutSilence(m), other = otherSide[name];
+    const unworded = name === "align_text" && m && !String(value(m, name)).trim();
     if (S.values[S.model]?.[other]) S.values[S.model][other] = value(m, other); // what its field shows, or a size kept for other hardware holds this side back too
     (S.values[S.model] ??= {})[name] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
     if (S.kind === "speech") $("#speech-reset").disabled = false;
+    if (name === "align_text" && m && unworded !== !String(value(m, name)).trim()) { S.problem = null; drawDock(); } // the microphone waits for words
     showNeeds(S.manifests[S.model]);
     const shown = $("output", el.parentNode);
     if (shown) shown.textContent = el.value;

@@ -767,6 +767,9 @@ def routing(router):
     transcribed = expect_ok(router.request(ASR, multipart, "multipart/form-data; boundary=serve-test"))
     assert transcribed["route"] == ASR and transcribed["multipart"], transcribed
     assert RUNNERS["whisper"] in transcribed["contents"] and "RIFF\x00sample" in transcribed["contents"], transcribed
+    alignment = multipart.replace(b"--serve-test--", b'--serve-test\r\nContent-Disposition: form-data; name="text"\r\n\r\nsaid words\r\n--serve-test--')
+    aligned = expect_ok(router.request("/v1/audio/alignments", alignment, "multipart/form-data; boundary=serve-test"))
+    assert aligned["route"] == "/v1/audio/alignments" and "said words" in aligned["contents"], aligned
     # A recording may be larger than any other request.
     large = expect_ok(router.request(ASR, multipart.replace(b"sample\r\n", b"sample" * 5_000_000 + b"\r\n"), "multipart/form-data; boundary=serve-test"))
     assert len(large["contents"]) > 30_000_000, len(large["contents"])
