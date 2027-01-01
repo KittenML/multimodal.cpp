@@ -204,6 +204,8 @@ const translations = {
   "Download that model again first.": ["Primero vuelve a descargar ese modelo.", "请先重新下载该模型。", "أعد تنزيل هذا النموذج أولًا."],
   "Download {0}": ["Descargar {0}", "下载 {0}", "تنزيل {0}"],
   "Download {0} from Models first.": ["Descarga primero {0} en Modelos.", "请先在“模型”中下载 {0}。", "نزّل {0} أولًا من النماذج."],
+  "This setting needs a download of {0}.": ["Este ajuste necesita una descarga de {0}.", "此设置需要下载 {0}。", "يتطلّب هذا الإعداد تنزيل {0}."],
+  "extra files": ["archivos adicionales", "附加文件", "ملفات إضافية"],
   "Downloaded in part: {0}": ["Descarga parcial: {0}", "已下载部分内容：{0}", "تم تنزيل جزء بحجم {0}"],
   "Downloading": ["Descargando", "下载中", "جارٍ التنزيل"],
   "Drag across the picture to place a thing, then say what it is.": ["Arrastra sobre la imagen para situar un elemento y escribe qué es.", "在图片上拖动以放置物体，然后写明它是什么。", "اسحب على الصورة لتحديد موضع عنصر، ثم اكتب ما هو."],

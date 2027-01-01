@@ -17,6 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
+import urllib.request
 
 
 def main(executable, retries):
@@ -27,6 +28,14 @@ def main(executable, retries):
     asset = "layout-version.txt"
     payload = b"Multimodal.cpp weights layout 2: one folder per model.\n"
     assert hashlib.sha256(payload).hexdigest() == release["sha256"][asset]
+
+    # A second pinned file with known content, for a model's extra file.
+    extra = "Z-Image-Turbo-GGUF/LICENSE.md"
+    extra_payload = (root / "models/kitten_tts/kt2n/licenses/Apache-2.0.txt").read_bytes()
+    assert hashlib.sha256(extra_payload).hexdigest() == release["sha256"][extra]
+    second = "VieNeu-TTS-v3-Turbo-GGUF/LICENSE"  # the same text, pinned under another name
+    third = "VieNeu-TTS-v3-Turbo-GGUF/licenses/SEA-G2P/LICENSE"
+    assert release["sha256"][second] == release["sha256"][extra] == release["sha256"][third]
 
     seen = []
     mode = "resume"
@@ -144,7 +153,9 @@ def main(executable, retries):
             if mode == "hold" and not release_held.is_set():
                 held.set()
                 release_held.wait(20)
-            if self.path != resolve or mode == "missing":
+            if self.path.endswith(("/" + extra, "/" + second, "/" + third)) and mode == "public":  # it can be pinned at its own revision
+                status, body = 200, extra_payload
+            elif self.path != resolve or mode == "missing":
                 status = 404
             elif mode == "gate header":
                 status, error_code = 403, "GatedRepo"
@@ -218,6 +229,18 @@ def main(executable, retries):
         manifest["precisions"] = {"q8_0": dict(small, files=["layout-map.json"], aliases=[])}
         encoders = {"full": {"file": "layout-map.json", "memory_gb": 1}, "small": {"file": asset, "memory_gb": 1}}
         (catalog / "fixture-encoder.json").write_text(json.dumps(dict(manifest, text_encoders=encoders)), encoding="utf-8")
+        # A file that only the setting paragraphs=true needs, one for notes=true, and one of the precision's own for
+        # two values of pack.
+        manifest["id"] = "fixture-extra"
+        manifest["precisions"] = {"q8_0": dict(small, files=[asset], aliases=[])}
+        own = {"q8_0": dict(manifest["precisions"]["q8_0"], extra_files={third: {"pack": ["de", "fr"]}})}
+        own["f16"] = dict(own["q8_0"], default_on=[])  # a second precision that lists the same file
+        params = dict(manifest.get("params", {}), paragraphs=dict(type="bool", default=False),
+                      notes=dict(type="bool", default=False), pack=dict(type="string", default=""))
+        (catalog / "fixture-extra.json").write_text(
+            json.dumps(dict(manifest, params=params, precisions=own,
+                            extra_files={extra: {"paragraphs": True}, second: {"notes": True}})),
+            encoding="utf-8")
         gated_model = json.loads(
             (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
         )
@@ -241,6 +264,129 @@ def main(executable, retries):
             )
             assert result.returncode == code, (args, result.returncode, result.stderr)
             return result
+
+        def cli_at(environment, *args, code=0):
+            result = subprocess.run([executable, *args], env=environment, capture_output=True, text=True, timeout=28)
+            assert result.returncode == code, (args, result.returncode, result.stderr)
+            return result
+
+        def check_extras(server):
+            fresh = {**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "extras-cache")}
+            files = Path(fresh["MULTIMODAL_HOME"]) / "models" / repo / revision
+            run = lambda *args, code=0: cli_at(fresh, *args, code=code)
+
+            def asked(since):
+                return sorted({path.rsplit("/", 1)[-1] for path, _, _ in seen[since:]})
+
+            # The model's own download leaves the extra file out, and so does a request without the setting.
+            since = len(seen)
+            run("pull", "fixture-extra")
+            assert "runner 'qwen-tts' was not found" in run("run", "fixture-extra", "Hello", code=4).stderr
+            assert asked(since) == [asset] and not (files / extra).exists(), seen[since:]
+            # A run that may not download says what to pull.
+            with subprocess.Popen([executable, "run", "fixture-extra", "Hello", "--set", "paragraphs=true"],
+                                  env=dict(fresh, MULTIMODAL_MCP_CALL="1"),
+                                  stdin=subprocess.PIPE,  # its end would stop the run
+                                  stderr=subprocess.PIPE, text=True) as assistant:
+                assert assistant.wait(timeout=20) == 3
+                said = assistant.stderr.read()
+            assert "is incomplete\nhint: run: multimodal pull fixture-extra:q8_0 --set paragraphs=true" in said, said
+            assert asked(since) == [asset], seen[since:]
+            # The first request with the setting gets it, once.
+            for _ in range(2):
+                run("run", "fixture-extra", "Hello", "--set", "paragraphs=true", code=4)
+            assert (files / extra).read_bytes() == extra_payload
+            assert len([path for path, _, _ in seen[since:] if path.endswith(extra)]) == 1, seen[since:]
+            # Another setting gets its own file and leaves the first.
+            for setting in ("notes=true", "paragraphs=true"):
+                run("run", "fixture-extra", "Hello", "--set", setting, code=4)
+                assert (files / extra).exists() and (files / second).exists(), setting
+            assert len([path for path, _, _ in seen[since:] if path.endswith((extra, second))]) == 2, seen[since:]
+            run("rm", "fixture-extra")
+            assert not (files / asset).exists() and not (files / extra).exists() and not (files / second).exists()
+            # A pull with a setting gets what that setting needs and no more; either value of the list will do.
+            for setting in ("pack=fr", "pack=de"):
+                since = len(seen)
+                run("pull", "fixture-extra", "--set", setting)
+                assert (files / third).read_bytes() == extra_payload and not (files / extra).exists(), setting
+                assert asked(since) == (sorted([asset, "LICENSE"]) if setting == "pack=fr" else []), seen[since:]
+            run("rm", "fixture-extra")
+            assert not (files / third).exists()
+            # A file that two precisions list stays until both are removed.
+            for tag in ("q8_0", "f16"):
+                run("pull", f"fixture-extra:{tag}", "--set", "pack=de")
+            run("rm", "fixture-extra:q8_0")
+            assert (files / third).exists()
+            run("rm", "fixture-extra:f16")
+            assert not (files / third).exists() and not (files / asset).exists()
+            # Ahead of time, two at once: each file is downloaded once.
+            since = len(seen)
+            pulls = [subprocess.Popen([executable, "pull", "fixture-extra", "--extras"], env=fresh,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+            for pull in pulls:
+                _, error = pull.communicate(timeout=30)
+                assert pull.returncode == 0, error
+            assert asked(since) == sorted([asset, "LICENSE", "LICENSE.md"]) and len(seen) == since + 4, seen[since:]
+            run("rm", "fixture-extra")
+
+            # The same over HTTP: the listing says what is missing, and a download can ask for it.
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                port = free.getsockname()[1]
+            served = subprocess.Popen([executable, "serve", "--port", str(port), "--no-ui"], env=fresh,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            address = f"http://127.0.0.1:{port}"
+
+            def listed():
+                deadline = time.monotonic() + 20
+                while True:
+                    try:
+                        with urllib.request.urlopen(address + "/v1/models", timeout=5) as reply:
+                            return next(m for m in json.load(reply)["data"] if m["id"] == "fixture-extra")
+                    except OSError:
+                        assert time.monotonic() < deadline and served.poll() is None, "serve did not answer"
+                        time.sleep(0.05)
+
+            def post(body):
+                request = urllib.request.Request(address + "/v1/models/pull", json.dumps(body).encode(),
+                                                 {"Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=10) as reply:
+                    return json.load(reply)
+
+            try:
+                missing = [{"param": name, "value": True, "missing_bytes": len(extra_payload)}
+                           for name in ("notes", "paragraphs")]  # the files in their order
+                assert listed()["extras"] == missing, listed()
+                here = [dict(entry, missing_bytes=0) for entry in missing]
+                own = lambda: next(p for p in listed()["precisions"] if p["id"] == "q8_0")["extras"]
+                assert own() == [{"param": "pack", "value": ["de", "fr"], "missing_bytes": len(extra_payload)}], own()
+                since = len(seen)
+                for wrong in ({"pak": "de"}, {"pack": "es"}, {"paragraphs": "true"}):
+                    try:
+                        post({"model": "fixture-extra", "extras": wrong})
+                    except urllib.error.HTTPError as error:
+                        assert error.code == 400, (wrong, error.code)
+                    else:
+                        raise AssertionError(f"{wrong} was accepted")
+                assert not seen[since:], seen[since:]
+                reply = post({"model": "fixture-extra", "extras": {"pack": "de"}})
+                assert reply["model"] == 'fixture-extra:q8_0 --extras {"pack":"de"}', reply
+                deadline = time.monotonic() + 20
+                while own()[0]["missing_bytes"]:
+                    assert time.monotonic() < deadline, listed()
+                    time.sleep(0.05)
+                assert asked(since) == sorted([asset, "LICENSE"]) and listed()["extras"] == missing, seen[since:]
+                for body, wanted in (({"model": "fixture-extra"}, missing), ({"model": "fixture-extra", "extras": True}, here)):
+                    since = len(seen)
+                    post(body)
+                    deadline = time.monotonic() + 20
+                    while not listed()["pulled"] or listed()["extras"] != wanted:
+                        assert time.monotonic() < deadline, listed()
+                        time.sleep(0.05)
+                    assert asked(since) == ([] if "extras" not in body else ["LICENSE", "LICENSE.md"]), seen[since:]
+            finally:
+                served.terminate()
+                served.wait(timeout=10)
 
         def check_retries(server, partial):
             nonlocal mode
@@ -676,6 +822,8 @@ def main(executable, retries):
                     os.close(controller)
                     assert b"retrying " in shown and b"attempt 2/11 in 1 s" in shown, shown
                     dest.unlink()
+                mode = "public"
+                check_extras(server)
             finally:
                 server.shutdown()
                 thread.join()

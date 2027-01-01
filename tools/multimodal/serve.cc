@@ -507,6 +507,8 @@ class RunnerPool {
         options.phone = device.phone;
         options.files_dir = files_dir_;
         options.files = precision.files;
+        for (const auto& extra : extra_files(model, precision, json()))  // and what was downloaded for settings
+          if (fs::exists(files_dir_ / extra.file)) options.files.push_back(extra.file);
         // Without its client a load ends early only when another model waits for the memory: the next request is often for
         // the same model.
         options.cancelled = [&] {
@@ -986,6 +988,7 @@ class PullQueue {
     std::atomic<std::uint64_t> done{0};  // kept when a cancelled or failed pull is asked for again: it resumes there
     std::atomic<bool> cancel{false};
     std::atomic<bool> retrying{false};  // no connection: it is tried again until bytes arrive
+    json extras = false;  // also extra files: true for all of them, or the settings whose files
     const Model* model = nullptr;
     const Precision* precision = nullptr;
     json error;
@@ -996,17 +999,28 @@ class PullQueue {
       : files_dir_(std::move(files_dir)), encoder_(std::move(encoder)), worker_([this](StopToken stop) { work(stop); }) {}
 
   // A download's name: model:precision, and its text encoder when that is not the one this server uses.
-  std::string job_key(const Model& model, const Precision& precision) const {
+  std::string job_key(const Model& model, const Precision& precision, const json& extras = false) const {
     const auto& name = precision.text_encoder.empty() ? precision.default_encoder : precision.text_encoder;
     const bool has = std::find(model.text_encoders.begin(), model.text_encoders.end(), encoder_) != model.text_encoders.end();
     const bool usual = name.empty() || name == (has ? encoder_ : precision.default_encoder);
-    return model.id + ":" + precision.tag + (usual ? "" : "+" + name);
+    return model.id + ":" + precision.tag + (usual ? "" : "+" + name) + extras_suffix(extras);
   }
 
-  // Starts a download, or joins the one already waiting or running.
-  json start(const Model& model, const Precision& precision) {
-    const auto key = job_key(model, precision);
-    const auto total = download_size(precision.files);
+  static std::string extras_suffix(const json& extras) {
+    return extras.is_object() ? " --extras " + extras.dump() : extras == true ? " --extras" : "";
+  }
+
+  static std::vector<Extra> wanted_files(const Model& model, const Precision& precision, const json& extras) {
+    if (extras == false) return {};
+    return extra_files(model, precision, extras.is_object() ? extras : json());
+  }
+
+  // Starts a download, or joins the one already waiting or running. With extra files, which only some settings need, it
+  // is a download of its own.
+  json start(const Model& model, const Precision& precision, const json& extras) {
+    const auto key = job_key(model, precision, extras);
+    auto total = download_size(precision.files);
+    for (const auto& extra : wanted_files(model, precision, extras)) total += download_size({extra.file});
     std::lock_guard lock(mutex_);
     Job& job = jobs_[key];
     if (!waiting(key) && (key != running_ || job.cancel)) {
@@ -1015,6 +1029,7 @@ class PullQueue {
         job.total = total;
         job.model = &model;
         job.precision = &precision;
+        job.extras = extras;
         job.error = nullptr;
       }
       ++job.attempt;
@@ -1040,6 +1055,9 @@ class PullQueue {
     std::vector<std::string> keys{job_key(model, precision)};
     for (const auto& [name, other] : precision.other_encoders) keys.push_back(job_key(model, *other));
     std::lock_guard lock(mutex_);
+    for (const auto packs = keys.size(); const auto& [key, job] : jobs_)
+      for (size_t i = 0; i < packs; ++i)
+        if (key.starts_with(keys[i] + " --extras")) keys.push_back(key);
     for (const auto& key : keys)
       if (waiting(key) || key == running_)
         throw ServeError{409, key + " is downloading", "cancel it first with POST /v1/models/pull/cancel", "model_downloading"};
@@ -1083,6 +1101,7 @@ class PullQueue {
       job.retrying = false;
       job.error = nullptr;
       const auto files = job.precision->files;
+      const auto extras = wanted_files(*job.model, *job.precision, job.extras);
       auto options = download_options(*job.model, *job.precision);
       // Files that were verified count at once, so the progress shows what is here and not a second check of all of it.
       options.reuse_verification = true;
@@ -1097,6 +1116,13 @@ class PullQueue {
       const auto started = Clock::now();
       try {
         pull_files(files_dir_, files, options);
+        std::uint64_t before = download_size(files);
+        for (const auto& extra : extras) {
+          auto more = extra_options(*job.model, extra, options);
+          more.on_bytes = [&, before](std::uint64_t bytes) { options.on_bytes(before + bytes); };
+          pull_files(files_dir_, {extra.file}, more);
+          before += download_size({extra.file});
+        }
       } catch (const DownloadError& ex) {
         state = ex.interrupted ? "cancelled" : "failed";
         if (!ex.interrupted) error = {{"message", ex.what()}, {"hint", ex.hint}};
@@ -1408,6 +1434,28 @@ std::string named_device(const json& fields) {
 }
 
 // The model that a request names, and in `device` the hardware, or "".
+// Which files that only some settings need a download request also asks for: false, true for all of them, or the
+// settings, such as {"language": "de"}.
+json wants_extras(const httplib::Request& request) {
+    if (request.is_multipart_form_data()) return false;
+    const auto body = proxy_json(request);
+    const auto value = body.find("extras");
+    if (value == body.end() || value->is_null()) return false;
+    if (value->is_boolean() || (value->is_object() && !value->empty() &&
+                                std::ranges::all_of(*value, [](const json& setting) { return setting.is_primitive(); })))
+      return *value;
+    invalid_proxy_input("extras must be true, false or an object of settings", "send true, such as {\"language\": \"de\"}, or leave it out");
+}
+
+// A setting that selects no file, such as a misspelt name or "true" for true, would start a download that adds nothing.
+void check_extras(const Model& model, const Precision& precision, const json& extras) {
+    if (!extras.is_object()) return;
+    for (const auto& [name, value] : extras.items())
+        if (extra_files(model, precision, json{{name, value}}).empty())
+            invalid_proxy_input(model.id + ":" + precision.tag + " has no file for " + name + " = " + value.dump(),
+                                "see extras at GET /v1/models, or send true for all of them", "extras");
+}
+
 std::string request_model(const httplib::Request& request, std::string* device = nullptr) {
     if (request.method == "GET") {
         if (request.get_param_value_count("model") > 1)
@@ -4053,6 +4101,14 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
     }
   };
+  // The files that only some settings need, and what of each is still to be downloaded.
+  const auto listed_extras = [&](const std::vector<Extra>& extras, SeenFiles& seen) {
+    json result = json::array();
+    for (const auto& extra : extras)
+      result.push_back({{"param", extra.param}, {"value", extra.value},
+                        {"missing_bytes", have_file(extra.file, files_dir, seen) ? 0 : download_size({extra.file})}});
+    return result;
+  };
   // A request's thread count makes another copy of a model only where its engine has one. Turbo's native runner has none.
   const auto counts_threads = [&](const Model& model, const Precision& precision, const Device& device) {
     return model.server_model != "chatterbox-turbo" ||
@@ -4116,6 +4172,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         if (measured_on(precision, named.backend)) entry["memory_measured"] = true;
         if (available && !needs_conversion(*model, precision) && streams_by_default(precision, named.backend))
           entry["streams"] = true;
+        if (!precision.extras.empty()) entry["extras"] = listed_extras(precision.extras, seen);
         precisions.push_back(std::move(entry));
       }
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
@@ -4125,6 +4182,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                     {"license", model->license}, {"gated", model->gated}};
       if (model->kind == "video") entry["generates_audio"] = model->params.contains("audio");
       if (!model->text_encoders.empty()) entry["text_encoders"] = model->text_encoders;
+      if (!model->extras.empty()) entry["extras"] = listed_extras(model->extras, seen);
       try {
         entry["default_precision"] = select_precision(*model, "", device).tag;
         entry["precision"] = precision_to_run(*model, "", device, args.text_encoder).tag;
@@ -4611,7 +4669,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       std::string device;
       const auto selector = request_model(req, &device);
       const auto [model, precision] = managed(selector, true, device, &req);
-      json_response(res, 202, pulls.start(*model, *precision));
+      const auto extras = wants_extras(req);
+      check_extras(*model, *precision, extras);
+      json_response(res, 202, pulls.start(*model, *precision, extras));
     });
   });
   server.Post("/v1/models/pull/cancel", [&](const httplib::Request& req, httplib::Response& res) {
@@ -4620,7 +4680,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       std::string device;
       const auto selector = request_model(req, &device);
       const auto [model, precision] = managed(selector, false, device, &req);
-      json_response(res, 202, pulls.cancel(pulls.job_key(*model, *precision)));
+      json_response(res, 202, pulls.cancel(pulls.job_key(*model, *precision, wants_extras(req))));
     });
   });
   // The CPU threads that the model takes here when a request names none, for the page's setting.
