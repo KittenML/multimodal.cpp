@@ -50,6 +50,10 @@ class Weights {
   ggml_tensor* tensor(const std::string& name) const;         // a backend weight; throws if absent
   const std::vector<float>& host(const std::string& name) const;  // throws if absent
   const Int8Matrix* int8(const std::string& name) const;  // a host matrix held as int8, else null (then host())
+  // Frees the int8 codes but the embedding's, once the decoder has packed its matrices from them.
+  void drop_codes() const {
+    std::erase_if(int8_, [](const auto& m) { return m.first != "dec.emb"; });
+  }
   const Wide8* wide(const std::string& name) const;        // an int8 graph matrix packed for the i8mm kernel, else null
 #ifdef TA_NEON
   const QMat* qmat(const std::string& name) const;  // an int4 or int8 graph matrix packed for QMat::mm, else null
@@ -78,7 +82,7 @@ class Weights {
   ggml_backend_buffer_t buffer_ = nullptr, repack_buffer_ = nullptr;
   std::map<std::string, ggml_tensor*> tensors_;
   std::map<std::string, std::vector<float>> host_;
-  std::map<std::string, Int8Matrix> int8_;
+  mutable std::map<std::string, Int8Matrix> int8_;  // drop_codes()
   std::map<std::string, Wide8> wide_;
 #ifdef TA_NEON
   std::map<std::string, QMat> qmat_;

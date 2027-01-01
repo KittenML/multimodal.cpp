@@ -151,6 +151,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Speech | [`kyutai`](docs/models/kyutai.md) | bf16 | CPU |
 | Speech | [`mithi`](docs/models/mithi.md) | f32 | CPU, CUDA, ROCm |
 | Speech | [`omnivoice`](docs/models/omnivoice.md) | q8_0 | CPU, CUDA, ROCm, Metal |
+| Speech | [`pokka-mini`](docs/models/pokka-mini.md) | f32, f16, q8_0 | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-base`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-base-1.7b`](docs/models/qwen3-tts.md#17b-base) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-custom`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
