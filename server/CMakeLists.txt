@@ -158,6 +158,7 @@ if(MM_SERVER_WITH_FLUX_IMAGE_3)
     src/backend_flux2_klein.cc "${media_root}/flux2_klein.cc"
     src/backend_z_image.cc "${media_root}/z_image.cc" "${media_root}/qwen_image_tokenizer.cc"
     src/backend_ideogram4.cc "${media_root}/ideogram4.cc"
+    src/backend_moss_image.cc "${media_root}/moss_image.cc"
     src/backend_birefnet.cc "${media_root}/birefnet.cc")
   target_compile_definitions(mm_server_host PRIVATE MM_FLUX_IMAGE_3=1)
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
@@ -363,6 +364,12 @@ if(MM_BUILD_TESTS)
     mm_target(mm_dit_ops_gpu_test)
     add_test(NAME dit_ops_gpu COMMAND mm_dit_ops_gpu_test)
     set_tests_properties(dit_ops_gpu PROPERTIES LABELS "gpu;server" SKIP_RETURN_CODE 77)
+    add_executable(mm_moss_image_gpu_test tests/moss_image_gpu_test.cc)
+    target_include_directories(mm_moss_image_gpu_test PRIVATE "${media_root}")
+    target_link_libraries(mm_moss_image_gpu_test PRIVATE mm_server_host)
+    mm_target(mm_moss_image_gpu_test)
+    add_test(NAME moss_image_gpu COMMAND mm_moss_image_gpu_test)
+    set_tests_properties(moss_image_gpu PROPERTIES LABELS "gpu;server" SKIP_RETURN_CODE 77)
     add_executable(mm_flux2_klein_test tests/flux2_klein_test.cc)
     target_include_directories(mm_flux2_klein_test PRIVATE "${media_root}")
     target_link_libraries(mm_flux2_klein_test PRIVATE mm_server_host)

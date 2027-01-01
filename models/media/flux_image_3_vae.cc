@@ -373,6 +373,9 @@ FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backe
   }
   // FLUX.2 VAEs have quantization convolutions, FLUX.1 VAEs (Z-Image) do not.
   if (checkpoint_weights.contains("post_quant_conv.weight")) add("quant_conv"), add("post_quant_conv");
+  // The Radeon map kernels take maps of a multiple of 128 channels. FLUX.2's small decoder has 96 and keeps the plain path.
+  for (const auto& [name, tensor] : storage_->weights)
+    if (name.find("norm") != std::string::npos && tensor->ne[0] % 128 != 0) storage_->maps = false;
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("FLUX VAE weight allocation failed");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);

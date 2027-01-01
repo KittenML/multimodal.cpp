@@ -236,6 +236,28 @@ GAPS = {
 
     ("ios-arm64", "ace-step-1.5", "bf16"),  # iPhone 17 Pro runner: ACE-Step does not fit in the device memory
     ("ios-arm64", "ace-step-1.5", "f16"),  # iPhone 17 Pro runner: ACE-Step does not fit in the device memory
+
+    ("ios-arm64", "moss-image-sft", "q8_0"),  # NOT RUN with the file reader: the full 9.41 GB text map was refused (#1269)
+    ("ios-arm64", "moss-image-sft", "bf16"),  # NOT RUN: 10.17 GB transformer is over IPHONE_MAP_LIMIT (#1269)
+    ("ios-arm64", "moss-image-sft", "f16"),  # NOT RUN: 10.17 GB transformer is over IPHONE_MAP_LIMIT (#1269)
+    ("ios-arm64", "moss-image-sft", "f32"),  # NOT RUN: 20.33 GB transformer is over IPHONE_MAP_LIMIT (#1269)
+
+    # Peaks at 512x512 on Linux ARM64: bf16 23.1, f16 23.1, f32 32.6 GiB resident. NOT RUN on a Mac.
+    ("macos-arm64-metal", "moss-image-sft", "bf16"),  # not supported: weights don't fit on a 16 GB Mac (peak 23.1 GiB)
+    ("macos-arm64-metal", "moss-image-sft", "f16"),  # not supported: weights don't fit on a 16 GB Mac (peak 23.1 GiB)
+    ("macos-arm64-metal", "moss-image-sft", "f32"),  # not supported: weights don't fit on a 16 GB Mac (peak 32.6 GiB)
+
+    ("macos-arm64-cpu", "moss-image-sft", "bf16"),  # not supported: weights don't fit on a 16 GB Mac (peak 23.1 GiB)
+    ("macos-arm64-cpu", "moss-image-sft", "f16"),  # not supported: weights don't fit on a 16 GB Mac (peak 23.1 GiB)
+    ("macos-arm64-cpu", "moss-image-sft", "f32"),  # not supported: weights don't fit on a 16 GB Mac (peak 32.6 GiB)
+
+    # MOSS-Image on a Pixel 10 Pro (15.2 GiB of memory, 7.6 GiB of swap): q4_k and q8_0 run. With bf16 the swap filled up,
+    # Android killed processes 112 times and the phone stopped answering about 80 s after the command started. f16 and
+    # f32 are as large or larger and were NOT RUN on a phone.
+    ("android-arm64", "moss-image-sft", "bf16"),  # not supported: weights don't fit on Android (26.3 GB; ran out)
+    ("android-arm64", "moss-image-sft", "f16"),  # not supported: weights don't fit on Android (26.3 GB, as bf16)
+    ("android-arm64", "moss-image-sft", "f32"),  # not supported: weights don't fit on Android (36.5 GB > bf16)
+
 }
 
 

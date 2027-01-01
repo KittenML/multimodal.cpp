@@ -67,7 +67,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR streaming, Parakeet TDT 0.6B v3 and Parakeet Ultra, Qwen3-ASR 0.6B, TinyASR, Whisper base, small, large-v3 and large-v3-turbo |
 | Sound classification | AST AudioSet |
 | Music | ACE-Step 1.5 Turbo |
-| Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, Qwen Image 2.1 and 2.1 Turbo, Z-Image Turbo |
+| Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, MOSS-Image SFT, Qwen Image 2.1 and 2.1 Turbo, Z-Image Turbo |
 | Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
 | Background removal | BiRefNet Lite |
 | Upscaling | Real-ESRGAN |

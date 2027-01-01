@@ -35,7 +35,7 @@ These models run on Metal.
 | Speaker diarization | Nemotron 3 Diarization, pyannote Community-1 |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 | Music | ACE-Step 1.5 Turbo |
-| Image | FLUX.2 Klein, FLUX.3 Klein, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
+| Image | FLUX.2 Klein, FLUX.3 Klein, MOSS-Image SFT, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
 | Background removal | BiRefNet Lite |
 | Upscaling | Real-ESRGAN |
@@ -48,12 +48,13 @@ These models run on the CPU:
 - IndicConformer NeMo Hindi, Mithi V1 Flash, Sano, VieNeu V3 Turbo and MiniMax-H3-Image †
 - Kyutai TTS 1.6B
 - Chatterbox Turbo voice cloning
+- MOSS-Image SFT (`q4_k` and `q8_0`)
 
 † Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on Metal.
 
 | Model | Precisions on Metal |
 |---|---|
-| FLUX.3 Klein, Qwen Image 2.1 | `q8_0` or `q4_k` |
+| FLUX.3 Klein, MOSS-Image SFT, Qwen Image 2.1 | `q8_0` or `q4_k` |
 | Z-Image Turbo | Any of its precisions |
 | ACE-Step 1.5 Turbo | Defaults to `q8_0` |
 | Wan2.2 | Defaults to `q4_k` |

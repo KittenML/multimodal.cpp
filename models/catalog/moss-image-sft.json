@@ -1,0 +1,569 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "moss-image-sft",
+  "aliases": [
+    "moss-image"
+  ],
+  "name": "MOSS-Image SFT",
+  "kind": "image",
+  "runner": "image",
+  "server_model": "moss-image-sft",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/blob/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9/README.md",
+  "gated": false,
+  "tasks": [
+    "t2i"
+  ],
+  "inputs": {
+    "prompt": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "prompt"
+    }
+  },
+  "params": {
+    "width": {
+      "type": "int",
+      "server": "width",
+      "default": 1024,
+      "min": 64,
+      "max": 2048,
+      "step": 16
+    },
+    "height": {
+      "type": "int",
+      "server": "height",
+      "default": 1024,
+      "min": 64,
+      "max": 2048,
+      "step": 16
+    },
+    "size": {
+      "type": "size",
+      "server": "size",
+      "min": 64,
+      "max": 2048,
+      "step": 16,
+      "flag": "--size"
+    },
+    "steps": {
+      "type": "int",
+      "server": "steps",
+      "default": 50,
+      "min": 1,
+      "max": 250,
+      "flag": "--steps"
+    },
+    "seed": {
+      "type": "int",
+      "server": "seed",
+      "default": 42,
+      "min": -1,
+      "max": 9223372036854775807,
+      "flag": "--seed"
+    },
+    "guidance_scale": {
+      "type": "float",
+      "server": "guidance_scale",
+      "default": 3,
+      "min": 0,
+      "max": 20
+    },
+    "negative_prompt": {
+      "type": "string",
+      "server": "negative_prompt"
+    },
+    "max_sequence_length": {
+      "type": "int",
+      "server": "max_sequence_length",
+      "default": 4096,
+      "min": 1,
+      "max": 4096
+    },
+    "uncond_skip_layers": {
+      "type": "array",
+      "server": "uncond_skip_layers"
+    },
+    "slg_layers": {
+      "type": "array",
+      "server": "slg_layers"
+    },
+    "slg_scale": {
+      "type": "float",
+      "server": "slg_scale",
+      "default": 0,
+      "min": 0,
+      "max": 100
+    },
+    "slg_start": {
+      "type": "float",
+      "server": "slg_start",
+      "default": 0,
+      "min": 0,
+      "max": 1
+    },
+    "slg_stop": {
+      "type": "float",
+      "server": "slg_stop",
+      "default": 1,
+      "min": 0,
+      "max": 1
+    }
+  },
+  "outputs": {
+    "formats": [
+      "png"
+    ],
+    "default": "png",
+    "stream": false
+  },
+  "route": "/v1/images/generations",
+  "precisions": {
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "MOSS-Image-SFT-GGUF/moss-image-sft-bf16.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+      ],
+      "memory_gb": 25.7,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "moss-image-sft",
+        "backend": "moss-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+          "dtype": "bf16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-bf16.gguf",
+          "text": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf",
+          "tokenizer": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf",
+          "vae": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "windows"
+      ],
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {
+          "memory_gb": 24.6,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 1024x1024",
+          "minimum_gb": 24.6
+        },
+        "linux-arm64": {
+          "memory_gb": 23.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 23.1
+        }
+      }
+    },
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "MOSS-Image-SFT-GGUF/moss-image-sft-f32.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+      ],
+      "memory_gb": 35.1,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "moss-image-sft",
+        "backend": "moss-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+          "dtype": "fp32",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-f32.gguf",
+          "text": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf",
+          "tokenizer": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf",
+          "vae": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "windows"
+      ],
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {
+          "memory_gb": 32.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 32.5
+        },
+        "linux-arm64": {
+          "memory_gb": 32.6,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 32.6
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "MOSS-Image-SFT-GGUF/moss-image-sft-f16.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+      ],
+      "memory_gb": 25.2,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "moss-image-sft",
+        "backend": "moss-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+          "dtype": "fp16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-f16.gguf",
+          "text": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf",
+          "tokenizer": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-bf16.gguf",
+          "vae": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "windows"
+      ],
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {
+          "memory_gb": 23.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 23.1
+        },
+        "linux-arm64": {
+          "memory_gb": 23.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 23.1
+        }
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "rocm"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "files": [
+        "MOSS-Image-SFT-GGUF/moss-image-sft-q8_0.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q8_0.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+      ],
+      "memory_gb": 15.3,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "moss-image-sft",
+        "backend": "moss-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+          "dtype": "q8_0",
+          "quant": "q8_0"
+        },
+        "assets": {
+          "diffusion": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-q8_0.gguf",
+          "text": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q8_0.gguf",
+          "tokenizer": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q8_0.gguf",
+          "vae": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {
+          "memory_gb": 12.7,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 12.7
+        },
+        "linux-arm64": {
+          "memory_gb": 12.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 12.8
+        },
+        "darwin-arm64": {
+          "memory_gb": 13.0,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "physical footprint, 512x512",
+          "minimum_gb": 13.0
+        },
+        "android-arm64": {
+          "memory_gb": 16.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident plus peak swapped, 512x512",
+          "minimum_gb": 16.5
+        }
+      }
+    },
+    "q4_k": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cuda",
+        "metal"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "files": [
+        "MOSS-Image-SFT-GGUF/moss-image-sft-q4_k.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q4_k.gguf",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+      ],
+      "memory_gb": 9.3,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "moss-image-sft",
+        "backend": "moss-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "f972bd4b4b9e3852133cc5da954d87bc32cd8fb9",
+          "dtype": "q4_k",
+          "quant": "q4_k"
+        },
+        "assets": {
+          "diffusion": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-q4_k.gguf",
+          "text": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q4_k.gguf",
+          "tokenizer": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q4_k.gguf",
+          "vae": "$file:MOSS-Image-SFT-GGUF/moss-image-sft-vae-f32.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          }
+        }
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
+      "cpu_memory_by_platform": {
+        "linux-x86_64": {
+          "memory_gb": 7.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 7.2
+        },
+        "linux-arm64": {
+          "memory_gb": 7.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 7.2
+        },
+        "darwin-arm64": {
+          "memory_gb": 9.6,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS, 512x512",
+          "minimum_gb": 9.6
+        },
+        "android-arm64": {
+          "memory_gb": 11.1,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "peak resident plus peak swapped, 512x512",
+          "minimum_gb": 11.1
+        }
+      },
+      "cpu_default_platforms": [
+        "darwin-arm64",
+        "android-arm64"
+      ]
+    }
+  },
+  "features": {
+    "text_to_image": "now"
+  }
+}

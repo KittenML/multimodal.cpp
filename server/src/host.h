@@ -180,6 +180,7 @@ std::unique_ptr<Backend> make_real_esrgan_backend(const std::string& name, const
 std::unique_ptr<Backend> make_flux_image_3_backend(const std::string& name, const json& cfg, std::string* err);
 std::unique_ptr<Backend> make_flux2_klein_backend(const std::string& name, const json& cfg, std::string* err);
 std::unique_ptr<Backend> make_z_image_backend(const std::string& name, const json& cfg, std::string* err);
+std::unique_ptr<Backend> make_moss_image_backend(const std::string& name, const json& cfg, std::string* err);
 std::unique_ptr<Backend> make_ideogram4_backend(const std::string& name, const json& cfg, std::string* err);
 std::unique_ptr<Backend> make_birefnet_backend(const std::string& name, const json& cfg, std::string* err);
 #endif

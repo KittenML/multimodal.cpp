@@ -38,6 +38,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | BreezeTTS 2 | [BreezeBlue model terms](https://huggingface.co/BreezeBlue/Breeze-TTS-2) | Open download |
 | Drama3 | [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3) | Check the release terms for the selected pack |
 | MiniMax-H3-Image | [MiniMax-H3-Image Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/8ced60068623def5b74b4d10558117cb61d6482d/LICENSE) | Publisher download subject to territorial restrictions |
+| MOSS-Image SFT | [Apache-2.0](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/blob/f972bd4b4b9e3852133cc5da954d87bc32cd8fb9/README.md) | Open download |
 | Qwen Image 2.1 | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE) | Non-commercial research and evaluation under the published terms |
 | Qwen Image 2.1 Turbo | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/fc13ba1986fcb905854dc8de2f52eee395f49b5b/LICENSE) | Non-commercial research and evaluation under the published terms |
 | FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/3b767ff9b5261d71645e2ec49d87d298d955238d/LICENSE.md) | Open download. The publisher's licence applies. |

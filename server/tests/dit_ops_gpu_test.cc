@@ -120,22 +120,23 @@ int main() {
 
   for (const ggml_type type : {GGML_TYPE_BF16, GGML_TYPE_F16}) {  // the two types of the publisher's activations
   std::printf("-- %s\n", ggml_type_name(type));
-  for (const bool rms : {false, true}) {  // LayerNorm and modulation, or RMSNorm with a weight
+  // LayerNorm and modulation, RMSNorm with a weight, or RMSNorm with a weight and a shift
+  for (const auto& [rms, shifted] : {std::pair{false, true}, {true, false}, {true, true}}) {
     Graph g;
     Values x = random(kWide * kRows), shift = random(kWide), gain = random(kWide), want(x.size());
     std::vector<ggml_tensor*> in{g.input(type, {kWide, kRows, 1}, x)};
-    if (!rms) in.push_back(g.input(GGML_TYPE_F32, {kWide, 1, 1}, shift));
+    if (shifted) in.push_back(g.input(GGML_TYPE_F32, {kWide, 1, 1}, shift));
     in.push_back(g.input(GGML_TYPE_F32, {kWide, 1, 1}, gain));
-    auto* out = dit_op(g.ctx, "ggml_internal_dit_modnorm", type, {kWide, kRows, 1}, in, {dit_bits(kEps)});
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_modnorm", type, {kWide, kRows, 1}, in, {dit_bits(kEps), rms && shifted});
     for (int64_t r = 0; r < kRows; ++r) {
       double mean = 0, square = 0;
       for (int64_t i = 0; i < kWide; ++i) mean += x[r * kWide + i], square += double(x[r * kWide + i]) * x[r * kWide + i];
       mean = rms ? 0 : mean / kWide;
       const double scale = 1 / std::sqrt(square / kWide - mean * mean + kEps);
       for (int64_t i = 0; i < kWide; ++i)
-        want[r * kWide + i] = float((x[r * kWide + i] - mean) * scale * gain[i] + (rms ? 0 : shift[i]));
+        want[r * kWide + i] = float((x[r * kWide + i] - mean) * scale * gain[i] + (shifted ? shift[i] : 0));
     }
-    ok &= check(rms ? "rms norm" : "modulated norm", g.run(gpu, out), want, 5e-3);
+    ok &= check(!rms ? "modulated norm" : shifted ? "rms norm and shift" : "rms norm", g.run(gpu, out), want, 5e-3);
   }
 
   {  // silu(first half) * second half
@@ -148,6 +149,19 @@ int main() {
       want[i] = a / (1 + std::exp(-a)) * b;
     }
     ok &= check("swiglu", g.run(gpu, out), want, 5e-3);
+  }
+
+  {  // MOSS-Image's SiTU-GLU of the two halves
+    Graph g;
+    Values x = random(2 * kWide * kRows), want(kWide * kRows);
+    for (auto& value : x) value *= 5;  // past the knee of both tanh limits
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_swiglu", type, {kWide, kRows, 1},
+                       {g.input(type, {2 * kWide, kRows, 1}, x)}, {1});
+    for (size_t i = 0; i < want.size(); ++i) {
+      const float h = x[i / kWide * 2 * kWide + i % kWide], gate = x[i / kWide * 2 * kWide + kWide + i % kWide];
+      want[i] = 4 * std::tanh(gate / 4) / (1 + std::exp(-gate)) * (25 * std::tanh(h / 25));
+    }
+    ok &= check("situ glu", g.run(gpu, out), want, 5e-3);
   }
 
   {  // x + gate * (a + b)

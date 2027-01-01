@@ -59,6 +59,10 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   approximation of erf from Eigen (https://eigen.tuxfamily.org), MPL-2.0, in
   models/media/eigen_erf.h. See packaging/licenses, or share/licenses/birefnet
   and share/licenses/eigen in binary archives.
+- MOSS-Image SFT (models/media/moss_image.cc) follows OpenMOSS's reference
+  pipeline (https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) and the Qwen3.5
+  implementation in Transformers (https://github.com/huggingface/transformers),
+  both licensed under Apache-2.0.
 - The Metal flash attention for long attentions (tools/ggml_metal_fa_sg.patch) is
   adapted from PyTorch's MPS kernel (https://github.com/pytorch/pytorch), BSD-3-Clause,
   which adapts MLX (https://github.com/ml-explore/mlx), Copyright (c) 2023 Apple Inc.,

@@ -1178,7 +1178,7 @@ bool newer_than_tested(const Precision& precision, const Device& device) {
 bool reads_offload(const std::string& runner) {
   return runner == "qwen-image-21" || runner == "flux2-klein" || runner == "flux-image-3" ||
          runner == "minimax-h3-image" || runner == "edge-wan" || runner == "edge-ltx" || runner == "z-image" ||
-         runner == "ideogram4" || runner == "wan";
+         runner == "ideogram4" || runner == "wan" || runner == "moss-image";
 }
 
 // Those that take much less with a size. On an NVIDIA GPU they also move by themselves what does not fit.
@@ -1761,7 +1761,8 @@ bool offload_size_helps(json config, const Device& device) {
   // Each runner's other settings can already do what a size would.
   if (runner == "qwen-image-21")  // on NVIDIA it streams by itself when short (flash_attention: a part of the blocks)
     return !options.value("stream_denoise_blocks", false) && !(device.backend == "cuda" && options.value("flash_attention", false));
-  if ((runner == "flux2-klein" || runner == "flux-image-3" || runner == "z-image") && device.backend == "cuda")
+  if ((runner == "flux2-klein" || runner == "flux-image-3" || runner == "z-image" || runner == "moss-image") &&
+      device.backend == "cuda")
     return false;  // they stream by themselves
   if (runner == "flux2-klein" || runner == "flux-image-3") return !options.value("stream_text", false);
   // No resident layers is its default: every denoising layer streams already.
@@ -1779,9 +1780,10 @@ bool streams_on_a_full_card(const Model& model, const Precision& precision, cons
   const auto& entry = config.at("models").at(0);
   const auto& runner = entry.at("backend");
   const auto options = entry.value("options", json::object());
-  // FLUX.2, Z-Image and Qwen Image stream their weights when short of memory, and Drama puts experts on the CPU: they
+  // FLUX.2, Z-Image, MOSS-Image and Qwen Image stream their weights when short of memory, and Drama puts experts on the CPU: they
   // start slower.
-  if (runner != "flux2-klein" && runner != "z-image" && entry.value("name", std::string()) != "drama" &&
+  if (runner != "flux2-klein" && runner != "z-image" && runner != "moss-image" &&
+      entry.value("name", std::string()) != "drama" &&
       !(runner == "qwen-image-21" && !options.contains("offload") && options.value("flash_attention", false)))
     return false;
   const auto memory = gpu_memory(device);

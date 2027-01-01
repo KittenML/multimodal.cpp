@@ -43,7 +43,7 @@ These models run on an NVIDIA GPU.
 | Speaker analysis | Nemotron 3 Diarization, pyannote Community-1, WeSpeaker |
 | Audio classification | AST |
 | Word timestamps | Qwen3-ForcedAligner 0.6B |
-| Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
+| Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, MOSS-Image SFT (`q4_k` and `q8_0`), Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Upscaling | Real-ESRGAN |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.1 T2V 1.3B](../models/wan21.md), [Wan2.2 TI2V-5B](../models/wan.md) |
 | Background removal | [BiRefNet Lite](../models/birefnet.md) |
@@ -63,7 +63,7 @@ These models run on the CPU:
 | Audio classification | AST |
 | Music | [ACE-Step 1.5](../models/ace-step.md) |
 | Word timestamps | Qwen3-ForcedAligner 0.6B |
-| Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
+| Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, MOSS-Image SFT, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.1 T2V 1.3B](../models/wan21.md), [Wan2.2 TI2V-5B](../models/wan.md) |
 | Upscaling | Real-ESRGAN |
 | Background removal | [BiRefNet Lite](../models/birefnet.md) |

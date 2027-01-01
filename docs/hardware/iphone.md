@@ -52,6 +52,8 @@ multimodal serve --device iphone --port 8080   # the OpenAI-compatible server ru
 
 iOS limits how much memory one app may use, below the iPhone's total memory. A model that needs more stops with an out-of-memory error (exit code 4). The error names the model's size, the app's limit and smaller precisions to try.
 
+MOSS-Image SFT uses Metal in `q4_k` and reads weights in parts. [Tested size and timing](../benchmarks/moss-image-sft.md)
+
 ## Settings
 
 | Variable | Use |
