@@ -560,6 +560,9 @@ int add_speaker_turns(const Catalog& catalog, const CliOptions& options, const f
   turns.model = asked->get<std::string>();
   turns.output = utf8(answer);
   turns.params.clear();
+  // pyannote's one-speaker-at-a-time turns are the ones its publisher gives for matching words to speakers.
+  if (const auto name = parse_model(turns.model).first; catalog.find(name) && catalog.find(name)->params.count("exclusive"))
+    turns.params.push_back({"exclusive", "true", "--set"});
   turns.more.clear();
   turns.task.clear();
   turns.offload.clear();
@@ -932,6 +935,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       throw CliError(1, error, params_hint(*model));
     if (const auto name = params.find("diarizer"); name != params.end()) {
       const auto [turns, turns_tag] = parse_model(name->get<std::string>());
+      if (const auto why = no_live_turns(*catalog.find(turns)); !why.empty())
+        throw CliError(1, why, "record first, then use multimodal run");
       const auto beside = select_device(options.device, catalog.find(turns), turns_tag, {}, false, true);
       for (const auto& backend : {device.backend, beside.backend})
         if (const auto why = no_live_speakers(*model, backend); !why.empty())

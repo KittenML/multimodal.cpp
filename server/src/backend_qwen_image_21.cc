@@ -34,6 +34,7 @@ media::QwenImage21Reference decode_reference(const std::string& bytes) {
   if (image.width == 0 || image.height == 0 || image.width > 4096 || image.height > 4096)
     throw std::invalid_argument("Qwen Image reference PNG sides must be from 1 to 4096 pixels");
   image.format = PNG_FORMAT_RGBA;
+  image.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;  // 16-bit with no gamma chunk is sRGB, not linear light
   media::QwenImage21Reference reference{{int(image.width), int(image.height)}, std::vector<uint8_t>(PNG_IMAGE_SIZE(image))};
   if (!png_image_finish_read(&image, nullptr, reference.rgba.data(), 0, nullptr)) throw std::invalid_argument(image.message);
   return reference;

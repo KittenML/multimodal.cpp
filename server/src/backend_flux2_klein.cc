@@ -44,6 +44,7 @@ media::QwenImage21Reference read_png(const std::string& bytes) {
   if (png.width < 64 || png.width > 8192 || png.height < 64 || png.height > 8192)
     throw std::invalid_argument("FLUX.2 references must have sides from 64 to 8192");
   png.format = PNG_FORMAT_RGBA;
+  png.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;  // 16-bit with no gamma chunk is sRGB, not linear light
   media::QwenImage21Reference image{{int(png.width), int(png.height)}, std::vector<uint8_t>(PNG_IMAGE_SIZE(png))};
   if (!png_image_finish_read(&png, nullptr, image.rgba.data(), 0, nullptr)) throw std::invalid_argument(png.message);
   return image;
