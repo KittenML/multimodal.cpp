@@ -413,7 +413,7 @@ void qmat_op(ggml_tensor* dst, int ith, int nth, void* weights) {
   if (width < w.cols) padded.assign(8 * w.cols, 0.f);
   int64_t r = n * ith / nth;
 #ifdef TA_SME
-  if (width == w.cols && r < end) {  // many rows at once on SME; what it leaves goes below
+  if (nth == 1 && width == w.cols && r < end) {  // one-thread requests: many rows at once on SME, the rest below
     const size_t done = w.sme_mm(row(x, r), x->nb[1] / sizeof(float), static_cast<size_t>(end - r), row(dst, r), dst->nb[1] / sizeof(float));
     for (size_t j = 0; dst->src[1] && j < done; ++j) add_bias(row(dst, r + static_cast<int64_t>(j)), static_cast<const float*>(dst->src[1]->data), w.rows);
     r += static_cast<int64_t>(done);
@@ -443,7 +443,7 @@ void wide_op(ggml_tensor* dst, int ith, int nth, void* weights) {
   const int64_t n = ggml_nrows(dst), end = n * (ith + 1) / nth;
   int64_t r = n * ith / nth;
 #ifdef TA_SME
-  if (r < end) {  // many rows at once on SME; what it leaves goes below
+  if (nth == 1 && r < end) {  // one-thread requests: many rows at once on SME, the rest below
     const size_t done = w.sme_mm(row(x, r), x->nb[1] / sizeof(float), static_cast<size_t>(end - r), row(dst, r), dst->nb[1] / sizeof(float));
     for (size_t j = 0; dst->src[1] && j < done; ++j) add_bias(row(dst, r + static_cast<int64_t>(j)), static_cast<const float*>(dst->src[1]->data), w.rows);
     r += static_cast<int64_t>(done);

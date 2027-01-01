@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <vector>
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -1299,6 +1300,27 @@ inline bool sme_usable() {
   return yes;
 }
 
+// The matrix unit is shared by the cores of a cluster: with more than one product in it at a time, requests wait for
+// each other while their cores idle. So one thread of the process holds it, with the one set of buffers for the codes;
+// the others multiply on their own cores (NEON).
+struct SmeUnit {
+  std::atomic<bool> busy{false};
+  std::vector<int8_t> codes, low;
+  std::vector<float> steps, spill;
+};
+struct SmeClaim {
+  SmeUnit* unit = nullptr;
+  SmeClaim() {
+    static SmeUnit one;
+    if (!one.busy.exchange(true, std::memory_order_acquire)) unit = &one;
+  }
+  ~SmeClaim() {
+    if (unit) unit->busy.store(false, std::memory_order_release);
+  }
+  SmeClaim(const SmeClaim&) = delete;
+  SmeClaim& operator=(const SmeClaim&) = delete;
+};
+
 // n <= 32 k rows of x as int8, max / 127 per group (as pack_act_pair), in SMOPA's order: per 16 rows, per 4 columns,
 // the 16 rows' 4 codes. step[r * groups + g] = row r's step. Rows from n up to the next 32 are zero.
 inline void pack_act_rows(const float* x, size_t stride, size_t n, size_t cols, size_t group, int8_t* a, float* step) {
@@ -1467,9 +1489,12 @@ inline size_t QMat::sme_mm(const float* x, size_t xstride, size_t n, float* y, s
   if (!int4 || group != 64 || panels() % 4 != 0 || rows != panels() * 8 || !sme_usable()) return 0;
   const size_t done = n / 32 * 32 + (n % 32 >= 12 ? n % 32 : 0);
   if (done == 0) return 0;
-  constexpr size_t kRows = 128;  // packed at a time: at most 128 x cols bytes of codes per thread
-  thread_local std::vector<int8_t> codes;
-  thread_local std::vector<float> steps, spill;
+  const SmeClaim claim;
+  if (!claim.unit) return 0;
+  constexpr size_t kRows = 64;  // packed at a time: 64 x cols bytes of codes
+  auto& codes = claim.unit->codes;
+  auto& steps = claim.unit->steps;
+  auto& spill = claim.unit->spill;
   const size_t ng = cols / group;
   for (size_t at = 0; at < done; at += kRows) {
     const size_t m = std::min(kRows, done - at), blocks = (m + 31) / 32;
@@ -1618,9 +1643,13 @@ inline size_t Wide8::sme_mm(const float* x, size_t xstride, size_t n, float* y, 
   if (panels % 4 != 0 || rows != panels * 8 || cols % 8 != 0 || !sme_usable()) return 0;
   const size_t done = n / 16 * 16 + (n % 16 >= 6 ? n % 16 : 0);
   if (done == 0) return 0;
-  constexpr size_t kRows = 64;  // packed at a time: at most 128 x cols bytes of codes per thread
-  thread_local std::vector<int8_t> hi, lo;
-  thread_local std::vector<float> steps, spill;
+  const SmeClaim claim;
+  if (!claim.unit) return 0;
+  constexpr size_t kRows = 32;  // packed at a time: 64 x cols bytes of codes
+  auto& hi = claim.unit->codes;
+  auto& lo = claim.unit->low;
+  auto& steps = claim.unit->steps;
+  auto& spill = claim.unit->spill;
   for (size_t at = 0; at < done; at += kRows) {
     const size_t m = std::min(kRows, done - at), padded = (m + 15) / 16 * 16;
     hi.resize(padded * cols);
