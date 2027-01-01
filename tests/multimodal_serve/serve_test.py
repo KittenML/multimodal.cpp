@@ -7006,11 +7006,13 @@ def page_license(router):
             until(f"!!{row}.querySelector('[data-open]')")  # it is here
     else:
         print("no browser here: the page was not opened")
-    for quiet in ([], ["--json"]):
+    # Said before a download, and not again when the model is here. Quiet runs do not say it.
+    for home, quiet, said in (("terms", [], True), ("terms", [], False), ("quiet", ["--json"], False)):
+        env = dict(router.start["env"], MULTIMODAL_HOME=str(Path(router.start["env"]["MULTIMODAL_HOME"]).with_name(home)))
         result = subprocess.run([str(router.cli), "pull", "omnivoice", *quiet], stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=30, env=router.start["env"])
+                                capture_output=True, text=True, timeout=30, env=env)
         assert result.returncode == 0, result
-        assert (f"license  CC BY-NC: {use}\n" in result.stderr) != bool(quiet), result
+        assert (f"license  CC BY-NC: {use}\n" in result.stderr) == said, result
 
 
 SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8", "parakeet", "z-image-turbo", "wan2.1-t2v-1.3b")
