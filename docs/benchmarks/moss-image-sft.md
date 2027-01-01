@@ -32,6 +32,8 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | AMD RX 7900 XTX | 1024x1024, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 99.6 s<br>91.7 s | 15.2 GiB<br>16.3 GiB | – |
 | AMD RX 7900 XTX | 512x512, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 26.3 s<br>22.6 s | 11.0 GiB<br>15.5 GiB | 30.7 s<br>55.1 s |
 | AMD RX 7900 XTX | 1024x1024, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 93.0 s<br>99.9 s | 13.1 GiB<br>15.9 GiB | – |
+| AMD RX 7900 XTX | 512x512, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 31.3 s<br>26.3 s | 11.1 GiB<br>15.3 GiB | 37.2 s<br>54.2 s |
+| AMD RX 7900 XTX | 1024x1024, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 112 s<br>101 s | 13.2 GiB<br>15.9 GiB | – |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` | Multimodal.cpp | 105 s | 6.90 GiB | 107 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 107 s | 8.21 GiB | 163 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 183 s<br>335 s | 12.4 GiB<br>13.8 GiB | 181 s<br>409 s |
