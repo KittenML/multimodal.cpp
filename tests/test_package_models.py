@@ -84,6 +84,8 @@ GAPS = {
 
 
 
+
+
     ("android-arm64", "flux-2-klein-4b", "f32"),  # a 16 GB phone ran out of memory
     ("android-arm64", "flux-2-klein-4b", "bf16"),  # no picture in 30 minutes, then out of memory, on 16 GB phones
     ("android-arm64", "flux-2-klein-4b", "fp8"),  # no picture in 20 minutes on a 16 GB phone
@@ -109,6 +111,8 @@ GAPS = {
     # increased memory limit (3376 MiB per app). The CLI's signing asks for the increased limit, so a memory failure
     # here may not happen for a user. "CLI:" is the CLI's rule for `multimodal pull --device iphone`; NOT RUN means
     # the precision was never loaded on a phone.
+
+
 
 
 
