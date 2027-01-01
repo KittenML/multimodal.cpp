@@ -402,7 +402,6 @@ def report(captures, output, args):
     validity = [arm.record.get("data", {}).get("claim_validity", {}).get("violations", []) for arm in captures]
     gate_verdict = gates.get("data", {}).get("verdict") if gates else None
     # The pinned media benchmarks cannot bind a pre-capture policy to their records.
-    # Retrospective thresholds remain diagnostic, while structural failures still fail.
     failed = (bool(engine_score.get("shape_mismatch")) or review.get("verdict") == "not_acceptable"
               or gate_verdict == "FAIL" or bool(validity[-1]))
     missing = ["InferenceKit media captures lack a bound pre-capture quality policy"]
@@ -442,6 +441,7 @@ def report(captures, output, args):
         missing.append("Incomplete matched inputs or outputs")
     if kind == "clip_benchmark" and (not policy or "motion_margin" not in policy):
         missing.append("No retrospective video motion margin supplied")
+    policy_failed = bool(policy and quality["verdict"] == "FAIL")
     for case in items:
         arms = case["arms"]
         candidate = arms["candidate"]
@@ -461,6 +461,7 @@ def report(captures, output, args):
                     case["motion_repeat_floor"] = floor
                     if policy and "motion_margin" in policy:
                         case["retrospective_motion_exceeded"] = distance > floor + policy["motion_margin"]
+                        policy_failed |= case["retrospective_motion_exceeded"]
                     case_failed |= any(ref) and any(repeat) and not any(result)
                 else:
                     case_failed = True
@@ -468,9 +469,11 @@ def report(captures, output, args):
                 failed |= case_failed
             else:
                 missing.append("Some clips lack decoded motion measurements")
-    verdict = "FAIL" if failed else "UNPROVEN"
+    observed = "FAIL" if failed or policy_failed else quality["verdict"]
+    release = "UNPROVEN"
     identities = {label: capture.record["identity"] for label, capture in zip(LABELS, captures)}
-    comparison = {"model": model, "kind": kind, "track": args.track, "quality": verdict, "captures": identities,
+    comparison = {"model": model, "kind": kind, "track": args.track, "quality": observed, "release_decision": release,
+                  "captures": identities,
                   "inferencekit_commit": INFERENCEKIT_COMMIT, "inferencekit_quality": quality,
                   "missing": sorted(set(missing)), "policy": policy, "review": review or None,
                   "candidate_gates": gates, "capture_violations": dict(zip(LABELS, validity)),
@@ -496,7 +499,7 @@ def report(captures, output, args):
             time_text = f"{duration / 1000:.3f} s" if isinstance(duration, (int, float)) else "completion timing NOT RUN"
             if item.get("body_ms") is not None:
                 time_text += f' · response body {item["body_ms"] / 1000:.3f} s'
-            if label == "candidate" and case["quality_failure"]:
+            if label == "candidate" and (case["quality_failure"] or case.get("retrospective_motion_exceeded")):
                 time_text += " · quality FAIL"
             media = ""
             if item.get("output"):
@@ -540,13 +543,13 @@ figure {{ margin: 0 0 1rem; overflow-wrap: anywhere; }}
 img, video {{ width: 100%; height: auto; }}
 </style>
 <h1>{title} output comparison</h1>
-<p>Quality {verdict}. Request timings come from InferenceKit.</p>
+<p>Observed quality {observed}. Release decision {release}. Request timings come from InferenceKit.</p>
 <p><a href="comparison.json">Comparison details</a>{evidence_link}</p>
 {diagnostics}
 {"".join(blocks)}
 </html>
 """)
-    return verdict
+    return observed
 
 
 def main():
@@ -569,8 +572,8 @@ def main():
         verdict = report(captures, args.output.resolve(), args)
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(1, f"{error}\n")
-    print(f"{verdict} · {args.output / 'index.html'}")
-    parser.exit({"PASS": 0, "FAIL": 2, "UNPROVEN": 3}[verdict])
+    print(f"Observed quality {verdict} · release decision UNPROVEN · {args.output / 'index.html'}")
+    parser.exit(2 if verdict == "FAIL" else 3)
 
 
 if __name__ == "__main__":
