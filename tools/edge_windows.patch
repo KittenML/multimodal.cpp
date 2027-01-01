@@ -325,3 +325,32 @@ index 0000000..8519bb5
 +    return !overwrite && std::getenv(name) != nullptr ? 0 : _putenv_s(name, value);
 +}
 +inline int unsetenv(const char* name) { return _putenv_s(name, ""); }
+diff --git a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
+--- a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
++++ b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
+@@ -357,11 +357,20 @@
+ }
+ 
+ Gemma4Tokenizer::Gemma4Tokenizer(const std::string& tokenizer_path) {
+-    std::ifstream input(tokenizer_path, std::ios::binary);
+-    if (!input) {
+-        throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
+-    }
+-    const auto document = nlohmann::json::parse(input);
++    std::string text;
++    {
++        std::ifstream input(tokenizer_path, std::ios::binary | std::ios::ate);
++        const auto end = input.tellg();
++        if (end < 0) {
++            throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
++        }
++        text.resize(static_cast<size_t>(end));
++        input.seekg(0);
++        if (!input || (!text.empty() && !input.read(text.data(), static_cast<std::streamsize>(text.size())))) {
++            throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
++        }
++    }
++    const auto document = nlohmann::json::parse(text);
+     const auto& model = document.at("model");
+     const auto& vocab = model.at("vocab");
+     const auto& merges = model.at("merges");
