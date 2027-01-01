@@ -190,7 +190,7 @@ class Router:
         write_manifests(self.catalog)
         for name in real:  # a model of the real catalog, with everything it offers, on a stand-in engine
             manifest = json.loads((REAL_CATALOG / f"{name}.json").read_text(encoding="utf-8"))
-            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "upscale": "flux", "video": "ltx"}[manifest["kind"]]
+            like = {"speech": VOICE, "transcription": "whisper", "image": "flux", "upscale": "flux", "video": "ltx", "music": VOICE}[manifest["kind"]]
             stand_in = json.loads((self.catalog / f"{like}.json").read_text())
             precision = {**stand_in["precisions"]["q8_0"], "aliases": [], "source": "hf"}
             if gpus:
@@ -4339,7 +4339,7 @@ def devices_held(router, held, name, refused):
 
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
-             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/design.js": "text/javascript", "/ui/upscale.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/design.js": "text/javascript", "/ui/music.js": "text/javascript", "/ui/upscale.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/i18n.js": "text/javascript", "/ui/cloud.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     parts["/ui/textfile.js"] = "text/javascript"
     parts["/ui/dictate.js"] = "text/javascript"

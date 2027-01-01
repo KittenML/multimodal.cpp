@@ -38,6 +38,7 @@ These models run on an NVIDIA GPU.
 | Kind | Models |
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox and Chatterbox Multilingual, Chatterbox Turbo and its voice cloning model, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice, Pokka Mini, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo, VoxCPM2 |
+| Music | [ACE-Step 1.5](../models/ace-step.md) |
 | Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3 and Parakeet Ultra, Qwen3-ASR 0.6B, TinyASR, Whisper base, small, large-v3 and large-v3-turbo |
 | Speaker analysis | Nemotron 3 Diarization, pyannote Community-1, WeSpeaker |
 | Audio classification | AST |
@@ -60,6 +61,7 @@ These models run on the CPU:
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and IndicConformer Hindi (NeMo), KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, TinyASR, Whisper base, small, large-v3 and large-v3-turbo |
 | Speaker analysis | Nemotron 3 Diarization, pyannote Community-1, WeSpeaker |
 | Audio classification | AST |
+| Music | [ACE-Step 1.5](../models/ace-step.md) |
 | Word timestamps | Qwen3-ForcedAligner 0.6B |
 | Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.1 T2V 1.3B](../models/wan21.md), [Wan2.2 TI2V-5B](../models/wan.md) |

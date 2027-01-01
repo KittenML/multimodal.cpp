@@ -893,7 +893,8 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && listen && arg == "--mic") options.mic = next();
     else if (!literal && listen && arg == "--list-mics") options.list_mics = true;
     else if (!literal && (run || listen || options.command == "pull") && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
-                                 arg == "--voice" || arg == "--language" || arg == "--instructions" || arg == "--speed")) {
+                                 arg == "--voice" || arg == "--language" || arg == "--instructions" || arg == "--speed" ||
+                                 arg == "--lyrics" || arg == "--duration")) {
       options.params.push_back({arg.substr(2), next(), arg});
     } else if (!literal && (serve || router) && arg == "--host") options.host = next();
     else if (!literal && (serve || router) && arg == "--port") options.port = number(next(), arg, 1, 65535);

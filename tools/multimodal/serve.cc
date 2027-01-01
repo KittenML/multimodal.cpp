@@ -2222,10 +2222,11 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     const bool asr = path == "/v1/audio/transcriptions" || path == "/v1/audio/translations" ||
                      path == "/v1/audio/alignments" || path == "/v1/audio/transcriptions/stream" || path == "/v1/realtime";
     const bool image = path == "/v1/images/generations" || path == "/v1/images/edits";
+    const bool music = path == "/v1/audio/music";
     const bool upscale = path == "/v1/images/upscale" || path == "/v1/videos/upscale";
     if ((speech && model.kind != "speech") || (asr && model.kind != "transcription") ||
-        (image && model.kind != "image") || (upscale && model.kind != "upscale") ||
-        (!speech && !asr && !image && !upscale && model.kind != "video"))
+        (image && model.kind != "image") || (music && model.kind != "music") || (upscale && model.kind != "upscale") ||
+        (!speech && !asr && !image && !music && !upscale && model.kind != "video"))
         invalid_proxy_input("model '" + model.id + "' cannot serve this route", "see the model's route at GET /v1/models/" + model.id,
                             "model");
 
@@ -4049,6 +4050,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     server.Get("/ui/pictures.js", page(embedded(mm_ui_pictures), "text/javascript; charset=utf-8"));
     server.Get("/ui/library.js", page(embedded(mm_ui_library), "text/javascript; charset=utf-8"));
     server.Get("/ui/cast.js", page(embedded(mm_ui_cast), "text/javascript; charset=utf-8"));
+    server.Get("/ui/music.js", page(embedded(mm_ui_music), "text/javascript; charset=utf-8"));
     server.Get("/ui/upscale.js", page(embedded(mm_ui_upscale), "text/javascript; charset=utf-8"));
     server.Get("/ui/design.js", page(embedded(mm_ui_design), "text/javascript; charset=utf-8"));
     server.Get("/ui/stream.js", page(embedded(mm_ui_stream), "text/javascript; charset=utf-8"));
@@ -4875,7 +4877,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     });
   });
   server.Get(R"(/v1/(realtime|audio/(speech|transcriptions)/stream))", route);
-  server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations|alignments)|images/(generations|edits|upscale)|clips|videos|videos/upscale))", route);
+  server.Post(R"(/v1/(generate|audio/(speech|music|transcriptions|translations|alignments)|images/(generations|edits|upscale)|clips|videos|videos/upscale))", route);
 
   interrupted.clear(std::memory_order_relaxed);
   std::signal(SIGINT, on_signal);

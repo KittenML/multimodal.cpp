@@ -292,6 +292,9 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
 #ifdef MM_MINIMAX_H3_IMAGE
   if (b == "minimax-h3-image") return make_minimax_h3_backend(name, cfg, err);
 #endif
+#ifdef MM_ACE_STEP
+  if (b == "ace-step") return make_ace_step_backend(name, cfg, err);
+#endif
 #ifdef MM_WITH_WHISPER
   if (b == "whisper") return make_whisper_backend(name, cfg, err);
 #endif

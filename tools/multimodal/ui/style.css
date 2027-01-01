@@ -114,6 +114,15 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 /* A long list of settings makes the card taller: none is cut off, and the button stays under the text. */
 @media(min-width:861px){.studio[data-kind=speech] #left{min-height:clamp(420px,100dvh - 340px,640px)}}
 .studio[data-kind=transcription] .box{flex:none}
+.studio[data-kind=music] .box{flex:none}.studio[data-kind=music] #text{min-height:84px}
+.lyrics{display:grid;gap:6px;font-weight:600}
+.lyrics textarea{width:100%;min-height:200px;padding:9px 11px;border:1px solid var(--edge);border-radius:9px;background:var(--card);font:inherit;font-size:16px;font-weight:400;line-height:1.55;resize:vertical}
+#song{display:grid;gap:10px;padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#song dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin:0}
+#song dt{color:var(--dim);font-size:13px}#song dd{margin:0;font-weight:600}
+#song h3{font-size:13px;color:var(--dim)}#song p{margin:0;white-space:pre-line;max-height:220px;overflow:auto}
+#song[hidden]{display:none}#song .chip{min-height:36px}
+#fields textarea{width:100%;font:inherit;resize:vertical}
 .ph{display:flex;align-items:center;gap:10px;min-height:54px;margin:0 -18px;padding:8px 18px;border-bottom:1px solid var(--line)}
 .ph h2{margin-inline-end:auto}
 #output>.ph{display:none}
@@ -497,10 +506,10 @@ body>#player:not(.seen){grid-template-columns:auto minmax(0,1fr) auto auto auto}
 #go-to{width:100%;margin-bottom:6px}#places p{padding:7px 11px;color:var(--dim)}
 .fields{display:grid;gap:14px;padding:10px}
 #fields .fields{padding:2px 0 18px}
-#settings #asr-options{border-block:1px solid var(--line)}
-#settings #asr-options summary{min-height:40px;font-weight:600}
-#settings #asr-options:not([open]) summary .i{rotate:none}
-#asr-options>div{display:grid;gap:12px;padding:2px 0 12px}
+#settings :is(#asr-options,#music-options){border-block:1px solid var(--line)}
+#settings :is(#asr-options,#music-options) summary{min-height:40px;font-weight:600}
+#settings :is(#asr-options,#music-options):not([open]) summary .i{rotate:none}
+:is(#asr-options,#music-options)>div{display:grid;gap:12px;padding:2px 0 12px}
 .fields p{display:flex;gap:6px}.fields p small{margin-inline-start:auto;color:var(--dim)}.fields .held{align-items:center}.held span{margin-inline-end:auto}.fields .held small{display:block}.held [aria-disabled]{opacity:.45}.fields .dim{color:var(--dim);font-size:13px}#menu .fields h2{margin:0}
 .cmd{display:grid;gap:8px;padding:6px}
 .cmd div{display:flex;gap:4px}

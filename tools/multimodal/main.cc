@@ -116,6 +116,7 @@ constexpr std::string_view help =
     "  --text-encoder NAME                    (also pull and serve; names in: multimodal show <model>)\n"
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
+    "  --lyrics TEXT       --duration SECONDS   (music)\n"
     "  --stream            --play             -o FILE|-          -n IMAGES\n"
     "  --no-ui                                Run without the Playground (API only with no model)\n"
     "  -y, --yes                              (also pull: download without asking)\n"

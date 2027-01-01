@@ -184,8 +184,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite", "ace-step-1.5"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_SERVER_WITH_ACE_STEP=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -372,8 +372,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite", "ace-step-1.5"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_SERVER_WITH_ACE_STEP=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -533,8 +533,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite", "ace-step-1.5"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_SERVER_WITH_ACE_STEP=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -658,8 +658,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_CPU_ISA=NEON"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite", "ace-step-1.5"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_SERVER_WITH_ACE_STEP=ON", "-DMM_CPU_ISA=NEON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -880,8 +880,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite", "ace-step-1.5"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_SERVER_WITH_ACE_STEP=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -1010,8 +1010,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite", "ace-step-1.5"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_SERVER_WITH_ACE_STEP=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -1328,8 +1328,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite"],
-        "configure": ["cmake", "-G", "Ninja", "-S", "${root}", "-B", "${build}", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite", "ace-step-1.5"],
+        "configure": ["cmake", "-G", "Ninja", "-S", "${root}", "-B", "${build}", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_SERVER_WITH_ACE_STEP=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -1586,8 +1586,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON"],
+        "models": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux-3-image-klein", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "minimax-h3-image", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite", "ace-step-1.5"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_SERVER_WITH_ACE_STEP=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -1700,8 +1700,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image", "qwen-image-2.1-turbo", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite"],
-        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON"],
+        "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image", "qwen-image-2.1-turbo", "flux-2-klein-4b", "z-image-turbo", "ideogram-4.6-dev", "real-esrgan-x4plus", "real-esrnet-x4plus", "real-esrgan-x4plus-anime", "real-esrgan-x2plus", "real-esr-animevideov3", "real-esr-general-x4v3", "birefnet-lite", "ace-step-1.5"],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_SERVER_WITH_REAL_ESRGAN=ON", "-DMM_SERVER_WITH_ACE_STEP=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]

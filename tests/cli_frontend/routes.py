@@ -4,6 +4,7 @@ import argparse
 import base64
 from email import policy
 from email.parser import BytesParser
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
@@ -114,6 +115,10 @@ class Runner(BaseHTTPRequestHandler):
                 self.transcribe(body)
             elif self.path == "/v1/audio/speech":
                 self.speak(json.loads(body))
+            elif self.path == "/v1/audio/music":
+                request = json.loads(body)
+                assert request["model"] == "fake-music" and request["prompt"] == "test prompt", request
+                self.reply(wav_bytes(), "audio/wav")
             else:
                 self.media(json.loads(body))
         except AssertionError as error:
@@ -816,6 +821,12 @@ def test_split_upload(executable, root):
     value["precisions"]["f32"]["files"] = [marker]
     (catalog / "whisper.json").write_text(json.dumps(value))
     (catalog / "whisper-turbo.json").write_text(json.dumps(dict(value, id="whisper-turbo")))
+    manifest(catalog, "music", "music", "/v1/audio/music", ["t2m"],
+             {"prompt": dict(main=True, types=["txt"])}, {}, ["wav"])
+    music = catalog / "music.json"
+    value = json.loads(music.read_text())
+    value["precisions"]["f32"]["files"] = [marker]
+    music.write_text(json.dumps(value))
     env = dict(os.environ, MULTIMODAL_HOME=str(home), MULTIMODAL_RUNNER_DIR=str(root),
                MULTIMODAL_CATALOG_DIR=str(catalog), MULTIMODAL_FFMPEG=shutil.which("true") or "/bin/true")
     with socket.socket() as s:
@@ -849,6 +860,18 @@ def test_split_upload(executable, root):
                         client.sendall(piece)
                     reply = b"".join(iter(lambda: client.recv(65536), b""))
                 assert reply.startswith(b"HTTP/1.1 200 ") and reply.endswith(b"hello world"), (cut, reply[:600])
+            print("PASS an upload split anywhere is read whole")
+            client = HTTPConnection("127.0.0.1", port, timeout=15)
+            try:
+                client.request("POST", "/v1/audio/music", json.dumps(dict(model="music", prompt="test prompt")),
+                               {"Content-Type": "application/json"})
+                reply = client.getresponse()
+                audio = reply.read()
+                assert (reply.status, reply.getheader("Content-Type"), audio) == (200, "audio/wav", wav_bytes()), (
+                    reply.status, reply.getheaders(), audio[:600])
+            finally:
+                client.close()
+            print("PASS music requests reach the runner and return WAV")
             # `run` uses this server, but not with --set weights: the server has other weights loaded.
             for given, served in (([], True), (["--set", "weights=" + str(root / "ref.wav")], False)):
                 ran = subprocess.run([executable, "run", "whisper-turbo:f32", str(root / "ref.wav"), *given, "--device", "cpu",
@@ -857,7 +880,6 @@ def test_split_upload(executable, root):
         finally:
             server.terminate()
             server.wait(15)
-    print("PASS an upload split anywhere is read whole")
 
 
 def test_mcp(executable, root):

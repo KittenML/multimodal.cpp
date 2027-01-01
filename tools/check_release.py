@@ -51,6 +51,7 @@ LIMITS = {
     "seconds_per_char": (0.03, 0.20),
     "min_dbfs": -45.0,
     "clipped": 0.005,
+    "music_seconds": 0.5,     # how far generated music may be from the length asked for, in seconds
     "pixel_std": 12.0,        # below: a blank picture
     "noise_ratio": 0.50,      # neighbouring pixel difference over spread; white noise is about 1.1
     "red_fraction": 0.20,     # of the middle of a picture of a red apple
@@ -97,6 +98,9 @@ IMAGE_PROMPT = "A large red apple on a plain white background, studio photo"
 VIDEO_PROMPT = "A large red apple on a white table, slowly turning, studio light"
 # Added for a model that makes sound: with nothing to be heard, LTX-2.5 dev rightly returned a silent sound track.
 SOUND_PROMPT = ", cheerful background music"
+# A music model gets a style, not a picture. Its length is set with --duration; 10 s is the shortest ACE-Step 1.5 makes.
+MUSIC_PROMPT = "A calm acoustic guitar melody with soft piano, relaxed tempo"
+MUSIC_SECONDS = 10
 
 # The speech model that makes the test recordings: the first that the package offers. (voice A, voice B)
 FIXTURE_VOICES = {"kokoro": ("af_heart", "am_michael"), "kitten-tts-mini-0.8": ("Bella", "Jasper"),
@@ -1066,6 +1070,18 @@ class Checker:
                 check(len(said["a"]) == 1 and len(said["b"]) == 1 and said["a"] != said["b"],
                       f"two voices were told apart as {said}")
             return "two speakers, each turn right", measured
+        if kind == "music":
+            extra = shlex.split(self.options.music_args) if self.options.music_args is not None else []
+            if "--duration" not in extra:
+                extra += ["--duration", str(MUSIC_SECONDS)]
+            asked = float(re.search(r"--duration (\d+(?:\.\d+)?)", " ".join(extra))[1])
+            output, measured = self.request(model, precision, device, [MUSIC_PROMPT, "--seed", "42", *extra],
+                                            self.output_name("wav"))
+            measured["settings"] = " ".join([*extra, measured.get("settings", "")]).strip() or "model defaults"
+            with keeping(measured):
+                seconds = self.check_music(output, asked)
+                measured["audio_s"] = round(seconds, 1)
+                return f"{seconds:.1f} s of music for {asked:g} s asked", measured
         if kind == "upscale":  # a shaded red ball on white, small enough that a processor upscales it in seconds
             photo = self.out / "upscale-input.png"
             write_png(photo, 160, 120, lambda x, y: (230 - x // 4, 30, 30) if (x - 80) ** 2 + (y - 60) ** 2 < 1600
@@ -1096,6 +1112,18 @@ class Checker:
                 check(not size or (width, height) == (int(size[1]), int(size[2])), f"asked for another size: {detail}")
                 return detail, measured
             return self.check_clip(output, re.search(r"frames=(\d+)", " ".join(extra)), sound, requested=size), measured
+
+    def check_music(self, path, asked):
+        """A WAV file about as long as asked for, with sound in it and no clipping. A sanity check, not a quality score."""
+        samples, rate = read_wav(path)
+        check(samples, "the WAV file is empty")
+        seconds = len(samples) / rate
+        check(abs(seconds - asked) <= LIMITS["music_seconds"], f"{seconds:.1f} s of music for {asked:g} s asked")
+        loud = (sum(s * s for s in samples) / len(samples)) ** 0.5
+        check(loud > 32768 * 10 ** (LIMITS["min_dbfs"] / 20), "the music is silent")
+        clipped = sum(1 for s in samples if s >= 32700 or s <= -32700) / len(samples)
+        check(clipped <= LIMITS["clipped"], f"{clipped:.1%} of the samples are clipped")
+        return seconds
 
     def check_clip(self, path, frames, sound=False, requested=None):
         """Five frames from the first to the last pass the picture check and are not one picture repeated, and the
@@ -1374,6 +1402,7 @@ def parse(argv=None):
     parser.add_argument("--cases", help="only these: " + ", ".join(cases))
     parser.add_argument("--judge", default="whisper-turbo", help="the model that transcribes generated speech back")
     parser.add_argument("--image-args", help="options for image requests (default on a CPU: --size 512x512)")
+    parser.add_argument("--music-args", help="options for music requests (default: --duration 10)")
     parser.add_argument("--video-args", help="options for video requests (default on a CPU: 9 frames at 512x320, Wan at its own size)")
     parser.add_argument("--timeout", type=float, default=3600, help="seconds for one request")
     parser.add_argument("--delete-weights", action="store_true",
@@ -1480,7 +1509,7 @@ def main():
             code, _, err, measured = package.run(["pull", f"{name}:{precision}", "--device", device], timeout=14400)
         return code, err
 
-    order = sorted(models, key=lambda m: (models[m]["kind"] in ("image", "video"), m not in kept, m))
+    order = sorted(models, key=lambda m: (models[m]["kind"] in ("image", "video", "music"), m not in kept, m))
     for name in order if fixtures else []:
         info = models[name]
         if only is not None and name not in only:

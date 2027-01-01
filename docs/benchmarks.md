@@ -44,6 +44,12 @@ Open a model for its chart and exact numbers on every device.
 | [Mithi V1 Flash](benchmarks/mithi-v1-flash.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X3D | – | – |
 | [Chatterbox Turbo Clone](benchmarks/chatterbox-turbo-clone.md) | RTX 4090 | – | Ryzen 9 5950X | M6 Mac CPU | – |
 
+### Music
+
+| Model | NVIDIA | AMD | CPU | Mac | Phones |
+|---|---|---|---|---|---|
+| [ACE-Step 1.5](benchmarks/ace-step-1-5.md) | – | – | Graviton4 | – | iPhone 17 Pro, Pixel 10 Pro XL |
+
 ### Transcription
 
 | Model | NVIDIA | AMD | CPU | Mac | Phones |

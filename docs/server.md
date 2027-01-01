@@ -480,6 +480,17 @@ Send the same multipart fields to translate speech into English with a model tha
 
 Send `file`, `model` and `text`, the words that are said in the recording, to get the start and end of each word. `language` and `response_format` work as in a transcription. The `json` answer is `{"text":"...","words":[{"word":"And","start":0.32,"end":0.56}]}`. Use [Qwen3-ForcedAligner](models/qwen3-forced-aligner.md) or [Cohere Transcribe](models/cohere-transcribe.md#forced-alignment).
 
+## Music
+
+### POST /v1/audio/music
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/music -H 'Content-Type: application/json' \
+  -d '{"model":"ace-step","prompt":"A calm piano ballad","duration":30}' | jq -er .audio_b64 | base64 -d > song.wav
+```
+
+Takes a JSON `prompt` and `model`, and the model's settings such as `lyrics`, `duration` and `seed` ([ACE-Step](models/ace-step.md#settings)). Returns a WAV in `audio_b64` and the settings used in `effective`. `seed:-1` picks a random seed. A field the model does not use gets a 400 that names it. `stream:true` follows the steps as server-sent events, with the WAV in the `music_generation.completed` event.
+
 ## Image and video
 
 All three routes take a JSON `prompt` and `model`.

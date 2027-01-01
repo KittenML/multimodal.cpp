@@ -189,6 +189,9 @@ std::unique_ptr<Backend> make_wan_backend(const std::string& name, const json& c
 #ifdef MM_MINIMAX_H3_IMAGE
 std::unique_ptr<Backend> make_minimax_h3_backend(const std::string& name, const json& cfg, std::string* err);
 #endif
+#ifdef MM_ACE_STEP
+std::unique_ptr<Backend> make_ace_step_backend(const std::string& name, const json& cfg, std::string* err);
+#endif
 // The generic core backend (backend_vc.cc): any plugin of libmultimodal through core/include/multimodal.h.
 std::unique_ptr<Backend> make_vc_backend(const std::string& name, const json& cfg, std::string* err);
 void set_engine_configs(const json& engines);  // the server config's "engines" object (before any model loads)

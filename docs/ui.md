@@ -1,6 +1,6 @@
 # Local page
 
-The Playground makes speech, transcripts, images and video, and upscales pictures and videos, on your computer. It works offline once a model is downloaded.
+The Playground makes speech, transcripts, images, video and music, and upscales pictures and videos, on your computer. It works offline once a model is downloaded.
 
 ![The Speech screen with one finished recording and the player](ui/speech.png)
 
@@ -18,7 +18,7 @@ multimodal ui
 
 ## Screens
 
-The **Playground** has four screens: **Speech**, **Transcribe**, **Images** and **Video**. A new install has no models: the first screen suggests one for each task and says what will not run here. **Models** lists the rest.
+The **Playground** has five screens: **Speech**, **Transcribe**, **Images**, **Video** and **Music**. A new install has no models: the first screen suggests one for speech, transcripts, images and video and says what will not run here. **Models** lists the rest.
 
 | Control | What it does |
 | --- | --- |
@@ -158,6 +158,10 @@ Describe what you want and press **Generate**. The page shows each step while it
 - On an NVIDIA card under Linux, LTX-2.5 can change a part of a video. Drop the video, set **From second** and **To second**, and describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.
 
 ![The Video screen with a finished clip and the picture it continues from](ui/video.png)
+
+## Music
+
+Describe a song under **Description**, write its words under **Lyrics**, with tags such as `[verse]` and `[chorus]`, and press **Generate**. Write `[Instrumental]` for music without singing. Length, language, tempo, key and seed are under **Settings**, and the other [settings of ACE-Step](models/ace-step.md#settings) under **Advanced settings**. **Use its audio codes** makes a finished song again from its codes. [ACE-Step](models/ace-step.md) runs on x86-64 Linux.
 
 ## Upscale
 

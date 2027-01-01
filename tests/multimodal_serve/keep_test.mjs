@@ -113,7 +113,10 @@ console.log("PASS a changed result keeps its pictures, in the store and on scree
   const takeAway = new Function("S", "unsaved", "forgetUnsaved", "now", "live", "row", "current", "drawEmpty", "drawVoices",
     app.slice(app.indexOf("function takeAway("), app.indexOf('document.addEventListener("click", async event => {', app.indexOf("function takeAway("))) + "return takeAway;")(
     S, unsaved, forgetUnsaved, {}, {}, () => null, () => null, () => {}, () => {});
-  takeAway([S.takes[0]]); // both Delete and Clear history use this path
+  const stop = new AbortController(), take = S.takes[0];
+  S.music = {job: {take, stop}};
+  takeAway([take]); // both Delete and Clear history use this path
+  assert.equal(stop.signal.aborted, true);
   assert.equal(unsaved.size, 0); // no spurious language-change warning remains
   assert.deepEqual(first, ["sound", "sound"]); // including when the oldest take needs to be removed
   assert.equal(warnings.length, 2);

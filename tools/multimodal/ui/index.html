@@ -18,6 +18,7 @@
 <link rel="modulepreload" href="/ui/design.js">
 <link rel="modulepreload" href="/ui/stream.js">
 <link rel="modulepreload" href="/ui/cloud.js">
+<link rel="modulepreload" href="/ui/music.js">
 <link rel="modulepreload" href="/ui/upscale.js">
 <link rel="modulepreload" href="/ui/textfile.js">
 <link rel="modulepreload" href="/ui/dictate.js">
@@ -72,7 +73,9 @@
 <svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>
 <div id="transcribe-microphone"></div>
 </section>
-<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div class="chips" id="held" data-for="transcription" hidden></div><div id="refs" data-for="image video upscale" hidden></div><div class="dictated"><textarea id="text" data-for="speech image video" rows="3" autocomplete="off"></textarea><button type="button" class="mic-type" id="dictate" data-dictate="text" aria-label="Dictate" title="Dictate" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></svg></button></div></div>
+<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><div class="chips" id="held" data-for="transcription" hidden></div><div id="refs" data-for="image video upscale" hidden></div><div class="dictated"><textarea id="text" data-for="speech image video music" rows="3" autocomplete="off"></textarea><button type="button" class="mic-type" id="dictate" data-dictate="text" aria-label="Dictate" title="Dictate" aria-pressed="false"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></svg></button></div></div>
+<label class="lyrics" data-for="music" hidden><span data-i18n>Lyrics</span><textarea id="lyrics" rows="10" dir="auto" autocomplete="off" aria-describedby="lyrics-help"></textarea></label>
+<p class="words" id="lyrics-help" data-for="music" hidden data-i18n>Use [verse] and [chorus] to mark the parts, or [Instrumental] for music without singing.</p>
 <div class="chips">
 <label class="chip upscaling" id="cutout-add" hidden><span data-i18n>Remove a background</span><input type="file" id="cutout-files" accept="image/*" multiple></label>
 <label class="chip upscaling" id="upscale-add" hidden><span data-i18n>Upscale a file</span><input type="file" id="upscale-files" accept="image/*,video/*,.mkv,.ts,.flv,.avi,.m4v,.tif,.tiff" multiple></label>
@@ -93,6 +96,7 @@
 <div class="ph"><h2 data-i18n>Output</h2></div>
 <div data-for="speech"><section id="speech-queue" aria-labelledby="speech-queue-title" hidden><h2 id="speech-queue-title" data-i18n>Speech queue</h2><ol></ol></section><section id="speech-lines" aria-labelledby="speech-lines-title" hidden><h2 id="speech-lines-title" tabindex="-1" data-i18n>Recording lines</h2><p class="dim" role="status"></p><ol></ol></section></div>
 <figure id="stage" data-for="image video upscale" hidden></figure>
+<article id="song" data-for="music" hidden></article>
 <article id="paper" data-empty="Your transcript will appear here" data-for="transcription" hidden></article>
 </div>
 <details id="settings"><summary><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg><i data-advanced="Advanced" data-i18n>settings</i><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></summary><div id="fields"></div></details>
@@ -100,7 +104,7 @@
 <div id="results" class="card" tabindex="-1" role="group" aria-label="History">
 <div class="ph"><h2 data-i18n>History</h2></div>
 <div id="library" role="group" aria-label="Earlier results" hidden></div>
-<div data-for="speech"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden data-i18n>Show earlier</button></div>
+<div data-for="speech music"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden data-i18n>Show earlier</button></div>
 <div data-for="image video upscale" hidden><button type="button" class="chip" id="cancel-all" data-act="cancel-all" hidden></button><ul id="tiles"></ul></div>
 <div id="transcripts" data-for="transcription" hidden></div>
 <div id="empty" hidden><img class="cat" src="/ui/kitten.svg" alt=""><h2 data-i18n>Type something and hear it</h2><p data-i18n>Everything runs on this computer.</p></div>

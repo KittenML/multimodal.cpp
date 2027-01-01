@@ -11,7 +11,7 @@ const all = () => S.takes.filter(t => screenOf(t) === S.screen);
 const chosen = () => all().filter(t => look.chosen.has("t-" + t.id));
 const leaving = () => chosen().filter(t => !t.star); // favourites are deleted one by one, in the player
 const busy = () => look.text || look.star || look.chosen;
-export const listed = kind => S.takes.filter(t => screenOf(t) === kind && (!look.star || t.star) && `${t.text} ${who(t)}`.toLowerCase().includes(look.text.toLowerCase())).reverse();
+export const listed = kind => S.takes.filter(t => screenOf(t) === kind && (!look.star || t.star) && `${t.text} ${t.lyrics ?? ""} ${who(t)}`.toLowerCase().includes(look.text.toLowerCase())).reverse();
 export const star = take => take.star ? icon("star", true) : "";
 
 function drawTools() {
@@ -31,7 +31,7 @@ export function openLibrary() { // on another screen, or back on this one
   drawTools();
 }
 export function drawList() {
-  if (S.kind === "speech") drawTakes(); else if (S.kind === "transcription") drawVoices(); else drawTiles();
+  if (S.kind === "speech" || S.kind === "music") drawTakes(); else if (S.kind === "transcription") drawVoices(); else drawTiles();
   mark();
   showTools();
 }
@@ -95,7 +95,7 @@ async function saveChosen() { // oldest first; transcripts as text, and as subti
   }
   // shortcut: a plain ZIP file ends at 4 GB, ZIP64 when somebody keeps more than that.
   if (files.reduce((sum, [, blob]) => sum + blob.size, 0) > 4e9) note(t("These are more than 4 GB together. Save fewer at once."));
-  else if (files.length) download(await zip(files), `${{speech: "speech", transcription: "transcripts", image: "pictures", video: "videos"}[kind]} ${takes.length - lost - empty}`, "zip");
+  else if (files.length) download(await zip(files), `${{speech: "speech", transcription: "transcripts", image: "pictures", video: "videos", music: "music"}[kind]} ${takes.length - lost - empty}`, "zip");
   if (lost) note(lost === 1 ? t("1 of them is no longer in the browser.") : t("{0} of them are no longer in the browser.", lost));
   else if (empty) note(empty === 1 ? t("1 recording has no speech lines to save.") : t("{0} recordings have no speech lines to save.", empty));
   look.saving = false;
@@ -124,7 +124,7 @@ export function favour(take) {
   take.star = !take.star;
   if (look.chosen) drawTools(); // how many would be deleted
   amend(take, {star: take.star});
-  if (take.kind === "speech") drawTake(take); else if (take.kind === "transcription") drawVoices(); else retile(take);
+  if (take.kind === "speech" || take.kind === "music") drawTake(take); else if (take.kind === "transcription") drawVoices(); else retile(take);
   showTools();
   if (take === current()) { drawPlayer(); $("#tool-star").focus({preventScroll: true}); }
 }

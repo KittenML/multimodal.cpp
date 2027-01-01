@@ -158,18 +158,19 @@ console.log("PASS waiting files start when their screen opens");
     setItem(key, value) { if (full) throw new Error("full"); session.set(key, value); }};
   const waiting = []; // pictures that are running or waiting
   const open = async () => {
-    const S = {speech: {}, image: {}, video: {}}, box = {value: ""}, listeners = {}, ASK = {speech: "", image: "", video: ""};
+    const S = {speech: {}, image: {}, video: {}}, box = {value: ""}, lyrics = {value: ""}, listeners = {}, ASK = {speech: "", image: "", video: ""};
     const {switchDraft} = new Function("S", "box", "location", "PAGES", "ASK", editor + "\nreturn {switchDraft}")(S, box, {hash: ""}, {}, ASK);
-    await new AsyncFunction("addEventListener", "sessionStorage", "S", "box", "ASK", "records", "refresh", "FIRST_MODEL", "speechQueue", "picturesAsked", keep)(
-      (type, listener) => listeners[type] = listener, sessionStorage, S, box, ASK, async () => [], () => {}, {speech: 1, image: 1, video: 1}, [], () => waiting);
-    return {box, type(kind, text) { switchDraft(kind); box.value = text; }, show(kind) { switchDraft(kind); return box.value; }, leave: () => listeners.pagehide()};
+    await new AsyncFunction("$", "addEventListener", "sessionStorage", "S", "box", "ASK", "records", "refresh", "FIRST_MODEL", "speechQueue", "picturesAsked", keep)(
+      () => lyrics, (type, listener) => listeners[type] = listener, sessionStorage, S, box, ASK, async () => [], () => {}, {speech: 1, image: 1, video: 1}, [], () => waiting);
+    return {box, lyrics, type(kind, text) { switchDraft(kind); box.value = text; }, show(kind) { switchDraft(kind); return box.value; }, leave: () => listeners.pagehide()};
   };
   // Firefox would put the text of the screen that was open last into the box.
   assert.match(readFileSync(new URL("../../tools/multimodal/ui/index.html", import.meta.url), "utf8"), /<textarea id="text"[^>]*autocomplete="off"/);
   let page = await open();
   assert.match(page.show("speech"), /^The kettle/);
-  page.type("image", "a red kite"); page.type("video", "waves"); page.type("speech", ""); page.leave();
+  page.type("image", "a red kite"); page.type("video", "waves"); page.type("speech", ""); page.lyrics.value = "[verse]\nrain"; page.leave();
   page = await open();
+  assert.equal(page.lyrics.value, "[verse]\nrain"); // the words of a song have a box of their own
   assert.deepEqual(["speech", "image", "video"].map(page.show), ["", "a red kite", "waves"]);
   // Words being made come back; the file names of backgrounds being removed are no words.
   waiting.push({kind: "image", cutout: true, text: "my dog.jpg"}, {kind: "image", cutout: true, text: "cat.png"});

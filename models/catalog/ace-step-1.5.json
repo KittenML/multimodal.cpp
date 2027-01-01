@@ -1,0 +1,599 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "ace-step-1.5",
+  "aliases": [
+    "ace-step"
+  ],
+  "name": "ACE-Step 1.5 Turbo",
+  "kind": "music",
+  "runner": "image",
+  "server_model": "ace-step-1.5",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/ACE-Music/Ace-Step1.5/blob/19671f406d603126926c1b7e2adc169acbcade22/README.md",
+  "gated": false,
+  "tasks": [
+    "t2m"
+  ],
+  "inputs": {
+    "prompt": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "prompt"
+    }
+  },
+  "params": {
+    "lyrics": {
+      "type": "string",
+      "server": "lyrics",
+      "flag": "--lyrics"
+    },
+    "vocal_language": {
+      "type": "string",
+      "server": "vocal_language",
+      "default": "unknown",
+      "flag": "--language"
+    },
+    "duration": {
+      "type": "float",
+      "server": "duration",
+      "min": 10,
+      "max": 600,
+      "flag": "--duration"
+    },
+    "bpm": {
+      "type": "int",
+      "server": "bpm",
+      "min": 30,
+      "max": 300
+    },
+    "keyscale": {
+      "type": "string",
+      "server": "keyscale"
+    },
+    "timesignature": {
+      "type": "string",
+      "server": "timesignature"
+    },
+    "steps": {
+      "type": "int",
+      "server": "steps",
+      "default": 8,
+      "min": 1,
+      "max": 20,
+      "flag": "--steps"
+    },
+    "seed": {
+      "type": "int",
+      "server": "seed",
+      "default": 42,
+      "min": -1,
+      "max": 9223372036854775807,
+      "flag": "--seed"
+    },
+    "shift": {
+      "type": "float",
+      "server": "shift",
+      "default": 3.0,
+      "min": 0.01,
+      "max": 20
+    },
+    "timesteps": {
+      "type": "array",
+      "server": "timesteps"
+    },
+    "sampler_mode": {
+      "type": "enum",
+      "server": "sampler_mode",
+      "default": "euler",
+      "values": ["euler", "heun"]
+    },
+    "infer_method": {
+      "type": "enum",
+      "server": "infer_method",
+      "default": "ode",
+      "values": ["ode", "sde"]
+    },
+    "dcw_enabled": {
+      "type": "bool",
+      "server": "dcw_enabled",
+      "default": true
+    },
+    "dcw_mode": {
+      "type": "enum",
+      "server": "dcw_mode",
+      "default": "double",
+      "values": ["low", "high", "double", "pix"],
+      "needs": "dcw_enabled"
+    },
+    "dcw_scaler": {
+      "type": "float",
+      "server": "dcw_scaler",
+      "needs": "dcw_enabled",
+      "default": 0.05,
+      "min": 0,
+      "max": 10
+    },
+    "dcw_high_scaler": {
+      "type": "float",
+      "server": "dcw_high_scaler",
+      "needs": "dcw_enabled",
+      "default": 0.02,
+      "min": 0,
+      "max": 10
+    },
+    "velocity_norm_threshold": {
+      "type": "float",
+      "server": "velocity_norm_threshold",
+      "default": 0,
+      "min": 0,
+      "max": 1000
+    },
+    "velocity_ema_factor": {
+      "type": "float",
+      "server": "velocity_ema_factor",
+      "default": 0,
+      "min": 0,
+      "max": 1
+    },
+    "latent_shift": {
+      "type": "float",
+      "server": "latent_shift",
+      "default": 0,
+      "min": -10,
+      "max": 10
+    },
+    "latent_rescale": {
+      "type": "float",
+      "server": "latent_rescale",
+      "default": 1,
+      "min": 0.01,
+      "max": 10
+    },
+    "thinking": {
+      "type": "bool",
+      "server": "thinking",
+      "default": true
+    },
+    "use_cot_metas": {
+      "type": "bool",
+      "server": "use_cot_metas",
+      "default": true
+    },
+    "use_cot_caption": {
+      "type": "bool",
+      "server": "use_cot_caption",
+      "default": true
+    },
+    "use_cot_language": {
+      "type": "bool",
+      "server": "use_cot_language",
+      "default": true
+    },
+    "use_constrained_decoding": {
+      "type": "bool",
+      "server": "use_constrained_decoding",
+      "default": true
+    },
+    "lm_temperature": {
+      "type": "float",
+      "server": "lm_temperature",
+      "default": 0.85,
+      "min": 0,
+      "max": 2
+    },
+    "lm_cfg_scale": {
+      "type": "float",
+      "server": "lm_cfg_scale",
+      "default": 2.0,
+      "min": 0,
+      "max": 20
+    },
+    "lm_top_k": {
+      "type": "int",
+      "server": "lm_top_k",
+      "default": 0,
+      "min": 0,
+      "max": 1000000
+    },
+    "lm_top_p": {
+      "type": "float",
+      "server": "lm_top_p",
+      "default": 0.9,
+      "min": 0,
+      "max": 1
+    },
+    "lm_repetition_penalty": {
+      "type": "float",
+      "server": "lm_repetition_penalty",
+      "default": 1.0,
+      "min": 0.01,
+      "max": 10
+    },
+    "lm_negative_prompt": {
+      "type": "string",
+      "server": "lm_negative_prompt",
+      "default": "NO USER INPUT"
+    },
+    "audio_codes": {
+      "type": "string",
+      "server": "audio_codes"
+    },
+    "enable_normalization": {
+      "type": "bool",
+      "server": "enable_normalization",
+      "default": true
+    },
+    "normalization_db": {
+      "type": "float",
+      "server": "normalization_db",
+      "default": -1.0,
+      "min": -60,
+      "max": 0
+    },
+    "fade_in_duration": {
+      "type": "float",
+      "server": "fade_in_duration",
+      "default": 0,
+      "min": 0,
+      "max": 600
+    },
+    "fade_out_duration": {
+      "type": "float",
+      "server": "fade_out_duration",
+      "default": 0,
+      "min": 0,
+      "max": 600
+    }
+  },
+  "outputs": {
+    "formats": [
+      "wav"
+    ],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/music",
+  "precisions": {
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "files": [
+        "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-bf16.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-lm-bf16.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-bf16.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf"
+      ],
+      "memory_gb": 14.5,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "ace-step-1.5",
+        "backend": "ace-step",
+        "max_inflight": 1,
+        "queue_timeout_ms": 60000,
+        "identity": {
+          "model_revision": "19671f406d603126926c1b7e2adc169acbcade22",
+          "dtype": "bf16",
+          "quant": "none"
+        },
+        "assets": {
+          "transformer": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-turbo-bf16.gguf",
+          "lm": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-lm-bf16.gguf",
+          "text_encoder": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-bf16.gguf",
+          "vae": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          }
+        }
+      },
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
+      "cpu_platforms": [
+        "android-arm64",
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64", "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      }
+    },
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-f32.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-lm-f32.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-f32.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-vae-f32.gguf"
+      ],
+      "memory_gb": 22.1,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "ace-step-1.5",
+        "backend": "ace-step",
+        "max_inflight": 1,
+        "queue_timeout_ms": 60000,
+        "identity": {
+          "model_revision": "19671f406d603126926c1b7e2adc169acbcade22",
+          "dtype": "fp32",
+          "quant": "none"
+        },
+        "assets": {
+          "transformer": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-turbo-f32.gguf",
+          "lm": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-lm-f32.gguf",
+          "text_encoder": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-f32.gguf",
+          "vae": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-vae-f32.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          }
+        }
+      },
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64", "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "windows"
+      ],
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA"
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-f16.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-lm-bf16.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-bf16.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf"
+      ],
+      "memory_gb": 14.0,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "ace-step-1.5",
+        "backend": "ace-step",
+        "max_inflight": 1,
+        "queue_timeout_ms": 60000,
+        "identity": {
+          "model_revision": "19671f406d603126926c1b7e2adc169acbcade22",
+          "dtype": "fp16",
+          "quant": "none"
+        },
+        "assets": {
+          "transformer": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-turbo-f16.gguf",
+          "lm": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-lm-bf16.gguf",
+          "text_encoder": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-bf16.gguf",
+          "vae": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          }
+        }
+      },
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
+      "cpu_platforms": [
+        "android-arm64",
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64", "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "metal"
+      ],
+      "files": [
+        "ACE-Step-1.5-GGUF/ace-step-1.5-turbo-q8_0.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-lm-q8_0.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-q8_0.gguf",
+        "ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf"
+      ],
+      "memory_gb": 9.9,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "ace-step-1.5",
+        "backend": "ace-step",
+        "max_inflight": 1,
+        "queue_timeout_ms": 60000,
+        "identity": {
+          "model_revision": "19671f406d603126926c1b7e2adc169acbcade22",
+          "dtype": "q8_0",
+          "quant": "q8_0"
+        },
+        "assets": {
+          "transformer": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-turbo-q8_0.gguf",
+          "lm": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-lm-q8_0.gguf",
+          "text_encoder": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-text-encoder-q8_0.gguf",
+          "vae": "$file:ACE-Step-1.5-GGUF/ace-step-1.5-vae-bf16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "metal": {
+            "options": {
+              "device": "MTL0"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          }
+        }
+      },
+      "memory_gb_scope": "GPU memory, 30 s of music on NVIDIA",
+      "cpu_platforms": [
+        "android-arm64",
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "ios-arm64"
+      ],
+      "cpu_default_platforms": [
+        "android-arm64",
+        "ios-arm64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64", "windows"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      }
+    }
+  },
+  "features": {}
+}

@@ -190,6 +190,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   void cancel_backend(int reason);
 #ifdef MM_GGML_MEDIA
   void generate_media(std::string_view task, bool requires_reference);
+  void generate_music();
   void upscale(bool video);
   void submit_media(vc::MediaParams&& p, std::string_view task);
 #endif
@@ -683,6 +684,10 @@ void HttpSession::route() {
     route_ = path == "/v1/clips" ? "clips" : "images";
     if (!authorized()) return;
     generate_media(path == "/v1/clips" ? "video" : "image", path == "/v1/images/edits");
+  } else if (path == "/v1/audio/music" && method == http::verb::post) {
+    route_ = "music";
+    if (!authorized()) return;
+    generate_music();
   } else if ((path == "/v1/images/upscale" || path == "/v1/videos/upscale") && method == http::verb::post) {
     route_ = "upscale";
     if (!authorized()) return;
@@ -916,6 +921,41 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   sse_ = stream;
   media_event_ = task == "video" ? "video_generation" : requires_reference ? "image_edit" : "image_generation";
   submit_media(std::move(p), task);
+}
+
+// Text (and lyrics) to music: every other field is a setting of the model, which checks each one and refuses the rest.
+void HttpSession::generate_music() {
+  const auto invalid = [](std::string field, std::string reason) {
+    return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_media_request", std::move(reason), std::move(field));
+  };
+  vc::MediaParams p;
+  p.settings = json::object();
+  picture_ = nullptr;
+  bool stream = false;
+  try {
+    const auto body = vc::parse_client_json(req_.body());
+    if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
+    if (const auto value = body.find("stream"); value != body.end() && !value->is_null()) stream = value->get<bool>();
+    p.model = body.value("model", srv_.host->sole_media_model("music"));
+    p.prompt = body.value("prompt", "");
+    if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));
+    if (p.prompt.empty() || p.prompt.size() > srv_.opt.max_input_chars || p.prompt.find('\0') != std::string::npos)
+      return send_error(invalid("prompt", "expected nonempty text within the prompt limit"));
+    if (const auto value = body.find("response_format"); value != body.end() && *value != "b64_json")
+      return send_error(invalid("response_format", "use b64_json"));
+    for (const auto& [key, value] : body.items()) {
+      if (value.is_null() || key == "model" || key == "prompt" || key == "stream" || key == "response_format" || key == "user")
+        continue;
+      if (value.is_string() && value.get_ref<const std::string&>().size() > srv_.opt.max_input_chars && key != "audio_codes")
+        return send_error(invalid(key, "expected a text value within the request limit"));
+      p.settings[key] = value;
+    }
+  } catch (const json::exception&) {
+    return send_error(invalid("body", "invalid media request JSON"));
+  }
+  sse_ = stream;
+  media_event_ = "music_generation";
+  submit_media(std::move(p), "music");
 }
 
 // POST /v1/images/upscale: {"model", "image": base64 of a picture file, the upscaler's settings}, and
@@ -1816,7 +1856,7 @@ void HttpSession::deliver_done(int status, json info) {
 #endif
     if (media_ && sse_) {
       if (!headers_sent_) begin_stream("text/event-stream");
-      const auto* output = info.contains("image_b64") ? "image_b64" : "video_b64";
+      const auto* output = info.contains("image_b64") ? "image_b64" : info.contains("audio_b64") ? "audio_b64" : "video_b64";
       // As in the OpenAI API, each image has a completed event of its own.
       auto results = info.contains("data") ? std::move(info["data"]) : json::array({{{"b64_json", std::move(info[output])}}});
       info.erase("data");

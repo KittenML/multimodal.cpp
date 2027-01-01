@@ -486,8 +486,8 @@ inline const char* content_type_for(const std::string& f, bool sse) {
   return "application/octet-stream";
 }
 
-// A canonical 44-byte PCM WAV header (s16le mono).
-inline std::string wav_header(int rate, uint32_t data_bytes) {
+// A canonical 44-byte PCM WAV header (s16le, mono unless told otherwise).
+inline std::string wav_header(int rate, uint32_t data_bytes, int channels = 1) {
   std::string h(44, '\0');
   auto put32 = [&](size_t o, uint32_t v) { for (int i = 0; i < 4; ++i) h[o + i] = char((v >> (8 * i)) & 0xff); };
   auto put16 = [&](size_t o, uint16_t v) { h[o] = char(v & 0xff); h[o + 1] = char(v >> 8); };
@@ -496,10 +496,10 @@ inline std::string wav_header(int rate, uint32_t data_bytes) {
   std::memcpy(&h[8], "WAVEfmt ", 8);
   put32(16, 16);
   put16(20, 1);   // PCM
-  put16(22, 1);   // mono
+  put16(22, uint16_t(channels));
   put32(24, uint32_t(rate));
-  put32(28, uint32_t(rate) * 2u);
-  put16(32, 2);
+  put32(28, uint32_t(rate) * 2u * uint32_t(channels));
+  put16(32, uint16_t(2 * channels));
   put16(34, 16);
   std::memcpy(&h[36], "data", 4);
   put32(40, data_bytes);

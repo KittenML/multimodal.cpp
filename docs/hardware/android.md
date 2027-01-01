@@ -88,7 +88,7 @@ After that, `multimodal list` shows the model as pulled and `run` works as usual
 
 ## Models
 
-Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2.5-distilled`). `multimodal` refuses it before it downloads anything.
+Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2.5-distilled`). `multimodal` refuses the distilled LTX-2.5 before it downloads anything.
 
 | Kind | Models |
 |---|---|
@@ -96,6 +96,7 @@ Every catalog model runs on the phone's CPU except the distilled LTX-2.5 (`ltx-2
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3 and Parakeet Ultra, Qwen3-ASR 0.6B, TinyASR, Whisper base, small, large-v3 and large-v3-turbo |
 | Speaker diarization | Nemotron 3 Diarization, pyannote Community-1 |
 | Sound classification | AST AudioSet |
+| Music | ACE-Step 1.5 (`q8_0` by default) |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 | Word timestamps | Qwen3-ForcedAligner 0.6B |
 | Image | FLUX.2 Klein 4B §, FLUX.3 Klein, Ideogram 4.6 dev §, MiniMax-H3-Image ‡, Qwen Image 2.1, Qwen Image 2.1 Turbo §, Z-Image Turbo § |
