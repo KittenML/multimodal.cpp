@@ -26,6 +26,7 @@ class LazyRange {
   bool map(size_t, size_t) { return false; }
   bool room(size_t) const { return false; }
   void mark() {}
+  void keep_free(size_t) {}
   void trim() {}
 };
 #else
@@ -33,6 +34,8 @@ class LazyRange {
  public:
   // Device memory a growth leaves free for this process's other allocations and for other programs.
   static constexpr size_t kKeepFree = size_t(1) << 30;
+  // A caller whose other buffers are already allocated can leave less.
+  void keep_free(size_t bytes) { keep_ = bytes; }
 
   static bool supported(int device) {
     const Api* a = api();
@@ -69,15 +72,15 @@ class LazyRange {
   void mark() { kept_ = pieces_.size(); }
   void trim() { drop(kept_); }
 
-  // `bytes` more fit on the GPU with kKeepFree left over. Ask before a growth of several map() calls.
+  // `bytes` more fit on the GPU with kKeepFree (or keep_free) left over. Ask before a growth of several map() calls.
   bool room(size_t bytes) const {
     size_t free_b = 0, total_b = 0;
     return cudaSetDevice(device_) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess &&
-           free_b >= bytes + kKeepFree;  // the query is of the current device
+           free_b >= bytes + keep_;  // the query is of the current device
   }
 
   // Back [off, off + len) with zeroed memory (whole granules; ones already backed are kept). false: the GPU has no
-  // room (kKeepFree stays free). A false return takes nothing away from what was backed before.
+  // room (kKeepFree or keep_free stays free). A false return takes nothing away from what was backed before.
   bool map(size_t off, size_t len) {
     if (!len) return true;
     if (off + len > size_) return false;
@@ -183,6 +186,7 @@ class LazyRange {
   }
 
   int device_ = 0;
+  size_t keep_ = kKeepFree;
   size_t granule_ = 0, size_ = 0;
   CUdeviceptr base_ = 0;
   cudaStream_t zero_ = nullptr;

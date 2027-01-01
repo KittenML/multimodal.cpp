@@ -1,5 +1,6 @@
 // activation.cpp — Activation layer classes: ActivationFp32, SnakeFp32, ScaleFp32
 
+#include "engine/weight_upload.hpp"
 #include "activation.hpp"
 #include "backend/cpu/ops_neon.hpp"
 #include "backend/backend.hpp"
@@ -71,8 +72,7 @@ void SnakeFp32::upload_weights(Allocator& alloc)
     if (alloc.mem_space() == MemSpace::Host) return;
     auto up = [&](const std::vector<float>& src, Buffer& dst) {
         if (src.empty()) return;
-        dst = alloc.make_buffer(src.size() * sizeof(float));
-        alloc.copy_h2d(dst.ptr(), src.data(), src.size() * sizeof(float));
+        dst = upload_weight(alloc, src.data(), src.size() * sizeof(float));
     };
     up(alpha,     alpha_d);
     up(inv_alpha, inv_alpha_d);

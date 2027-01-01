@@ -170,6 +170,7 @@ std::map<std::string, std::string> runner_environment(const Precision&, std::str
 // name comes back unchanged.
 std::string param_name(const Model&, std::string_view name);
 // --threads for one entry of a runner config: every CPU thread count the model has.
+bool takes_threads(const json& model_config);  // whether its engine has a CPU thread count
 void set_threads(json& model_config, int threads);
 // Of a request's settings those that the catalog marks with "load": options for the runner that it starts.
 json load_options(const Model&, const json& request);

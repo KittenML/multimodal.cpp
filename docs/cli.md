@@ -494,6 +494,7 @@ If the assistant does not find `multimodal`, write its full path. Then ask, for 
 - The tools never replace a file and never download a model.
 - Each call loads its model and frees the memory afterwards, unless `multimodal serve` is running.
 - A call that you cancel stops.
+- Some assistants stop a long call. [Use it from coding agents](agents.md) has the setting for each.
 
 ## Files and offline use
 

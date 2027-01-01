@@ -113,6 +113,17 @@ if(TARGET mm_model_nemotron_diar AND (MM_GPU STREQUAL "CUDA" OR APPLE))
   set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+if(MM_SERVER_WITH_REAL_ESRGAN)
+  find_package(ggml CONFIG REQUIRED)
+  set(real_esrgan_root "${PROJECT_SOURCE_DIR}/models/media")
+  mm_add_test(mm_real_esrgan_test SOURCES real_esrgan_test.cc "${real_esrgan_root}/real_esrgan.cc"
+    "${real_esrgan_root}/real_esrgan_resize.cc" LIBS ggml::ggml mm_core_iface Threads::Threads LABELS cpu)
+  include("${PROJECT_SOURCE_DIR}/cmake/MultimodalRealEsrgan.cmake")
+  mm_add_real_esrgan_cpu(mm_real_esrgan_test)
+  target_include_directories(mm_real_esrgan_test PRIVATE "${real_esrgan_root}")
+  set_tests_properties(mm_real_esrgan_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 if(TARGET mm_model_wespeaker)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
@@ -330,8 +341,8 @@ if(Python3_Interpreter_FOUND)
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>")
       # About 75 s under ThreadSanitizer on a CI runner: every case starts its runners again.
       set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 120)
-      if(MM_SANITIZE STREQUAL "thread")
-        set_tests_properties(multimodal_listen PROPERTIES RUN_SERIAL TRUE COST 250)
+      if(MM_SANITIZE STREQUAL "thread")  # and more beside other tests on a slow runner
+        set_tests_properties(multimodal_listen PROPERTIES RUN_SERIAL TRUE COST 250 TIMEOUT 180)
       endif()
     endif()
   endif()
@@ -341,14 +352,21 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 120)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
-    # About 110 s under ThreadSanitizer. Run it alone and first under ctest -j.
-    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 RUN_SERIAL TRUE COST 300)
+    # About 110 s under ThreadSanitizer. Start it first and give it four of ctest's -j slots: beside tests that mostly wait,
+    # it keeps enough of the computer for its ten-second deadlines.
+    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 PROCESSORS 4 COST 300)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_speech_slow_reader PROPERTIES LABELS cpu TIMEOUT 60)
     add_test(NAME mm_speech_pauses COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_pauses.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_speech_pauses PROPERTIES LABELS cpu TIMEOUT 60)
+    if(UNIX AND TARGET multimodal)
+      add_test(NAME multimodal_stream_errors COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_frontend/stream_errors.py" "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>"
+        "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
+      set_tests_properties(multimodal_stream_errors PROPERTIES LABELS cpu TIMEOUT 120)
+    endif()
   endif()
   find_package(PNG QUIET)
   if(TARGET multimodal-server AND PNG_FOUND AND NOT CMAKE_CROSSCOMPILING)
