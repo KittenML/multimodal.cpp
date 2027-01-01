@@ -3532,9 +3532,11 @@ def ws_frame(stream):
 
 def ws_reply(stream):
     """The next message of a session, past the note that its model is busy: the session before it may not have left yet."""
-    while (message := json.loads(ws_frame(stream)[1])).get("type") == "session.waiting":
-        pass
-    return message
+    while True:
+        opcode, payload = ws_frame(stream)
+        assert opcode == 1, (opcode, payload)
+        if (message := json.loads(payload)).get("type") != "session.waiting":
+            return message
 
 
 def ws_send(conn, opcode, payload):
