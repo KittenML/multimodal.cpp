@@ -1008,13 +1008,19 @@ class PullQueue {
   PullQueue(fs::path files_dir, std::string encoder)
       : files_dir_(std::move(files_dir)), encoder_(std::move(encoder)), worker_([this](StopToken stop) { work(stop); }) {}
 
-  // A download's name: model:precision, and its text encoder when that is not the one this server uses.
-  std::string job_key(const Model& model, const Precision& precision, const json& extras = false) const {
+  // The selector reported to clients, with the requested voice and any nondefault text encoder.
+  std::string logical_key(const Model& model, const Precision& precision) const {
     const auto& name = precision.text_encoder.empty() ? precision.default_encoder : precision.text_encoder;
     const bool has = std::find(model.text_encoders.begin(), model.text_encoders.end(), encoder_) != model.text_encoders.end();
     const bool usual = name.empty() || name == (has ? encoder_ : precision.default_encoder);
     return model.id + ":" + precision.tag + (usual ? "" : "+" + name) +
-           (precision.voice.empty() ? "" : " --voice " + precision.voice) + extras_suffix(extras);
+           (precision.voice.empty() ? "" : " --voice " + precision.voice);
+  }
+
+  std::string job_key(const Model& model, const Precision& precision, const json& extras = false) const {
+    auto key = logical_key(model, precision);
+    if (!precision.backend_file_set.empty()) key += " --file-set " + precision.backend_file_set;
+    return key + extras_suffix(extras);
   }
 
   static std::string extras_suffix(const json& extras) {
@@ -1050,12 +1056,16 @@ class PullQueue {
   }
 
   // The part already downloaded stays, so the next pull resumes.
-  json cancel(const std::string& key) {
+  json cancel(const std::string& key, const Model* model = nullptr, std::string_view tag = {}) {
     std::lock_guard lock(mutex_);
+    const auto found = jobs_.find(key);
+    if (found == jobs_.end() || (model && (found->second.model != model ||
+        (!tag.empty() && found->second.precision->tag != tag) || found->second.precision->backend_file_set.empty())))
+      throw ServeError{404, key + " is not downloading", "start it with POST /v1/models/pull", "download_not_found"};
     const bool waited = std::erase(queue_, key) > 0;
     if (!waited && key != running_)
       throw ServeError{404, key + " is not downloading", "start it with POST /v1/models/pull", "download_not_found"};
-    Job& job = jobs_.at(key);
+    Job& job = found->second;
     if (key == running_) job.cancel = true;
     else job.state = "cancelled";
     return describe(key, job);
@@ -1066,6 +1076,10 @@ class PullQueue {
     std::vector<std::string> keys{job_key(model, precision)};
     for (const auto& [name, other] : precision.other_encoders) keys.push_back(job_key(model, *other));
     for (const auto& [name, other] : precision.voice_packs) keys.push_back(job_key(model, *other));
+    for (const auto& [backend, variant] : precision.backend_file_variants) {
+      auto key = job_key(model, *variant);
+      if (std::ranges::find(keys, key) == keys.end()) keys.push_back(std::move(key));
+    }
     std::lock_guard lock(mutex_);
     for (const auto packs = keys.size(); const auto& [key, job] : jobs_)
       for (size_t i = 0; i < packs; ++i)
@@ -1096,6 +1110,10 @@ class PullQueue {
     json entry = {{"type", "pull"}, {"model", key}, {"attempt", job.attempt},
                   {"state", key == running_ && job.cancel ? "cancelling" : job.state},
                   {"done", job.done.load()}, {"total", job.total}};
+    if (!job.precision->backend_file_set.empty()) {
+      entry["model"] = logical_key(*job.model, *job.precision) + extras_suffix(job.extras);
+      entry["download_id"] = key;
+    }
     if (key == running_ && job.retrying) entry["retrying"] = true;
     if (!job.error.is_null()) entry["error"] = job.error;
     return entry;
@@ -4155,6 +4173,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     throw ServeError{400, voice_blocker(model, voice), "see GET /v1/audio/voices?model=" + model.id,
                      catalog_voice(model, voice) ? "voice_pending" : "invalid_request", "voice"};
   };
+  const auto request_backend_files = [](const Model& model, const Precision& precision, const Device& device) -> const Precision& {
+    if (const auto* selected = with_backend_files(precision, device.backend)) return *selected;
+    throw ServeError{400, model.id + ":" + precision.tag + " is unavailable on " + device.name,
+                     "choose a supported device", "precision_unavailable", "device"};
+  };
   const auto pulled_precisions = [&](const Model& model, const std::string& asked, SeenFiles& seen) {
     std::vector<std::string> pulled;
     for (const auto& [tag, listed] : model.precisions) {
@@ -4162,7 +4185,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       // An earlier pack was converted for one device: on another one, the model is still to be downloaded.
       const bool earlier = precision.earlier && &installed_form(home, model, precision, device_for(asked, &model, tag,
                                                                     args.text_encoder).backend) != &precision;
-      if (earlier || is_pulled(model, precision, seen)) pulled.push_back(tag);
+      const auto* selected = &precision;
+      if (!precision.backend_file_variants.empty())
+        selected = with_backend_files(precision, device_for(asked, &model, tag, args.text_encoder).backend);
+      if (earlier || (selected && is_pulled(model, *selected, seen))) pulled.push_back(tag);
     }
     return pulled;
   };
@@ -4183,8 +4209,12 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
   };
   // What a precision needs of the disk and of the memory, with the text encoder that it has here.
-  const auto measure = [&](json& entry, const Model& model, const Precision& precision, const std::string& backend,
+  const auto measure = [&](json& entry, const Model& model, const Precision& listed, const std::string& backend,
                            SeenFiles& seen) {
+    const auto* selected = with_backend_files(listed, backend);
+    if (!selected) return;
+    const auto& precision = *selected;
+    if (!precision.backend_file_set.empty()) entry["download_id"] = pulls.job_key(model, precision);
     if (const auto bytes = needs_conversion(model, precision) ? 0 : download_size(precision.files)) {
       const auto& own = installed_form(home, model, precision, backend);
       auto missing = own.files;  // precisions share files
@@ -4338,13 +4368,16 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         for (auto& entry : voices) {
           const auto* pack = with_voice(precision, entry.at("canonical_id").get<std::string>());
           entry["devices"] = pack ? json(pack->backends) : json::array();
-          const bool available = pack && runs_on(*pack, device);
+          const auto* selected = pack ? with_backend_files(*pack, device.backend) : nullptr;
+          const bool available = selected && runs_on(*selected, device);
           entry["status"] = available ? "available" : "pending";
           if (available && !device.phone.empty() && !on_phone) {
             const auto files = iphone::phone_files(device.phone, home);
             on_phone.emplace(files.begin(), files.end());
           }
-          entry["pulled"] = available && (on_phone ? phone_precision_cached(*pack, *on_phone) : is_pulled(*only, *pack, seen));
+          entry["pulled"] = available && (on_phone ? phone_precision_cached(*selected, *on_phone) : is_pulled(*only, *selected, seen));
+          if (available && device.phone.empty() && !selected->backend_file_set.empty())
+            entry["download_id"] = pulls.job_key(*only, *selected);
           if (available) entry.erase("blocker");
           else if (pack) entry["blocker"] = "This installation cannot run this voice on " + device.name;
         }
@@ -4362,7 +4395,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       if (model->kind != "speech" || (only ? model != only : !allowed.empty() && !allowed.contains(model->id))) continue;
       if (!only && model->manifest.contains("voice_catalog")) {
         for (const auto& [tag, precision] : model->precisions) {
-          if (is_pulled(*model, precision, seen)) {
+          if (precision.backend_file_variants.empty() ? is_pulled(*model, precision, seen)
+              : std::ranges::any_of(precision.backend_file_variants, [&](const auto& variant) {
+                  return is_pulled(*model, *variant.second, seen);
+                })) {
             names.insert("amy");
             names.insert("default");
           }
@@ -4452,7 +4488,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     std::string why;
     const auto& listed = weights.empty() ? precision_to_run(*model, tag, device, encoder, {}, &why)
                                          : select_precision(*model, tag, device);
-    const auto& precision = request_voice_pack(*model, select_text_encoder(*model, listed, encoder), device, voice);
+    const auto& pack = request_voice_pack(*model, select_text_encoder(*model, listed, encoder), device, voice);
+    const auto& precision = request_backend_files(*model, pack, device);
     if (!why.empty()) say_once(why.starts_with("picked ") ? why : model->id + ": " + why);
     if (!declared.empty() && declared != precision.tag)
       invalid_proxy_input("local Whisper weights declare " + declared + ", but you selected " + precision.tag,
@@ -4768,7 +4805,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
     const auto found = model->precisions.find(std::string(tag));
     const auto& listed = !pull && found != model->precisions.end() ? found->second : select_precision(*model, tag, device);
-    const auto& precision = request_voice_pack(*model, select_text_encoder(*model, listed, encoder), device, voice);
+    const auto& pack = request_voice_pack(*model, select_text_encoder(*model, listed, encoder), device, voice);
+    const auto& precision = download ? request_backend_files(*model, pack, device) : pack;
     request_log.model = model->id + ":" + precision.tag;
     if (pull) {
       check_architecture(*model, precision, device, model->id, false);
@@ -4832,6 +4870,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       allow_management(req);
       std::string device;
       const auto selector = request_model(req, &device);
+      if (const auto download_id = runner_field(req, "download_id"); !download_id.empty()) {
+        const auto [model, tag] = named(selector);
+        json_response(res, 202, pulls.cancel(download_id, model, tag));
+        return;
+      }
       const auto [model, precision] = managed(selector, false, device, &req);
       json_response(res, 202, pulls.cancel(pulls.job_key(*model, *precision, wants_extras(req))));
     });
