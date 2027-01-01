@@ -748,7 +748,7 @@ header{padding:0 10px;gap:8px}
 .io #refs label.shot span{max-width:none}
 .io #text{min-height:66px;max-height:180px}
 @media(max-width:360px){.io #bar #c-model{flex-wrap:wrap;row-gap:2px}#stage .clip-controls button{flex-basis:28px}#stage .clip-controls span{font-size:11px;margin-inline-start:0}#stage .clip-controls select{padding-inline:0}}
-#bar>#media-setup{flex:0 0 100%;color:var(--dim);font-size:13px;overflow-wrap:anywhere}
+#bar>#media-setup,#bar>#license-line{flex:0 0 100%;color:var(--dim);font-size:13px;overflow-wrap:anywhere}
 .io #bar #go[data-act=pull-go]{max-width:100%;padding-block:6px;text-wrap:balance}
 .io #bar>.load{max-width:100%;flex-wrap:wrap;justify-content:flex-end}
 @media(max-width:860px){

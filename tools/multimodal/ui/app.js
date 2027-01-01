@@ -1864,6 +1864,7 @@ function drawDock() {
       : setup ? `<button type="button" class="get end" id="go" data-how-model="${esc(m.id)}" aria-haspopup="dialog" aria-controls="how-model" aria-describedby="media-setup" title="${esc(t("How to run {0}", m.name))}">${icon("info")}${verb}</button>`
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="get end" id="go" data-act="${S.kind === "speech" ? "speak" : "create"}">${icon("send")}${verb}${matchMedia("(pointer:fine)").matches ? ` <kbd aria-hidden="true">${t("Enter")}</kbd>` : ""}</button>` : ""
       : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}<span>${load(p)}${media ? `<span id="after-download"${asked() ? "" : " hidden"}> ${S.kind === "upscale" ? t("and upscale") : t("and generate")}</span>` : ""}</span></button>` : "")
+    + (!remote && model.license_terms !== "open" && model.license_use && !has(m.id, p.id) ? `<span id="license-line">${esc(t(model.license_use))}</span>` : "")
     + (setup ? `<span id="media-setup">${esc(m.name)} · ${esc(reason)} ${S.kind === "upscale" ? t("Upscale opens setup.") : t("Generate opens setup.")}</span>` : ""));
   if (S.kind === "transcription") drawRecorder(m, active(job));
   if (changingDevice(m.id)) {

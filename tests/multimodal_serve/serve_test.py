@@ -6992,6 +6992,17 @@ def page_license(router):
             row = "document.querySelector('#model-row-omnivoice')"
             pulls = "performance.getEntriesByType('resource').filter(e => e.name.endsWith('/v1/models/pull')).length"
             asked = "document.querySelector('#license-ask').open"
+            # The same line stands by the Download button of the model that is chosen, if its license limits use.
+            def choose(model):
+                until("(b => b && (b.click(), true))(document.querySelector('#c-model'))")
+                until(f"""(b => b && (b.click(), true))(document.querySelector('#menu [data-pick="{model}"], #menu [data-catalog="{model}"]'))""")
+
+            until(f"!!{row}")  # the page is up
+            until("(location.hash = 'create', true)")
+            until("!!document.querySelector('#bar #c-model')?.offsetParent")
+            choose("omnivoice")
+            until(f"document.querySelector('#bar #license-line')?.textContent === {json.dumps(use)}")
+            until("(location.hash = 'models', true)")
             until(f"{row}?.querySelector('.tag')?.textContent === 'Non-commercial'")
             assert use in until(f"{row}.textContent")
             assert until(f"!document.querySelector('#model-row-{VOICE} .tag')")
@@ -7004,6 +7015,8 @@ def page_license(router):
                 until("!" + asked)
             until(f"{pulls} === 1")
             until(f"!!{row}.querySelector('[data-open]')")  # it is here
+            until("(location.hash = 'create', true)")  # and no line by a button that has nothing to download
+            until("!!document.querySelector('#bar #c-model')?.offsetParent && !document.querySelector('#license-line')")
     else:
         print("no browser here: the page was not opened")
     # Said before a download, and not again when the model is here. Quiet runs do not say it.

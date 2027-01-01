@@ -1382,6 +1382,7 @@ const LicenseUse* license_use(std::string_view license) {
       {"MIT", "open", open},
       {"BSD-3-Clause", "open", open},
       {"OpenMDW-1.1", "open", open},
+      {"Apache-2.0 (voices CC0 or CC BY 4.0)", "conditions", "Free to use, also for business. Some voices need you to credit their author."},
       {"CC-BY-4.0", "conditions", credit},
       {"CC BY 4.0 (voice 0a67 CC0 1.0)", "conditions", credit},
       {"GPL-3.0", "conditions", "Free to use, also for business. If you pass the model on, it must stay under this license."},
@@ -1390,10 +1391,10 @@ const LicenseUse* license_use(std::string_view license) {
       {"LTX-2.x Community License", "conditions", "Free for personal use and research. Business use is free below US$10 million in yearly revenue, with conditions."},
       {"Fish Audio Community License", "conditions", "Free for personal use and research. Business use is free below US$500,000 in yearly revenue. Offering it to others as a speech service needs the publisher's permission."},
       {"MiniMax-H3-Image Community License", "conditions", "Not licensed in the US, EU, UK or South Korea. Elsewhere, business use is free below US$1 million in yearly revenue. Offering it to others as a service needs the publisher's permission."},
-      {"No listed weight licence", "conditions", "The publisher names no license for this model. Ask them before you use it for business."},
+      {"Ideogram Non-Commercial Model Agreement", "conditions", "Free for personal use and research. Business use is free below US$1 million in yearly revenue, but not as a service to others."},
+      {"No listed weight licence", "conditions", "The publisher names no license for this model. Ask them before you use it."},
       {"CC BY-NC", "noncommercial", "For non-commercial use only. Not for business."},
       {"BreezeBlue Research and Non-Commercial License", "noncommercial", "Free for personal use and research. Business use needs a separate license from the publisher."},
-      {"Ideogram Non-Commercial Model Agreement", "noncommercial", "For non-commercial use only. Business use needs a separate license from the publisher."},
       {"Qwen Research License", "noncommercial", "For research and evaluation only. Business use needs a separate license from the publisher."},
   };
   const auto found = std::ranges::find(licenses, license, &LicenseUse::license);

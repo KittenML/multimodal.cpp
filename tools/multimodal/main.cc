@@ -974,6 +974,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (!converted(precision, device.backend, model_files)) {
       const auto& command = precision.convert_command;
       if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
+      if (const auto* use = show_stages ? license_use(model->license) : nullptr; use && use->terms != "open")
+        std::cerr << "license  " << model->license << ": " << use->use << '\n';
       if (options.command == "run" || listening) {
         throw CliError(3, label + " needs conversion", conversion_hint(precision, device.backend, model_files));
       }
