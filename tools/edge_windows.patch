@@ -325,3 +325,34 @@ index 0000000..8519bb5
 +    return !overwrite && std::getenv(name) != nullptr ? 0 : _putenv_s(name, value);
 +}
 +inline int unsetenv(const char* name) { return _putenv_s(name, ""); }
+diff --git a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
+--- a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
++++ b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
+@@ -4,6 +4,7 @@
+ #include <stdexcept>
+ 
+ #include "utils/util.h"
++#include "utils/windows_files.h"
+ #include "ggml.h"
+ #include "json.hpp"
+ #include "vocab/vocab.h"
+@@ -357,11 +358,16 @@ Gemma2Tokenizer::Gemma2Tokenizer(const std::string& merges_utf8_str, const std::
+ }
+ 
+ Gemma4Tokenizer::Gemma4Tokenizer(const std::string& tokenizer_path) {
+-    std::ifstream input(tokenizer_path, std::ios::binary);
+-    if (!input) {
++    // One read of the whole file: Microsoft's std::ifstream reads it 4 KB at a time.
++    size_t size     = 0;
++    const int file  = ed_win::open_file(tokenizer_path, &size);
++    std::string text(file < 0 ? 0 : size, '\0');
++    const bool read = file >= 0 && ed_win::read_at(file, text.data(), text.size(), 0);
++    ed_win::close_file(file);
++    if (!read) {
+         throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
+     }
+-    const auto document = nlohmann::json::parse(input);
++    const auto document = nlohmann::json::parse(text);
+     const auto& model = document.at("model");
+     const auto& vocab = model.at("vocab");
+     const auto& merges = model.at("merges");
