@@ -59,7 +59,16 @@ async function api(path, options = {}) {
   }
   if (response.ok) { local.set(response, options.body instanceof FormData ? options.body.get("model") : options.body?.model); return response; }
   const {error} = await response.json().catch(() => ({}));
+  if (error?.code === "model_not_pulled") throw await deletedSince(error, options.body instanceof FormData ? options.body.get("model") : options.body?.model);
   throw error ? plainly(error) : {message: t("The server answered HTTP {0}.", response.status), hint: ""};
+}
+// No event says that a model was deleted, in a terminal or another browser. When a request for it is refused, the page
+// looks again, so that it offers the download, and says that in its own words.
+async function deletedSince(error, key) {
+  await refresh();
+  drawPulls();
+  const [id, tag] = String(key).split(/[:+]/);
+  return S.models.has(id) && !has(id, tag) ? {...error, message: t("Download that model again first."), hint: ""} : error;
 }
 
 const local = new WeakMap(); // the answers of this server, not those of KittenML Cloud, and their models
@@ -435,6 +444,7 @@ async function remove(key) {
       await api(path, {method: "DELETE"});
     });
     for (const job in S.pulls) if (job.split("+")[0] === key) delete S.pulls[job];
+    tabs?.postMessage("models");
     note(t("Deleted {0}.", key));
   } catch (error) { S.refused = {key, error}; } // shown in the row of the model until that page is left
   S.asking = null;
@@ -1033,7 +1043,7 @@ let speechQueueId = 0;
 const savedVoices = (m, lines, chosen) => refRole(m) ? [...new Set((lines.length ? lines.map(line => line.voice || chosen) : [chosen])
   .filter(voice => voice && !builtIn(m, voice)))] : [];
 
-function speak(replay) {
+function speak(replay, borrowed) { // borrowed: a sample of the page's own, never put into the script box
   const text = replay ?? box.value.trim();
   const at = S.speech, m = S.manifests[at.model];
   if (!m) return;
@@ -1053,7 +1063,7 @@ function speak(replay) {
   const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...sentDevice(take), params: {...params(m, true), ...options}};
   if (!usesReference) body.params = withoutReference(m, body.params);
   const saved = savedVoices(m, lines, body.params.voice);
-  const item = {id: ++speechQueueId, m, take, body, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, at.stream), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
+  const item = {id: ++speechQueueId, m, take, body, borrowed, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, at.stream), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
   if (replay === undefined) { box.value = ""; grow(); }
   if (!at.job) return runSpeech(item, true);
   speechQueue.push(item);
@@ -1163,7 +1173,7 @@ async function runSpeech(item, foreground = false) {
     if (live.take === take) endLive();
     drop(take);
     if (reference) reference.takes = reference.takes.filter(used => used !== take);
-    if (foreground) giveBack("speech", text);
+    if (foreground && !item.borrowed) giveBack("speech", text);
     if (!stop.signal.aborted && error.name !== "AbortError") {
       const failure = error.message ? error : {message: String(error), hint: ""};
       if (foreground) at.problem = failure;
@@ -2761,8 +2771,8 @@ const TITLE = {speech: [t("Text to speech"), t("Choose a model and a voice to re
   upscale: [t("Upscale"), t("Make pictures and videos larger."), t("Files")]};
 function layout(kind) {
   const [title, about, input] = TITLE[kind], picture = kind in PICTURES, studio = $(".studio");
-  $(".head h1").textContent = kind === "upscale" ? TITLE[S.screen][0] : title;
-  $(".head .about").textContent = about;
+  $("#create .head h1").textContent = kind === "upscale" ? TITLE[S.screen][0] : title;
+  $("#create .head .about").textContent = about;
   $("#left h2").textContent = input;
   swap($("#switch"), S.page in TALK && talking().length > 1 ? talking().map(([page, name]) => `<a href="#${page}" id="at-${page}"${here(page)}>${name}</a>`).join("") : "");
   if (studio.dataset.kind !== kind) $("#settings").open = !picture && !narrow.matches;
@@ -2925,9 +2935,9 @@ async function useTool(take, tool) {
   else if (tool === "delete") discard([take]);
   else if (tool === "close") { hush(); setSound(null, null); $("#models button")?.focus(); }
 }
-// Another tab says what was deleted there, so that it leaves this list too.
+// Another tab says what was deleted there: results leave this list too, and after a model the page looks again.
 const tabs = "BroadcastChannel" in window ? new BroadcastChannel("deleted-results") : null;
-if (tabs) tabs.onmessage = ({data}) => takeAway(S.takes.filter(take => take.done && data.includes(take.id)));
+if (tabs) tabs.onmessage = ({data}) => data === "models" ? refresh().then(drawPulls) : takeAway(S.takes.filter(take => take.done && data.includes(take.id)));
 // The file of a result cannot be found. If the whole result is gone, its row goes as well.
 async function missing(take, words) {
   note(words);

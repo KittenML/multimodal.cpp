@@ -5538,6 +5538,41 @@ def page_upscaling(router):
         until("location.hash = 'video'")
         shows("video", 2)
 
+        # Of several files, one that fails keeps its tile, and the message names it.
+        until("location.hash = 'images'")
+        shows("images", 2)
+        until(f"""(window.real = window.fetch, window.sent = 0, window.fetch = async (url, options) => /\\/upscale$/.test(url) && options?.method === "POST"
+            ? ++sent === 1 ? Response.json({{error: {{message: "Expected a PNG or JPEG file", hint: ""}}}}, {{status: 400}})
+            : new Response('data: {{"b64_json": "{picture}"}}\\n\\n', {{headers: {{"content-type": "text/event-stream"}}}}) : real(url, options), true)""")
+        add(("broken.png", "image/png"), ("good.png", "image/png"))
+        shows("images/upscale", 2)
+        click("#go[data-act=create]")
+        shows("images/upscale", 4)
+        until("document.querySelector('#alert .problem')?.textContent.includes('Expected a PNG or JPEG file: broken.png')")
+        click('#tiles button[aria-label="broken.png, failed"]')
+        until("document.querySelector('#stage').innerText.includes('Expected a PNG or JPEG file') && document.querySelector('#stage').innerText.includes('broken.png')")
+
+        # A model that was deleted in a terminal: the refused request brings the download back, and no command.
+        until("(window.fetch = real, true)")
+        manifest = json.loads((router.catalog / "real-esrgan-x4plus.json").read_text())
+        weights = {router.files / file: (router.files / file).read_bytes() for file in manifest["precisions"]["q8_0"]["files"]}
+        for file in weights:
+            file.unlink()
+        add(("late.png", "image/png"))
+        click("#go[data-act=create]")
+        until("!!document.querySelector('#go[data-act=pull-go]') && document.querySelector('#alert').innerText.includes('Download that model again first.')")
+        shows("images/upscale", 4)  # it is not the file that failed
+        assert "multimodal pull" not in until("document.body.innerText")
+        # Another tab says that it deleted a model, and this one looks again.
+        for file, data in weights.items():
+            file.write_bytes(data)
+        until("(window.other = new BroadcastChannel('deleted-results'), other.onmessage = ({data}) => { window.told = data; }, other.postMessage('models'), true)")
+        until("!!document.querySelector('#go[data-act=create]')")
+        until("location.hash = 'models'")
+        click('[data-ask="real-esrgan-x4plus:q8_0"]')
+        click('[data-delete="real-esrgan-x4plus:q8_0"]')
+        until("window.told === 'models'")
+
 
 def page_deleted(router):
     """A result that another tab deleted leaves the list, when that tab says so and when nothing is found behind it."""
@@ -6561,6 +6596,7 @@ def page_design(router):
         # Every request for speech is answered with four seconds of sound, as a file or as a stream of samples.
         until("""(ask => (window.asked = [], window.fetch = async (url, options) => {
             if (!String(url).endsWith("/v1/generate")) return ask(url, options);
+            if (window.refuse) return Response.json({error: {message: "Unsupported instruct items", hint: ""}}, {status: 400});
             const request = JSON.parse(options.body), size = 4 * 24000 * 2, head = new DataView(new ArrayBuffer(44));
             asked.push(request);
             const word = (at, text) => [...text].forEach((c, i) => head.setUint8(at + i, c.charCodeAt(0)));
@@ -6617,6 +6653,15 @@ def page_design(router):
         assert third["params"]["instructions"] == "male, young adult, british accent", third
         assert "voice" not in third["params"] and not third.get("inputs"), third
         assert "Designed" in until("document.querySelector('#c-voice').innerText")
+        # A try that fails puts no sample into an empty script box, and offers no voice to keep.
+        fill("#text", "")
+        fill("#design-text", "a cheerful pirate")
+        until("(window.refuse = true)")
+        click("#design-go")
+        until("document.querySelector('.problem')?.textContent.includes('Unsupported instruct items') && !document.querySelector('#go[data-act=stop]')")
+        assert until("document.querySelector('#text').value + '|'") == "|"
+        assert until("document.querySelector('#design-go').textContent") == "Try this voice"
+        assert "Keep this voice" not in until("document.querySelector('#design-status').textContent")
         click("#design [data-design-close]")
         until("document.querySelector('#design').hidden")
 
@@ -7025,6 +7070,16 @@ def page_setup(router, small=False):
         note = until(hidden + " && !document.querySelector('#chosen').hidden && document.querySelector('#chosen').textContent")
         assert f"We chose {name} for this computer." in note and ("Multimodal.cpp Cloud" in note) == invites, note
         assert until("document.querySelector('#c-model').textContent").strip() == name and until(fits)
+        # The note takes its own room: it covers no tab, and not the setup screen when that is opened again.
+        for width, height in ((1280, 860), (360, 740)):
+            until.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 860})
+            until("[...document.querySelectorAll('#switch a')].every(a => (r => a.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)))(a.getBoundingClientRect()))")
+        click("#run-target")
+        click('#menu [data-setup="open"]')
+        until(shown)
+        assert until("!document.querySelector('#chosen').getClientRects().length")
+        click("#setup-close")
+        until(hidden + " && !!document.querySelector('#chosen').getClientRects().length")
         if invites:
             click("#chosen-invite")
             until("document.querySelector('#access-dialog').open")
@@ -7063,6 +7118,13 @@ def settings_screen(router, until, click, system, name):
     until(f"document.querySelector('#setup-title').textContent === 'This computer' && document.querySelector('#setup h2').textContent === {json.dumps(name)}")
     click("#setup-close")
     until(hidden)
+
+    # A screen opened from Settings has its own heading, not the one of Settings that is now hidden.
+    for screen, title in (("images", "Images"), ("transcribe", "Speech to text"), ("create", "Text to speech")):
+        click("#to-settings")
+        until("!document.querySelector('#setup').hidden && !!document.querySelector('#setup .head h1')")
+        click(f"#to-{screen}")
+        until(f"{hidden} && document.querySelector('#create .head h1').textContent === {json.dumps(title)}")
 
     click("#to-settings")
     theme = until("document.documentElement.dataset.theme")
