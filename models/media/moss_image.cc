@@ -27,9 +27,11 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -550,93 +552,138 @@ struct MossImage::Impl {
     return read(hidden);
   }
 
-  // latent: [128, image tokens]; text: [4096, text tokens] from encode().
-  std::vector<float> velocity(const std::vector<float>& latent, int64_t columns, int64_t rows, float timestep,
-                              const std::vector<float>& text, const std::vector<int>& skip) {
-    const int64_t image = columns * rows, words = int64_t(text.size()) / kText, tokens = image + words;
-    auto c = operations_context();
-    auto* g = c.get();
-    auto* video = input(g, GGML_TYPE_F32, kChannels, image);
+  struct Conditioning {
+    const std::vector<float>& text;
+    std::span<const int> skip;
+  };
+
+  struct VelocityBranch {
+    ggml_tensor *context, *cosine, *sine, *table, *hidden;
+  };
+
+  VelocityBranch velocity_branch(ggml_context* g, ggml_tensor* projected_video, int64_t image, int64_t words) {
+    const int64_t tokens = image + words;
     auto* context = input(g, GGML_TYPE_F32, kText, words);
-    auto* sinusoid = input(g, GGML_TYPE_F32, kTime);
     auto* cosine = input(g, GGML_TYPE_F32, kHead, 1, tokens);
     auto* sine = input(g, GGML_TYPE_F32, kHead, 1, tokens);
     auto* table = fused ? input(g, GGML_TYPE_F32, kHead, tokens) : nullptr;
-    const auto rows_of = [&](ggml_tensor* t, int64_t first, int64_t count) {
-      return ggml_view_3d(g, t, kHead, 1, count, t->nb[1], t->nb[2], first * t->nb[2]);
+    const auto text_rows = [&](ggml_tensor* t) {
+      return ggml_view_3d(g, t, kHead, 1, words, t->nb[1], t->nb[2], image * t->nb[2]);
     };
+    auto* refined = linear(g, transformer.text, transformer.text_bias, context);
+    for (const auto& block : transformer.refiner)
+      refined = text_block(g, block, refined, text_rows(cosine), text_rows(sine));
+    auto* hidden = ggml_concat(g, projected_video, refined, 1);
+    if (fused) hidden = ggml_cast(g, hidden, GGML_TYPE_BF16);
+    return {context, cosine, sine, table, hidden};
+  }
+
+  void set_velocity_positions(const VelocityBranch& branch, int64_t columns, int64_t rows, int64_t words) {
+    // Positions (r, f, h, w): image tokens first, centred, after `words` on the f axis; then the text along f.
+    const int64_t image = columns * rows, tokens = image + words;
+    constexpr int kBands = kHead / 8;
+    std::array<float, kBands> bands{};
+    for (int k = 0; k < kBands; ++k) bands[k] = 1.0f / std::pow(10000.0f, float(k) / kBands);
+    std::vector<float> cos(size_t(tokens * kHead)), sin(cos.size());
+    for (int64_t t = 0; t < tokens; ++t) {
+      std::array<float, 4> at{0.0f, float(words), 0.0f, 0.0f};
+      if (t < image) {
+        at[2] = float(t / columns) - float(rows - 1) / 2.0f;
+        at[3] = float(t % columns) - float(columns - 1) / 2.0f;
+      } else {
+        at = {0.0f, float(t - image), 0.0f, 0.0f};
+      }
+      for (int axis = 0; axis < 4; ++axis)
+        for (int k = 0; k < kBands; ++k) {
+          const float phase = at[axis] * bands[k];
+          const size_t i = size_t(t * kHead + axis * kBands + k);
+          cos[i] = cos[i + kHead / 2] = std::cos(phase);
+          sin[i] = -std::sin(phase);
+          sin[i + kHead / 2] = std::sin(phase);
+        }
+    }
+    set(branch.cosine, cos.data());
+    set(branch.sine, sin.data());
+    if (branch.table && branch.table->buffer) {  // with every block left out nothing reads it, and it has no memory
+      std::vector<float> both(cos.size());
+      for (int64_t t = 0; t < tokens; ++t)
+        for (int64_t i = 0; i < kHead / 2; ++i) {
+          both[size_t(t * kHead + i)] = cos[size_t(t * kHead + i)];
+          both[size_t(t * kHead + kHead / 2 + i)] = sin[size_t(t * kHead + kHead / 2 + i)];
+        }
+      set(branch.table, both.data());
+    }
+  }
+
+  // Like Wan's paged graph, expand both sides of guidance for each block before adding the next block.
+  std::array<std::vector<float>, 2> velocities(const std::vector<float>& latent, int64_t columns, int64_t rows,
+                                               float timestep, std::span<const Conditioning> prompts) {
+    const int64_t image = columns * rows;
+    auto c = operations_context();
+    auto* g = c.get();
+    auto* graph = ggml_new_graph_custom(g, kNodes, false);
+    auto* video = input(g, GGML_TYPE_F32, kChannels, image);
+    auto* sinusoid = input(g, GGML_TYPE_F32, kTime);
     auto* time = linear(g, transformer.time2, transformer.time2_bias,
                         ggml_silu(g, linear(g, transformer.time0, transformer.time0_bias, sinusoid)));
     auto* modulation = ggml_reshape_2d(g, linear(g, transformer.shared, transformer.shared_bias, time), kWidth, 6);
     auto* head = ggml_reshape_2d(g, linear(g, transformer.head, transformer.head_bias, time), kWidth, 2);
-    auto* refined = linear(g, transformer.text, transformer.text_bias, context);
-    for (const auto& block : transformer.refiner)
-      refined = text_block(g, block, refined, rows_of(cosine, image, words), rows_of(sine, image, words));
-    auto* x = ggml_concat(g, linear(g, transformer.video, transformer.video_bias, video), refined, 1);
-    if (fused) x = ggml_cast(g, x, GGML_TYPE_BF16);
+    auto* projected_video = linear(g, transformer.video, transformer.video_bias, video);
+
+    std::array<VelocityBranch, 2> branches{};
+    for (size_t p = 0; p < prompts.size(); ++p)
+      branches[p] = velocity_branch(g, projected_video, image, int64_t(prompts[p].text.size()) / kText);
+
     for (int i = 0; i < kLayers; ++i)
-      if (std::find(skip.begin(), skip.end(), i) == skip.end())
-        x = fused ? fused_block(g, transformer.blocks[i], x, modulation, table)
-                  : joint_block(g, transformer.blocks[i], x, modulation, cosine, sine);
-    if (fused) x = ggml_cast(g, x, GGML_TYPE_F32);
-    x = ggml_view_2d(g, x, kWidth, image, x->nb[1], 0);
+      for (size_t p = 0; p < prompts.size(); ++p) {
+        const auto skip = prompts[p].skip;
+        if (std::find(skip.begin(), skip.end(), i) != skip.end()) continue;
+        auto& branch = branches[p];
+        const auto& block = transformer.blocks[i];
+        branch.hidden = fused ? fused_block(g, block, branch.hidden, modulation, branch.table)
+                              : joint_block(g, block, branch.hidden, modulation, branch.cosine, branch.sine);
+        if (prompts.size() > 1) ggml_build_forward_expand(graph, branch.hidden);
+      }
+
+    std::array<ggml_tensor*, 2> outputs{};
     const auto row = [&](int i) { return ggml_view_1d(g, head, kWidth, i * head->nb[1]); };
-    x = ggml_add(g, ggml_mul(g, norm(g, x, transformer.final_norm), ggml_scale_bias(g, row(1), 1.0f, 1.0f)), row(0));
-    auto* out = multiply(g, transformer.final, x);
-    ggml_set_output(out);
-    auto* graph = ggml_new_graph_custom(g, kNodes, false);
-    ggml_build_forward_expand(graph, out);
+    for (size_t p = 0; p < prompts.size(); ++p) {
+      auto* x = branches[p].hidden;
+      if (fused) x = ggml_cast(g, x, GGML_TYPE_F32);
+      x = ggml_view_2d(g, x, kWidth, image, x->nb[1], 0);
+      x = ggml_add(g, ggml_mul(g, norm(g, x, transformer.final_norm), ggml_scale_bias(g, row(1), 1.0f, 1.0f)), row(0));
+      outputs[p] = multiply(g, transformer.final, x);
+      ggml_set_output(outputs[p]);
+      ggml_build_forward_expand(graph, outputs[p]);
+    }
     run(graph);
 
     set(video, latent.data());
-    set(context, text.data());
-    {
-      std::array<float, kTime> values{};
-      for (int i = 0; i < kTime / 2; ++i) {
-        const double phase = double(timestep) * std::pow(10000.0, -double(i) / (kTime / 2));
-        values[i] = float(std::cos(phase));
-        values[kTime / 2 + i] = float(std::sin(phase));
-      }
-      set(sinusoid, values.data());
+    std::array<float, kTime> values{};
+    for (int i = 0; i < kTime / 2; ++i) {
+      const double phase = double(timestep) * std::pow(10000.0, -double(i) / (kTime / 2));
+      values[i] = float(std::cos(phase));
+      values[kTime / 2 + i] = float(std::sin(phase));
     }
-    {
-      // Positions (r, f, h, w): image tokens first, centred, after `words` on the f axis; then the text along f.
-      constexpr int kBands = kHead / 8;
-      std::array<float, kBands> bands{};
-      for (int k = 0; k < kBands; ++k) bands[k] = 1.0f / std::pow(10000.0f, float(k) / kBands);
-      std::vector<float> cos(size_t(tokens * kHead)), sin(cos.size());
-      for (int64_t t = 0; t < tokens; ++t) {
-        std::array<float, 4> at{0.0f, float(words), 0.0f, 0.0f};
-        if (t < image) {
-          at[2] = float(t / columns) - float(rows - 1) / 2.0f;
-          at[3] = float(t % columns) - float(columns - 1) / 2.0f;
-        } else {
-          at = {0.0f, float(t - image), 0.0f, 0.0f};
-        }
-        for (int axis = 0; axis < 4; ++axis)
-          for (int k = 0; k < kBands; ++k) {
-            const float phase = at[axis] * bands[k];
-            const size_t i = size_t(t * kHead + axis * kBands + k);
-            cos[i] = cos[i + kHead / 2] = std::cos(phase);
-            sin[i] = -std::sin(phase);
-            sin[i + kHead / 2] = std::sin(phase);
-          }
-      }
-      set(cosine, cos.data());
-      set(sine, sin.data());
-      if (table && table->buffer) {  // with every block left out nothing reads it, and it has no memory
-        std::vector<float> both(cos.size());
-        for (int64_t t = 0; t < tokens; ++t)
-          for (int64_t i = 0; i < kHead / 2; ++i) {
-            both[size_t(t * kHead + i)] = cos[size_t(t * kHead + i)];
-            both[size_t(t * kHead + kHead / 2 + i)] = sin[size_t(t * kHead + kHead / 2 + i)];
-          }
-        set(table, both.data());
-      }
+    set(sinusoid, values.data());
+    for (size_t p = 0; p < prompts.size(); ++p) {
+      const auto& text = prompts[p].text;
+      set(branches[p].context, text.data());
+      set_velocity_positions(branches[p], columns, rows, int64_t(text.size()) / kText);
     }
+
     if (pager) pager->compute(graph);
     else compute(graph);
-    return read(out);
+    std::array<std::vector<float>, 2> result;
+    for (size_t p = 0; p < prompts.size(); ++p) result[p] = read(outputs[p]);
+    return result;
+  }
+
+  // latent: [128, image tokens]; text: [4096, text tokens] from encode().
+  std::vector<float> velocity(const std::vector<float>& latent, int64_t columns, int64_t rows, float timestep,
+                              const std::vector<float>& text, const std::vector<int>& skip) {
+    const std::array prompts{Conditioning{text, skip}};
+    return std::move(velocities(latent, columns, rows, timestep, prompts).front());
   }
 
   std::vector<uint8_t> decode(const std::vector<float>& latent, int width, int height) {
@@ -794,6 +841,12 @@ MossImageOutput MossImage::generate(const MossImageRequest& r, const std::functi
   Phases phases;
   const int64_t columns = r.width / 16, rows = r.height / 16, image = columns * rows;
   const bool guided = r.guidance_scale != 1.0f;
+  bool paired = false;
+#if defined(__linux__) && !defined(__ANDROID__)
+  paired = guided && m.pager && !m.gpu;
+#endif
+  if (paired && std::getenv("MM_MOSS_PHASES"))
+    std::fprintf(stderr, "moss-image computes both guidance branches while each paged block is resident\n");
   const auto positive = m.encode(tokenize(r.prompt, r.max_sequence_length), cancel);
   std::vector<float> negative;
   if (guided) negative = m.encode(tokenize(r.negative_prompt, r.max_sequence_length), cancel);
@@ -817,12 +870,21 @@ MossImageOutput MossImage::generate(const MossImageRequest& r, const std::functi
     const auto run = [&](const std::vector<float>& text, const std::vector<int>& skip) {
       return m.velocity(latent, columns, rows, timestep, text, skip);
     };
-    auto prediction = run(positive, {});
+    std::vector<float> prediction, unconditional;
+    if (paired) {
+      const auto negative_skip = active ? std::span<const int>{r.uncond_skip_layers} : std::span<const int>{};
+      const std::array prompts{Impl::Conditioning{positive, {}}, Impl::Conditioning{negative, negative_skip}};
+      auto outputs = m.velocities(latent, columns, rows, timestep, prompts);
+      prediction = std::move(outputs[0]);
+      unconditional = std::move(outputs[1]);
+    } else {
+      prediction = run(positive, {});
+    }
     std::vector<float> conditional;
     const bool extra = !r.slg_layers.empty() && r.slg_scale > 0 && active;
     if (extra) conditional = prediction;
     if (guided) {
-      const auto unconditional = run(negative, active ? r.uncond_skip_layers : std::vector<int>{});
+      if (!paired) unconditional = run(negative, active ? r.uncond_skip_layers : std::vector<int>{});
       for (size_t i = 0; i < prediction.size(); ++i)
         prediction[i] = unconditional[i] + r.guidance_scale * (prediction[i] - unconditional[i]);
     }
