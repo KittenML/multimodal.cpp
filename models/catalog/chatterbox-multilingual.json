@@ -11,6 +11,14 @@
   "license": "MIT",
   "license_url": "https://huggingface.co/ResembleAI/chatterbox/tree/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
   "gated": false,
+  "extra_files": {
+    "Chatterbox-Multilingual-GGUF/LICENSE.pkuseg": {
+      "language": "zh"
+    },
+    "Chatterbox-Multilingual-GGUF/pkuseg-zh.gguf": {
+      "language": "zh"
+    }
+  },
   "tasks": [
     "tts",
     "clone"
@@ -68,7 +76,8 @@
         "ru",
         "sv",
         "sw",
-        "tr"
+        "tr",
+        "zh"
       ],
       "default": "en",
       "flag": "--language",

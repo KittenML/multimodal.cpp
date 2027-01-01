@@ -36,7 +36,7 @@ using vc::Status;
 
 constexpr const char* kRevision = "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18";
 constexpr const char* kLanguages[] = {"ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it", "ja",
-                                      "ko", "ms", "nl", "no", "pl", "pt", "ru", "sv", "sw", "tr"};
+                                      "ko", "ms", "nl", "no", "pl", "pt", "ru", "sv", "sw", "tr", "zh"};
 
 int64_t now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -102,6 +102,8 @@ class Instance final : public vc::ModelInstance {
  public:
   Instance(const vc::LoadContext& ctx, ggml_backend_t backend, const std::string& pack, int threads, bool watermark)
       : sink_(ctx.sink), backend_(backend), threads_(threads), lab_(ctx.engine_flags & MM_CFG_LAB) {
+    // the Chinese word segmenter, a file that only Chinese requests need, lies beside the pack
+    segmenter_ = std::filesystem::path(reinterpret_cast<const char8_t*>(pack.c_str())).parent_path() / "pkuseg-zh.gguf";
     pack_ = std::make_unique<Pack>(std::filesystem::path(reinterpret_cast<const char8_t*>(pack.c_str())), backend);
     const std::string precision = pack_->string("chatterbox.precision");
     // the F32 pack keeps attention and the KV cache in F32, the publisher's default precision
@@ -153,9 +155,12 @@ class Instance final : public vc::ModelInstance {
         const bool known = std::find(std::begin(kLanguages), std::end(kLanguages), language) != std::end(kLanguages);
         if (!known || (!text_->multilingual() && language != "en"))
           return Status::Error(MM_ERR_INVALID_INPUT,
-                               language == "zh" ? "Chinese is not supported yet"
-                               : text_->multilingual() ? "unsupported language"
-                                                        : "this model speaks English only",
+                               text_->multilingual() ? "unsupported language" : "this model speaks English only",
+                               "language");
+        std::error_code missing;
+        if (language == "zh" && !std::filesystem::exists(segmenter_, missing))
+          return Status::Error(MM_ERR_INVALID_INPUT,
+                               "Chinese needs its word segmenter: multimodal pull chatterbox-multilingual --set language=zh",
                                "language");
         job->language = language;
       }
@@ -307,6 +312,7 @@ class Instance final : public vc::ModelInstance {
     const auto elapsed = [](int64_t from) { return (now_ns() - from) / 1e6; };
     const auto stop = [&job] { return !stopped(job).ok(); };
     int64_t start = now_ns();
+    if (job.language == "zh" && !text_->chinese_loaded()) text_->load_chinese(*pack_, segmenter_);
     const std::vector<int32_t> ids = text_->encode(job.text, job.language);
     const Voice& speaker = voice(job);
     const double voice_ms = elapsed(start);
@@ -402,6 +408,7 @@ class Instance final : public vc::ModelInstance {
   std::unique_ptr<Text> text_;
   std::unique_ptr<T3> t3_;
   std::unique_ptr<S3Gen> s3gen_;
+  std::filesystem::path segmenter_;
   vc::ggml_tts::Perth perth_;
   Voice builtin_, cloned_;  // cloned_ and reference_ belong to the worker
   std::string reference_;

@@ -1,10 +1,10 @@
 # Chatterbox and Chatterbox Multilingual
 
-[Chatterbox](https://huggingface.co/ResembleAI/chatterbox) turns English text into 24 kHz speech with its built-in voice or a cloned one. `chatterbox-multilingual` (the V3 weights) speaks 22 languages. Audio carries the publisher's Perth watermark.
+[Chatterbox](https://huggingface.co/ResembleAI/chatterbox) turns English text into 24 kHz speech with its built-in voice or a cloned one. `chatterbox-multilingual` (the V3 weights) speaks 23 languages. Audio carries the publisher's Perth watermark.
 
 [Chatterbox benchmarks](../benchmarks/chatterbox.md) · [Chatterbox Multilingual benchmarks](../benchmarks/chatterbox-multilingual.md)
 
-Support is partial: no voice conversion, no Chinese and no token-level streaming yet.
+Support is partial: no voice conversion and no token-level streaming yet.
 
 ## Run it
 
@@ -59,7 +59,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o speech.wav
 ```
 
-`ar`, `da`, `de`, `el`, `en`, `es`, `fi`, `fr`, `he`, `hi`, `it`, `ja`, `ko`, `ms`, `nl`, `no`, `pl`, `pt`, `ru`, `sv`, `sw` and `tr`. The default is `en`. Japanese must be written in kana: text with kanji is refused.
+`ar`, `da`, `de`, `el`, `en`, `es`, `fi`, `fr`, `he`, `hi`, `it`, `ja`, `ko`, `ms`, `nl`, `no`, `pl`, `pt`, `ru`, `sv`, `sw`, `tr` and `zh`. The default is `en`. Japanese must be written in kana: text with kanji is refused.
+
+Chinese also needs the publisher's word segmenter, 56 MB. `run` fetches it with the first Chinese request; before `serve`, or offline, get it with `multimodal pull chatterbox-multilingual --set language=zh`.
 
 ### Settings
 

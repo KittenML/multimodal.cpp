@@ -97,6 +97,9 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   Copyright (c) 2017 Evan Nemerson, MIT.
 - Chatterbox and Chatterbox Multilingual (models/chatterbox) are a C++ port of chatterbox
   (https://github.com/resemble-ai/chatterbox), Copyright (c) 2025 Resemble AI, MIT.
+- Chatterbox Multilingual's Chinese word segmenter (models/chatterbox/segment.cc) is a C++ port of the
+  inference code of spacy-pkuseg (https://github.com/explosion/spacy-pkuseg), Copyright (c) 2020 ExplosionAI
+  GmbH and the pkuseg authors, MIT; its model and word list are downloaded for Chinese requests.
 - The watermarker of VieNeu, Chatterbox and Chatterbox Multilingual is a C++ port of resemble-perth (https://github.com/resemble-ai/Perth),
   Copyright (c) 2025 Resemble AI, MIT.
 - Binary archives bundle eSpeak NG 1.52.0 (GPL-3.0-or-later, source:
