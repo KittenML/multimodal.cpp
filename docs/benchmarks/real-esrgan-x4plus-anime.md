@@ -8,7 +8,7 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
 |---|---|---|---|---|---|
-| NVIDIA L4 | 256x256, 32-bit, Windows | Multimodal.cpp | 313 ms | 671 MiB | – |
-| NVIDIA L4 | 256x256, 16-bit, Windows | Multimodal.cpp | 296 ms | 438 MiB | – |
-| iPhone 17 Pro | 256x256, 32-bit, footprint | Multimodal.cpp | 589 ms | 159 MiB | – |
-| iPhone 17 Pro | 256x256, 16-bit, footprint | Multimodal.cpp | 319 ms | 151 MiB | – |
+| NVIDIA L4 | 256x256, 32-bit, Windows | Multimodal.cpp | 313 ms | – | – |
+| NVIDIA L4 | 256x256, 16-bit, Windows | Multimodal.cpp | 296 ms | – | – |
+| iPhone 17 Pro | 256x256, 32-bit | Multimodal.cpp | 589 ms | – | – |
+| iPhone 17 Pro | 256x256, 16-bit | Multimodal.cpp | 319 ms | – | – |

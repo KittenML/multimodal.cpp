@@ -8,7 +8,7 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
 |---|---|---|---|---|---|
-| EPYC CPU | 32-bit, beam 5 | Multimodal.cpp | 11.1 s | 6.67 GiB | – |
+| EPYC CPU | 32-bit, beam 5 | Multimodal.cpp<br>CTranslate2<br>PyTorch | **11.1 s**<br>15.6 s<br>59.5 s | 6.67 GiB<br>6.67 GiB<br>9.07 GiB | – |
 | EPYC CPU | 16-bit, beam 5 | Multimodal.cpp | 11.5 s | 3.80 GiB | – |
 | EPYC CPU | 8-bit, beam 5 | Multimodal.cpp | 12.5 s | 2.47 GiB | – |
 | EPYC CPU | 4-bit, beam 5 | Multimodal.cpp | 13.0 s | 1.76 GiB | – |
