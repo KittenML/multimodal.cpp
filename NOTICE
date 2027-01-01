@@ -20,6 +20,10 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   (https://mozilla.org/MPL/2.0/). That file is under MPL-2.0; its source is at
   https://github.com/KittenML/multimodal.cpp.
 - The optional Sano distribution is GPL-3.0.
+- Stem Fission (models/stem_fission) is a C++ port of
+  https://github.com/facebookresearch/stem-fission, Copyright (c) Meta Platforms, Inc.
+  and affiliates, MIT; its encoder derives from PupuM2D, Copyright (c) 2026
+  PupuM2D contributors, MIT. See packaging/licenses/stem-fission.txt.
 - TinyASR (models/tinyasr) is a C++ port of the TinyASR runtime
   (https://github.com/dkaraush/tinyasr), Copyright the tinyasr authors,
   Apache-2.0; see models/tinyasr/NOTICE.
