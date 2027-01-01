@@ -28,7 +28,7 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 107 s | 8.21 GiB | 163 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 183 s<br>335 s | 12.4 GiB<br>13.8 GiB | 181 s<br>409 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 131 s<br>278 s | 23.0 GiB<br>24.9 GiB | 145 s<br>502 s |
-| AMD EPYC 9R14, 16 vCPUs | 256x256, `f16` | Multimodal.cpp | 194 s | 23.0 GiB | 324 s |
+| AMD EPYC 9R14, 16 vCPUs | 256x256, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 194 s<br>396 s | 23.0 GiB<br>24.9 GiB | 324 s<br>465 s |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 272 s | 6.73 GiB | – |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 287 s | 8.07 GiB | – |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 534 s<br>336 s | 7.91 GiB RSS, 6.94 GiB swap<br>9.48 GiB | – |
