@@ -96,7 +96,11 @@ class Instance final : public vc::ModelInstance {
       return Status::Error(MM_ERR_INVALID_AUDIO, "Qwen3-ForcedAligner expects audio at 8 to 48 kHz", "audio");
     }
     const auto too_long = [] { return Status::Error(MM_ERR_AUDIO_TOO_LONG, "the recording and its text are longer than the model can take at once", "audio"); };
-    if (pcm.size() / static_cast<size_t>(rate) > static_cast<size_t>(kLongestPrompt) / 13) return too_long();
+    if (pcm.size() > static_cast<size_t>(rate) * kLongestSeconds) {
+      return Status::Error(MM_ERR_AUDIO_TOO_LONG,
+                           "the recording is longer than 5 minutes, the longest the model can time; cut it and its text into parts",
+                           "audio");
+    }
     if (rate != kSampleRate) pcm = vc::resample(pcm, rate, kSampleRate);
     float peak = 0;
     for (const float x : pcm) peak = std::max(peak, std::abs(x));

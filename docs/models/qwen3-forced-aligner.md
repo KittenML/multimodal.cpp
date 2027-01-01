@@ -30,7 +30,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/alignments \
   -F 'text=And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.'
 ```
 
-The answer has the text and its `words`, each with `word`, `start` and `end` in seconds. Punctuation belongs to no word. A recording can be about ten minutes long, a little less with a long text.
+The answer has the text and its `words`, each with `word`, `start` and `end` in seconds. Punctuation belongs to no word. A recording can be up to 5 minutes long, the limit its publisher gives. Towards that length a few words in a hundred are placed wrongly, here as with the publisher's own code, so cut a long recording and its text into shorter parts when every time matters.
 
 To time a transcript that is in a file, use `--set "align_text=$(cat transcript.txt)"` or `-F 'text=<transcript.txt'`.
 

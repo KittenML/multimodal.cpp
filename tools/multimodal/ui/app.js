@@ -1,7 +1,7 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {setupLanguage, t} from "./i18n.js";
 import {again, cancelOpening, copyText, correct, drawDrop, drawPaper, drawRecorder, followText, history, micOpen, precisionChosen, record, recordingNow, save, saveMenu, transcriptCommand, unhold, useFiles} from "./transcribe.js";
-import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesAsked, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
+import {PICTURES, addBox, addRefs, boxList, cancelAll, cancelCloud, create, cutsOut, drawRefs, drawShapes, drawStage, drawTiles, endDrag, fromVideo, heightLimit, layBoxes, leaveBox, lengthOf, ltr, moveDrag, needs, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, picturesAsked, picturesBusy, removeBox, resetPreview, sameDraftAfterDownload, sentBoxes, setBox, setPreview, source, startDrag, unref, usePicture, useSettings} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {assembleLines, builtIn, cast, clipPCM, editableLines, editLine, joined, lineWav, placeEmotion, plain, strangers, wavHeader} from "./cast.js";
 import {designChip, drawDesign, keepable, keepVoice} from "./design.js";
@@ -16,7 +16,7 @@ const KIND = {speech: t("Speech"), transcription: t("Transcription"), image: t("
 const ICON = {
   info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 8v.2",
   cloud: "M7 19a5 5 0 0 1-.9-9.9A6.5 6.5 0 0 1 18.7 11A4 4 0 0 1 18 19Z",
-  speech: "M4 12h2m3-5v10m3-13v16m3-12v8m3-4h2", transcription: "M5 7h14M5 12h14M5 17h9", image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4", video: "M4 6h11v12H4zM15 10l5-3v10l-5-3z", upscale: "M4 14h6v6H4zM4 10V4h16v16h-6M14 10l4-4m0 0h-4m4 0v4",
+  speech: "M4 12h2m3-5v10m3-13v16m3-12v8m3-4h2", transcription: "M5 7h14M5 12h14M5 17h9", image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4", video: "M4 6h11v12H4zM15 10l5-3v10l-5-3z", upscale: "M4 14h6v6H4zM4 10V4h16v16h-6M14 10l4-4m0 0h-4m4 0v4", cutout: "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 10a3 3 0 1 0 6 0a3 3 0 1 0-6 0M7 18c1-3 3-3.5 5-3.5s4 .5 5 3.5",
   models: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9", down: "M7 10l5 5 5-5", settings: "M4 8h9m4 0h3M4 16h3m4 0h9M15 5.5v5M9 13.5v5", record: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4",
   send: "M12 19V5M6 11l6-6 6 6", again: "M4 12a8 8 0 1 0 3-6.2M4 4v5h5", edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", save: "M12 4v11m-5-4l5 5 5-5M5 20h14", code: "M8 7l-5 5 5 5M16 7l5 5-5 5", star: "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z", bin: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   play: "M8 5l11 7-11 7z", pause: "M7 5h4v14H7zM13 5h4v14h-4z", stop: "M7 7h10v10H7z", copy: "M9 9h11v11H9zM5 15V4h11", next: "M5 12h14M13 6l6 6-6 6", close: "M7 7l10 10M17 7L7 17",
@@ -59,7 +59,16 @@ async function api(path, options = {}) {
   }
   if (response.ok) { local.set(response, options.body instanceof FormData ? options.body.get("model") : options.body?.model); return response; }
   const {error} = await response.json().catch(() => ({}));
+  if (error?.code === "model_not_pulled") throw await deletedSince(error, options.body instanceof FormData ? options.body.get("model") : options.body?.model);
   throw error ? plainly(error) : {message: t("The server answered HTTP {0}.", response.status), hint: ""};
+}
+// No event says that a model was deleted, in a terminal or another browser. When a request for it is refused, the page
+// looks again, so that it offers the download, and says that in its own words.
+async function deletedSince(error, key) {
+  await refresh();
+  drawPulls();
+  const [id, tag] = String(key).split(/[:+]/);
+  return S.models.has(id) && !has(id, tag) ? {...error, message: t("Download that model again first."), hint: ""} : error;
 }
 
 const local = new WeakMap(); // the answers of this server, not those of KittenML Cloud, and their models
@@ -225,7 +234,8 @@ function fitting(m) {
 }
 const load = p => p.download_bytes ? t("Download {0}", size(p.missing_bytes || p.download_bytes)) : t("Download");
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
-const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm", "qwen3-forced-aligner"];  // sounds and voices, not words, or words that are known
+// Sounds and voices, not words, words that are already known, and a picture model that takes no words: never a screen's default or suggestion.
+const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "pyannote-community-1", "wespeaker-resnet34-lm", "qwen3-forced-aligner", "birefnet-lite"];
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
@@ -254,6 +264,9 @@ const refresh = () => refreshing ??= (async () => {
     if (store.get("threads") || Object.keys(FIRST_MODEL).some(unset)) S.computer ??= await computer;
     for (const [kind, first] of Object.entries(FIRST_MODEL)) {
       const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
+      // Turbo comes before the other Whisper sizes, which sort ahead of it by name.
+      const turbo = best.findIndex(m => m.id === "whisper-turbo"), sizes = best.findIndex(m => m.id.startsWith("whisper-"));
+      if (turbo > sizes) best.splice(sizes, 0, ...best.splice(turbo, 1));
       if (unset(kind)) {
         const previous = S[kind].model, pulled = best.find(m => m.pulled)?.id;
         S[kind].model = pulled ?? best[0]?.id;
@@ -322,10 +335,35 @@ async function choose(id, wanted = () => true) {
   try { await findVoices(await manifest(id)); } catch (error) { if (wanted()) at.problem = error; return; }
   if (!wanted()) return;
   if (kind in PICTURES && at.model !== id) resetPreview(kind);
+  // A background remover takes no words: the model that does is kept for the way back, and for the next start.
+  const wordless = kind === "image" && WORDLESS.includes(id);
+  if (wordless && !WORDLESS.includes(at.model)) at.words = at.model;
   at.model = id;
   at.chosen = true;
-  store.set(kind + "-model", id);
+  if (!wordless) store.set(kind + "-model", id);
   if (kind === "speech" && !refRole(S.manifests[id])) stopMic();
+}
+
+// Background removal is offered where a picture is, as upscaling is: a button under each picture, and Remove a
+// background for a file of your own, both on Images.
+const remover = () => list("image").find(m => WORDLESS.includes(m.id))?.id; // the only picture models without words
+const writer = () => [S.image.words, ...list("image").filter(m => m.pulled).map(m => m.id)].find(id => S.models.has(id) && !WORDLESS.includes(id));
+// To the Images screen with this model. A remover starts with the new files only: what was attached for a model with
+// words waits, and comes back with such a model (pickModel).
+async function imagesWith(id, files) {
+  const from = S.image.model, remove = WORDLESS.includes(id);
+  openHash("images");
+  where(id, false);
+  await pickModel(id);
+  if (remove && S.image.model === id) {
+    if (!WORDLESS.includes(from)) [S.image.kept, S.image.refs] = [S.image.refs, {}];
+    else if (files.length) for (const role in S.image.refs) while (S.image.refs[role].length) unref("image", role, 0);
+  }
+  drawBox();
+  drawEmpty();
+  if (S.kind !== "image" || S.model !== id) return;
+  if (files.length) await addRefs(files, "image");
+  $($("#text").hidden ? "#go" : "#text")?.focus();
 }
 
 // Downloads and loaded models belong to the server. This only follows them, so a reload or a second tab shows the same.
@@ -404,10 +442,11 @@ function progress(pull) {
 }
 async function pull(key, cancel) {
   S.refused = null;
-  const [model, text_encoder] = key.split("+"), [id] = model.split(":");
+  const [name, settings] = key.split(" --extras"), extras = settings === undefined ? undefined : settings ? JSON.parse(settings) : true;
+  const [model, text_encoder] = name.split("+"), [id] = model.split(":");
   if (!cancel && changingDevice(id)) return;
   try {
-    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...deviceField(id)}})).json(), now = S.pulls[key];
+    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...extras && {extras}, ...deviceField(id)}})).json(), now = S.pulls[key];
     // The event stream may already have reported something newer than this reply.
     if (cancel ? active(now) : !(now?.attempt >= reply.attempt)) S.pulls[key] = reply;
   } catch (error) {
@@ -431,6 +470,7 @@ async function remove(key) {
       await api(path, {method: "DELETE"});
     });
     for (const job in S.pulls) if (job.split("+")[0] === key) delete S.pulls[job];
+    tabs?.postMessage("models");
     note(t("Deleted {0}.", key));
   } catch (error) { S.refused = {key, error}; } // shown in the row of the model until that page is left
   S.asking = null;
@@ -514,7 +554,7 @@ async function usePreset(name) {
   drawSettings();
   $(`#fields [data-preset="${CSS.escape(name)}"]`)?.focus({preventScroll: true});
 }
-const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels",
+const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels", num_speakers: "Number of speakers", min_speakers: "Fewest speakers", max_speakers: "Most speakers", exclusive: "One speaker at a time", speaker_embeddings: "Speaker embeddings",
   outscale: "Scale", tile: "Tile size", tile_pad: "Tile overlap", pre_pad: "Border", repeats: "Times to run the model", alpha_upsampler: "Transparency", denoise_strength: "Noise removal"};
 const FIRST = ["language", "speed", "instructions", "preset", "steps", "seed", "outscale", "tile"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
@@ -536,7 +576,7 @@ const hasVoice = (m, voice) => presetVoices(m).includes(voice) || blends(m) && p
 // Some models name no default voice: the first one is chosen, and its card shows it.
 // Transcripts have times, so that they can play in step with their sound: for every word where the model gives them freely.
 const value = (m, name) => (name === "voice" && m.params.voice?.values && !refRole(m) && !hasVoice(m, S.values[m.id]?.voice)
-  ? undefined : chosen(m, name)) ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : usual(m, name)) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
+  ? undefined : chosen(m, name)) ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default && m.params[name].values.includes("segment") ? "segment" : m.params[name].values[0] : usual(m, name)) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
 // Settings that have one possible value, that another setting covers, or that belong to a video to change, which has them beside it.
 const fixed = p => p.type === "array" && !["sigmas", "boxes"].includes(p.server) || p.type === "size" || p.status === "planned" || p.min != null && p.min === p.max || Boolean(p.server?.startsWith("retake_"));
 const isRefText = param => param.server === "reference_text";
@@ -563,19 +603,23 @@ export const translates = m => m.tasks.includes("translate") && m.features.trans
 function diarizers(m, device = S.runOn[m.id] ?? "") {
   // A transcript can come from a device that was chosen before a reload: the list for Automatic still knows its files.
   const models = S.modelListings?.get(device) ?? S.modelListings?.get("");
-  return m.params.diarizer.values.map(id => models?.get(id)).filter(model => model?.precisions.some(p => p.available && !p.needs_conversion));
+  return m.params.diarizer.values.map(id => models?.get(id)).filter(model => model?.precisions.some(p => p.available && (!p.needs_conversion || p.prepared)));
 }
 // The downloaded precision that runs here, first the one that the server takes for the name alone.
 const downloaded = model => [model.precision, ...model.pulled_precisions].find(tag =>
   model.pulled_precisions.includes(tag) && model.precisions.some(p => p.id === tag && p.available));
 // When the names of the speakers come: after Stop, or during the talk too.
-const labelsLive = m => m.features.live_speakers === "now" && !inCloud(m.id) && onCard(m.id);
+const labelsLive = m => m.features.live_speakers === "now" && !inCloud(m.id) && onCard(m.id)
+  && value(m, "diarizer") !== "pyannote-community-1"; // it names the speakers of a whole recording
 const labelsWhen = m => labelsLive(m) ? t("Speaker labels appear beside finished sentences.") : t("Speaker labels appear when the recording is finished.");
 export function diarizerKey(m, id, device) {
   const tag = diarizers(m, device).filter(model => model.id === id).map(downloaded)[0];
   return tag ? `${id}:${tag}` : id;
 }
-export function speakerProblem(m) {
+// A model that only times the words of a given text cannot run without one.
+export const onlyTimes = m => Boolean(m?.features?.alignment && !m.features.transcription);
+export function settingsProblem(m) {
+  if (onlyTimes(m) && !String(value(m, "align_text")).trim()) return {message: t("This model needs the words of the recording."), hint: t("Paste them under Align text in Settings.")};
   if (!m.params.diarizer) return;
   const id = value(m, "diarizer");
   if (!id) return;
@@ -604,7 +648,7 @@ function transcriptLanguage(m, p, v, at) {
 }
 // Before a person chooses, the microphone leaves out silence and a file is sent whole.
 const micOnly = (m, name) => name === "vad" && S.values[m.id]?.vad === undefined && !inCloud(m.id) && leavesOutSilence(m);
-function field(m, name) {
+function fieldInput(m, name) {
   if (!usesSetting(m, name) && !micOnly(m, m.params[name].needs)) return "";
   const p = onDevice(m, m.params[name]), v = value(m, name), at = `id="f-${name}" data-param="${name}"`;
   if (name === "diarizer") {
@@ -612,7 +656,9 @@ function field(m, name) {
     if (!models.length && !v) return "";
     const options = models.map(model => `<option value="${esc(model.id)}" ${model.id === v ? "selected" : ""}>${esc(model.name)}</option>`);
     if (v && !models.some(model => model.id === v)) options.push(`<option value="${esc(v)}" selected disabled>${t("Unavailable")}</option>`);
-    const missing = models.filter(model => !downloaded(model)).map(model => model.name);
+    // Only what the choice needs: the chosen model, or with none chosen and none here, any of them.
+    const needed = v ? models.filter(model => model.id === v) : models.some(downloaded) ? [] : models;
+    const missing = needed.filter(model => !downloaded(model)).map(model => model.name);
     return `<label>${t("Speaker labels")}<select ${at} aria-describedby="diarizer-help"><option value="">${t("Off")}</option>${options.join("")}</select></label>`
       + `<p class="dim" id="diarizer-help">${missing.length ? esc(t("Download {0} from Models first.", missing.join(t(" or ")))) + " " : ""}${labelsWhen(m)}</p>`;
   }
@@ -634,9 +680,20 @@ function field(m, name) {
   }
   if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? p.step ?? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="${name === "seed" && m.id !== "kokoro" ? t("A new one every time") : t("Automatic")}"></label>`;
   if (name === "boxes") return boxList(m);
+  if (name === "align_text") return `<label>${esc(label(name))}<textarea ${at} rows="4" dir="auto" placeholder="${esc(onlyTimes(m) ? t("The words of the recording (required)") : t("Optional"))}">${esc(v)}</textarea></label>`;
   if (name === "sigmas") return `<label>${t("Noise levels")}<input type="text" ${at} value="${esc(v)}" placeholder="${t("Automatic")}" dir="ltr" aria-describedby="sigmas-help"></label><p class="dim" id="sigmas-help">${t("For example {0}. Their count replaces Steps.", ltr("1, 0.6, 0.2"))}</p>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(t(p.placeholder ?? (name !== "language" ? "Optional" : "Automatic")))}"></label>`;
 }
+// Some values of a setting need files that the model's download leaves out. The setting then offers them.
+const extrasOf = m => [...S.models.get(m.id)?.extras ?? [], ...precisionOf(m.id)?.extras ?? []];
+function extraNote(m, name) {
+  const set = inCloud(m.id) ? [] : extrasOf(m).filter(x => x.param === name && x.missing_bytes && [x.value].flat().includes(value(m, name)));
+  if (!set.length) return "";
+  const key = jobOf(m.id) + " --extras " + JSON.stringify({[name]: value(m, name)}), job = S.pulls[key];
+  return `<p class="dim">${esc(t("This setting needs a download of {0}.", size(set.reduce((all, x) => all + x.missing_bytes, 0))))}</p>${job?.state === "failed" ? problem(pullProblem(job)) : ""}<div class="load">`
+    + (active(job) ? `${pulling(key, job)}<button type="button" class="chip" data-cancel="${esc(key)}">${t("Cancel")}</button>` : `<button type="button" class="chip" data-pull="${esc(key)}">${t("Download")}</button>`) + "</div>";
+}
+const field = (m, name) => fieldInput(m, name) + extraNote(m, name);
 // A setting with the limits of the engine too, also of the one for the hardware that the model runs on. "page" is for a
 // range of which a part works with some voices only.
 const onDevice = (m, p) => {
@@ -683,7 +740,7 @@ function params(m, all) {
     if (!usesSetting(m, name) || ["sigmas", "boxes"].includes(name) && inCloud(m.id) && !cloudTakes(m, name)) continue; // Cloud goes by Steps
     if (m.kind in PICTURES && needs(m, name) || name === "language" && speaks(m, value(m, "voice"))) continue;
     const v = isRefText(p) ? S.ref && S.refText : value(m, name);
-    if (v === "" || v == null || v === false && !p.default || (!all && v === p.default)) continue;
+    if (v === "" || v == null || v === false && !p.default || (!all && v === p.default && !(name === "timestamps" && v === "word"))) continue; // without word times asked for, the reply has none
     out[name] = p.type === "int" || p.type === "float" ? Number(v) : v;
   }
   if (out.boxes && !(out.boxes = sentBoxes(out.boxes)).length) delete out.boxes;
@@ -1016,7 +1073,7 @@ let speechQueueId = 0;
 const savedVoices = (m, lines, chosen) => refRole(m) ? [...new Set((lines.length ? lines.map(line => line.voice || chosen) : [chosen])
   .filter(voice => voice && !builtIn(m, voice)))] : [];
 
-function speak(replay) {
+function speak(replay, borrowed) { // borrowed: a sample of the page's own, never put into the script box
   const text = replay ?? box.value.trim();
   const at = S.speech, m = S.manifests[at.model];
   if (!m) return;
@@ -1036,7 +1093,7 @@ function speak(replay) {
   const body = take.cloud ? {cloud: true, params: {...params(m), ...options}} : {model: key, ...sentDevice(take), params: {...params(m, true), ...options}};
   if (!usesReference) body.params = withoutReference(m, body.params);
   const saved = savedVoices(m, lines, body.params.voice);
-  const item = {id: ++speechQueueId, m, take, body, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, at.stream), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
+  const item = {id: ++speechQueueId, m, take, body, borrowed, lines, saved, voiceTokens: captureVoiceTokens(saved), stream: options.stream, watch: watching(m, tag, at.stream), reference: usesReference ? S.ref : null, ...usesReference && {referenceText: S.refText}};
   if (replay === undefined) { box.value = ""; grow(); }
   if (!at.job) return runSpeech(item, true);
   speechQueue.push(item);
@@ -1146,7 +1203,7 @@ async function runSpeech(item, foreground = false) {
     if (live.take === take) endLive();
     drop(take);
     if (reference) reference.takes = reference.takes.filter(used => used !== take);
-    if (foreground) giveBack("speech", text);
+    if (foreground && !item.borrowed) giveBack("speech", text);
     if (!stop.signal.aborted && error.name !== "AbortError") {
       const failure = error.message ? error : {message: String(error), hint: ""};
       if (foreground) at.problem = failure;
@@ -1481,11 +1538,13 @@ function drawTakes() {
   $("#earlier").hidden = shown.length === all.length;
   drawEmpty();
 }
+// The model on the Images screen takes no words: the text box is away, and its pictures are what it works on.
+const bare = () => S.kind === "image" && cutsOut(S.manifests[S.model]);
 function drawEmpty() {
   $("#empty").hidden = S.takes.some(t => screenOf(t) === S.screen);
   $("#results").hidden = S.kind in PICTURES && !$("#empty").hidden;
   showTools();
-  $("#empty h2").textContent = PICTURES[S.kind] ?? (S.kind === "speech" ? t("Type something and hear it") : t("Drop a recording and read it"));
+  $("#empty h2").textContent = bare() ? t("Add a picture and see it without its background") : PICTURES[S.kind] ?? (S.kind === "speech" ? t("Type something and hear it") : t("Drop a recording and read it"));
   $("#empty p").textContent = inCloud(S.model) ? t("It runs in KittenML Cloud.") : t("Everything runs on this computer.");
 }
 function giveBack(kind, text) { // the words of something that failed or was cancelled, if nothing new was typed
@@ -1734,8 +1793,8 @@ function showRecording() {
   $("#recording").hidden = S.page === "transcribe" || S.transcription.job?.doing !== "Listening";
 }
 
-// Whether there is something to work on: a prompt, or files to upscale.
-const asked = () => S.kind === "upscale" ? !!S.upscale.refs.image?.length : !!box.value.trim();
+// Whether there is something to work on: a prompt, or the files of an upscaler or of a model that takes no words.
+const asked = () => S.kind === "upscale" || bare() ? !!S[S.kind].refs.image?.length : !!box.value.trim();
 function drawDock() {
   renderSpeechProgress();
   if (S.transcription.opening && !S.transcription.opening.wanted()) {
@@ -1754,7 +1813,8 @@ function drawDock() {
   const p = precisionOf(m.id), remote = inCloud(m.id), focus = document.activeElement;
   const media = S.kind in PICTURES;
   $("#upscale-add").hidden = !(S.kind === "image" || S.kind === "video") || !list("upscale").length;
-  $("#upscale-back").hidden = S.kind !== "upscale" || !list(S.screen).length;
+  $("#cutout-add").hidden = S.kind !== "image" || !remover() || bare();
+  $("#upscale-back").hidden = !(S.kind === "upscale" && list(S.screen).length || bare() && writer());
   $("#upscale-back").href = "#" + S.page;
   const model = S.models.get(m.id), elsewhere = otherDevice(model);
   const hint = elsewhere ? t("Choose {0} under Run on, in Settings.", deviceName(elsewhere)) : t("See: multimodal show {0}", m.id);
@@ -1861,11 +1921,21 @@ async function useKey(key) {
   drawBox();
   drawEmpty();
 }
+// The heading and the saved examples follow a model that takes no words, and come back with one that does.
+function drawWords() {
+  if (S.kind === "upscale" || box.hidden === bare()) return;
+  box.hidden = bare();
+  const [, about, input] = TITLE[S.kind];
+  $(".head .about").textContent = bare() ? t("Add a picture and get it without its background.") : about;
+  $("#left h2").textContent = bare() ? t("Picture") : input;
+  drawEmpty();
+  if (!current()) drawStage();
+}
 function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); swap($("#voices"), ""); swap($("#transcripts"), history()); return showTools(); }
   const m = S.manifests[S.model], all = m ? voices(m) : [];
   if (S.kind in PICTURES) {
-    if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); }
+    if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); drawWords(); }
     const ask = m && source(m) ? t("For example: {0}", t("A red sailboat drifts on a calm lake in front of green mountains. Suddenly a dense wall of thick white fog pours across the water from the left. It swallows the mountains, the shore and the sky, until the whole picture is white and the sailboat has disappeared in the fog.")) : ASK[S.kind];
     if (ask && box.placeholder !== ask) { box.placeholder = ask; grow(); }  // room for the whole example
     return;
@@ -1971,7 +2041,7 @@ const taskTerms = {
   e2v: ["Last frame"], flf2v: ["First frame", "Last frame"], retake: ["Edit video"],
 };
 // These share the transcription API but do not recognise words.
-const soundTasks = {"ast-audioset": "Identify sounds", "nemotron-3-diarization": "See who speaks when", "wespeaker-resnet34-lm": "Extract a speaker embedding"};
+const soundTasks = {"ast-audioset": "Identify sounds", "nemotron-3-diarization": "See who speaks when", "pyannote-community-1": "See who speaks when", "wespeaker-resnet34-lm": "Extract a speaker embedding"};
 function videoSoundKey(m) {
   if (m?.kind !== "video") return "";
   if (typeof m.generates_audio === "boolean") return m.generates_audio ? "With sound" : "Video only";
@@ -2165,6 +2235,7 @@ function drawPlaces(text) {
   places = [
     ...pages().map(([page, [name]]) => [name, t("Screen"), () => location.hash = page]),
     ...list("upscale").length ? [[t("Upscale"), t("Images"), () => location.hash = "images/upscale"]] : [],
+    ...remover() ? [[t("Remove background"), t("Images"), () => imagesWith(remover(), [])]] : [],
     ...presets().map(p => [p.name, t("Saved settings"), async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = hashOf(p.kind); drawSettings(); } }]),
     ...models.filter(m => ready(m.id, false)).map(m => [m.name, KIND[m.kind], () => use(m.id), m]),
     [t("Light or dark look"), t("Page"), () => theme(true)],
@@ -2239,7 +2310,7 @@ function howExample(m) {
   if (m.kind === "transcription") {
     const tip = m.id.startsWith("indic-conformer") ? t("Choose a Hindi recording to transcribe speech.")
       : m.id === "ast-audioset" ? t("Choose an audio file to identify sounds.")
-      : m.id === "nemotron-3-diarization" ? t("Choose an audio file to see who speaks when.")
+      : m.id === "nemotron-3-diarization" || m.id === "pyannote-community-1" ? t("Choose an audio file to see who speaks when.")
       : m.id === "wespeaker-resnet34-lm" ? t("Choose an audio file to extract a speaker embedding.")
       : t("Choose an audio file to transcribe speech.");
     return [tip, "recording.wav", t("Replace recording.wav with your file.")];
@@ -2254,6 +2325,7 @@ function howExample(m) {
     const extra = clone ? " --in ref_audio=voice.wav" + (transcript ? " --in ref_text=voice.txt" : "") : design ? ` --instructions ${quote("A calm, warm voice.")}` : "";
     return [tip, `${quote(words)}${extra} -o speech.wav`, transcript ? t("Use your recording for voice.wav and its exact transcript for voice.txt.") : clone ? t("Replace voice.wav with the reference recording.") : ""];
   }
+  if (cutsOut(m)) return [t("Add a picture and press Generate."), "photo.jpg -o cutout.png", t("Replace photo.jpg with your file.")];
   if (m.kind === "upscale") return [t("In Images or Video, add your files with Upscale a file and press Upscale."), "photo.png -o large.png", t("Replace photo.png with your file.")];
   const video = m.kind === "video", edit = m.tasks.includes("i2i"), animate = m.tasks.includes("i2v");
   const tip = video ? t("Describe a scene and how it moves, then press Generate.") + (animate ? " " + t("Add an image to animate it.") : "")
@@ -2333,7 +2405,7 @@ function encoders(m) {
 const pullsOf = id => Object.values(S.pulls).filter(pull => active(pull) && pull.model.split(":")[0] === id);
 function modelRow(m) {
   const tag = tagOf(m.id), key = keyOf(m.id), p = precisionOf(m.id), get = jobOf(m.id), job = S.pulls[get], k = esc(key);
-  const others = pullsOf(m.id).filter(pull => pull.model !== get).map(pull => `<div class="load"><span>${esc(pull.model.slice(m.id.length + 1).replace("+", ", "))}</span>${pulling(pull.model, pull)}<button type="button" data-cancel="${esc(pull.model)}">${t("Cancel")}</button></div>`).join("");
+  const others = pullsOf(m.id).filter(pull => pull.model !== get).map(pull => `<div class="load"><span>${esc(pull.model.slice(m.id.length + 1).replace("+", ", ").replace(/ --extras.*/, `, ${t("extra files")}`))}</span>${pulling(pull.model, pull)}<button type="button" data-cancel="${esc(pull.model)}">${t("Cancel")}</button></div>`).join("");
   const failed = S.refused?.key === key ? S.refused.error : job?.state === "failed" ? pullProblem(job) : null;
   const other = otherDevice(m), deviceHint = esc(other ? t("Choose {0} under Run on", deviceName(other)) : setupLabel(p));
   const part = !active(job) && !has(m.id, tag) && p.partial_bytes; // left by a download that stopped
@@ -2464,7 +2536,7 @@ function theme(flip) {
   $("#theme").title = $("#theme").getAttribute("aria-label");
   $("meta[name=theme-color]").content = getComputedStyle($("nav")).backgroundColor;
 }
-function drawPulls() { drawTabs(); drawRows(); drawDock(); drawSetup(); }
+function drawPulls() { drawTabs(); drawRows(); drawDock(); drawSetup(); if (Object.keys(S.pulls).some(key => key.includes(" --extras"))) drawSettings(); }
 
 // The first run: a new install gets one screen that says what this computer has and suggests one model for each task.
 // Nothing is downloaded without a click, and after Skip the screen does not come back.
@@ -2744,8 +2816,8 @@ const TITLE = {speech: [t("Text to speech"), t("Choose a model and a voice to re
   upscale: [t("Upscale"), t("Make pictures and videos larger."), t("Files")]};
 function layout(kind) {
   const [title, about, input] = TITLE[kind], picture = kind in PICTURES, studio = $(".studio");
-  $(".head h1").textContent = kind === "upscale" ? TITLE[S.screen][0] : title;
-  $(".head .about").textContent = about;
+  $("#create .head h1").textContent = kind === "upscale" ? TITLE[S.screen][0] : title;
+  $("#create .head .about").textContent = about;
   $("#left h2").textContent = input;
   swap($("#switch"), S.page in TALK && talking().length > 1 ? talking().map(([page, name]) => `<a href="#${page}" id="at-${page}"${here(page)}>${name}</a>`).join("") : "");
   if (studio.dataset.kind !== kind) $("#settings").open = !picture && !narrow.matches;
@@ -2787,6 +2859,7 @@ function switchDraft(kind) {
 function show(kind) { // every kind shares one layout
   if (S.kind !== kind) hush();
   S.kind = kind;
+  box.hidden = false; // until the model of the screen is known to take no words
   for (const el of $$("[data-for]")) el.hidden = !el.dataset.for.split(" ").includes(kind);
   switchDraft(kind);
   box.placeholder = ASK[kind] ?? "";
@@ -2908,9 +2981,9 @@ async function useTool(take, tool) {
   else if (tool === "delete") discard([take]);
   else if (tool === "close") { hush(); setSound(null, null); $("#models button")?.focus(); }
 }
-// Another tab says what was deleted there, so that it leaves this list too.
+// Another tab says what was deleted there: results leave this list too, and after a model the page looks again.
 const tabs = "BroadcastChannel" in window ? new BroadcastChannel("deleted-results") : null;
-if (tabs) tabs.onmessage = ({data}) => takeAway(S.takes.filter(take => take.done && data.includes(take.id)));
+if (tabs) tabs.onmessage = ({data}) => data === "models" ? refresh().then(drawPulls) : takeAway(S.takes.filter(take => take.done && data.includes(take.id)));
 // The file of a result cannot be found. If the whole result is gone, its row goes as well.
 async function missing(take, words) {
   note(words);
@@ -3102,13 +3175,15 @@ document.addEventListener("input", ({target: el}) => {
       }
     }
     const m = S.manifests[S.model], quiet = m && leavesOutSilence(m), other = otherSide[name];
+    const unworded = name === "align_text" && m && !String(value(m, name)).trim();
     if (S.values[S.model]?.[other]) S.values[S.model][other] = value(m, other); // what its field shows, or a size kept for other hardware holds this side back too
     (S.values[S.model] ??= {})[name] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
     if (S.kind === "speech") $("#speech-reset").disabled = false;
+    if (name === "align_text" && m && unworded !== !String(value(m, name)).trim()) { S.problem = null; drawDock(); } // the microphone waits for words
     showNeeds(S.manifests[S.model]);
     const shown = $("output", el.parentNode);
     if (shown) shown.textContent = el.value;
-    if (Object.values(m?.params ?? {}).some(p => p.needs === name)) { drawBox(); $("#f-" + name)?.focus({preventScroll: true}); }
+    if (Object.values(m?.params ?? {}).some(p => p.needs === name) || m && extrasOf(m).some(x => x.param === name)) { drawBox(); $("#f-" + name)?.focus({preventScroll: true}); } // also the download that the value needs
     else if (m && quiet !== leavesOutSilence(m)) { // the tick of another setting follows; this one is still being typed in
       const fresh = document.createElement("template");
       fresh.innerHTML = settingsHTML(m);
@@ -3148,6 +3223,7 @@ document.addEventListener("change", ({target: el}) => {
   else if (el.id === "speed") { audio.defaultPlaybackRate = audio.playbackRate = Number(el.value); store.set("speed", el.value); handOver(); } // the default one stays for the next take
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) addRefs([...el.files], el.dataset.ref);
+  else if (el.id === "cutout-files" && el.files.length) { const files = [...el.files]; el.value = ""; imagesWith(remover(), files); }
   else if (el.id === "upscale-files" && el.files.length) { const files = [...el.files]; el.value = "";
     while (S.upscale.refs.image?.length) unref("upscale", "image", 0); // a new batch; Add pictures or videos adds to it
     openHash(hashOf("upscale", S.screen)); addRefs(files); }
@@ -3283,8 +3359,8 @@ document.addEventListener("keydown", event => {
   else if (event.target.id === "voice-new-name" && event.key === "Enter" && !event.isComposing) { event.preventDefault(); $("#voice-rename").click(); }
   else if (event.target.id === "voice-new-name" && event.key === "Escape") { event.preventDefault(); $("[data-voices=keep]").click(); } // the sheet stays open
   else if (slider && by) { const take = current(); event.preventDefault(); if (take?.done) play(take, Math.max(0, Math.min(take.seconds - .05, position(take) + by))); }
-  // Upscaling has no text box: Enter starts it from the page, the files and the settings.
-  else if (S.kind === "upscale" && S.page === pageOf(S.kind) && event.key === "Enter" && !event.isComposing && !event.repeat && S.upscale.refs.image?.length
+  // Without a text box (background removal, upscaling), Enter starts from the page, the files and the settings.
+  else if ((bare() || S.kind === "upscale") && S.page === pageOf(S.kind) && event.key === "Enter" && !event.isComposing && !event.repeat && asked()
     && (event.target === document.body || event.target.matches("#refs input, #fields input")) && matchMedia("(pointer:fine)").matches) {
     event.preventDefault();
     const go = $("#go");
@@ -3359,6 +3435,7 @@ $("#setup").addEventListener("change", event => {
   picker.dispatchEvent(new Event("change"));
 });
 $("#sidebar").addEventListener("click", event => { if (event.target.closest("a")) closeSetup(); });
+$("#upscale-back").addEventListener("click", event => { if (bare()) { event.preventDefault(); imagesWith(writer(), []); } });
 addEventListener("pagehide", () => { if (S.transcription.opening) { cancelOpening(); drawBox(); } });
 // Speech or a transcript being made lives in this page only, so the browser asks before a reload or a closed tab loses it.
 addEventListener("beforeunload", event => { if (S.speech.job || speechQueue.length || S.transcription.job) event.preventDefault(); });
@@ -3385,7 +3462,8 @@ side(false);
 matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme());
 // A reload keeps what was typed on each screen, in this tab, below the texts whose results it ends. A box left empty stays empty.
 addEventListener("pagehide", () => {
-  const asked = [S.speech.job, ...speechQueue].flatMap(item => item?.take ?? []).concat(picturesAsked());
+  // A cut-out has no words: its text is the name of its file.
+  const asked = [S.speech.job, ...speechQueue].flatMap(item => item?.take ?? []).concat(picturesAsked().filter(take => !take.cutout));
   const texts = Object.fromEntries(Object.keys(ASK).map(kind => {
     const draft = S.typing === kind ? box.value : S[kind].text, ended = new Set(asked.filter(take => take.kind === kind).map(take => take.text));
     return [kind, ended.size ? [...ended, draft].filter(Boolean).join("\n\n") : draft];
@@ -3411,7 +3489,7 @@ await openSetup();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawSettings, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hashOf, hush, icon, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, meterOf, missing, needsWords, note, onCard, onDevice, openHash, params, path, play, precisionOf, problem, quote, ready, records, refRequired, refRole, renameVoice, said, screenOf, select, sentDevice, soundOf, speak, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawSettings, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hashOf, hush, icon, imagesWith, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, meterOf, missing, needsWords, note, onCard, onDevice, openHash, params, path, play, precisionOf, problem, quote, ready, records, refRequired, refRole, renameVoice, said, screenOf, select, sentDevice, soundOf, speak, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {

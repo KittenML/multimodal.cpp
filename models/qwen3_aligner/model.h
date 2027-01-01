@@ -21,6 +21,8 @@ namespace mm_qwen3_aligner {
 constexpr int32_t kAudioStart = 151669, kAudioEnd = 151670, kMarker = 151705;
 constexpr int kStep = 80;             // milliseconds of one of the model's times
 constexpr int kLongestPrompt = 8192;  // positions the decoder knows
+// The publisher's limit. Past it more and more words are placed far from where they are said, with no sign of it.
+constexpr int kLongestSeconds = 300;
 
 int audio_tokens(int frames);
 

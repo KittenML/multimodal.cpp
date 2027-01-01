@@ -124,6 +124,17 @@ if(TARGET mm_model_qwen3_aligner)
   endif()
 endif()
 
+find_package(ggml 1.2 CONFIG QUIET)
+if(ggml_FOUND)
+  # BiRefNet's own op and its direct convolution. The GPU part runs when the ggml and the machine have one.
+  find_package(Threads REQUIRED)
+  mm_add_test(mm_birefnet_sample_test SOURCES birefnet_sample_test.cc ../models/media/birefnet.cc
+    LIBS ggml::ggml Threads::Threads LABELS cpu)
+  if(GGML_BACKEND_DL)  # loadable backends sit in the ggml SDK's bin directory
+    set_property(TEST mm_birefnet_sample_test APPEND PROPERTY ENVIRONMENT "BIREFNET_GGML_DIR=${GGML_LIB_DIR}/../bin")
+  endif()
+endif()
+
 if(MM_SERVER_WITH_REAL_ESRGAN)
   find_package(ggml CONFIG REQUIRED)
   set(real_esrgan_root "${PROJECT_SOURCE_DIR}/models/media")
@@ -138,6 +149,10 @@ endif()
 if(TARGET mm_model_wespeaker)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
+endif()
+
+if(TARGET mm_model_pyannote)
+  mm_add_test(mm_pyannote_test SOURCES pyannote_test.cc ../models/pyannote/cluster.cc LIBS mm_platform LABELS cpu)
 endif()
 
 if(TARGET mm_model_moonshine_asr AND (NOT GGML_BACKEND_DL OR TARGET mm_model_cohere_asr))  # which brings the CPU modules
@@ -364,7 +379,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
     # About 110 s under ThreadSanitizer. Start it first and give it four of ctest's -j slots: beside tests that mostly wait,
-    # it keeps enough of the computer for its ten-second deadlines.
+    # it keeps enough of the computer for its deadlines.
     set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300 PROCESSORS 4 COST 300)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")

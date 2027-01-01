@@ -182,6 +182,14 @@ def main():
     print("refused:", refused(url, audio, language="en"))
     print("refused:", refused(url, audio, "?!", language="en"))
     print("refused:", refused(url, audio, TEXT, language="nl"))
+    period = repeated(audio, 1)[1]
+    try:
+        align(url, repeated(audio, int(300 / period) + 1)[0], TEXT, language="en")
+    except urllib.error.HTTPError as error:
+        assert error.code == 413, error.code
+        print("refused:", json.loads(error.read())["error"]["message"])
+    else:
+        raise AssertionError("a recording of more than 5 minutes was accepted")
     for samples in (1, 160, 1000):  # far less than the word takes: an answer all the same, never a server failure
         got = times(align(url, recut(audio, lambda pcm: pcm[:2 * samples])[0], "And", language="en"))
         assert len(got) == 1 and 0 <= got[0][1] <= got[0][2], (samples, got)

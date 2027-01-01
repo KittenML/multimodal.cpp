@@ -6,6 +6,7 @@
 #include "download.h"
 #include "voices.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
@@ -57,6 +58,11 @@ const std::vector<Tool>& tools() {
   return list;
 }
 
+// make_image starts from a description, so a model that takes none (background removal) is not one of its models.
+bool serves(const Tool& tool, const Model& model) {
+  return std::string_view(tool.kind) != "image" || model.inputs.contains("prompt");
+}
+
 // The downloaded models of one kind, or of all, each with its downloaded precisions.
 std::vector<std::pair<const Model*, std::vector<std::string>>> downloaded(const Catalog& catalog, const fs::path& home,
                                                                           const fs::path& files, std::string_view kind) {
@@ -77,7 +83,8 @@ json tool_list(const Catalog& catalog, const fs::path& home, const fs::path& fil
                             {"inputSchema", {{"type", "object"}, {"properties", json::object()}}}}});
   for (const auto& tool : tools()) {
     json fields = tool.fields, names = json::array();
-    for (const auto& [model, tags] : downloaded(catalog, home, files, tool.kind)) names.push_back(model->id);
+    for (const auto& [model, tags] : downloaded(catalog, home, files, tool.kind))
+      if (serves(tool, *model)) names.push_back(model->id);
     fields["model"] = field("string", "The model to use. Leave it out for the first downloaded one that can do this.");
     if (!names.empty()) fields["model"]["enum"] = std::move(names);
     fields["settings"] = field("object", "Settings of the model, such as {\"seed\": 1}. list_models shows their names.");
@@ -133,17 +140,24 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
                                        const json& input, const std::function<bool()>& wanted) {
   const auto main = input.value(tool.needs, "");
   if (main.empty()) throw CliError(1, std::string(tool.name) + " needs '" + tool.needs + "'", "");
-  const auto ready = downloaded(catalog, home, files, tool.kind);
+  auto ready = downloaded(catalog, home, files, tool.kind);
+  // With no model named, Turbo comes before the other Whisper sizes, which sort ahead of it by name.
+  const auto size = std::find_if(ready.begin(), ready.end(), [](const auto& entry) { return entry.first->id.starts_with("whisper-"); });
+  const auto turbo = std::find_if(size, ready.end(), [](const auto& entry) { return entry.first->id == "whisper-turbo"; });
+  if (turbo != ready.end()) std::rotate(size, turbo, turbo + 1);
   const auto name = input.value("model", "");
   const auto colon = name.find(':');
   const auto* chosen_model = catalog.find(name.substr(0, colon));
   const auto pull = "the user can download it with: multimodal pull " + name;
   const auto found = std::find_if(ready.begin(), ready.end(), [&](const auto& entry) {
+    if (!serves(tool, *entry.first)) return false;
     if (!name.empty()) return entry.first == chosen_model;
-    // A sound classifier, a speaker embedding and a model that only times a given text write down no words.
-    const auto& does = entry.first->features;
-    if (does.contains("audio_classification") || does.contains("speaker_embedding")) return false;
-    if (does.contains("alignment") && !does.contains("transcription")) return false;
+    // A sound classifier, a speaker embedding, a diarizer and a model that only times a given text write down no words.
+    const auto& features = entry.first->features;
+    if (features.contains("audio_classification") || features.contains("speaker_embedding")) return false;
+    if ((features.contains("alignment") || features.contains("diarization") || features.contains("speaker_diarization")) &&
+        !features.contains("transcription"))
+      return false;
     // Some speech models only copy a recorded voice, and an assistant that names no model has none to give.
     const auto& tasks = entry.first->tasks;
     return std::string_view(tool.kind) != "speech" || std::find(tasks.begin(), tasks.end(), "tts") != tasks.end();
@@ -151,6 +165,9 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   if (found == ready.end()) {
     if (chosen_model && chosen_model->kind != tool.kind)
       throw CliError(1, name + " is a model for " + chosen_model->kind, "list_models shows what each model is for");
+    if (chosen_model && !serves(tool, *chosen_model))
+      throw CliError(1, chosen_model->id + " takes no description, so " + tool.name + " cannot run it",
+                     "the user can run it with: multimodal run " + chosen_model->id + " photo.jpg");
     if (chosen_model) throw CliError(1, name + " is not a downloaded model for " + tool.name, pull);
     throw CliError(1, name.empty() ? std::string("no model for ") + tool.name + " is downloaded" : "no model named '" + name + "'",
                    "the user can see all models with: multimodal list --all");

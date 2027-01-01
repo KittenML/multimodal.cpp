@@ -17,7 +17,7 @@ let saving = () => {}, downloaded = true, card = false, sent = [], posted, setti
 Object.assign(globalThis, await import("data:text/javascript," + encodeURIComponent(streamSource)), {
   S, TONES: 8, $: selector => selector === "#transcribe-microphone" ? microphone : selector === "#clear-transcript" ? clear : selector === "#held" ? waits : selector === "#mic-help" ? help : element, getMicrophone, microphoneChoice, microphoneReason, $$: () => [], esc: text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => settings, fields: (_, set) => set, translates: () => false, ready: () => downloaded, inCloud: () => false, placed: (m, set) => ({name: m.name, set}),
-  speakerProblem: () => labels, onCard: () => card, precisionOf: () => ({available: true}), labelsLive: () => card,
+  settingsProblem: () => labels, onlyTimes: m => Boolean(m?.features?.alignment && !m.features.transcription), onCard: () => card, precisionOf: () => ({available: true}), labelsLive: () => card,
   labelsWhen: () => card ? "Speaker labels appear beside finished sentences." : "Speaker labels appear when the recording is finished.",
   diarizerKey: (m, id, device) => id + {"": ":q8_0", cpu: ":f32"}[device],
   sentDevice: take => take.device === "cpu" ? {device: "cpu"} : {},
@@ -232,6 +232,17 @@ assert.equal(FILES.rttm(labelled), "SPEAKER one 1 0.000 1.000 <NA> <NA> speaker_
   const take = {key: "asr", voice: "one.wav", set: {timestamps: "word", align_text: "Hello again."}, lines: [{start: 0, end: 1, text: "Hello again."}]};
   assert.equal(transcriptCommand(take, {params: {}}, "Command"), "multimodal run asr one.wav --set timestamps=word --set align_text=Hello again. -o transcript.verbose_json");
   assert.match(transcriptCommand({...take, set: {timestamps: "word"}}, {params: {}}, "Command"), /--set timestamps=segment -o transcript\.srt$/);
+}
+
+// A model that only times a given text: each word is a line with its own time and subtitle, and Text keeps the text.
+{
+  S.manifests.times = {id: "times", features: {alignment: "now"}, params: {}, outputs: {formats: ["json", "srt"]}};
+  const take = {model: "times", set: {align_text: "Hello, again."}, lines: []};
+  const words = [{word: "Hello", start: 0.32, end: 0.8}, {word: "again", start: 0.8, end: 0.8}];
+  hear(take, {type: "transcript.text.done", text: "Hello, again.", words, segments: [{start: 0.32, end: 0.8, text: "Hello, again."}]});
+  assert.equal(FILES.srt(take), "1\n00:00:00,320 --> 00:00:00,800\nHello\n\n2\n00:00:00,800 --> 00:00:01,000\nagain\n");
+  assert.equal(FILES.txt(take), "Hello, again.\n");
+  delete S.manifests.times;
 }
 
 reset();
@@ -779,6 +790,32 @@ const tellsOf = m => { drawRecorder(m, false); return help.textContent; }; // wh
     assert.deepEqual(notes, full ? ["Speaker labels are unavailable on this device."] : []);
   }
   card = false;
+  settings = {};
+  answer = () => ({text: "words"});
+}
+
+// Speaker embeddings come with the turns, on each speaker's first one: the turns stay. A reply with an embedding and no
+// speaker is the numbers alone.
+{
+  const id = "pyannote-community-1", model = S.transcription.model;
+  S.manifests[id] = JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
+  S.transcription.model = id;
+  settings = {speaker_embeddings: true};
+  const turn = (start, end, speaker, embedding) => ({start, end, text: speaker, speaker, ...embedding && {embedding}});
+  reset();
+  answer = () => ({text: "speaker_0 speaker_1 speaker_0", duration: 3,
+    segments: [turn(0, 1, "speaker_0", [1, 0]), turn(1, 2, "speaker_1", [0, 1]), turn(2, 3, "speaker_0")]});
+  await useFiles([files[0]]);
+  assert.equal(posted.get("response_format"), "verbose_json");
+  const [turns] = S.takes;
+  assert.equal(turns.numbers, undefined);
+  assert.deepEqual(turns.lines.map(line => line.text), ["speaker_0", "speaker_1", "speaker_0"]);
+  assert.equal(FILES.rttm(turns).split("\n").length, 4);
+  reset();
+  answer = () => ({text: "[1,0]", duration: 3, segments: [{start: 0, end: 3, text: "[1,0]", embedding: [1, 0]}]});
+  await useFiles([files[0]]);
+  assert.deepEqual([S.takes[0].numbers, S.takes[0].lines, S.takes[0].text], [{embedding: 2}, [], ""]);
+  S.transcription.model = model;
   settings = {};
   answer = () => ({text: "words"});
 }

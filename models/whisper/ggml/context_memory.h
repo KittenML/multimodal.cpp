@@ -16,6 +16,11 @@ inline uint64_t context_bytes(uint64_t pack_bytes, bool widen) {
   return (widen ? 2 : 1) * pack_bytes + (uint64_t{1} << 30);
 }
 
+// The KV cache one more beam needs: 10 MiB for Turbo's 4 text layers of width 1280.
+inline uint64_t beam_cache_bytes(int text_layers, int text_state) {
+  return static_cast<uint64_t>(text_layers) * static_cast<uint64_t>(text_state) * 2048;
+}
+
 // Linux: MemAvailable, capped by what a cgroup v2 limit leaves (file cache is reclaimable). Unreadable inputs do not
 // limit. shortcut: only the cgroup at the mount root (a container's own); no v1 or nested limits.
 inline uint64_t available_host_bytes(std::istream& meminfo, std::istream& cgroup_max, std::istream& cgroup_current,

@@ -118,7 +118,8 @@ constexpr std::string_view help =
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
     "  --stream            --play             -o FILE|-          -n IMAGES\n"
     "  --no-ui                                Run without the Playground (API only with no model)\n"
-    "  -y, --yes                              (also pull: download without asking)\n\n"
+    "  -y, --yes                              (also pull: download without asking)\n"
+    "  --extras                               (pull: all the files that only some settings need)\n\n"
     "Listen options (also --set, --language, --device):\n"
     "  --mic NAME          --list-mics\n\n"
     "Serve options (ps and stop take --host and --port):\n"
@@ -559,6 +560,9 @@ int add_speaker_turns(const Catalog& catalog, const CliOptions& options, const f
   turns.model = asked->get<std::string>();
   turns.output = utf8(answer);
   turns.params.clear();
+  // pyannote's one-speaker-at-a-time turns are the ones its publisher gives for matching words to speakers.
+  if (const auto name = parse_model(turns.model).first; catalog.find(name) && catalog.find(name)->params.count("exclusive"))
+    turns.params.push_back({"exclusive", "true", "--set"});
   turns.more.clear();
   turns.task.clear();
   turns.offload.clear();
@@ -922,6 +926,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (params.contains(name)) continue;
       if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }
+  } else if (options.command == "pull") {
+    params = parse_params(*model, options.params);  // the settings whose extra files are wanted too
   } else if (listening) {
     params = parse_params(*model, options.params);
     use_listed_voice(*model, params);
@@ -929,6 +935,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       throw CliError(1, error, params_hint(*model));
     if (const auto name = params.find("diarizer"); name != params.end()) {
       const auto [turns, turns_tag] = parse_model(name->get<std::string>());
+      if (const auto why = no_live_turns(*catalog.find(turns)); !why.empty())
+        throw CliError(1, why, "record first, then use multimodal run");
       const auto beside = select_device(options.device, catalog.find(turns), turns_tag, {}, false, true);
       for (const auto& backend : {device.backend, beside.backend})
         if (const auto why = no_live_speakers(*model, backend); !why.empty())
@@ -953,6 +961,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   const bool card = device.backend == "cuda" || device.backend == "rocm";
   if (!started_before && (!server || !card))
     warn_low_memory(*model, precision, device, options.offload, id, options.command != "pull");
+
+  // Extra files are published beside the release's weights, so they do not go with converted ones.
+  if (options.command == "pull" && needs_conversion(*model, precision) &&
+      (options.extras || !extra_files(*model, precision, params).empty()))
+    std::cerr << "note     no file that only some settings need is downloaded for converted weights\n";
 
   // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
   fs::path model_files = files_dir;
@@ -983,9 +996,15 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   download.reuse_verification = options.command == "run" || listening;
   download.interrupted = interrupted;
   download.offline = std::getenv("MULTIMODAL_MCP_CALL");
+  // Files that only some settings need come with the first request that has one, or ahead of time with `pull`, with the
+  // setting or with --extras for all of them.
+  const bool published = !local_weights && !needs_conversion(*model, precision);
+  const auto extras = !published ? std::vector<Extra>{} : extra_files(*model, precision, options.extras ? json() : params);
+  auto wanted = precision.files;
+  for (const auto& extra : extras) wanted.push_back(extra.file);
   // The size before anything starts, on a terminal. Only a person at a shell is asked; others go ahead.
-  if (progress && !local_weights && !download.offline && !needs_conversion(*model, precision)) {
-    auto missing = precision.files;
+  if (progress && published && !download.offline) {
+    auto missing = wanted;
     std::erase_if(missing, [&](const auto& file) { return files_cached(model_files, {file}); });
     if (const auto size = download_size(missing)) {
       std::cerr << "download " << label << "  " << format_size(size) << '\n';
@@ -996,15 +1015,19 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   // Converted models run from the copied pack; their release entries (e.g. an archive the converter unpacks) are not
   // needed and would need the network.
-  const auto pull = (local_weights || needs_conversion(*model, precision)) ? PullResult{}
-                                                        : pull_files(model_files, precision.files, download);
+  auto pull = published ? pull_files(model_files, precision.files, download) : PullResult{};
+  for (const auto& extra : extras) {
+    const auto more = pull_files(model_files, {extra.file}, extra_options(*model, extra, download));
+    pull.downloaded |= more.downloaded;
+    pull.bytes += more.bytes;
+  }
   const double pull_seconds = elapsed(pulling);
   timings["pull"] = pull_seconds;
 
   if (options.command == "pull" && !device.phone.empty()) {
     // pull --device iphone: the computer's cache first, then the phone's runner app.
     const auto copying = Clock::now();
-    const auto copied = iphone::push_files(device.phone, home, files_dir, precision.files);
+    const auto copied = iphone::push_files(device.phone, home, files_dir, wanted);
     timings["copy_to_phone"] = elapsed(copying);
     if (options.json) {
       timings["total"] = elapsed(started);
@@ -1083,7 +1106,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     run.environment = runner_environment(precision, device.backend, model_files);
     run.phone = device.phone;
     run.files_dir = files_dir;
-    run.files = precision.files;
+    run.files = wanted;
     const auto backend = model_config.value("backend", "");
     if (backend == "edge-wan" || backend == "edge-ltx") {
       run.environment["ED_BACKEND"] = device.backend == "rocm" ? "ROCm" + std::to_string(device.index) : device.backend;

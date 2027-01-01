@@ -208,6 +208,7 @@ Each entry of `GET /v1/models/loaded` has:
 | `offload` | A size that helps, for the models that have one (see [less graphics memory](#choose-the-hardware)) |
 | `text_encoder` | The text encoder that an image model loads when a request names none |
 | `text_encoders` | The sizes below for each text encoder it can load, with `pulled` |
+| `extras` | For a model with files that only some settings need: one entry each, with `param`, `value` (one, or a list of them) and `missing_bytes` (0 once downloaded). A precision has its own `extras` for files in its own format |
 | `precisions` | One entry for each precision, below |
 
 Each entry in `precisions` has:
@@ -285,7 +286,7 @@ curl -fsS -X DELETE http://127.0.0.1:8000/v1/models/kokoro:f32
 
 | Route | What it does |
 | --- | --- |
-| `POST /v1/models/pull` | Starts a download, or joins one that is already running, and answers at once |
+| `POST /v1/models/pull` | Starts a download, or joins one that is already running, and answers at once. With `"extras": {"language": "de"}`, also the files that these settings need; with `"extras": true`, all of them |
 | `POST /v1/models/pull/cancel` | With the same body, stops one and keeps the part already downloaded, so the next pull resumes |
 | `GET /v1/events` | Streams changes as server-sent events |
 | `DELETE /v1/models/{model:precision}` | Deletes the weights like `multimodal rm`. A model that is loaded or downloading is refused with HTTP 409. |
@@ -421,7 +422,7 @@ Send multipart `file` and `model`.
 | `control` | A model-specific JSON object |
 | `response_format` | `json` (default), `text`, `verbose_json`, `srt`, `vtt`, and `rttm` for who speaks when |
 | `timestamp_granularities[]` | With `verbose_json`, request supported word or segment timestamps |
-| `diarizer` | `nemotron-3-diarization` adds who spoke |
+| `diarizer` | `nemotron-3-diarization` or `pyannote-community-1` adds who spoke |
 | `vad`, `vad_threshold` | Keep only the parts with speech |
 
 Limits:
@@ -443,7 +444,7 @@ To transcribe up to 16 recordings in one request, repeat `file`. The response li
 
 ### Speakers
 
-`diarizer=nemotron-3-diarization` works with models whose settings list it.
+`diarizer=nemotron-3-diarization` works with models whose settings list it, and so does `diarizer=pyannote-community-1`.
 
 | Format | What it carries |
 | --- | --- |
@@ -456,7 +457,7 @@ It needs a whole recording, so no `stream`. The server's platform must be one th
 
 A model that reports who spoke returns one segment per speaker turn with a `speaker` field.
 
-- With `stream=true` it sends each turn as a `transcript.text.segment` event instead of text deltas.
+- With `stream=true` it sends each turn as a `transcript.text.segment` event instead of text deltas. pyannote Community-1 has no `stream`.
 - If its `control` asks for frame probabilities, they come in a top-level `frame_probabilities` field of `verbose_json`, or of the stream's final event.
 
 ### Silence and noise
