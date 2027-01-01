@@ -1045,6 +1045,7 @@ const translations = {
   "Local commands": ["Comandos locales", "本地命令", "أوامر محلية"],
   "No compatible engine or precision for this model on this device.": ["No hay un motor o una precisión compatibles con este modelo en el dispositivo.", "此设备上没有与该模型兼容的引擎或精度。", "لا يتوفر محرّك أو مستوى دقة متوافق مع هذا النموذج على هذا الجهاز."],
   "No matching models in any task.": ["No hay modelos que coincidan en ninguna tarea.", "所有任务中都没有匹配的模型。", "لا توجد نماذج مطابقة في أي مهمة."],
+  "Manage iPhone models on this computer with multimodal pull MODEL --device iphone or multimodal rm MODEL --device iphone.": ["Administra los modelos del iPhone en esta computadora con multimodal pull MODEL --device iphone o multimodal rm MODEL --device iphone.", "在此电脑上使用 multimodal pull MODEL --device iphone 或 multimodal rm MODEL --device iphone 管理 iPhone 模型。", "أدر نماذج iPhone على هذا الكمبيوتر باستخدام multimodal pull MODEL --device iphone أو multimodal rm MODEL --device iphone."],
   "No matching models in {0}.": ["No hay modelos que coincidan en «{0}».", "“{0}”中没有匹配的模型。", "لا توجد نماذج مطابقة في «{0}»."],
   "Once it’s ready": ["Cuando esté listo", "准备就绪后", "عندما يصبح النموذج جاهزًا"],
   "Open a task to choose hardware for its model.": ["Abre una tarea para elegir el dispositivo en el que se ejecutará su modelo.", "打开任务以选择运行该模型的硬件。", "افتح مهمة لاختيار الجهاز الذي سيشغّل نموذجها."],

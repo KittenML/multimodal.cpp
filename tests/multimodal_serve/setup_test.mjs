@@ -88,6 +88,27 @@ assert.equal(sent, '{"threads":4}');
 const row = (max_threads, chosen) => runInNewContext(cut("function threadsRow()", "async function openSettings") + "threadsRow()", {
   S: {computer: {max_threads}}, threadCount: () => chosen, automatic: ["Kokoro: 8"], esc: text => text, t: (text, value) => text.replace("{0}", value),
 });
+
+// An iPhone reports no memory and cannot manage models through HTTP.
+{
+  const S = {computer: {device: {id: "iphone", name: "iPhone Metal"}}, page: "create", models: new Map()};
+  const el = {focus() {}}, body = {classList: {toggle() {}}};
+  let html = "", suggestionCalls = 0;
+  const {openSetup} = runInNewContext(cut('let setup = ""', '// What stays here and what goes online.') + '\n({openSetup})', {
+    S, t, esc: text => text, $: () => el, document: {body}, PAGES: {create: ["Speech"]}, TALK: {create: "Speech"},
+    store: {get: () => null}, suggestions: () => { suggestionCalls++; throw Error("unexpected suggestions"); },
+    swap: (_, text) => { html = text; }, size: n => String(n),
+  });
+  await openSetup(false);
+  assert.equal(suggestionCalls, 0);
+  assert.match(html, /Manage iPhone models/);
+  assert.match(html, /data-setup="skip"/);
+  assert.doesNotMatch(html, /data-setup="download|data-setup="all/);
+  await openSetup(true);
+  assert.match(html, /data-setup="close"/);
+}
+console.log("PASS iPhone setup without memory or HTTP downloads");
+
 assert.equal(row(undefined, 0), "");
 assert.match(row(4, 2), /<select id="setup-threads"[^>]*><option value="">Automatic<\/option><option>1<\/option><option selected>2<\/option><option>3<\/option><option>4<\/option><\/select>/);
 assert.match(row(4, 0), /Automatic takes, by model: Kokoro: 8\./);

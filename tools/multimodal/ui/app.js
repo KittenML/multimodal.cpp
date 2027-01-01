@@ -2673,6 +2673,12 @@ const anyHere = () => [...S.models.values()].some(m => m.pulled);
 // Without a press it opens only on a new install: no model downloaded, and the screen not skipped before.
 async function openSetup(asked) {
   if (!S.computer || !asked && (anyHere() || store.get("setup") || S.page !== "create")) return;
+  if (S.computer.device?.id === "iphone") {
+    setup = asked ? "asked" : "first";
+    drawSetup();
+    if (asked) $("#setup-title").focus();
+    return;
+  }
   const picks = suggestions();
   if (!asked && !picks.some(one => one.fit !== "no")) return;
   await Promise.all(picks.map(one => manifest(one.m.id).catch(() => {})));
@@ -2754,6 +2760,13 @@ function drawSetup() {
   if (PAGES[S.page]) $("#where").textContent = setup === "settings" ? t("Settings") : S.page in TALK ? t("Playground") : PAGES[S.page][0];
   if (!setup) return;
   if (setup === "settings") return S.computer && swap(el, screenHTML());
+  if (S.computer.device?.id === "iphone") {
+    swap(el, `<div class="page"><div class="head"><div><h1 id="setup-title" tabindex="-1">${t("This computer")}</h1></div></div>
+      <dl class="card">${factRows([...computerFacts(), ...diskFacts()])}</dl>
+      <p>${t("Manage iPhone models on this computer with multimodal pull MODEL --device iphone or multimodal rm MODEL --device iphone.")}</p>
+      <div class="chips">${setupButton(setup === "first" ? "skip" : "close", t(setup === "first" ? "Continue" : "Close"))}</div></div>`);
+    return;
+  }
   const picks = suggestions(), started = picks.some(one => has(one.m.id, one.p.id) || active(S.pulls[jobOf(one.m.id, one.p)]));
   swap(el, `<div class="page"><div class="head"><div><h1 id="setup-title" tabindex="-1">${t(setup === "first" ? "Set up this computer" : "This computer")}</h1><p class="about">${t("Nothing downloads until you press Download.")}</p></div></div>
     <dl class="card">${factRows([...computerFacts().slice(0, 2), ...diskFacts(), ...computerFacts().slice(2)])}</dl>
