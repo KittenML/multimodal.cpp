@@ -61,7 +61,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 `ar`, `da`, `de`, `el`, `en`, `es`, `fi`, `fr`, `he`, `hi`, `it`, `ja`, `ko`, `ms`, `nl`, `no`, `pl`, `pt`, `ru`, `sv`, `sw`, `tr` and `zh`. The default is `en`. Japanese must be written in kana: text with kanji is refused.
 
-Chinese also needs the publisher's word segmenter, 38 MB. `run` fetches it with the first Chinese request; before `serve`, or offline, get it with `multimodal pull chatterbox-multilingual --set language=zh`.
+Chinese also needs the publisher's word segmenter, 56 MB. `run` fetches it with the first Chinese request; before `serve`, or offline, get it with `multimodal pull chatterbox-multilingual --set language=zh`.
 
 ### Settings
 

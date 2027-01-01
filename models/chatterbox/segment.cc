@@ -51,8 +51,8 @@ Segmenter::Segmenter(const std::filesystem::path& path) {
   feature_text_ = text("features");
   unigram_text_ = text("unigram");
   word_text_ = text("dictionary");
-  const ggml_tensor* weights = tensor("weights", GGML_TYPE_F32);
-  const auto* values = static_cast<const float*>(weights->data);
+  const ggml_tensor* weights = tensor("weights", GGML_TYPE_F64);
+  const auto* values = static_cast<const double*>(weights->data);
   weights_.assign(values, values + ggml_nelements(weights));
   const auto tags = gguf_find_key(gguf, "pkuseg.tags");
   if (tags >= 0 && gguf_get_arr_n(gguf, tags) == size_t{kTags})
@@ -143,15 +143,17 @@ std::vector<std::u32string> Segmenter::decode(const std::u32string& piece) const
       for (const auto& right : after) have({"ww.r.", left, "*", right});
   }
 
-  // Viterbi from the last character to the first, as pkuseg runs it: a later next tag wins a tie, an earlier first tag.
-  const float* transition = weights_.data() + features_.size() * kTags;
+  // Viterbi from the last character to the first, as pkuseg runs it: a later next tag wins a tie, an earlier first tag,
+  // and every transition carries an extra 1.0. Near-ties are common in text the model does not know (kana), so the sums
+  // are the publisher's to the last bit: its F64 weights, added in its order.
+  const double* transition = weights_.data() + features_.size() * kTags;
   std::vector<std::array<double, kTags>> best(n);
   std::vector<std::array<int, kTags>> next(n);
   best[n - 1] = node[n - 1];
   for (int i = n - 2; i >= 0; --i)
     for (int t = 0; t < kTags; ++t)
       for (int u = 0; u < kTags; ++u) {
-        const double score = best[i + 1][u] + node[i][t] + transition[u * kTags + t];
+        const double score = best[i + 1][u] + node[i][t] + (1.0 + transition[u * kTags + t]);
         if (u == 0 || score >= best[i][t]) best[i][t] = score, next[i][t] = u;
       }
   int tag = static_cast<int>(std::max_element(best[0].begin(), best[0].end()) - best[0].begin());

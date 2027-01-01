@@ -31,7 +31,7 @@ class Segmenter {
   std::string feature_text_, unigram_text_, word_text_;  // the sets below point into these
   std::unordered_map<std::string_view, int> features_;
   std::unordered_set<std::string_view> unigrams_, words_;
-  std::vector<float> weights_;  // [feature][tag], then [next tag][tag]
+  std::vector<double> weights_;  // [feature][tag], then [next tag][tag]
   std::array<bool, kTags> begins_{};
 };
 

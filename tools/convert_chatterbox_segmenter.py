@@ -7,7 +7,7 @@
 --dictionary is spacy_pkuseg/dicts/default.pkl of spacy-pkuseg 1.0.2. Needs gguf, msgpack and numpy.
 
 The strings are newline-joined byte tensors, read in one go: a feature's line number is its row in the weights. The
-weights are stored in F32; the words found are the same as with the publisher's F64 (tests in the pull request).
+weights stay F64, as the publisher's: with F32, 17 of 294,589 test lines were split differently (near-ties).
 """
 import argparse
 import pickle
@@ -57,7 +57,7 @@ def main():
     writer.add_tensor("features", blob(names))
     writer.add_tensor("unigram", blob(sorted(features["unigram"])))
     writer.add_tensor("dictionary", blob(words))
-    writer.add_tensor("weights", saved["w"].astype(np.float32))
+    writer.add_tensor("weights", saved["w"])
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file()

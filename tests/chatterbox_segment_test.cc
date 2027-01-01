@@ -39,7 +39,7 @@ void write(const std::filesystem::path& path) {
       {"$$", -1},     {"c.甲", B},     {"c.乙", End},      {"c.丙", Single},   {"c.丁", Single}, {"c.**Num", I},
       {"c.戊", Single}, {"c.己", Single}, {"w1.庚辛", B}, {"w-1.庚辛", End}, {"c.&", Single}};
   std::string names, unigram = "庚辛", dictionary = "丙丁\n戊己\n戊\n己";
-  std::vector<float> weights(kTags * (features.size() + kTags), 0.0f);
+  std::vector<double> weights(kTags * (features.size() + kTags), 0.0f);
   for (size_t i = 0; i < features.size(); ++i) {
     names += (i ? "\n" : "") + features[i].first;
     if (features[i].second >= 0) weights[i * kTags + features[i].second] = 5;
@@ -58,9 +58,9 @@ void write(const std::filesystem::path& path) {
   bytes("features", names);
   bytes("unigram", unigram);
   bytes("dictionary", dictionary);
-  ggml_tensor* w = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, static_cast<int64_t>(weights.size()));
+  ggml_tensor* w = ggml_new_tensor_1d(ctx, GGML_TYPE_F64, static_cast<int64_t>(weights.size()));
   ggml_set_name(w, "weights");
-  std::memcpy(w->data, weights.data(), weights.size() * sizeof(float));
+  std::memcpy(w->data, weights.data(), weights.size() * sizeof(double));
   gguf_add_tensor(gguf, w);
   const auto name = path.u8string();
   gguf_write_to_file(gguf, reinterpret_cast<const char*>(name.c_str()), false);
