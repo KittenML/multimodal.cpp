@@ -54,14 +54,15 @@ def check_tinyasr_packs(manifest, root):
     same file for the same language."""
     text = (root / "models/tinyasr/packs.h").read_text(encoding="utf-8")
     packs = {name: codes.split() for name, codes in re.findall(r'\{"([a-z-]+)", "([^"]*)"\},', text)}
-    no_q4_k = " ".join(re.findall(r'"([^"]*)"', re.search(r"kNoQ4K =(.*?);", text, re.S)[1])).split()
+    without = {tag: " ".join(re.findall(r'"([^"]*)"', re.search(rf"{name} =(.*?);", text, re.S)[1])).split()
+               for tag, name in (("int4", "kNoInt4"), ("q4_k", "kNoQ4K"))}
     listed = manifest["params"]["language"]["values"]
     if unknown := sorted(set(listed) - {code for codes in packs.values() for code in codes}):
         raise ValueError(f"tinyasr: languages {unknown} have no file in packs.h")
     for tag, precision in manifest["precisions"].items():
         want = {f"TinyASR-GGUF/tinyasr-{name}-{tag}.gguf": {"language": codes} if codes else {"pack": name}
                 for name, codes in packs.items() if f"TinyASR-GGUF/tinyasr-{name}-{tag}.gguf" not in precision["files"]
-                and not (tag == "q4_k" and name in no_q4_k)}
+                and name not in without.get(tag, ())}
         if precision.get("extra_files") != want:
             raise ValueError(f"tinyasr:{tag}: the catalog's extra_files differ from models/tinyasr/packs.h")
 

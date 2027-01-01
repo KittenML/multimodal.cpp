@@ -290,7 +290,8 @@ int main() {
     check(pack_for("es") == "en-es-it-pt" && pack_for("km") == "en-km" && pack_for("fa") == "fa", "a language's file");
     check(pack_for("ar_eg") == "ar" && pack_for("ZH-hant") == "zh", "case and _ do not matter");
     check(pack_for("xx").empty() && pack_for("").empty() && is_pack("en-fa") && !is_pack("en"), "unknown names");
-    check(has_q4_k("fr-de") && !has_q4_k("ja") && !has_q4_k("vi") && has_q4_k("en-ru-uk"), "the files without q4_k");
+    check(has_file("fr-de", "q4_k") && !has_file("ja", "q4_k") && !has_file("vi", "q4_k"), "the files without q4_k");
+    check(!has_file("uz", "int4") && has_file("uz", "q8_0") && has_file("en-ru-uk", "int4"), "the files without int4");
     check(file_code("nb") == "no-Bokmål" && file_code("nn") == "no-Nynorsk" && file_code("no") == "no", "Norwegian");
   }
   std::puts("tinyasr self-check OK");

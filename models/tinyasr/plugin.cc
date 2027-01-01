@@ -147,8 +147,9 @@ class Packs {
       const std::filesystem::path file = folder_ / ("tinyasr-" + std::string(pack) + tail_);
       std::error_code error;
       if (!std::filesystem::exists(file, error)) {
-        if (precision_ == "q4_k" && !tinyasr::has_q4_k(pack)) {
-          return invalid("TinyASR has no q4_k file for the language " + std::string(code) + "; use another precision, such as q8_0",
+        if (!tinyasr::has_file(pack, precision_)) {
+          return invalid("TinyASR has no " + precision_ + " file for the language " + std::string(code) +
+                             "; use another precision, such as q8_0 (multimodal run tinyasr:q8_0)",
                          "language");
         }
         const std::string tag = precision_ == "int4" ? "tinyasr" : "tinyasr:" + precision_;
@@ -165,7 +166,6 @@ class Packs {
       } catch (const std::exception& failure) {
         return Status::Error(MM_ERR_INTEGRITY, failure.what(), "language");
       }
-    }
       if (loaded_.size() > kFiles) loaded_.erase(loaded_.begin());
     } else {
       std::rotate(at, at + 1, loaded_.end());  // the last used at the back

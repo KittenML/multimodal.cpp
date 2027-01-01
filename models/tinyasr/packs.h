@@ -65,12 +65,15 @@ inline bool same_code(std::string_view a, std::string_view b) {
   return true;
 }
 
-// Files with no q4_k form: theirs made over 1 point more word errors than float32.
+// The files that are not published in a precision: some language of theirs made more word errors than with the
+// publisher's own pack, by over 0.5 points in int4 (against its INT4 pack) or 1 point in q4_k (against float32).
+inline constexpr std::string_view kNoInt4 = "en-es-it-pt hi-mr-ur uz";
 inline constexpr std::string_view kNoQ4K =
     "el gu-bn-pa-si-or-as he ja ka-hy kk-ky lt-lv nl-sv-no-da-is-af ro-sq ta-te-kn-ml vi yue";
 
-inline bool has_q4_k(std::string_view name) {
-  for (std::string_view rest = kNoQ4K; !rest.empty();) {
+inline bool has_file(std::string_view name, std::string_view precision) {
+  const std::string_view without = precision == "int4" ? kNoInt4 : precision == "q4_k" ? kNoQ4K : std::string_view{};
+  for (std::string_view rest = without; !rest.empty();) {
     const size_t end = rest.find(' ');
     if (rest.substr(0, end) == name) return false;
     rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);

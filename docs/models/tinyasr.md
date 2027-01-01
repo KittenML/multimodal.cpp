@@ -200,6 +200,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 ## Precisions and memory
 
 `int4`, the default, is the publisher's quantized weights. The other precisions come from the publisher's float32 weights.
+The default, `int4`, has no file for `es`, `it`, `pt`, `hi`, `mr`, `ur` and `uz` (with their script codes); use
+`tinyasr:q8_0` for them.
 `q4_k` has no file for the languages `af`, `as`, `da`, `el`, `gu`, `he`, `hy`, `is`, `ja`, `ka`, `kk`, `kn`, `ky`,
 `lt`, `lv`, `ml`, `nl`, `no`, `or`, `pa`, `ro`, `si`, `sq`, `sv`, `ta`, `te`, `vi` and `yue`; use `q8_0`.
 
