@@ -4,6 +4,8 @@ MOSS-Image SFT does text to image.
 
 It is [OpenMOSS-Team/MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) (Apache-2.0).
 
+[Benchmarks](../benchmarks/moss-image-sft.md)
+
 ## Models
 
 | Model | Precisions |
@@ -64,7 +66,7 @@ The text encoder stays beside the transformer when the card has room. With less 
 
 ## CPU
 
-`--device cpu` needs about this much memory:
+Peak CPU memory for a 1024x1024 picture at `bf16` and a 512x512 picture at the other precisions:
 
 | `bf16` | `f16` | `f32` | `q8_0` | `q4_k` |
 | --- | --- | --- | --- | --- |

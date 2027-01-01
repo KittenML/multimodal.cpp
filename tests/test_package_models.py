@@ -231,13 +231,12 @@ GAPS = {
 
 
 
-    # MOSS-Image on an iPhone 17 Pro: q4_k is 9.2 GB of weights and the GPU's recommended working set is 8.6 GB. A test
-    # app without Apple's increased memory limit (3,376 MiB per app) could not allocate the 2.86 GiB transformer buffer.
-    ("ios-arm64", "moss-image-sft", "q4_k"),  # not supported: weights don't fit on iPhone (2.86 GiB buffer refused)
-    ("ios-arm64", "moss-image-sft", "q8_0"),  # not supported: weights don't fit on iPhone (15.2 GB; q4_k already fails)
-    ("ios-arm64", "moss-image-sft", "bf16"),  # not supported: weights don't fit on iPhone (26.3 GB; q4_k already fails)
-    ("ios-arm64", "moss-image-sft", "f16"),  # not supported: weights don't fit on iPhone (26.3 GB; q4_k already fails)
-    ("ios-arm64", "moss-image-sft", "f32"),  # not supported: weights don't fit on iPhone (36.5 GB; q4_k already fails)
+    # The iPhone 17 Pro test app ran with a 3,376 MiB limit. The entitled app still needs a run (#1269).
+    ("ios-arm64", "moss-image-sft", "q4_k"),  # Metal refused the 2,863.47 MiB transformer buffer
+    ("ios-arm64", "moss-image-sft", "q8_0"),  # NOT RUN (#1269)
+    ("ios-arm64", "moss-image-sft", "bf16"),  # NOT RUN (#1269)
+    ("ios-arm64", "moss-image-sft", "f16"),  # NOT RUN (#1269)
+    ("ios-arm64", "moss-image-sft", "f32"),  # NOT RUN (#1269)
 
     # Peaks at 512x512 on Linux ARM64: bf16 23.1, f16 23.1, f32 32.6 GiB resident. NOT RUN on a Mac.
     ("macos-arm64-metal", "moss-image-sft", "bf16"),  # not supported: weights don't fit on a 16 GB Mac (peak 23.1 GiB)

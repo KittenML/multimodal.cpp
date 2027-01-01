@@ -1,0 +1,22 @@
+# MOSS-Image SFT benchmarks
+
+[All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/moss-image.md)
+
+![MOSS-Image SFT time and peak memory by engine on NVIDIA RTX 6000 Ada](moss-image-sft.png)
+
+## All results
+
+Each image uses 50 steps. The latency is the median for one request.
+
+| Device | Setup | Engine | Time to finish | Peak memory | Cold start |
+|---|---|---|---|---|---|
+| NVIDIA RTX 6000 Ada | 512x512, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 19.1 s<br>18.4 s<br>103 s | 33.0 GiB<br>34.6 GiB<br>31.9 GiB | 25.0 s<br>34.7 s<br>168 s |
+| NVIDIA RTX 6000 Ada | 1024x1024, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 80.1 s<br>64.5 s<br>270 s | 35.1 GiB<br>36.4 GiB<br>31.9 GiB | – |
+| NVIDIA RTX 6000 Ada | 512x512, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch<br>PyTorch (compiled blocks) | 10.0 s<br>12.5 s<br>12.0 s<br>10.4 s | 23.5 GiB<br>25.5 GiB<br>27.4 GiB<br>27.1 GiB | 13.9 s<br>26.7 s<br>37.9 s<br>37.7 s |
+| NVIDIA RTX 6000 Ada | 1024x1024, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch<br>PyTorch (compiled blocks) | 40.9 s<br>47.5 s<br>51.7 s<br>41.7 s | 25.7 GiB<br>27.4 GiB<br>31.9 GiB<br>31.6 GiB | – |
+| NVIDIA RTX 6000 Ada | 512x512, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 10.5 s<br>11.7 s | 23.5 GiB<br>25.6 GiB | 15.5 s<br>18.9 s |
+| NVIDIA RTX 6000 Ada | 1024x1024, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 43.7 s<br>44.6 s | 25.2 GiB<br>27.4 GiB | – |
+| NVIDIA RTX 6000 Ada | 512x512, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 9.50 s<br>10.6 s | 13.1 GiB<br>14.5 GiB | 12.8 s<br>16.3 s |
+| NVIDIA RTX 6000 Ada | 1024x1024, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 39.5 s<br>39.4 s | 15.3 GiB<br>16.3 GiB | – |
+| NVIDIA RTX 6000 Ada | 512x512, `q4_k` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 9.45 s<br>10.8 s | 7.59 GiB<br>8.96 GiB | 12.2 s<br>14.7 s |
+| NVIDIA RTX 6000 Ada | 1024x1024, `q4_k` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 39.7 s<br>39.7 s | 9.28 GiB<br>10.7 GiB | – |
