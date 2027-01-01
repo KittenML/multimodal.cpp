@@ -1386,6 +1386,7 @@ const LicenseUse* license_use(std::string_view license) {
       {"CC-BY-4.0", "conditions", credit},
       {"CC BY 4.0 (voice 0a67 CC0 1.0)", "conditions", credit},
       {"GPL-3.0", "conditions", "Free to use, also for business. If you pass the model on, it must stay under this license."},
+      {"BigScience OpenRAIL-M", "conditions", "Personal and business use are allowed with restrictions."},
       {"FLUX Kommunity License", "conditions", "Free for personal use and research. Business use of what it makes is free below US$5 million in yearly revenue, with conditions."},
       {"Stellon Labs Community License", "conditions", "Free for personal use and research. Business use is free below US$1 million in yearly revenue and total funding, and you must register with the publisher."},
       {"LTX-2.x Community License", "conditions", "Free for personal use and research. Business use is free below US$10 million in yearly revenue, with conditions."},
