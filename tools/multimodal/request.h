@@ -52,6 +52,8 @@ struct GenerationResult {
 json live_session(const Model& model, const json& params);
 // Why a live transcription with `model` on this kind of device has no speaker labels until its end, or "".
 std::string no_live_speakers(const Model& model, const std::string& backend);
+// Why this diarization model cannot name speakers while they talk, or "".
+std::string no_live_turns(const Model& diarizer);
 // The session.config of the diarization model that hears a live transcription beside the speech model.
 json speakers_session(const std::string& server_model);
 // Speaker turns, which `params` can ask for, are written as subtitles unless the output says otherwise.
