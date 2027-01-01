@@ -8,13 +8,15 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
 |---|---|---|---|---|---|
-| Xeon Platinum 8488C CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | 276 ms<br>302 ms<br>**184 ms** | 284 MiB<br>336 MiB<br>**252 MiB** | – |
-| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | 95.3 ms<br>72.1 ms<br>**34.4 ms** | 915 MiB<br>863 MiB<br>**721 MiB** | – |
-| NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp | 85.6 ms<br>**62.7 ms** | 701 MiB<br>**665 MiB** | – |
-| NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | 83.1 ms<br>62.6 ms<br>**25.2 ms** | 621 MiB<br>635 MiB<br>**589 MiB** | – |
-| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>Original Python app | 268 ms<br>**188 ms** | – | – |
-| Apple M6 Mac CPU | 16-bit | Multimodal.cpp | 214 ms | – | – |
-| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>Original Python app | 172 ms<br>**129 ms** | – | – |
-| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>Original Python app | 224 ms<br>**96.0 ms** | – | – |
-| Apple M6 Mac GPU | 16-bit | Multimodal.cpp | 154 ms | – | – |
-| Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>Original Python app | 122 ms<br>**60.9 ms** | – | – |
+| Xeon Platinum 8488C CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | 343 ms<br>448 ms<br>**320 ms** | 587 MiB<br>618 MiB<br>**482 MiB** | – |
+| Xeon Platinum 8488C CPU | 16-bit | Multimodal.cpp<br>audio.cpp | **272 ms**<br>329 ms | **362 MiB**<br>407 MiB | – |
+| Xeon Platinum 8488C CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | 179 ms<br>276 ms<br>**157 ms** | 289 MiB<br>335 MiB<br>**252 MiB** | – |
+| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | 44.2 ms<br>73.6 ms<br>**32.9 ms** | 897 MiB<br>863 MiB<br>**721 MiB** | – |
+| NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp | **40.2 ms**<br>67.2 ms | 679 MiB<br>**665 MiB** | – |
+| NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original Python app | 47.4 ms<br>66.2 ms<br>**26.5 ms** | 645 MiB<br>635 MiB<br>**589 MiB** | – |
+| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>Original Python app | 230 ms<br>**187 ms** | – | – |
+| Apple M6 Mac CPU | 16-bit | Multimodal.cpp | 194 ms | – | – |
+| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>Original Python app | 135 ms<br>**128 ms** | – | – |
+| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>Original Python app | 194 ms<br>**95.3 ms** | – | – |
+| Apple M6 Mac GPU | 16-bit | Multimodal.cpp | 125 ms | – | – |
+| Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>Original Python app | 93.0 ms<br>**61.0 ms** | – | – |
