@@ -1558,7 +1558,7 @@ json image_form(const httplib::Request& request, bool masks) {
                                           "min_generation_area", "output_resolution", "prompt_upsampling", "boxes",
                                           "flow_shift", "sigmas", "stream", "output_compression",
                                           "max_sequence_length", "embed_settings", "strength",
-                                          "mu", "std", "alpha", "snapback"};
+                                          "mu", "std", "alpha", "snapback", "mask_only"};
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
@@ -2096,6 +2096,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         forward.load = load_options(model, fields);
         return forward;
     }
+    const bool wordless = model.kind == "image" && !model.inputs.contains("prompt");
     if (model.kind == "upscale") {  // a picture or a video, and no prompt
         if (!fields.contains("image")) invalid_proxy_input("a picture or video is required", "send inputs.image", "inputs");
         if (video_bytes(fields["image"].get_ref<const std::string&>())) {
@@ -2105,7 +2106,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             target = "/v1/videos/upscale";
         }
     }
-    else if (!fields.contains(text_field) || fields[text_field] == "")
+    else if (!wordless && (!fields.contains(text_field) || fields[text_field] == ""))
         invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input", "prompt");
     if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
     if (model.kind == "video" && !task.empty()) fields["task"] = task;
@@ -4461,6 +4462,9 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     turns_request->files.emplace("file", req.get_file_value("file"));
     turns_request->files.emplace("model", httplib::MultipartFormData{"model", diarizer, "", ""});
     turns_request->files.emplace("response_format", httplib::MultipartFormData{"response_format", "verbose_json", "", ""});
+    // pyannote's one-speaker-at-a-time turns are the ones its publisher gives for matching words to speakers.
+    if (turns_model->params.count("exclusive"))
+      turns_request->files.emplace("control", httplib::MultipartFormData{"control", "{\"exclusive\":true}", "", ""});
     // Admitted here, before the work is handed to a pool thread, as every other request is.
     auto turns_pending = select(*turns_request, diarizer, asked);
     downstream_stream->deferred = [&, selector, asked, words, turns_request,
@@ -4519,6 +4523,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                 for (const auto& backend : {speech.backend, pending.device.backend})
                   if (const auto why = no_live_speakers(*spoken, backend); !why.empty())
                     throw ServeError{501, why, "speaker labels come with the whole recording", "no_live_speakers"};
+                if (const auto why = no_live_turns(*named(name).first); !why.empty())
+                  throw ServeError{501, why, "speaker labels come with the whole recording", "no_live_speakers"};
                 pending.lease->waits = false;
                 upstream = acquire(pending);
               });

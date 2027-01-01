@@ -174,7 +174,8 @@ int main(int argc, char** argv) {
                 mm::render_show(omni).find("--set weights=FILE") == std::string::npos,
             "show should list the local weights option for Whisper Turbo and Kokoro");
     for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
-      require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
+      require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization" &&
+               model->id != "pyannote-community-1") ==
                   model->params.contains("vad"),
               model->id + " has the wrong answer to vad");
     // No default: only an unset flash_attention may pick flash attention per request, so false must reach the runner.

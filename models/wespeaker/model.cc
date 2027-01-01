@@ -73,7 +73,7 @@ class Pack {
   // CPU has VDPBF16PS.
   ggml_type type = GGML_TYPE_F32;
 
-  explicit Pack(const std::filesystem::path& path) : file_(path) {
+  Pack(const std::filesystem::path& path, const char* architecture) : file_(path) {
     const auto utf8 = path.u8string();
     ggml_context* data = nullptr;
     gguf_.reset(gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {true, &data}));
@@ -81,7 +81,7 @@ class Pack {
     if (!gguf_) fail("not a GGUF file");
     const auto arch = gguf_find_key(gguf_.get(), "general.architecture");
     if (arch < 0 || gguf_get_kv_type(gguf_.get(), arch) != GGUF_TYPE_STRING ||
-        std::strcmp(gguf_get_val_str(gguf_.get(), arch), "wespeaker_resnet")) {
+        std::strcmp(gguf_get_val_str(gguf_.get(), arch), architecture)) {
       fail("not a WeSpeaker ResNet pack");
     }
     if (const ggml_tensor* t = ggml_get_tensor(data, "conv1.weight")) type = t->type;
@@ -419,8 +419,11 @@ struct Model::Net {
       upload(l.b, l.bias);
       std::vector<float>().swap(l.weights);  // it is on the device now; `= {}` would keep the memory
     });
-    upload(head_w, pack.head());
-    upload(head_b, pack.head_bias());
+    const std::vector<float> head_values = pack.head();
+    head_bias = pack.head_bias();
+    head_packed = vc::cpu::pack_b(head_values.data(), kStatistics, kEmbedding, kStatistics, true);
+    upload(head_w, head_values);
+    upload(head_b, head_bias);
     ggml_backend_synchronize(backend);
     allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
   }
@@ -445,7 +448,9 @@ struct Model::Net {
     }, lanes);
   }
 
-  std::vector<float> embed_cpu(const std::vector<float>& feats, int frames) {
+  // Runs the convolutions on one recording and hands `use` the last feature map, which lives until it returns.
+  template <class F>
+  void with_frames(const float* feats, int frames, F&& use) {
     const Admission admitted(admission, frames);
     std::unique_ptr<Scratch> s;
     {
@@ -486,21 +491,54 @@ struct Model::Net {
       std::swap(x_at, y_at);
     }
 
-    std::vector<float> statistics(kStatistics), out(kEmbedding);
-    kernels->statistics(x, statistics.data(), statistics.data() + kStatistics / 2);
-    vc::cpu::Epilogue epilogue;
-    epilogue.bias = head_bias.data();
-    vc::cpu::gemm(statistics.data(), kStatistics, head_packed, out.data(), kEmbedding, 1, epilogue, nullptr);
+    use(x);
 
     std::lock_guard lock(scratch_mutex);
     if (kept_floats + s->size <= kKeptFloats) {
       kept_floats += s->size;
       scratch.push_back(std::move(s));
     }
+  }
+
+  // With a ggml backend the frames come back to the host, and so does this one small layer: in F32, as the pack's
+  // F16 and BF16 head weights widened.
+  std::vector<float> project_host(const float* statistics, int count) const { return project_cpu(statistics, count); }
+
+  std::vector<float> project_cpu(const float* statistics, int count) const {
+    std::vector<float> out(static_cast<size_t>(kEmbedding) * count);
+    vc::cpu::Epilogue epilogue;
+    epilogue.bias = head_bias.data();
+    vc::cpu::gemm(statistics, kStatistics, head_packed, out.data(), kEmbedding, count, epilogue, nullptr);
     return out;
   }
 
-  std::vector<float> embed_ggml(const std::vector<float>& feats, int frames, int count) {
+  std::vector<float> embed_cpu(const std::vector<float>& feats, int frames) {
+    std::vector<float> statistics(kStatistics);
+    with_frames(feats.data(), frames, [&](const Map& x) {
+      kernels->statistics(x, statistics.data(), statistics.data() + kStatistics / 2);
+    });
+    return project_cpu(statistics.data(), 1);
+  }
+
+  std::vector<float> frames_cpu(const std::vector<float>& feats, int frames, int count, int* length) {
+    std::vector<float> out;
+    for (int w = 0; w < count; ++w) {
+      with_frames(feats.data() + static_cast<size_t>(w) * frames * kMels, frames, [&](const Map& x) {
+        *length = x.w;
+        out.resize(static_cast<size_t>(count) * kChannels * x.w);
+        float* to = out.data() + static_cast<size_t>(w) * kChannels * x.w;
+        for (int c = 0; c < x.blocks * kBlock; ++c) {
+          for (int h = 0; h < x.h; ++h) {
+            for (int t = 0; t < x.w; ++t) *to++ = x.at(c / kBlock, h, t)[c % kBlock];
+          }
+        }
+      });
+    }
+    return out;
+  }
+
+  // count recordings as one graph. With `length` the result is the frames before pooling, else the embeddings.
+  std::vector<float> embed_ggml(const std::vector<float>& feats, int frames, int count, int* length = nullptr) {
     const std::lock_guard lock(graph_mutex);
     constexpr size_t kNodes = 512;
     static thread_local std::vector<uint8_t> arena(ggml_tensor_overhead() * kNodes +
@@ -529,11 +567,16 @@ struct Model::Net {
     }
     const int64_t time = x->ne[0], values = x->ne[1] * x->ne[2];
     ggml_tensor* rows = ggml_reshape_3d(c, x, time, values, count);  // channel major, as the publisher flattens
-    ggml_tensor* mean = ggml_mean(c, rows);
-    ggml_tensor* spread = ggml_sum_rows(c, ggml_sqr(c, ggml_sub(c, rows, mean)));
-    spread = ggml_sqrt(c, ggml_scale_bias(c, spread, 1.0f / static_cast<float>(time - 1), 1e-7f));
-    ggml_tensor* statistics = ggml_reshape_2d(c, ggml_concat(c, mean, spread, 1), kStatistics, count);
-    ggml_tensor* out = ggml_add(c, ggml_mul_mat(c, head_w, statistics), head_b);
+    ggml_tensor* out = rows;
+    if (length) {
+      *length = static_cast<int>(time);
+    } else {
+      ggml_tensor* mean = ggml_mean(c, rows);
+      ggml_tensor* spread = ggml_sum_rows(c, ggml_sqr(c, ggml_sub(c, rows, mean)));
+      spread = ggml_sqrt(c, ggml_scale_bias(c, spread, 1.0f / static_cast<float>(time - 1), 1e-7f));
+      ggml_tensor* statistics = ggml_reshape_2d(c, ggml_concat(c, mean, spread, 1), kStatistics, count);
+      out = ggml_add(c, ggml_mul_mat(c, head_w, statistics), head_b);
+    }
     ggml_set_output(out);
 
     ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
@@ -557,7 +600,7 @@ struct Model::Net {
     if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
       throw std::runtime_error("WeSpeaker graph compute failed");
     }
-    std::vector<float> result(static_cast<size_t>(kEmbedding) * count);
+    std::vector<float> result(static_cast<size_t>(ggml_nelements(out)));
     ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
     return result;
   }
@@ -569,7 +612,8 @@ bool supports(ggml_backend_t backend) {
   return ggml_backend_supports_op(backend, ggml_mean(c.get(), ggml_new_tensor_2d(c.get(), GGML_TYPE_F32, 8, 8)));
 }
 
-Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int threads) : net_(std::make_unique<Net>()) {
+Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int threads, const char* architecture)
+    : net_(std::make_unique<Net>()) {
   net_->backend = backend;  // owned from here on
   if (backend && !supports(backend) && cpu_kernels()) {
     std::fprintf(stderr, "WeSpeaker: this GPU cannot average rows (a virtual machine's Metal device); using the CPU\n");
@@ -577,7 +621,7 @@ Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int thre
     net_->backend = nullptr;
   }
   net_->shape();
-  Pack file(pack);
+  Pack file(pack, architecture);
   if (net_->backend) {
     net_->prepare_ggml(file, threads);
   } else {
@@ -605,6 +649,23 @@ std::vector<float> Model::embed(const std::vector<float>& feats, int count) {
     throw std::invalid_argument("WeSpeaker needs at least 9 frames");
   }
   return net_->backend ? net_->embed_ggml(feats, frames, count) : net_->embed_cpu(feats, frames);
+}
+
+std::vector<float> Model::frames(const std::vector<float>& feats, int count, int* length) {
+  if (count < 1) throw std::invalid_argument("WeSpeaker needs a recording");
+  const int frames = static_cast<int>(feats.size() / kMels / count);
+  if (frames < kMinFrames || feats.size() % (static_cast<size_t>(kMels) * count)) {
+    throw std::invalid_argument("WeSpeaker needs at least 9 frames");
+  }
+  return net_->backend ? net_->embed_ggml(feats, frames, count, length) : net_->frames_cpu(feats, frames, count, length);
+}
+
+std::vector<float> Model::project(const std::vector<float>& statistics, int count) {
+  if (count < 0 || statistics.size() != static_cast<size_t>(kStatistics) * count) {
+    throw std::invalid_argument("WeSpeaker statistics have the wrong size");
+  }
+  if (!count) return {};
+  return net_->backend ? net_->project_host(statistics.data(), count) : net_->project_cpu(statistics.data(), count);
 }
 
 }  // namespace mm_wespeaker
