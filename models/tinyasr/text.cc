@@ -177,6 +177,12 @@ std::string to_utf8(const u32string& s) {
 }
 
 bool is_alphanumeric(char32_t c) { return alphabetic(c) || in(unicode::kNumeric, c); }
+bool is_alphabetic(char32_t c) { return alphabetic(c); }
+bool is_numeric(char32_t c) { return in(unicode::kNumeric, c); }
+bool is_uppercase(char32_t c) { return in(unicode::kUppercase, c); }
+bool is_lowercase(char32_t c) { return in(unicode::kLowercase, c); }
+std::u32string uppercase_of(char32_t c) { return mapped(unicode::kUpper, c); }
+std::u32string lowercase_of(char32_t c) { return mapped(unicode::kLower, c); }
 
 std::vector<TextWord> words(const std::vector<std::string>& pieces, const std::vector<Token>& tokens, double t0) {
   static const std::string mark = "\xe2\x96\x81";  // U+2581

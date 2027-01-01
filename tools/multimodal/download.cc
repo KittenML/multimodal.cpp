@@ -1540,6 +1540,16 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
   return options;
 }
 
+DownloadOptions extra_options(const Model& model, const Extra& extra, DownloadOptions options) {
+  options.label += " --set " + extra.setting();
+  auto name = extra.file;  // the whole path: two files can have one name
+  std::ranges::replace(name, '/', '-');
+  // Its own record for each precision that lists the file, or removing one would take it from the others.
+  options.cache_key = model.id + "--extra-" + (extra.precision.empty() ? name : extra.precision + "-" + name);
+  options.sha256_sidecars.clear();
+  return options;
+}
+
 namespace {
 
 std::string disk_of(const fs::path& folder) {
@@ -1828,7 +1838,16 @@ std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, cons
     for (const auto& [name, other] : precision.other_encoders)  // what was pulled with another text encoder
       removed += remove_files(files_dir, other->files, {}, download_options(model, *other).cache_key, options);
     if (precision.earlier) removed += remove_weights(home, files_dir, model, *precision.earlier, options);
-    return removed + remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
+    removed += remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
+    // A precision's own extra files go with it, the ones that all share with the model's last precision.
+    auto extras = precision.extras;
+    if (std::ranges::none_of(model.precisions, [&](const auto& other) {
+          return other.first != precision.tag && pulled(home, files_dir, model, other.second);
+        }))
+      extras.insert(extras.end(), model.extras.begin(), model.extras.end());
+    for (const auto& extra : extras)
+      removed += remove_files(files_dir, {extra.file}, {}, extra_options(model, extra, options).cache_key, options);
+    return removed;
   }
   // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.
   std::size_t removed = 0;
