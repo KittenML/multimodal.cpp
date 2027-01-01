@@ -92,3 +92,33 @@ assert.equal(row(undefined, 0), "");
 assert.match(row(4, 2), /<select id="setup-threads"[^>]*><option value="">Automatic<\/option><option>1<\/option><option selected>2<\/option><option>3<\/option><option>4<\/option><\/select>/);
 assert.match(row(4, 0), /Automatic takes, by model: Kokoro: 8\./);
 console.log("PASS the processor threads that this browser asks for");
+
+// A server started with --device iphone reports the fixed route in /v1/system
+// and leaves the request-level device choices in /v1/models empty.
+{
+  const phone = {id: "iphone", name: "iPhone Metal"}, m = {id: "whisper-turbo", name: "Whisper Turbo", device: "iphone", devices: []};
+  const S = {computer: {device: phone}, models: new Map([[m.id, m]]), model: m.id, page: "transcribe", kind: "transcription",
+    transcription: {}, runOn: {}, pulls: {}};
+  const p = {id: "f16", available: true};
+  const button = {setAttribute() {}};
+  const {drawTarget, hardwareMenu} = runInNewContext(cut("function targetInfo()", "async function selectHardware") + "({drawTarget, hardwareMenu})", {
+    S, t, esc: text => text, $: () => button, inCloud: () => false, precisionOf: () => p, placeOf: m => m.device,
+    changingDevice: () => false, PICTURES: {}, jobOf: id => id, active: () => false, setupLabel: () => "Unavailable",
+    gpuNote: () => "", deviceName: id => id,
+  });
+  drawTarget();
+  assert.equal(button.textContent, "iPhone");
+  assert.equal(button.title, "Whisper Turbo on iPhone");
+  assert.match(hardwareMenu(), /This server uses an iPhone/);
+  assert.doesNotMatch(hardwareMenu(), /compatible engine|data-hardware=/);
+  p.available = false;
+  assert.match(hardwareMenu(), /This precision cannot run on the iPhone/);
+  p.missing_runner = true;
+  assert.match(hardwareMenu(), /Engine not installed on this server/);
+  S.computer = {device: {id: "cpu", name: "Processor"}};
+  m.device = "cpu";
+  m.devices = ["cpu"];
+  drawTarget();
+  assert.equal(button.textContent, "CPU");
+  assert.match(hardwareMenu(), /data-hardware="cpu"/);
+}

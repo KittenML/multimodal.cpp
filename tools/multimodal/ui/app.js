@@ -2184,30 +2184,39 @@ function modelChoices(query) {
 // subset it can run on. Auto can choose a different device for each precision.
 function targetInfo() {
   const c = S.computer, devices = c?.devices ?? (c?.device ? [c.device] : []);
+  const phone = c?.device?.id === "iphone";
   const m = S.page === "models" ? null : S.models.get(S.model), remote = m && inCloud(m.id);
   const p = m && precisionOf(m.id), chosen = m && (S.runOn[m.id] ?? "");
   const effective = p && placeOf(m, p);
   const reported = devices.some(d => d.id === effective) || c?.device?.id === effective;
   const label = remote ? "KittenML Cloud" : !effective || !reported ? t("Hardware")
-    : effective === "cpu" ? "CPU" : /^(cuda|rocm|metal|vulkan)/.test(effective) ? "GPU" : deviceName(effective);
+    : phone ? "iPhone" : effective === "cpu" ? "CPU" : /^(cuda|rocm|metal|vulkan)/.test(effective) ? "GPU" : deviceName(effective);
   const reason = !m ? t("Open a task to choose hardware for its model.")
     : remote ? t("This model uses KittenML Cloud. Choose a model from this server to switch hardware.")
     : !devices.length ? t("The server has not reported its hardware.")
     : changingDevice(m.id) ? t("Updating the device…")
     : S.job || S[S.kind].opening || (S.kind in PICTURES && picturesBusy()) || active(S.pulls[jobOf(m.id)])
       ? t("Wait for the current task or download to finish before switching hardware.") : "";
-  return {m, p, devices, chosen, effective, label, reason, remote};
+  return {m, p, devices, chosen, effective, label, reason, remote, phone};
 }
 function drawTarget() {
-  const button = $("#run-target"), {m, devices, label, remote, effective} = targetInfo();
+  const button = $("#run-target"), {m, devices, label, remote, effective, phone} = targetInfo();
   const device = devices.find(d => d.id === effective);
   button.textContent = label;
-  button.title = m && !remote && device ? t("{0} on {1}", m.name, device.name) : t("Choose hardware");
+  button.title = m && !remote && device ? t("{0} on {1}", m.name, phone ? label : device.name) : t("Choose hardware");
   button.setAttribute("aria-label", `${label}. ${button.title}`);
   if (S.menu === "hardware") openMenu("hardware", true);
 }
 function hardwareMenu() {
-  const {m, p, devices, chosen, effective, reason, remote} = targetInfo();
+  const {m, p, devices, chosen, effective, reason, remote, phone} = targetInfo();
+  const setup = `<button type="button" data-setup="open"><b>${t("Setup and this computer")}</b></button>`;
+  if (phone && !remote) {
+    const detail = p?.missing_runner ? t("Engine not installed on this server.")
+      : p?.available === false ? t("This precision cannot run on the iPhone.") : "";
+    return `<h2>${m ? esc(t("Run {0} on", m.name)) : t("Hardware")}</h2><p><b>iPhone</b></p>
+      <p>${t("This server uses an iPhone. Connect and unlock it before running a model.")}</p>
+      ${detail ? `<p>${esc(detail)}</p>` : ""}${setup}`;
+  }
   const choice = (id, label, detail = "", unavailable = false) => {
     const selected = m && !remote && chosen === id;
     return `<button type="button" data-hardware="${esc(id)}" data-model-id="${esc(m?.id ?? "")}" aria-pressed="${!!selected}"${reason || unavailable ? " disabled" : ""}><b>${esc(label)}</b>${detail ? `<small>${esc(detail)}</small>` : ""}</button>`;
@@ -2228,7 +2237,7 @@ function hardwareMenu() {
         : m && !remote && chosen === d.id ? precision : "";
       return choice(d.id, label, detail, unavailable);
     }).join("")
-    + `<button type="button" data-setup="open"><b>${t("Setup and this computer")}</b></button>`;
+    + setup;
 }
 async function selectHardware(button) {
   const {m, devices, reason, chosen} = targetInfo(), id = button.dataset.hardware;

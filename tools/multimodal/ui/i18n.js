@@ -1048,6 +1048,8 @@ const translations = {
   "No matching models in {0}.": ["No hay modelos que coincidan en «{0}».", "“{0}”中没有匹配的模型。", "لا توجد نماذج مطابقة في «{0}»."],
   "Once it’s ready": ["Cuando esté listo", "准备就绪后", "عندما يصبح النموذج جاهزًا"],
   "Open a task to choose hardware for its model.": ["Abre una tarea para elegir el dispositivo en el que se ejecutará su modelo.", "打开任务以选择运行该模型的硬件。", "افتح مهمة لاختيار الجهاز الذي سيشغّل نموذجها."],
+  "This server uses an iPhone. Connect and unlock it before running a model.": ["Este servidor usa un iPhone. Conéctalo y desbloquéalo antes de ejecutar un modelo.", "此服务器使用 iPhone。运行模型前，请连接并解锁 iPhone。", "يستخدم هذا الخادم جهاز iPhone. وصّله وافتح قفله قبل تشغيل أي نموذج."],
+  "This precision cannot run on the iPhone.": ["Esta precisión no es compatible con el iPhone.", "此精度无法在 iPhone 上运行。", "لا يمكن تشغيل هذه الدقة على جهاز iPhone."],
   "Open the installation guide in KittenML/multimodal.cpp on GitHub under {0}.": ["Abre la guía de instalación en {0} del repositorio KittenML/multimodal.cpp en GitHub.", "请在 GitHub 的 KittenML/multimodal.cpp 仓库中打开安装指南 {0}。", "افتح دليل التثبيت في {0} ضمن مستودع KittenML/multimodal.cpp على GitHub."],
   "Other models": ["Otros modelos", "其他模型", "نماذج أخرى"],
   "Reading the prompt and your files, {0}": ["Leyendo la descripción y tus archivos, {0}", "正在读取提示词和文件，{0}", "جارٍ قراءة الوصف والملفات، {0}"],
