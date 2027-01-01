@@ -339,12 +339,17 @@ async function choose(id, wanted = () => true) {
 // background for a file of your own, both on Images.
 const remover = () => list("image").find(m => WORDLESS.includes(m.id))?.id; // the only picture models without words
 const writer = () => [S.image.words, ...list("image").filter(m => m.pulled).map(m => m.id)].find(id => S.models.has(id) && !WORDLESS.includes(id));
-// To the Images screen with this model, and without the files that were added for the one before it.
+// To the Images screen with this model. A remover starts with the new files only: what was attached for a model with
+// words waits, and comes back with such a model (pickModel).
 async function imagesWith(id, files) {
-  for (const role in S.image.refs) while (S.image.refs[role].length) unref("image", role, 0);
+  const from = S.image.model, remove = WORDLESS.includes(id);
   openHash("images");
   where(id, false);
   await pickModel(id);
+  if (remove && S.image.model === id) {
+    if (!WORDLESS.includes(from)) [S.image.kept, S.image.refs] = [S.image.refs, {}];
+    else if (files.length) for (const role in S.image.refs) while (S.image.refs[role].length) unref("image", role, 0);
+  }
   drawBox();
   drawEmpty();
   if (S.kind !== "image" || S.model !== id) return;

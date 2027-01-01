@@ -374,17 +374,22 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
 // Back to the prompt returns to a model that takes words, and neither it nor setup ever starts with the remover.
 {
   const remover = "birefnet-lite", words = "painter", log = [], saved = {}, added = {name: "a.png"};
-  const S = {kind: "image", image: {model: words, refs: {image: [1, 2], mask: [3]}}, get model() { return this.image.model; },
+  const attached = {image: [1, 2], mask: [3]};
+  const S = {kind: "image", image: {model: words, refs: attached}, get model() { return this.image.model; },
     models: new Map([[remover, {id: remover, kind: "image"}], [words, {id: words, kind: "image", pulled: true}]])};
   const between = (from, to) => app.slice(app.indexOf(from), app.indexOf(to));
   const page = new Function("S", "list", "WORDLESS", "unref", "openHash", "where", "pickModel", "drawBox", "drawEmpty", "addRefs", "$",
     between("const remover = ", "// Downloads and loaded models") + "return {remover, writer, imagesWith}")(S,
     () => [...S.models.values()], [remover], (kind, role) => S[kind].refs[role].shift(), hash => log.push(hash), () => {},
-    async id => { if (!remover.includes(S.image.model)) S.image.words = S.image.model; S.image.model = id; }, () => {}, () => {},
-    async files => log.push(...files), query => ({hidden: query === "#text" && S.model === remover, focus: () => log.push(query)}));
+    async id => { if (id === remover && S.image.model !== remover) S.image.words = S.image.model; S.image.model = id; }, () => {}, () => {},
+    async files => { S.image.refs.image = [...files]; log.push(...files); }, query => ({hidden: query === "#text" && S.model === remover, focus: () => log.push(query)}));
   assert.equal(page.remover(), remover);
   await page.imagesWith(remover, [added]);
-  assert.deepEqual([S.image.refs, S.image.model, log], [{image: [], mask: []}, remover, ["images", added, "#go"]]);
+  // The remover has its file only, and what was attached for the prompt waits untouched. Another file replaces the first.
+  assert.deepEqual([S.image.refs, S.image.kept, S.image.model, log], [{image: [added]}, attached, remover, ["images", added, "#go"]]);
+  assert.deepEqual(attached, {image: [1, 2], mask: [3]});
+  await page.imagesWith(remover, [{name: "b.png"}]);
+  assert.deepEqual([S.image.refs.image.map(file => file.name), S.image.kept], [["b.png"], attached]);
   assert.equal(page.writer(), words);
   await page.imagesWith(page.writer(), []);
   assert.deepEqual([S.image.model, log.slice(-2)], [words, ["images", "#text"]]);
@@ -396,6 +401,22 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
   await choose(words);
   assert.deepEqual(saved, {"image-model": words});
   assert.doesNotMatch(between("const PICKS = ", "const memoryNeed"), /birefnet/);
+}
+
+// Picking a model with words again, by the list or by Back to the prompt, brings its pictures back.
+{
+  const chosen = globalThis.choose, waiting = {image: [{name: "kept.png"}]};
+  globalThis.choose = async id => { S.image.model = id; };
+  Object.assign(globalThis, {WORDLESS: ["birefnet-lite"]});
+  S.models.set("birefnet-lite", manifest("birefnet-lite"));
+  S.models.set(klein.id, klein);
+  Object.assign(S, {kind: "image", values: {}, before: {}, image: {model: klein.id, refs: {image: []}, kept: waiting}});
+  await pickModel("birefnet-lite");
+  assert.equal(S.image.kept, waiting);
+  await pickModel(klein.id);
+  assert.deepEqual([S.image.refs, S.image.kept], [waiting, null]);
+  globalThis.choose = chosen;
+  delete globalThis.WORDLESS;
 }
 
 globalThis.$ = query => query === "#stage canvas" || query === "img" ? null : element;

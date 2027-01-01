@@ -147,6 +147,11 @@ export async function pickModel(id) {
   const at = S[S.models.get(id).kind], before = S.manifests[at.model];
   const ratio = pictured(S.models.get(id).kind) && value(before, "width") / value(before, "height");
   await choose(id);
+  // Back from a remover to a model with words: its pictures are back, and the remover's go.
+  if (at.kept && at.model === id && !WORDLESS.includes(id)) {
+    for (const ref of Object.values(at.refs).flat()) if (ref.url) URL.revokeObjectURL(ref.url);
+    [at.refs, at.kept] = [at.kept, null];
+  }
   if (ratio && at.model === id) { takeShape(S.manifests[id], ratio); drawBox(); }
 }
 export function setPreview(enabled) { previews[S.kind].enabled = Boolean(enabled); }
@@ -1058,6 +1063,7 @@ async function edit(take) {
   // A size that came from a picture goes back when the picture does, as it did when the result was made.
   if (take.before) S.before[take.model] = {now: `${take.set.width}x${take.set.height}`, was: take.before}; else delete S.before[take.model];
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
+  if (!take.cutout) at.kept = null; // this result's own files stand, not ones that waited
   await loadPictures(take); // the form must not hold a stored picture: writing the record again takes it away
   // The files to upscale are added as before: that gives each its look, where a browser has one.
   if (take.kind === "upscale") await addSources(take.refs.image.map(ref => new File([ref.blob], ref.name, {type: ref.blob.type})));
