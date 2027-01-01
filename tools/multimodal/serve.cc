@@ -4181,6 +4181,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
                     {"pulled_precisions", std::move(pulled)}, {"precisions", std::move(precisions)},
                     {"device", device.name}, {"devices", std::move(devices)},
                     {"license", model->license}, {"gated", model->gated}};
+      if (const auto* use = license_use(model->license))
+        entry.update({{"license_terms", use->terms}, {"license_use", use->use}});
       if (model->kind == "video") entry["generates_audio"] = model->params.contains("audio");
       if (!model->text_encoders.empty()) entry["text_encoders"] = model->text_encoders;
       if (!model->extras.empty()) entry["extras"] = listed_extras(model->extras, seen);

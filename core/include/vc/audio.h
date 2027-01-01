@@ -91,6 +91,59 @@ inline std::vector<float> resample(const std::vector<float>& in, int from, int t
   return out;
 }
 
+// Resampler for audio that a model encodes as its condition: flat to 0.91 of the lower Nyquist frequency and about 100 dB
+// down above it, as soxr HQ is, which publishers load references with. `resample` above is far shorter: with 32 input
+// samples at 48 to 16 kHz it already takes 2 dB off at 7 kHz and 4 dB at 7.6 kHz (and lets some of what is above 8 kHz
+// fold back). VoxCPM2 given a reference with that top missing added words of its own to what it read.
+inline std::vector<float> resample_hq(const std::vector<float>& in, int from, int to) {
+  if (from == to || in.empty()) return in;
+  constexpr double pi = std::numbers::pi_v<double>, beta = 10.06;  // Kaiser window for 100 dB
+  const double lower = std::min(1.0, double(to) / double(from)), cutoff = 0.9565 * lower;
+  const int half = int(std::ceil(73.7 / lower)), taps = 2 * half;  // input samples on each side
+  const int gcd = std::gcd(from, to), up = to / gcd, down = from / gcd, phases = std::min(up, 1024);
+  const auto bessel = [](double x) {  // I0, by its series
+    double sum = 1, term = 1;
+    for (int k = 1; term > sum * 1e-12; ++k) sum += term *= (x / (2 * k)) * (x / (2 * k));
+    return sum;
+  };
+  // Row p holds the weights for an output that lies p/phases of an input sample after an input sample; each sums to 1.
+  std::vector<double> table(size_t(phases + 1) * taps);
+  for (int p = 0; p <= phases; ++p) {
+    double* row = &table[size_t(p) * taps];
+    double sum = 0;
+    for (int j = 0; j < taps; ++j) {
+      const double t = double(p) / phases + (half - 1 - j), edge = t / half;
+      const double sinc = std::abs(t) < 1e-9 ? 1.0 : std::sin(pi * t * cutoff) / (pi * t * cutoff);
+      row[j] = sinc * bessel(beta * std::sqrt(std::max(0.0, 1 - edge * edge)));
+      sum += row[j];
+    }
+    for (int j = 0; j < taps; ++j) row[j] /= sum;
+  }
+  std::vector<float> out(size_t(std::floor(double(in.size()) * double(to) / double(from))));
+  const long long size = static_cast<long long>(in.size());
+  for (size_t i = 0; i < out.size(); ++i) {
+    const long long position = static_cast<long long>(i) * down;
+    const long long first = position / up - half + 1;  // input sample under weight 0
+    const long long fraction = (position % up) * phases;  // between rows only when `up` is above 1024
+    const double* w = &table[size_t(fraction / up) * taps];
+    const double between = double(fraction % up) / up;
+    const long long begin = std::max<long long>(0, -first), end = std::min<long long>(taps, size - first);
+    const auto sum = [&](const double* row) {  // past the ends the input is silent
+      double a = 0, b = 0, c = 0, d = 0;
+      long long j = begin;
+      for (; j + 4 <= end; j += 4) {
+        const float* x = &in[size_t(first + j)];
+        a += x[0] * row[j], b += x[1] * row[j + 1], c += x[2] * row[j + 2], d += x[3] * row[j + 3];
+      }
+      for (; j < end; ++j) a += in[size_t(first + j)] * row[j];
+      return (a + b) + (c + d);
+    };
+    const double here = sum(w);
+    out[i] = float(between == 0 ? here : here + between * (sum(w + taps) - here));
+  }
+  return out;
+}
+
 namespace detail {
 // The sample loop of decode_wav, built once for each format vc_wav_scan accepts: with the format and the sample size
 // constant, the compiler does not choose between them again for every sample. Mono and stereo float also get the channel

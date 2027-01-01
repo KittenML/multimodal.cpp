@@ -199,6 +199,14 @@ const LanesTable& LanesTable::builtin() {
     add("zonos3", "nvidia", "zonos3-ggml-cuda", "P", "checkpoint", "");
     add("zonos3", "amd", "zonos3-ggml-rocm", "P", "checkpoint", "");
 #endif
+#if defined(MM_HAVE_MODEL_VOXCPM2)
+    add("voxcpm2", "cpu-x86_64", "voxcpm2-ggml-cpu", "P", "checkpoint", "");
+    add("voxcpm2", "cpu-arm64", "voxcpm2-ggml-cpu", "P", "checkpoint", "");
+    add("voxcpm2", "android-arm64", "voxcpm2-ggml-cpu", "P", "checkpoint", "");
+    add("voxcpm2", "metal", "voxcpm2-ggml-metal", "P", "checkpoint", "");
+    add("voxcpm2", "nvidia", "voxcpm2-ggml-cuda", "P", "checkpoint", "");
+    add("voxcpm2", "amd", "voxcpm2-ggml-rocm", "P", "checkpoint", "");
+#endif
 #if defined(MM_HAVE_MODEL_POKKA_MINI)
     add("pokka-mini", "cpu-x86_64", "pokka-mini-ggml-cpu", "P", "checkpoint", "");
     add("pokka-mini", "cpu-arm64", "pokka-mini-ggml-cpu", "P", "checkpoint", "");

@@ -8,7 +8,7 @@
   "kind": "speech",
   "runner": "cohere-asr",
   "server_model": "pokka-mini",
-  "license": "Apache-2.0",
+  "license": "Apache-2.0 (voices CC0 or CC BY 4.0)",
   "license_url": "https://huggingface.co/bgub/pokka/tree/1d01f1defb43f71f35869675f0dd00be3a366ed1",
   "gated": false,
   "tasks": [
