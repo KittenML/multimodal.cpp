@@ -70,7 +70,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
 | Background removal | BiRefNet Lite |
 | Upscaling | Real-ESRGAN |
-| Diarization | Nemotron 3 Diarization |
+| Diarization | Nemotron 3 Diarization, pyannote Community-1 |
 | Speaker embedding | WeSpeaker ResNet34-LM |
 
 † Requires [local model setup](../build.md#model-builds). Run `multimodal show <model>` for the precisions available on ROCm.

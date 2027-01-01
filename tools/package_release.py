@@ -1180,6 +1180,7 @@ def package(args):
         # (and, in Metal's attention kernel, adapted from PyTorch and MLX), BiRefNet and the part of Eigen it uses.
         for name, notice in (("umap-learn", ROOT / "packaging" / "licenses" / "umap-learn.txt"),
                              ("hdbscan", ROOT / "packaging" / "licenses" / "hdbscan.txt"),
+                             ("pyannote", ROOT / "packaging" / "licenses" / "pyannote.txt"),
                              ("pytorch", ROOT / "packaging" / "licenses" / "pytorch.txt"),
                              ("mlx", ROOT / "packaging" / "licenses" / "mlx.txt"),
                              ("nlohmann-json", ROOT / "packaging" / "licenses" / "nlohmann-json.txt"),

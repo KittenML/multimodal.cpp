@@ -213,6 +213,7 @@ speaker_1: Yes, go ahead.
 - The words are still the speech model's.
 - The [diarization model](models/nemotron-diar.md) tells up to eight speakers apart.
 - It runs on Linux x86-64 and ARM64, Android, Apple silicon Macs and Windows.
+- `--set diarizer=pyannote-community-1` does the same with [pyannote Community-1](models/pyannote.md).
 - Times of words are not exact, so a word next to a change of speaker can get the other speaker.
 
 ## Your microphone

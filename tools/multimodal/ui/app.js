@@ -226,7 +226,7 @@ function fitting(m) {
 const load = p => p.download_bytes ? t("Download {0}", size(p.missing_bytes || p.download_bytes)) : t("Download");
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
 // Sounds and voices, not words, and a picture model that takes no words: never a screen's default or suggestion.
-const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm", "birefnet-lite"];
+const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "pyannote-community-1", "wespeaker-resnet34-lm", "birefnet-lite"];
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
@@ -544,7 +544,7 @@ async function usePreset(name) {
   drawSettings();
   $(`#fields [data-preset="${CSS.escape(name)}"]`)?.focus({preventScroll: true});
 }
-const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels",
+const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an added picture", embed_settings: "Keep these settings in the picture", sigmas: "Noise levels", num_speakers: "Number of speakers", min_speakers: "Fewest speakers", max_speakers: "Most speakers", exclusive: "One speaker at a time", speaker_embeddings: "Speaker embeddings",
   outscale: "Scale", tile: "Tile size", tile_pad: "Tile overlap", pre_pad: "Border", repeats: "Times to run the model", alpha_upsampler: "Transparency", denoise_strength: "Noise removal"};
 const FIRST = ["language", "speed", "instructions", "preset", "steps", "seed", "outscale", "tile"], LAST = ["width", "height", "sigmas", "boxes"]; // the shape and size set the first two
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
@@ -593,13 +593,14 @@ export const translates = m => m.tasks.includes("translate") && m.features.trans
 function diarizers(m, device = S.runOn[m.id] ?? "") {
   // A transcript can come from a device that was chosen before a reload: the list for Automatic still knows its files.
   const models = S.modelListings?.get(device) ?? S.modelListings?.get("");
-  return m.params.diarizer.values.map(id => models?.get(id)).filter(model => model?.precisions.some(p => p.available && !p.needs_conversion));
+  return m.params.diarizer.values.map(id => models?.get(id)).filter(model => model?.precisions.some(p => p.available && (!p.needs_conversion || p.prepared)));
 }
 // The downloaded precision that runs here, first the one that the server takes for the name alone.
 const downloaded = model => [model.precision, ...model.pulled_precisions].find(tag =>
   model.pulled_precisions.includes(tag) && model.precisions.some(p => p.id === tag && p.available));
 // When the names of the speakers come: after Stop, or during the talk too.
-const labelsLive = m => m.features.live_speakers === "now" && !inCloud(m.id) && onCard(m.id);
+const labelsLive = m => m.features.live_speakers === "now" && !inCloud(m.id) && onCard(m.id)
+  && value(m, "diarizer") !== "pyannote-community-1"; // it names the speakers of a whole recording
 const labelsWhen = m => labelsLive(m) ? t("Speaker labels appear beside finished sentences.") : t("Speaker labels appear when the recording is finished.");
 export function diarizerKey(m, id, device) {
   const tag = diarizers(m, device).filter(model => model.id === id).map(downloaded)[0];
@@ -642,7 +643,9 @@ function fieldInput(m, name) {
     if (!models.length && !v) return "";
     const options = models.map(model => `<option value="${esc(model.id)}" ${model.id === v ? "selected" : ""}>${esc(model.name)}</option>`);
     if (v && !models.some(model => model.id === v)) options.push(`<option value="${esc(v)}" selected disabled>${t("Unavailable")}</option>`);
-    const missing = models.filter(model => !downloaded(model)).map(model => model.name);
+    // Only what the choice needs: the chosen model, or with none chosen and none here, any of them.
+    const needed = v ? models.filter(model => model.id === v) : models.some(downloaded) ? [] : models;
+    const missing = needed.filter(model => !downloaded(model)).map(model => model.name);
     return `<label>${t("Speaker labels")}<select ${at} aria-describedby="diarizer-help"><option value="">${t("Off")}</option>${options.join("")}</select></label>`
       + `<p class="dim" id="diarizer-help">${missing.length ? esc(t("Download {0} from Models first.", missing.join(t(" or ")))) + " " : ""}${labelsWhen(m)}</p>`;
   }
@@ -2024,7 +2027,7 @@ const taskTerms = {
   e2v: ["Last frame"], flf2v: ["First frame", "Last frame"], retake: ["Edit video"],
 };
 // These share the transcription API but do not recognise words.
-const soundTasks = {"ast-audioset": "Identify sounds", "nemotron-3-diarization": "See who speaks when", "wespeaker-resnet34-lm": "Extract a speaker embedding"};
+const soundTasks = {"ast-audioset": "Identify sounds", "nemotron-3-diarization": "See who speaks when", "pyannote-community-1": "See who speaks when", "wespeaker-resnet34-lm": "Extract a speaker embedding"};
 function videoSoundKey(m) {
   if (m?.kind !== "video") return "";
   if (typeof m.generates_audio === "boolean") return m.generates_audio ? "With sound" : "Video only";
@@ -2293,7 +2296,7 @@ function howExample(m) {
   if (m.kind === "transcription") {
     const tip = m.id.startsWith("indic-conformer") ? t("Choose a Hindi recording to transcribe speech.")
       : m.id === "ast-audioset" ? t("Choose an audio file to identify sounds.")
-      : m.id === "nemotron-3-diarization" ? t("Choose an audio file to see who speaks when.")
+      : m.id === "nemotron-3-diarization" || m.id === "pyannote-community-1" ? t("Choose an audio file to see who speaks when.")
       : m.id === "wespeaker-resnet34-lm" ? t("Choose an audio file to extract a speaker embedding.")
       : t("Choose an audio file to transcribe speech.");
     return [tip, "recording.wav", t("Replace recording.wav with your file.")];

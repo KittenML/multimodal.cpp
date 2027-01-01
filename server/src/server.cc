@@ -1219,9 +1219,10 @@ void HttpSession::transcriptions() {
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                       "speech is not a control: the server finds the speech with vad", "control"));
   if (asr_format_ == "rttm") {  // who speaks when, one line for each turn, as diarization tools read it
-    // Nemotron's turns name their speaker, and so do WeSpeaker's and a transcript that came with turns.
+    // Nemotron's turns name their speaker, and so do pyannote's, WeSpeaker's and a transcript that came with turns.
     if (asr_stream_ || !(labelled_ || (speaker_ && diarizes(p.control)) ||
-                         plugin_is(*srv_.host, p.model, "nemotron-3-diarization")))
+                         plugin_is(*srv_.host, p.model, "nemotron-3-diarization") ||
+                         plugin_is(*srv_.host, p.model, "pyannote-")))
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_response_format",
                                         "rttm needs speaker turns, without stream", "response_format"));
     // The recording's name is the second field of every line, which spaces would split.
