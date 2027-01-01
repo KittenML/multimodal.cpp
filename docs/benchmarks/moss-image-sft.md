@@ -6,12 +6,12 @@
 
 ## All results
 
-Desktop and server rows use 50 steps. The latency is the median for one request.
+Desktop and server rows use 50 steps. The latency is the median for one request. [InferenceKit `6352d43d`](https://github.com/KittenML/inferencekit/commit/6352d43dc5dc3ded6342582dc4bca559d7c1d126) · [stable-diffusion.cpp `400a5305`](https://github.com/leejet/stable-diffusion.cpp/commit/400a53052b71177602590abfb33f8a39829d7d0a)
 
 | Device | Setup | Engine | Time to finish | Peak memory | Cold start |
 |---|---|---|---|---|---|
-| NVIDIA RTX 6000 Ada | 512x512, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 19.1 s<br>18.4 s<br>103 s | 33.0 GiB<br>34.6 GiB<br>31.9 GiB | 25.0 s<br>34.7 s<br>168 s |
-| NVIDIA RTX 6000 Ada | 1024x1024, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 80.1 s<br>64.5 s<br>270 s | 35.1 GiB<br>36.4 GiB<br>31.9 GiB | – |
+| NVIDIA RTX 6000 Ada | 512x512, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch (CPU offload) | 19.1 s<br>18.4 s<br>103 s | 33.0 GiB<br>34.6 GiB<br>31.9 GiB | 25.0 s<br>34.7 s<br>168 s |
+| NVIDIA RTX 6000 Ada | 1024x1024, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch (CPU offload) | 80.1 s<br>64.5 s<br>270 s | 35.1 GiB<br>36.4 GiB<br>31.9 GiB | – |
 | NVIDIA RTX 6000 Ada | 512x512, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch<br>PyTorch (compiled blocks) | 10.0 s<br>12.5 s<br>12.0 s<br>10.4 s | 23.5 GiB<br>25.5 GiB<br>27.4 GiB<br>27.1 GiB | 13.9 s<br>26.7 s<br>37.9 s<br>37.7 s |
 | NVIDIA RTX 6000 Ada | 1024x1024, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch<br>PyTorch (compiled blocks) | 40.9 s<br>47.5 s<br>51.7 s<br>41.7 s | 25.7 GiB<br>27.4 GiB<br>31.9 GiB<br>31.6 GiB | – |
 | NVIDIA RTX 6000 Ada | 512x512, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 10.5 s<br>11.7 s | 23.5 GiB<br>25.6 GiB | 15.5 s<br>18.9 s |
@@ -25,4 +25,5 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` | Multimodal.cpp | 105 s | 6.90 GiB | 107 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 107 s | 8.21 GiB | 163 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 183 s<br>335 s | 12.4 GiB<br>13.8 GiB | 181 s<br>409 s |
+| AMD EPYC 9R14, 16 vCPUs | 256x256, `bf16` | Multimodal.cpp | 131 s | 23.0 GiB | 145 s |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 272 s | 6.73 GiB | – |
