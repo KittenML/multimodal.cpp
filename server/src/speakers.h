@@ -46,7 +46,7 @@ class LiveSpeakers {
   std::map<std::string, SpeakerTurn> open_;  // of those who are still talking, by speaker
   std::deque<nlohmann::json> waiting_;
   nlohmann::json taken_ = nlohmann::json::array();
-  std::vector<std::string> word_speakers_;  // same order as the ASR session's terminal words
+  std::vector<nlohmann::json> timed_words_;  // completed word identities and labels
   double heard_ = 0;  // every turn up to here is known, in seconds
   bool lost_ = false;
   bool include_words_;

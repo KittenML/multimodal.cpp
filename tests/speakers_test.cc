@@ -60,6 +60,20 @@ void live() {
   CHECK(finished[1]["words"][0]["speaker"] == "speaker_0" && finished[1]["words"][2]["speaker"] == "speaker_1");
   CHECK(finished[1]["words"][3] == tail && !finished[1]["segments"][0].contains("words"));
 
+  // Equal-length terminal words from another sequence are passed through unchanged.
+  for (const auto& terminal : {json::array({spoken[2], spoken[1], spoken[0]}),
+                               json::array({spoken[0], spoken[1], 17})}) {
+    vc::LiveSpeakers mismatch(true);
+    mismatch.add({{"type", ended}, {"start", 0.0}, {"end", 2.0}, {"text", " Shall we? Yes."}, {"words", spoken}});
+    mismatch.add({{"type", "transcript.text.done"}, {"words", terminal}});
+    mismatch.turn(turn(ended, 0.0, 1.0, "speaker_0"));
+    mismatch.turn(turn(ended, 1.1, 2.24, "speaker_1"));
+    mismatch.turn({{"type", "transcript.text.done"}});
+    const auto events = mismatch.take();
+    CHECK(events.size() == 3 && events[0]["words"][0]["speaker"] == "speaker_0");
+    CHECK(events.back()["words"] == terminal && events.back()["segments"].size() == 2);
+  }
+
   // A turn that goes on is only counted as it stands last.
   speakers.turn(turn(open, 1.1, 3.36, "speaker_1"));
   speakers.turn(turn(ended, 1.1, 2.5, "speaker_1"));

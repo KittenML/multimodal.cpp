@@ -28,6 +28,16 @@ const std::string& speaker_at(double start, double end, const std::vector<Speake
   return best->speaker;
 }
 
+bool same_timed_word(const json& completed, const json& terminal) {
+  if (!completed.is_object() || !terminal.is_object()) return false;
+  const auto word = terminal.find("word");
+  const auto start = terminal.find("start");
+  const auto end = terminal.find("end");
+  return word != terminal.end() && word->is_string() && start != terminal.end() && start->is_number() &&
+         end != terminal.end() && end->is_number() && completed.contains("word") && completed["word"] == *word &&
+         completed.contains("start") && completed["start"] == *start && completed.contains("end") && completed["end"] == *end;
+}
+
 std::string trimmed(const std::string& text) {
   const auto from = text.find_first_not_of(" \t\n");
   if (from == std::string::npos) return {};
@@ -175,9 +185,12 @@ std::vector<json> LiveSpeakers::take() {
     if (!known && !lost_) break;
     if (last) {
       const auto words = event.find("words");
-      if (include_words_ && words != event.end() && words->is_array() && words->size() == word_speakers_.size()) {
-        for (std::size_t i = 0; i < word_speakers_.size(); ++i)
-          if (!word_speakers_[i].empty()) (*words)[i]["speaker"] = word_speakers_[i];
+      if (include_words_ && words != event.end() && words->is_array() && words->size() == timed_words_.size() &&
+          std::equal(timed_words_.begin(), timed_words_.end(), words->begin(), same_timed_word)) {
+        for (std::size_t i = 0; i < timed_words_.size(); ++i) {
+          const auto speaker = timed_words_[i].find("speaker");
+          if (speaker != timed_words_[i].end()) (*words)[i]["speaker"] = *speaker;
+        }
       }
       event["segments"] = taken_;
       ready.push_back(std::move(event));
@@ -196,8 +209,8 @@ std::vector<json> LiveSpeakers::take() {
     }
     for (auto& segment : segments) {
       segment["id"] = std::to_string(next_++);
-      if (const auto spoken = segment.find("words"); spoken != segment.end())
-        for (const auto& word : *spoken) word_speakers_.push_back(word.value("speaker", ""));
+      if (const auto spoken = segment.find("words"); spoken != segment.end() && spoken->is_array())
+        timed_words_.insert(timed_words_.end(), spoken->begin(), spoken->end());
       ready.push_back(segment);
       segment.erase("type");
       segment.erase("words");
