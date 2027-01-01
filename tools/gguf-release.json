@@ -504,7 +504,8 @@
     "TinyASR-GGUF/tinyasr-zh-f32.gguf": "559f8b7ae8db76d5754a599d2341824399fddcc8",
     "TinyASR-GGUF/tinyasr-zh-int4.gguf": "559f8b7ae8db76d5754a599d2341824399fddcc8",
     "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": "559f8b7ae8db76d5754a599d2341824399fddcc8",
-    "TinyASR-GGUF/tinyasr-zh-q8_0.gguf": "559f8b7ae8db76d5754a599d2341824399fddcc8"
+    "TinyASR-GGUF/tinyasr-zh-q8_0.gguf": "559f8b7ae8db76d5754a599d2341824399fddcc8",
+    "Supertonic-3-GGUF/supertonic3-f32.gguf": "df95ddf66902c5845fe217d15c129471b3b5e2bd"
   },
   "sha256": {
     "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -1174,7 +1175,8 @@
     "TinyASR-GGUF/tinyasr-zh-q8_0.gguf": "327868b4404fe6e64ce5a7ce76acc8524d614ac08f3a232cc0808be85b6fb2de",
     "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": "6105670aa348e078765c539796a2b7585843a5f678f8b8d3c8934d5e18fb7b98",
     "TinyASR-GGUF/tinyasr-en-es-it-pt-int4.gguf": "2dbdc14cbb29f0a3fef1e768541e1a8844f25aef89e44b0c8cdd5d608633315b",
-    "TinyASR-GGUF/tinyasr-uz-int4.gguf": "8a7613fe8e0eb755fe0731f70449b2742d1153c380c64d6565fdb0b4c4865955"
+    "TinyASR-GGUF/tinyasr-uz-int4.gguf": "8a7613fe8e0eb755fe0731f70449b2742d1153c380c64d6565fdb0b4c4865955",
+    "Supertonic-3-GGUF/supertonic3-f32.gguf": "f3e6199f2084bf36cea2cb774ba9262d6e54f25eb34a121c84cc5126f101eafb"
   },
   "sizes": {
     "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": 11358,
@@ -1844,7 +1846,8 @@
     "TinyASR-GGUF/tinyasr-zh-q8_0.gguf": 84766784,
     "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": 74838080,
     "TinyASR-GGUF/tinyasr-en-es-it-pt-int4.gguf": 46873248,
-    "TinyASR-GGUF/tinyasr-uz-int4.gguf": 48763776
+    "TinyASR-GGUF/tinyasr-uz-int4.gguf": 48763776,
+    "Supertonic-3-GGUF/supertonic3-f32.gguf": 398157664
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",

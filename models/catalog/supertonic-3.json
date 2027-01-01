@@ -1,0 +1,176 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "supertonic-3",
+  "aliases": [],
+  "name": "Supertonic 3",
+  "kind": "speech",
+  "runner": "cohere-asr",
+  "server_model": "supertonic-3",
+  "license": "BigScience OpenRAIL-M",
+  "license_url": "https://huggingface.co/Supertone/supertonic-3/blob/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE",
+  "tasks": [
+    "tts"
+  ],
+  "features": {
+    "tts": "now",
+    "preset_voices": "now",
+    "languages": "now",
+    "batch": "future"
+  },
+  "inputs": {
+    "text": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "input"
+    }
+  },
+  "params": {
+    "voice": {
+      "type": "enum",
+      "values": [
+        "M1",
+        "M2",
+        "M3",
+        "M4",
+        "M5",
+        "F1",
+        "F2",
+        "F3",
+        "F4",
+        "F5"
+      ],
+      "default": "M1",
+      "flag": "--voice",
+      "server": "voice"
+    },
+    "language": {
+      "type": "enum",
+      "values": [
+        "en",
+        "ko",
+        "ja",
+        "ar",
+        "bg",
+        "cs",
+        "da",
+        "de",
+        "el",
+        "es",
+        "et",
+        "fi",
+        "fr",
+        "hi",
+        "hr",
+        "hu",
+        "id",
+        "it",
+        "lt",
+        "lv",
+        "nl",
+        "pl",
+        "pt",
+        "ro",
+        "ru",
+        "sk",
+        "sl",
+        "sv",
+        "tr",
+        "uk",
+        "vi",
+        "na"
+      ],
+      "default": "na",
+      "flag": "--language",
+      "server": "language"
+    },
+    "speed": {
+      "type": "float",
+      "min": 0.7,
+      "max": 2.0,
+      "default": 1.05,
+      "server": "speed"
+    },
+    "steps": {
+      "type": "int",
+      "min": 1,
+      "max": 100,
+      "default": 8,
+      "server": "control.steps"
+    },
+    "silence_duration": {
+      "type": "float",
+      "min": 0,
+      "max": 60,
+      "default": 0.3,
+      "server": "control.silence_duration"
+    },
+    "max_chunk_length": {
+      "type": "int",
+      "min": 10,
+      "max": 1000,
+      "server": "control.max_chunk_length"
+    }
+  },
+  "outputs": {
+    "sample_rate": 44100,
+    "formats": [
+      "wav",
+      "pcm"
+    ],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64",
+          "ios-arm64"
+        ]
+      },
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "files": [
+        "Supertonic-3-GGUF/supertonic3-f32.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "supertonic-3",
+        "plugin": "supertonic-3",
+        "backend": "multimodal",
+        "pack": "$file:Supertonic-3-GGUF/supertonic3-f32.gguf",
+        "revision": "3cadd1ee6394adea1bd021217a0e650ede09a323",
+        "dtype": "fp32",
+        "quant": "none",
+        "default_voice": "M1"
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ]
+    }
+  },
+  "gated": false
+}

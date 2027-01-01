@@ -118,6 +118,7 @@ const translations = {
   "Free for personal use and research. Business use needs a separate license from the publisher.": ["Gratis para uso personal e investigación. El uso comercial requiere una licencia aparte del editor.", "个人使用和研究免费。商业使用需向发布者另行取得许可。", "مجاني للاستخدام الشخصي والبحث. ويتطلب الاستخدام التجاري ترخيصًا منفصلًا من الناشر."],
   "Free to use, also for business. If you pass the model on, it must stay under this license.": ["De uso gratuito, también para empresas. Si distribuyes el modelo, debe seguir bajo esta licencia.", "可免费使用，包括商业用途。如果你分发该模型，它必须继续采用此许可证。", "استخدامه مجاني، حتى للأغراض التجارية. وإذا وزّعت النموذج فيجب أن يبقى تحت هذا الترخيص."],
   "Free to use, also for business. Some voices need you to credit their author.": ["De uso libre, también comercial. Algunas voces exigen citar a su autor.", "可免费使用，包括商业用途。部分声音需要注明其作者。", "مجاني للاستخدام، بما في ذلك التجاري. بعض الأصوات تتطلب ذكر صاحبها."],
+  "Personal and business use are allowed with restrictions.": ["Se permite el uso personal y comercial con restricciones.", "允许个人和商业使用，但须遵守使用限制。", "يُسمح بالاستخدام الشخصي والتجاري مع قيود."],
   "Good first choice": ["Buena primera opción", "推荐首选", "خيار أول مناسب"],
   "Hear {0}": ["Escuchar {0}", "试听 {0}", "استمع إلى {0}"],
   "Hotwords": ["Palabras clave", "热词", "الكلمات المفتاحية"],

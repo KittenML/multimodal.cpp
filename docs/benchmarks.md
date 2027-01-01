@@ -29,6 +29,7 @@ Open a model for its chart and exact numbers on every device.
 | [ZONOS3-Mini](benchmarks/zonos3-mini.md) | RTX 4090, RTX 3060 | RX 7900 XTX | EPYC 7763, GB10 Arm | M6 Mac CPU, M6 Mac GPU | – |
 | [VoxCPM2](benchmarks/voxcpm2.md) | RTX 4090 | RX 7900 XTX | EPYC 7B13 | – | iPhone 17 Pro |
 | [Pokka Mini](benchmarks/pokka-mini.md) | RTX 4090 | – | Xeon Platinum 8488C | M6 Mac CPU, M6 Mac GPU | – |
+| [Supertonic 3](benchmarks/supertonic-3.md) | L4 | RX 7900 XTX | Neoverse V1 | M6 Mac CPU, M6 Mac GPU | Pixel 10, iPhone 16 Pro |
 | [Sano](benchmarks/sano.md) | – | RX 7900 XTX | Ryzen 7 7700X | M6 Mac CPU | iPhone 17 Pro, Galaxy S25 |
 | [VieNeu V3 Turbo](benchmarks/vieneu-v3-turbo.md) | RTX 4090 | RX 7900 XTX | Ryzen 7 7700X | M6 Mac CPU | Galaxy S25 |
 | [Drama3 Small](benchmarks/drama3-small.md) | RTX 4090 | RX 7900 XTX | Ryzen 7 7700X | M6 Mac GPU, M6 Mac CPU | – |
