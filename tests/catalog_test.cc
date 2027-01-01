@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
                 !clone_error(4294967296LL).empty(),
             "Chatterbox Turbo Clone accepts an optional unsigned 32-bit seed");
     for (const char* id : {"chatterbox-turbo", "chatterbox-turbo-clone", "qwen3-tts-base", "qwen3-tts-base-1.7b",
-                           "qwen3-tts-custom"})
+                           "qwen3-tts-custom", "qwen3-tts-custom-1.7b"})
       for (const auto& [name, precision] : find(catalog, id).precisions)
         require(precision.server_config.contains("max_chunk_chars"),
                 std::string(id) + " " + name + " reads a long text in one pass, which loses its end");
@@ -175,6 +175,7 @@ int main(int argc, char** argv) {
             "show should list the local weights option for Whisper Turbo and Kokoro");
     for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization" &&
+               model->id != "qwen3-forced-aligner" &&
                model->id != "pyannote-community-1") ==
                   model->params.contains("vad"),
               model->id + " has the wrong answer to vad");

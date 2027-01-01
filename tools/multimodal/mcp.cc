@@ -152,10 +152,11 @@ std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& h
   const auto found = std::find_if(ready.begin(), ready.end(), [&](const auto& entry) {
     if (!serves(tool, *entry.first)) return false;
     if (!name.empty()) return entry.first == chosen_model;
-    // A sound classifier, a speaker embedding and a diarizer write down no words.
+    // A sound classifier, a speaker embedding, a diarizer and a model that only times a given text write down no words.
     const auto& features = entry.first->features;
     if (features.contains("audio_classification") || features.contains("speaker_embedding")) return false;
-    if ((features.contains("diarization") || features.contains("speaker_diarization")) && !features.contains("transcription"))
+    if ((features.contains("alignment") || features.contains("diarization") || features.contains("speaker_diarization")) &&
+        !features.contains("transcription"))
       return false;
     // Some speech models only copy a recorded voice, and an assistant that names no model has none to give.
     const auto& tasks = entry.first->tasks;

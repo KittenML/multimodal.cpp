@@ -475,6 +475,10 @@ A model that reports who spoke returns one segment per speaker turn with a `spea
 
 Send the same multipart fields to translate speech into English with a model that supports translation.
 
+## POST /v1/audio/alignments
+
+Send `file`, `model` and `text`, the words that are said in the recording, to get the start and end of each word. `language` and `response_format` work as in a transcription. The `json` answer is `{"text":"...","words":[{"word":"And","start":0.32,"end":0.56}]}`. Use [Qwen3-ForcedAligner](models/qwen3-forced-aligner.md) or [Cohere Transcribe](models/cohere-transcribe.md#forced-alignment).
+
 ## Image and video
 
 All three routes take a JSON `prompt` and `model`.
