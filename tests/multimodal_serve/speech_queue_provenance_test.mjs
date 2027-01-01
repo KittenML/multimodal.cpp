@@ -17,7 +17,7 @@ const context = vm.createContext({
   box: {value: 'Studio: First\nOther: Second', focus() {}},
   micOpen: () => false, keyOf: x => x, refRole: () => 'ref_audio',
   names: () => [], builtIn: () => false, cast: () => [{voice: 'Studio', text: 'First'}, {voice: 'Other', text: 'Second'}],
-  formatOf: () => 'wav', copyProblem: () => null, tagOf: () => 'f32',
+  formatOf: () => 'wav', keepText() {}, copyProblem: () => null, tagOf: () => 'f32',
   SOUND_ONLY: 'x_vector_only', isRefText: p => p.server === 'reference_text',
   speechOptions: () => ({response_format: 'wav'}), sentDevice: take => ({...take.threads && {threads: take.threads}}), speechTake: () => ({threads: 4, ref: 'Unrelated.wav', set: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}, values: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}}), deviceField: () => ({}),
   params: () => ({ref_text: 'unrelated', x_vector_only: true, speed: 1.2}), watching: () => false, streamOn: () => false, grow() {}, drawSpeechQueue() {}, drawDock() {}, note() {},

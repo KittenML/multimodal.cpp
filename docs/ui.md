@@ -66,7 +66,7 @@ With Qwen3-TTS VoiceDesign, VoxCPM2, BreezeTTS 2 and OmniVoice, choose **Design 
 
 ### Recording lines
 
-Write at least two spoken lines and choose **Make editable lines** to make one recording.
+Write at least two spoken lines and choose **Edit line by line** to make one recording.
 
 - Under **Recording lines**, play, redo, edit, move or remove a line.
 - **Stop** cancels a redo and keeps the previous recording.

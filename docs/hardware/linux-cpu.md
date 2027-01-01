@@ -47,7 +47,7 @@ On x86-64, every catalog model runs on the CPU. On ARM, some models need more:
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash, OmniVoice, Pokka Mini, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo, ZONOS3-Mini, VoxCPM2 |
+| Speech | BreezeTTS 2, Chatterbox and Chatterbox Multilingual, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash, OmniVoice, Pokka Mini, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo, ZONOS3-Mini, VoxCPM2 |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, TinyASR, Whisper base, small, large-v3 and large-v3-turbo |
 | Forced alignment | Qwen3-ForcedAligner 0.6B |
 | Diarization | Nemotron 3 Diarization, pyannote Community-1 |
