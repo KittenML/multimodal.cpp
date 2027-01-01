@@ -170,6 +170,10 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         gpu = "cuda" if variables["backend"] == "cuda" else "hip"
         patches += [kasr / "llama.cpp.patch", kasr / "llama-arm-packed.patch", kasr / "llama.cpp-cuda-packed.patch",
                     ROOT / "tools" / "ggml_kitten_asr.patch", ROOT / "tools" / f"ggml_kitten_asr_{gpu}.patch"]
+    if variables["backend"] == "rocm":
+        # Batched matmuls without hipBLAS's pointer-array GEMM, which allocates host memory on every call. After the
+        # kasr patches, which change the lines around it.
+        patches.append(ROOT / "tools" / "ggml_hip_broadcast_mul_mat.patch")
     if variables["backend"] == "cuda":
         # Graph slices and CUDA graph/stream procs that audio.cpp calls (models/ggml_tts/shared_ggml).
         patches.append(ROOT / "tools" / "ggml_graph_slice.patch")

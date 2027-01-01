@@ -512,6 +512,7 @@
           ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_qwen_asr_batch.patch"],
           ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_qwen_asr_rocm_rows.patch"],
           ["git", "-C", "${downloads}/speech-source/ggml", "apply", "${root}/tools/speech_ggml_hip_wmma.patch"],
+          ["git", "-C", "${downloads}/speech-source/ggml", "apply", "${root}/tools/ggml_hip_broadcast_mul_mat.patch"],
           ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_qwen_asr_memory.patch"],
           ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_parakeet_batch.patch"],
           ["git", "-C", "${downloads}/speech-source/ggml", "apply", "--ignore-whitespace", "--whitespace=nowarn", "${root}/tools/ggml_cuda_report_failure.patch", "${root}/tools/ggml_cuda_report_failure_cublas.patch"],
