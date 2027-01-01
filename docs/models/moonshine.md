@@ -48,7 +48,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 | Setting | Effect |
 | --- | --- |
-| `max_chunk_sec` (1 to 30) | Makes the parts shorter. Each is cut at its quietest point, and very short parts can split a word |
+| `max_chunk_sec` (1 to 30) | Makes the parts shorter. Each ends in a pause where it can, and very short parts can split a word |
 | `max_tokens` | Caps the words of each part, in tokens of the model. Without it a part gets up to 6.5 tokens for each second of audio, as the publisher sets it |
 
 On the command line use `--set`. Over HTTP, use `control={"max_chunk_sec":10}`.
