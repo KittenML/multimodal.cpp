@@ -1024,20 +1024,14 @@ def test_installed(executable, root, backend="cpu"):
                                 cwd=root, env=dict(env, TEST_SPINCOUNT=""), capture_output=True, timeout=15)
         assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
     voice_path.write_text(speech, encoding="utf-8")
-    # A few models have a spin count of their own. Qwen3-ASR shares Parakeet's runner and keeps the default.
-    arch = os.uname().machine if sys.platform == "linux" else ""
-    shutil.copytree(runner_dir, runner_dir.with_name("gguf-asr-cpu"))
+    # Mithi has a spin count of its own.
+    spin = {"x86_64": "100", "aarch64": "10000"}.get(os.uname().machine, "") if sys.platform == "linux" else ""
     shutil.copytree(runner_dir, runner_dir.with_name("mithi-cpu"))
-    for name, runner, spin in (("parakeet", "gguf-asr", {"x86_64": "1000", "aarch64": "20000"}),
-                               ("qwen3-asr", "gguf-asr", {"x86_64": "1000"}),
-                               ("mithi", "mithi", {"x86_64": "100"})):
-        path = voice_path.with_name(name + ".json")
-        path.write_text(json.dumps(dict(json.loads(speech), id=name, runner=runner)), encoding="utf-8")
-        result = subprocess.run([installed, "run", name, "installed", "--device", "cpu", "--stream", "-o", "-", "-q"],
-                                cwd=root, env=dict(env, TEST_SPINCOUNT=spin.get(arch, "")), capture_output=True,
-                                timeout=15)
-        assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), (name, result)
-        path.unlink()
+    voice_path.write_text(json.dumps(dict(json.loads(speech), runner="mithi")), encoding="utf-8")
+    result = subprocess.run([installed, "run", "voice", "installed", "--device", "cpu", "--stream", "-o", "-", "-q"],
+                            cwd=root, env=dict(env, TEST_SPINCOUNT=spin), capture_output=True, timeout=15)
+    assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
+    voice_path.write_text(speech, encoding="utf-8")
     print("PASS CPU runner spin setting")
 
     # Without one in the package, the first FFmpeg on PATH that can run is used.
@@ -1111,7 +1105,7 @@ if __name__ == "__main__":
                 "mode": info.st_mode & 0o777, "owner": info.st_uid,
             }))
         runner_dir = Path(sys.argv[0]).parent
-        if runner_dir.name in ("image-cpu", "video-cpu", "gguf-asr-cpu", "mithi-cpu"):
+        if runner_dir.name in ("image-cpu", "video-cpu", "mithi-cpu"):
             assert os.environ.get("GOMP_SPINCOUNT", "") == os.environ.get("TEST_SPINCOUNT", "")
         if runner_dir.name == "fake-cpu":
             runtime = runner_dir.with_name("runtime")

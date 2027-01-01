@@ -1,6 +1,6 @@
 // libgomp keeps a team of threads for every thread that has run a parallel region, and counts the threads of all teams.
 // With more of them than CPUs it stops spinning before a waiting thread sleeps, so every barrier of every later graph
-// sleeps and wakes. A thread that computed something once, a loading thread for example, releases its team here.
+// sleeps and wakes. A thread that has finished computing, a request slot for example, releases its team here.
 #pragma once
 
 #if defined(__linux__) && !defined(__ANDROID__)
