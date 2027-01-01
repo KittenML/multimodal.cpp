@@ -1,6 +1,6 @@
 # TinyASR speech-to-text
 
-TinyASR transcribes English, Russian and Ukrainian, from recordings or from live audio.
+TinyASR transcribes 73 languages, from recordings or from live audio.
 
 ## Models
 
@@ -8,7 +8,7 @@ TinyASR transcribes English, Russian and Ukrainian, from recordings or from live
 | --- | --- |
 | `tinyasr` | `int4` (default), `f32`, `f16`, `bf16`, `q8_0`, `q4_k` |
 
-The `int4` download is 46 MiB. The weights are [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239). [Licences](../licences.md)
+The `int4` download is 46 MiB and covers English, Russian and Ukrainian. Other [languages](#languages) add one file each. The weights are [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239). [Licences](../licences.md)
 
 ## Run it
 
@@ -42,11 +42,62 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Languages
 
-The language is `en` (default), `ru` or `uk`. An HTTP request has to name it, as in the requests on this page.
+The language is a code from this table; `en` is the default. An HTTP request has to name it, as in the requests on this
+page. English, Russian and Ukrainian (`en`, `ru`, `uk`) are in the model's own download. Every other line of the table
+is one more file, the size of that download, fetched the first time you use one of its languages.
 
 ```sh
-multimodal run tinyasr speech.wav --language en
+multimodal run tinyasr speech.wav --language de
 ```
+
+To download a language ahead of use, or every language at once:
+
+```sh
+multimodal pull tinyasr --set language=de
+multimodal pull tinyasr --extras
+```
+
+The publisher has one more file, for Persian with English in the same recording: `--set pack=en-fa` (HTTP
+`-F 'control={"pack":"en-fa"}'`), with `--language fa` or `en`.
+
+| Languages | Codes |
+| --- | --- |
+| Afrikaans, Danish, Dutch, Icelandic, Norwegian (Bokmål and Nynorsk), Swedish | `af`, `da`, `nl`, `is`, `no`, `nb`, `nn`, `sv` |
+| Albanian, Romanian | `ro`, `sq` |
+| Amharic | `am` |
+| Arabic and dialects | `ar`, `ar-DZ`, `ar-EG`, `ar-Gulf`, `ar-IQ`, `ar-Levantine`, `ar-LY`, `ar-MA`, `ar-MR`, `ar-SD`, `ar-TN`, `ar-YE` |
+| Armenian, Georgian | `hy`, `ka` |
+| Assamese, Gujarati, Odia, Punjabi, Sinhala | `as`, `gu`, `or`, `pa`, `si` |
+| Azerbaijani, Turkish | `az`, `tr` |
+| Bashkir, Tatar | `ba`, `tt` |
+| Belarusian | `be` |
+| Bengali | `bn` |
+| Bosnian, Bulgarian, Croatian, Macedonian, Serbian, Slovenian | `bs`, `bg`, `hr`, `mk`, `sr`, `sr-Latn`, `sl` |
+| Burmese | `my` |
+| Cantonese | `yue` |
+| Chinese | `zh`, `zh-Hant` |
+| Czech, Polish, Slovak | `cs`, `pl`, `sk` |
+| Estonian, Finnish, Hungarian | `et`, `fi`, `hu` |
+| French, German | `fr`, `de` |
+| Greek | `el` |
+| Hebrew | `he` |
+| Hindi, Marathi, Urdu | `hi`, `hi-Deva`, `mr`, `mr-Deva`, `ur` |
+| Indonesian, Malay | `id`, `ms` |
+| Italian, Portuguese, Spanish | `it`, `pt`, `es` |
+| Japanese | `ja`, `ja-Hira`, `ja-Kana` |
+| Kannada, Malayalam, Tamil, Telugu | `kn`, `ml`, `ta`, `te` |
+| Kazakh, Kyrgyz | `kk`, `ky` |
+| Khmer | `km` |
+| Korean | `ko` |
+| Kurdish (Kurmanji and Sorani) | `ku`, `ku-Sorani` |
+| Lao, Thai | `lo`, `th` |
+| Latvian, Lithuanian | `lv`, `lt` |
+| Mongolian | `mn` |
+| Persian | `fa` |
+| Tajik | `tg` |
+| Turkmen | `tk` |
+| Uzbek | `uz`, `uz-Cyrl`, `uz-Latin-Russian` |
+| Vietnamese | `vi` |
 
 ### Batch transcription
 
@@ -149,6 +200,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 ## Precisions and memory
 
 `int4`, the default, is the publisher's quantized weights. The other precisions come from the publisher's float32 weights.
+The default, `int4`, has no file for `hi`, `mr` and `ur` (with their script codes); use `tinyasr:q8_0` for them.
+`q4_k` has no file for the languages `af`, `as`, `da`, `el`, `gu`, `he`, `hy`, `is`, `ja`, `ka`, `kk`, `kn`, `ky`,
+`lt`, `lv`, `ml`, `nl`, `no`, `or`, `pa`, `ro`, `si`, `sq`, `sv`, `ta`, `te`, `vi` and `yue`; use `q8_0`.
 
 ```sh
 multimodal run tinyasr:q8_0 speech.wav
@@ -164,6 +218,9 @@ multimodal run tinyasr:q8_0 speech.wav
 | `q4_k` | 52 MiB | 210 MiB | 660 MiB | 5.6% |
 
 - Memory is for one request at a time; it grows with the number of requests served at once.
+- A server keeps the file it started with and the four language files used last, and unloads the others. Asked for
+  eleven languages in turn, it stayed under 0.8 GB on the CPU in `int4` and 1.8 GB in `f32`; on an RTX 3060 it used up
+  to 1 GB and 2 GB of the card.
 - The publisher's own runtime made 5.1% word errors on the same sentences with its INT4 pack.
 - On a CPU each request uses one thread unless the server's `threads` option says otherwise.
 - On NVIDIA GPUs `f32` matrix maths uses the card's TF32 mode.

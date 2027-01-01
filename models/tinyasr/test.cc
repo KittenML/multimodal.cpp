@@ -2,6 +2,7 @@
 // Self-check without a model file: the SIMD helpers against plain formulas, and the re-decode's audio compression.
 #include "context.h"
 #include "host.h"
+#include "packs.h"
 #include "pieces.h"
 
 #include <algorithm>
@@ -283,6 +284,15 @@ int main() {
     const auto [first, a] = g->step(0, 2);
     near(a, kContextScore, "first of two pieces");
     near(g->step(first, 3).second, kContextScore, "second of two pieces");
+  }
+  {  // which file a language code chooses
+    check(pack_for("uk") == "en-ru-uk" && pack_for("en") == "en-ru-uk", "English and Ukrainian: the default file");
+    check(pack_for("es") == "en-es-it-pt" && pack_for("km") == "en-km" && pack_for("fa") == "fa", "a language's file");
+    check(pack_for("ar_eg") == "ar" && pack_for("ZH-hant") == "zh", "case and _ do not matter");
+    check(pack_for("xx").empty() && pack_for("").empty() && is_pack("en-fa") && !is_pack("en"), "unknown names");
+    check(has_file("fr-de", "q4_k") && !has_file("ja", "q4_k") && !has_file("vi", "q4_k"), "the files without q4_k");
+    check(!has_file("hi-mr-ur", "int4") && has_file("hi-mr-ur", "q8_0") && has_file("uz", "int4"), "the files without int4");
+    check(file_code("nb") == "no-Bokmål" && file_code("nn") == "no-Nynorsk" && file_code("no") == "no", "Norwegian");
   }
   std::puts("tinyasr self-check OK");
   return 0;
