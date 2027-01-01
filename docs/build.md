@@ -132,7 +132,6 @@ bash tools/package_release.sh local ios-arm64 metal dist --only kokoro
 
 - On Debian and Raspberry Pi OS 12, `tools/release_linux_deps.sh` adds Debian's bookworm-backports source and installs CMake from it. The one-line install adds no source.
 - Without Docker, run `tools/release_linux_deps.sh` first, as above.
-- Without Docker, the `turbo` engine also needs cuDNN 9: put `MULTIMODAL_BACKEND=cuda` in front of that script, with NVIDIA's apt repository added.
 - Outside Docker, `vieneu` also needs [Rust](https://rustup.rs/) with Cargo on your path. Without it, the Linux x86-64 `vieneu` package build stops and says that Rust is needed.
 
 ### Unpack and run
@@ -167,11 +166,11 @@ multimodal run kokoro "Hello" -o hello.wav
 | `kitten-tts` | Kitten TTS 0.8, Kitten TTS 2 (mini, nano, pico) |
 | `kitten-asr` | Kitten ASR |
 | `kokoro` | Kokoro |
-| `whisper` | Whisper large-v3 turbo |
-| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux, macOS, Android and Windows packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization and WeSpeaker ResNet34-LM (Linux, macOS, Android and Windows packages and the iPhone framework) |
+| `whisper` | Whisper base, small, large-v3 and large-v3 turbo |
+| `cohere-asr` | Cohere Transcribe 2.0 and Nano; Nemotron 3.5 ASR and AST AudioSet (Linux, macOS, Android and Windows packages and the iPhone framework); Moonshine Streaming, Nemotron 3 Diarization, pyannote Community-1 and WeSpeaker ResNet34-LM (Linux, macOS, Android and Windows packages and the iPhone framework) |
 | `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
 | `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
-| `image` | Qwen Image 2.1, FLUX.3 Image Klein, Ideogram 4.6 dev, MiniMax-H3-Image; FLUX.2 Klein, Z-Image Turbo and Qwen Image 2.1 Turbo (Linux, Windows, Android and macOS packages) |
+| `image` | Qwen Image 2.1, FLUX.3 Image Klein, Ideogram 4.6 dev, MiniMax-H3-Image; FLUX.2 Klein, Z-Image Turbo and Qwen Image 2.1 Turbo (Linux, Windows, Android and macOS packages); Real-ESRGAN (Linux, Windows CPU, Android and macOS packages) |
 | `indic` | IndicConformer 600M; IndicConformer Hindi (NeMo; Linux, macOS, Windows and Android packages only) |
 | `kitten2` | Kitten TTS 2 GGUF (`ternary`): Linux, Windows, macOS, Android and iPhone |
 | `kyutai` | Kyutai TTS 1.6B |

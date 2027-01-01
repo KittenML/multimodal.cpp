@@ -214,7 +214,7 @@ def build_ffmpeg(cache, toolchain, run, env, log):
     ndk = Path(env["ANDROID_NDK"])
     cross = cross_env(env, ndk)
     prefix = cache / "ffmpeg-install"
-    if (prefix / ".ready-v1").is_file():
+    if (prefix / ".ready-v2").is_file():
         return prefix
     codecs = cache / "codecs"
     build_codecs(cache, toolchain, codecs, run, env, cross, log)
@@ -230,7 +230,8 @@ def build_ffmpeg(cache, toolchain, run, env, log):
          f"--extra-cflags=-I{codecs / 'include'} -fPIC", f"--extra-ldflags=-L{codecs / 'lib'} -Wl,-z,max-page-size=16384",
          "--disable-gpl", "--disable-nonfree", "--disable-autodetect", "--disable-doc", "--disable-debug",
          "--disable-network", "--disable-ffplay", "--disable-ffprobe", "--disable-avdevice", "--enable-shared",
-         "--disable-static", "--enable-pic", "--enable-libmp3lame", "--enable-libopus", "--enable-libopenh264"],
+         "--disable-static", "--enable-pic", "--enable-libmp3lame", "--enable-libopus", "--enable-libopenh264",
+         "--enable-zlib"],
         ffmpeg_env, log, cwd=build)
     config = (build / "ffbuild" / "config.mak").read_text(errors="replace")
     if re.search(r"^CONFIG_GPL=yes", config, re.MULTILINE) or "LGPL" not in (build / "config.h").read_text(errors="replace"):
@@ -243,7 +244,7 @@ def build_ffmpeg(cache, toolchain, run, env, log):
             copy_library(library, prefix / "lib")
     shutil.copytree(codecs / "share" / "licenses", prefix / "share" / "licenses", dirs_exist_ok=True)
     copy_notices(source, prefix / "share" / "licenses" / "ffmpeg", FFMPEG[0])
-    (prefix / ".ready-v1").touch()
+    (prefix / ".ready-v2").touch()
     return prefix
 
 

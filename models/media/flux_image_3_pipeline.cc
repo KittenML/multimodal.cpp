@@ -32,6 +32,10 @@
 #include <string>
 #include <string_view>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 namespace vc::media {
 namespace {
 
@@ -350,6 +354,15 @@ struct FluxImage3Pipeline::Model {
     const std::array<std::span<const float>, 3> input_values{noise, reference_tokens, text_hidden};
     FluxImage3Positions positions;
     const int64_t total = counts[0] + counts[1] + counts[2];
+    const int64_t positions_per_token = model_width / FluxImage3Positions::kAxisWidth;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    // Only the base M6 has run the interleaved layout.
+    auto* gpu = ggml_backend_get_device(backend);
+    auto* registry = ggml_backend_dev_backend_reg(gpu);
+    if (!fused_attention && kSpatialRopeScale == 0.5f && registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL" &&
+        std::string_view(ggml_backend_dev_description(gpu)) == "Apple M6")
+      positions.interleaved = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, total * positions_per_token);
+#endif
     // Fused: one table per stream and one for the joint blocks, each with its four axes back to back.
     const auto position_table = [&](int64_t tokens) {
       return FluxImage3Positions{{ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, 4 * tokens)}, positions.factors};
@@ -357,7 +370,7 @@ struct FluxImage3Pipeline::Model {
     if (fused_attention) {
       positions.factors = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 64);
       positions = position_table(total);
-    } else {
+    } else if (!positions.interleaved) {
       for (auto*& value : positions.axes) value = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, total);
     }
     int64_t offset = 0;
@@ -367,6 +380,9 @@ struct FluxImage3Pipeline::Model {
       streams[i].timesteps = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
       if (fused_attention) {
         streams[i].positions = position_table(counts[i]);
+      } else if (positions.interleaved) {
+        streams[i].positions.interleaved = ggml_view_1d(data.get(), positions.interleaved, counts[i] * positions_per_token,
+                                                        offset * positions_per_token * sizeof(int32_t));
       } else {
         for (size_t axis = 0; axis < 4; ++axis)
           streams[i].positions.axes[axis] = ggml_view_1d(data.get(), positions.axes[axis], counts[i], offset * sizeof(int32_t));
@@ -446,6 +462,19 @@ struct FluxImage3Pipeline::Model {
       offset = 0;
       for (size_t i = 0; i < streams.size(); offset += counts[i++])
         if (streams[i].tokens) fill(streams[i].positions, offset, counts[i]);
+    } else if (positions.interleaved) {
+      // One RoPE call at scale 1/2. Double the two non-spatial coordinates to preserve their unit scale.
+      std::vector<int32_t> table;
+      table.reserve(size_t(total * positions_per_token));
+      for (int64_t token = 0; token < total; ++token) {
+        for (int64_t head = 0; head < positions_per_token / 4; ++head) {
+          table.push_back(2 * position[0][token]);
+          table.push_back(position[1][token]);
+          table.push_back(position[2][token]);
+          table.push_back(2 * position[3][token]);
+        }
+      }
+      set(positions.interleaved, table.data());
     } else {
       for (size_t axis = 0; axis < 4; ++axis) set(positions.axes[axis], position[axis].data());
     }

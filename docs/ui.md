@@ -1,6 +1,6 @@
 # Local page
 
-The Playground makes speech, transcripts, images and video on your computer. It works offline once a model is downloaded.
+The Playground makes speech, transcripts, images and video, and upscales pictures and videos, on your computer. It works offline once a model is downloaded.
 
 ![The Speech screen with one finished recording and the player](ui/speech.png)
 
@@ -18,7 +18,7 @@ multimodal ui
 
 ## Screens
 
-The **Playground** has four screens: **Speech**, **Transcribe**, **Images** and **Video**. A new install has no models. Each screen offers one to download, and **Models** lists the rest.
+The **Playground** has four screens: **Speech**, **Transcribe**, **Images** and **Video**. A new install has no models: the first screen suggests one for each task and says what will not run here. **Models** lists the rest.
 
 | Control | What it does |
 | --- | --- |
@@ -43,6 +43,7 @@ While a request is running, type the next text and choose **Queue speech**. Requ
 
 - Start two or more lines with a voice name, such as `Bella: Hello.`, to read a text with several voices.
 - `[pause:2s]` makes a pause, and **Add pause** puts one in the text.
+- **Open text file**, or dropping a `.txt` or `.md` file on the screen, puts its paragraphs in the text, one on each line.
 
 ### Cloned voices
 
@@ -51,6 +52,12 @@ Models that clone voices copy a recording of one person, from a file or the micr
 - Press the voice button beside the model. 5 to 30 seconds works best.
 - Save the voice to use it again.
 - You can rename a saved voice, or export it to a file and add that file on another computer the same way as a recording.
+
+### Design a voice
+
+With Qwen3-TTS VoiceDesign, BreezeTTS 2 and OmniVoice, choose **Design a voice** to describe a voice in words and try it. OmniVoice takes only the traits shown. BreezeTTS 2 and OmniVoice are for non-commercial use.
+
+**Keep this voice**, under a result, saves its sound and words as a voice for the models that clone voices.
 
 ### Results
 
@@ -70,6 +77,7 @@ Write at least two spoken lines and choose **Make editable lines** to make one r
 ### Settings
 
 - **Run on**, in Settings (under **Advanced settings** on this screen), chooses the graphics card or the processor.
+- **Processor threads**, on the **Settings** screen, sets how many CPU threads your requests take.
 - Turn off **Play while it is made**, above the text, to hear speech only once all of it is ready.
 
 ![The Speech screen with Advanced settings open, showing Precision and Run on](ui/settings.png)
@@ -149,6 +157,19 @@ Describe what you want and press **Generate**. The page shows each step while it
 - On an NVIDIA card under Linux, LTX-2.5 can change a part of a video. Drop the video, set **From second** and **To second**, and describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.
 
 ![The Video screen with a finished clip and the picture it continues from](ui/video.png)
+
+## Upscale
+
+On **Images** or **Video**, press **Upscale** under a finished result, or add your own pictures and videos with **Upscale a file**. Then press **Upscale**. Each file gets its own result.
+
+- [Real-ESRGAN](models/real-esrgan.md) explains the models and the settings.
+- **File type**, in the settings, chooses the format of a picture. A video comes out as MP4.
+
+## Remove a background
+
+On **Images**, press **Remove background** under a finished picture, or add your own with **Remove a background**. Then press **Generate**. Each picture gets its own result, and **Back to the prompt** returns to the model you had.
+
+- [BiRefNet Lite](models/birefnet.md) is the model that does it.
 
 ## Models
 

@@ -1,0 +1,12 @@
+# Stand-alone build of the BiRefNet Lite engine against an installed shared-ggml SDK (-Dggml_DIR=.../lib/cmake/ggml).
+cmake_minimum_required(VERSION 3.22)
+project(birefnet CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(ggml REQUIRED)
+find_package(PNG REQUIRED)
+find_package(Threads REQUIRED)
+add_executable(birefnet main.cc ../../models/media/birefnet.cc)
+target_include_directories(birefnet PRIVATE ../../models/media)
+target_compile_options(birefnet PRIVATE -Wall -Wextra)
+target_link_libraries(birefnet PRIVATE ggml::ggml PNG::PNG Threads::Threads)

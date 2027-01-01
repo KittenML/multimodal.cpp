@@ -39,6 +39,19 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   merging of clusters and of windows into turns follows WeSpeaker
   (https://github.com/wenet-e2e/wespeaker), Copyright (c) 2022-2023 Xu Xiang,
   Apache-2.0.
+- The pyannote Community-1 pipeline (models/pyannote) is a C++ translation of
+  parts of pyannote.audio (https://github.com/pyannote/pyannote-audio),
+  Copyright (c) 2020 CNRS, MIT. Its VBx clustering follows VBx
+  (https://github.com/BUTSpeechFIT/VBx) by Brno University of Technology,
+  Apache-2.0. The model's weights are CC BY 4.0, by the pyannote authors; its
+  PLDA model was trained by BUT Speech@FIT. See packaging/licenses/pyannote.txt,
+  or share/licenses/pyannote in binary archives.
+- BiRefNet Lite (models/media/birefnet.cc and its converter) follows the
+  reference implementation of BiRefNet (https://github.com/ZhengPeng7/BiRefNet),
+  Copyright (c) 2024 ZhengPeng, MIT. Its CPU GELU uses the rational
+  approximation of erf from Eigen (https://eigen.tuxfamily.org), MPL-2.0, in
+  models/media/eigen_erf.h. See packaging/licenses, or share/licenses/birefnet
+  and share/licenses/eigen in binary archives.
 - The Metal flash attention for long attentions (tools/ggml_metal_fa_sg.patch) is
   adapted from PyTorch's MPS kernel (https://github.com/pytorch/pytorch), BSD-3-Clause,
   which adapts MLX (https://github.com/ml-explore/mlx), Copyright (c) 2023 Apple Inc.,
@@ -53,6 +66,9 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   stable-diffusion.cpp (https://github.com/leejet/stable-diffusion.cpp),
   Copyright (c) 2023 leejet, licensed under the MIT License.
 
+- Real-ESRGAN upscaling (models/media/real_esrgan*) is KittenML code that follows the image processing of
+  Real-ESRGAN (https://github.com/xinntao/Real-ESRGAN), Copyright (c) 2021 Xintao Wang, BSD-3-Clause. Its picture
+  resize reproduces OpenCV's (https://github.com/opencv/opencv, Apache-2.0).
 - The LTX-2.5 CUDA and HIP denoiser (models/media/ltx25_cuda) is KittenML code written from Lightricks' reference
   implementation (https://github.com/Lightricks/LTX-2), whose code is licensed under Apache-2.0.
 - Nemotron diarization's CPU GELU (models/nemotron_diar/gelu.h) uses the erf polynomial

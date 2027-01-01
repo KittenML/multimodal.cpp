@@ -4,6 +4,7 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import re
@@ -188,6 +189,12 @@ def check_manifests(manifests, checksums, runners_path):
         for name, encoder in manifest.get("text_encoders", {}).items():
             if not re.fullmatch(r"[0-9a-f]{64}", checksums.get(encoder["file"], "")) or not encoder["memory_gb"] > 0:
                 raise ValueError(f"{model}: text encoder {name} needs a pinned SHA-256 and its memory_gb")
+        owners = [manifest, *manifest["precisions"].values()]
+        for file, when in (item for owner in owners for item in owner.get("extra_files", {}).items()):
+            if not re.fullmatch(r"[0-9a-f]{64}", checksums.get(file, "")):
+                raise ValueError(f"{model}: no valid SHA-256 for the extra file {file} in tools/gguf-release.json")
+            if len(when) != 1 or not set(when) <= set(manifest["params"]):
+                raise ValueError(f"{model}: extra file {file} needs one of the params and its value")
         defaults = set()  # (backend, platform-limited)
         for tag, precision in manifest["precisions"].items():
             source = precision.get("source", manifest.get("source"))
@@ -271,6 +278,16 @@ def check_manifests(manifests, checksums, runners_path):
     print(f"Checked {len(manifests)} manifests for unique model IDs and aliases and pinned SHA-256 entries.")
     if runners is not None:
         print(f"Checked runner names against {runners_path.name}.")
+
+
+def cpu_limited():
+    """Whether a CPU set or a quota leaves this process fewer CPUs than the computer has (Linux)."""
+    if not hasattr(os, "sched_getaffinity"):
+        return False
+    quota, quota_v1 = Path("/sys/fs/cgroup/cpu.max"), Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+    return (len(os.sched_getaffinity(0)) < os.sysconf("SC_NPROCESSORS_ONLN")
+            or quota.is_file() and not quota.read_text().startswith("max")
+            or quota_v1.is_file() and int(quota_v1.read_text()) > 0)  # cgroup v1; -1 means no limit
 
 
 def legacy_config(get_model, model, tag, backend, destination, release_root, checksums):
@@ -361,6 +378,12 @@ def check_runner_configs(root, binary, manifests, checksums):
                 del entry["options"]["verify_sha256"]
                 if not entry["options"]:
                     del entry["options"]
+            # "$cpu_limit:within:N" gives fewer than N under a CPU set or quota; the legacy writers know no limit.
+            if model_id == "ltx-2.5-dev" and cpu_limited():
+                for ours, theirs in zip(actual["models"], expected["models"]):
+                    options, legacy = ours.get("options", {}), theirs.get("options", {})
+                    if 0 < options.get("threads", 0) < legacy.get("threads", 0):
+                        legacy["threads"] = options["threads"]
             if actual != expected:
                 raise ValueError(f"{model_id}:{tag} on {backend}: generated server.json differs\n"
                                  f"legacy: {json.dumps(expected, sort_keys=True)}\n"
@@ -389,6 +412,17 @@ def check_runner_configs(root, binary, manifests, checksums):
                 total += 1
             print("flux-3-image-klein     2 packed CUDA config variants matched")
     print(f"Matched {total} runner configs with the existing pack writers.")
+
+
+def check_upscale_seats(manifests):
+    """On a card the server upscales the next picture while it encodes the one before, which takes a second seat."""
+    for manifest in manifests.values():
+        if manifest["kind"] != "upscale":
+            continue
+        for tag, precision in manifest["precisions"].items():
+            seats = precision["server_config"]["$backend"].get("cuda", {}).get("max_inflight")
+            if "cuda" in precision["backends"] and seats != 2:
+                raise ValueError(f"{manifest['id']}:{tag}: CUDA needs max_inflight 2, not {seats}")
 
 
 def check_iphone_bf16(manifests):
@@ -466,6 +500,7 @@ def main():
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
             check_iphone_bf16({manifest["id"]: manifest for manifest in manifests.values()})
+            check_upscale_seats(manifests)
             check_memory_order(manifests)
             check_mac_defaults({manifest["id"]: manifest for manifest in manifests.values()})
             check_mac_memory({manifest["id"]: manifest for manifest in manifests.values()}, sizes)

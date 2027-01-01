@@ -112,6 +112,7 @@ struct AsrParams {
 #ifdef MM_GGML_MEDIA
 struct MediaParams {
   std::string model, prompt, reference;
+  std::string video, ffmpeg;  // a video to upscale, and the FFmpeg that reads and writes it
   std::string end_reference;
   std::string audio_reference;  // WAV bytes for LTX audio-to-video conditioning
   double audio_start_time = 0;
@@ -142,6 +143,8 @@ class Backend {
   virtual Error finalize_asr_stream(uint64_t handle);
 #ifdef MM_GGML_MEDIA
   virtual Error start_media(MediaParams&&, std::shared_ptr<Sink>, uint64_t* handle);
+  virtual bool takes_prompt() const { return true; }  // false: a media model that works from its input files alone
+  virtual bool keeps_picture() const { return false; }  // true: it answers with the input picture, at its own size
   virtual bool takes_mask() const { return false; }  // an image model that repaints where MediaParams::mask says
   virtual bool takes_preview() const { return false; }  // enabled only when a backend can produce previews
 #endif
@@ -168,11 +171,15 @@ std::unique_ptr<Backend> make_edge_wan_backend(const std::string& name, const js
 #ifdef MM_QWEN_IMAGE_21
 std::unique_ptr<Backend> make_qwen_image_21_backend(const std::string& name, const json& cfg, std::string* err);
 #endif
+#ifdef MM_REAL_ESRGAN
+std::unique_ptr<Backend> make_real_esrgan_backend(const std::string& name, const json& cfg, std::string* err);
+#endif
 #ifdef MM_FLUX_IMAGE_3
 std::unique_ptr<Backend> make_flux_image_3_backend(const std::string& name, const json& cfg, std::string* err);
 std::unique_ptr<Backend> make_flux2_klein_backend(const std::string& name, const json& cfg, std::string* err);
 std::unique_ptr<Backend> make_z_image_backend(const std::string& name, const json& cfg, std::string* err);
 std::unique_ptr<Backend> make_ideogram4_backend(const std::string& name, const json& cfg, std::string* err);
+std::unique_ptr<Backend> make_birefnet_backend(const std::string& name, const json& cfg, std::string* err);
 #endif
 #ifdef MM_WAN
 std::unique_ptr<Backend> make_wan_backend(const std::string& name, const json& cfg, std::string* err);
@@ -214,6 +221,8 @@ class Host {
 #ifdef MM_GGML_MEDIA
   Error submit_media(MediaParams&& p, std::string_view task, std::shared_ptr<Sink> sink, uint64_t* id);
   std::string sole_media_model(std::string_view task) const;
+  bool takes_prompt(const std::string& model) const;
+  bool keeps_picture(const std::string& model) const;
 #endif
   Error open_session(const TtsParams& p, std::shared_ptr<Sink> sink, uint64_t* id);
   Error session_append(uint64_t id, const std::string& text);
@@ -241,7 +250,7 @@ class Host {
  private:
   Host() = default;
   Error admit(const std::string& model, std::function<Error(std::shared_ptr<Sink>, uint64_t*)> start,
-              std::shared_ptr<Sink> sink, int64_t deadline_ns, uint64_t* id, bool session);
+              std::shared_ptr<Sink> sink, int64_t deadline_ns, uint64_t* id, bool session, bool alone = false);
   void start_ticket(std::shared_ptr<Ticket> t);
   void finish_ticket(Ticket* t);
   void reaper_loop();
@@ -270,6 +279,7 @@ struct Host::Model {
   double service_ewma_ns = 0;  // seat-hold time per finished request (EWMA, alpha 0.1); guarded by mu
   std::mutex mu;
   int inflight = 0;
+  bool alone = false;  // the running request has the model to itself, whatever max_inflight is
   std::deque<std::shared_ptr<Ticket>> queue;
   ModelCounters c;
 };

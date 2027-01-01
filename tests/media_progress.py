@@ -88,9 +88,17 @@ def main(server):
                 assert status == 400 and json.loads(response.read())["error"]["param"] == "n", (body, status)
 
             # A picture may use all that a request may hold. Allow for the 24 MiB JSON body under ThreadSanitizer.
-            status, _, response = post(port, EDITS, timeout=20, prompt="x", steps=1,
+            status, _, response = post(port, EDITS, timeout=60, prompt="x", steps=1,
                                        image=base64.b64encode(bytes(18 << 20)).decode())
             assert status == 200, response.read()
+
+            # A body nested past what a thread's stack can copy is refused, and the server goes on.
+            for path in ("/v1/images/upscale", "/v1/videos/upscale"):
+                client = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                client.request("POST", path, '{"x":' + "[" * 3_000_000 + "]" * 3_000_000 + "}", {"Content-Type": "application/json"})
+                response = client.getresponse()
+                answer = json.loads(response.read())["error"]
+                assert (response.status, answer["param"]) == (400, "body"), (path, response.status, answer)
 
             # Before the first step a failure is an HTTP error, later it is an event.
             for body, code in (({"prompt": ""}, 400), ({"prompt": "x", "stream": "yes"}, 400), ({"prompt": "fail 0"}, 500)):

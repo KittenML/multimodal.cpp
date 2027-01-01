@@ -450,18 +450,26 @@ class VcBackend final : public Backend {
     if (!beam && p.beam_size != 0)
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", "beam_size");
+    if (p.beam_size > 8 && plugin_ != "tinyasr")
+      return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_beam_size",
+                         "beam_size must be an integer from 0 (default) to 8 (1 is greedy)", "beam_size");
     const bool wespeaker = plugin_.starts_with("wespeaker-");
     // For every model but WeSpeaker, vad cuts the recording into the stretches with speech, each transcribed by itself.
     // WeSpeaker gets the whole recording and, from the server, the times of its speech.
     const bool speech_only = p.vad.value_or(false) && !wespeaker;
     // A diarizer finds speech itself and must hear a recording whole: cut into parts, it loses who is who.
-    if (speech_only && plugin_ == "nemotron-3-diarization")
+    const bool pyannote = plugin_.starts_with("pyannote-");
+    if (speech_only && (plugin_ == "nemotron-3-diarization" || pyannote))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter", "this model finds speech itself: leave vad off",
                          "vad");
     // Parts of a live session would each give an embedding, joined as if they were text.
     if (stream && wespeaker)
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "a speaker embedding needs the whole recording: no stream or live session", "stream");
+    // pyannote clusters the speakers of the whole recording, so it has no answer before the end.
+    if (stream && pyannote)
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "speaker diarization needs the whole recording: no stream or live session", "stream");
     // Whisper can also look for speech itself, with the load option vad_model.
     if (p.vad && !speech_only && plugin_ == "whisper-turbo") p.control["vad"] = false;
     auto req = std::make_shared<Req>();
@@ -501,7 +509,7 @@ class VcBackend final : public Backend {
     // Cohere, KittenASR, Nemotron and Moonshine copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
     const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-") || plugin_.starts_with("nemotron-") ||
-                            plugin_.starts_with("moonshine-");
+                            plugin_.starts_with("moonshine-") || pyannote;
     if (copies_pcm) submitted_pcm.swap(p.pcm);
     req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;

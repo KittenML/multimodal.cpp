@@ -255,17 +255,8 @@ struct EstBlock {
   TBlock tb[4];
   Conv1 post;  // downsample / upsample CausalConv1d(256,256,3) (down/up blocks only)
 };
-// A conv on the shared vck FFMA kernels (core-gpu-kernels implementation): packed weights, fused prologue/epilogue.
-struct VConv {
-  float* wp = nullptr;  // packed (owned)
-  const float* b = nullptr;
-  int cin = 0, cout = 0, K = 0, dil = 1, pad = 0;
-  bool transposed = false;
-  Conv1 fb;             // the same layer on cuDNN (fallback when vck refuses a geometry)
-};
 struct ResBlockW {
   Conv1 c1[3], c2[3];
-  VConv v1[3], v2[3];
   const float* a1[3];
   const float* a2[3];
   float* ia1[3];  // 1 / (alpha + 1e-9), the reference's op order, precomputed (owned)
@@ -301,7 +292,6 @@ struct S3Gen::Impl {
   const float* l_w = nullptr;
   const float* l_b = nullptr;
   Conv1 conv_pre, ups[3], sdown[3], conv_post;
-  VConv vconv_pre, vups[3], vsdown2, vconv_post;
   ResBlockW srb[3], rb[9];
   std::vector<float> fade;  // 960
   float* d_fade = nullptr;
@@ -338,29 +328,13 @@ struct S3Gen::Impl {
     c.s.pad = pad;
     c.s.dil = dil;
     c.s.transposed = transposed;
-    c.w = pk.dev(n + ".weight");
+    c.w = conv.load(c.s, reinterpret_cast<const float*>(t.data));
+    pk.drop_host(n + ".weight");
     if (bias) c.b = pk.dev(n + ".bias");
     return c;
   }
   LN ln(const std::string& n) { return LN{pk.dev(n + ".weight"), pk.dev(n + ".bias")}; }
   std::vector<float*> owned;
-  VConv vpack(const Conv1& c, const std::string& n) {
-    VConv v;
-    v.cin = c.s.cin; v.cout = c.s.cout; v.K = c.s.k; v.pad = c.s.pad; v.b = c.b; v.transposed = c.s.transposed;
-    v.dil = c.s.transposed ? c.s.stride : c.s.dil;
-    v.fb = c;
-    const HostTensor& t = pk.f32(n + ".weight");
-    const float* w = reinterpret_cast<const float*>(t.data);
-    const size_t nf = v.transposed ? vck_convt1d_packed_floats(v.cin, v.cout, v.K, v.dil)
-                                   : vck_conv1d_packed_floats(v.cin, v.cout, v.K);
-    std::vector<float> hp(nf);
-    if (v.transposed) vck_convt1d_pack(w, v.cin, v.cout, v.K, v.dil, hp.data());
-    else vck_conv1d_pack(w, v.cin, v.cout, v.K, hp.data());
-    TB_CUDA(cudaMalloc(&v.wp, nf * 4));
-    TB_CUDA(cudaMemcpy(v.wp, hp.data(), nf * 4, cudaMemcpyHostToDevice));
-    owned.push_back(v.wp);
-    return v;
-  }
   float* inv_alpha(const std::string& n) {
     const HostTensor& t = pk.f32(n);
     const float* a = reinterpret_cast<const float*>(t.data);
@@ -372,47 +346,6 @@ struct S3Gen::Impl {
     owned.push_back(d);
     return d;
   }
-  bool use_vck = true;
-  // y[cout][lout] = epi(conv(pre(x[cin][lin])));  res may alias y (read before write, same thread)
-  void vconv(const VConv& v, const float* x, int lin, float* y, int lout, int pre, float slope = 0.f,
-             const float* alpha = nullptr, const float* ia = nullptr, const float* res = nullptr) {
-    vck_conv1d_args a{};
-    a.x = x; a.x_bstride = (long long)v.cin * lin; a.y = y; a.y_bstride = (long long)v.cout * lout;
-    a.wp = v.wp; a.bias = v.b; a.res = res; a.res_bstride = (long long)v.cout * lout; a.out_scale = 1.f;
-    a.B = 1; a.cin = v.cin; a.cout = v.cout; a.lin = lin; a.lout = lout; a.K = v.K; a.dil = v.dil; a.pad = v.pad;
-    a.transposed = v.transposed ? 1 : 0; a.pre = pre; a.slope = slope; a.alpha = alpha; a.inv_alpha = ia;
-    const int rc = vck_conv1d(&a, g.st);
-    if (rc == -3) {
-      // vck refused this geometry (-3 = no kernel for the tile/tap mode it picked; seen with core-gpu-kernels c55c883
-      // when a 16-column tile wins for a CONTIG-mode conv, cin <= 96). Same layer on the cuDNN path, as with
-      // TURBO_VCK=0: pre-activation into scratch, conv + bias, then + residual.
-      static std::once_flag once;
-      std::call_once(once, [] { std::fprintf(stderr, "turbo: vck_conv1d -3, cuDNN fallback for refused shapes\n"); });
-      ++vck_fallbacks;
-      const float* xin = x;
-      if (pre != VCK_PRE_NONE) {
-        float* t = w[22].get((size_t)v.cin * lin);
-        if (pre == VCK_PRE_SNAKE) {
-          snake(g.st, x, t, alpha, v.cin, lin);
-        } else {
-          TB_CUDA(cudaMemcpyAsync(t, x, (size_t)v.cin * lin * 4, cudaMemcpyDeviceToDevice, g.st));
-          act_inplace(g.st, t, (size_t)v.cin * lin, ACT_LEAKY, slope);
-        }
-        xin = t;
-      }
-      const size_t n = (size_t)v.cout * lout;
-      float* out = res ? w[23].get(n) : y;
-      conv.run(g, v.fb.s, v.fb.w, v.fb.b, xin, 1, lin, out);
-      if (res) {
-        if (res != y) TB_CUDA(cudaMemcpyAsync(y, res, n * 4, cudaMemcpyDeviceToDevice, g.st));
-        add_inplace(g.st, y, out, n);
-      }
-      return;
-    }
-    TB_CHECK(rc == 0, "vck_conv1d failed: " + std::to_string(rc));
-  }
-  long long vck_fallbacks = 0;
-
   EncLayer enc_layer(const std::string& p) {
     EncLayer L;
     L.q = lin(p + "self_attn.linear_q");
@@ -465,8 +398,6 @@ struct S3Gen::Impl {
       r.c2[j] = cv(ks(p + "convs2.", j, ""), 1, (k - 1) / 2, 1);
       r.a1[j] = pk.dev(ks(p + "activations1.", j, ".alpha"));
       r.a2[j] = pk.dev(ks(p + "activations2.", j, ".alpha"));
-      r.v1[j] = vpack(r.c1[j], ks(p + "convs1.", j, ""));
-      r.v2[j] = vpack(r.c2[j], ks(p + "convs2.", j, ""));
       r.ia1[j] = inv_alpha(ks(p + "activations1.", j, ".alpha"));
       r.ia2[j] = inv_alpha(ks(p + "activations2.", j, ".alpha"));
     }
@@ -550,14 +481,6 @@ struct S3Gen::Impl {
     for (int i = 0; i < 3; ++i) srb[i] = resblock(ks(M + "source_resblocks.", i, "."), sk[i]);
     for (int i = 0; i < 9; ++i) rb[i] = resblock(ks(M + "resblocks.", i, "."), rk[i % 3]);
     conv_post = cv(M + "conv_post", 1, 3, 1);
-    {
-      const char* e = std::getenv("TURBO_VCK");
-      use_vck = !(e && e[0] == '0');
-    }
-    vconv_pre = vpack(conv_pre, M + "conv_pre");
-    for (int i = 0; i < 3; ++i) vups[i] = vpack(ups[i], ks(M + "ups.", i, ""));
-    vsdown2 = vpack(sdown[2], M + "source_downs.2");
-    vconv_post = vpack(conv_post, M + "conv_post");
     const HostTensor& tf = pk.f32("s3.trim_fade");
     fade.assign(reinterpret_cast<const float*>(tf.data), reinterpret_cast<const float*>(tf.data) + tf.numel());
     d_fade = const_cast<float*>(pk.dev("s3.trim_fade"));
@@ -767,22 +690,11 @@ struct S3Gen::Impl {
 
   // ---------------------------------------------------------------- HiFT (one row)
   void resblock_fwd(const ResBlockW& r, float* x, int C, int T) {
-    float* t1 = w[19].get((size_t)C * T);
     float* t2 = w[20].get((size_t)C * T);
-    if (use_vck) {
-      // xt = conv1(snake1(x)) + b1 ; x = (conv2(snake2(xt)) + b2) + x   (Snake fused as the conv prologue)
-      for (int j = 0; j < 3; ++j) {
-        vconv(r.v1[j], x, T, t2, T, VCK_PRE_SNAKE, 0.f, r.a1[j], r.ia1[j]);
-        vconv(r.v2[j], t2, T, x, T, VCK_PRE_SNAKE, 0.f, r.a2[j], r.ia2[j], x);
-      }
-      return;
-    }
+    // xt = conv1(snake1(x)) + b1 ; x = (conv2(snake2(xt)) + b2) + x   (Snake and the sum fused into the conv kernel)
     for (int j = 0; j < 3; ++j) {
-      snake(g.st, x, t1, r.a1[j], C, T);
-      conv.run(g, r.c1[j].s, r.c1[j].w, r.c1[j].b, t1, 1, T, t2);
-      snake(g.st, t2, t1, r.a2[j], C, T);
-      conv.run(g, r.c2[j].s, r.c2[j].w, r.c2[j].b, t1, 1, T, t2);
-      add_inplace(g.st, x, t2, (size_t)C * T);  // xt + x
+      conv.run(g, r.c1[j].s, r.c1[j].w, r.c1[j].b, x, 1, T, t2, {VCK_PRE_SNAKE, 0.f, r.a1[j], r.ia1[j]});
+      conv.run(g, r.c2[j].s, r.c2[j].w, r.c2[j].b, t2, 1, T, x, {VCK_PRE_SNAKE, 0.f, r.a2[j], r.ia2[j], x});
     }
   }
   void hift_row(const float* mel /*[80, Tm]*/, int Tm, RenderJob& job) {
@@ -826,20 +738,17 @@ struct S3Gen::Impl {
     k_stft16<<<(Fs + 127) / 128, 128, 0, st>>>(src, sst, L, Fs);
     // decode
     float* x = w[5].get((size_t)512 * Tm);
-    if (use_vck) vconv(vconv_pre, mel, Tm, x, Tm, VCK_PRE_NONE);
-    else conv.run(g, conv_pre.s, conv_pre.w, conv_pre.b, mel, 1, Tm, x);
+    conv.run(g, conv_pre.s, conv_pre.w, conv_pre.b, mel, 1, Tm, x);
     int C = 512, T = Tm;
     float* xa = w[6].get((size_t)256 * (Tm * 8 + 8));
     float* xb = w[7].get((size_t)128 * (Tm * 40 + 8));
     float* xc = w[8].get((size_t)64 * (Tm * 120 + 8));
     float* bufs[3] = {xa, xb, xc};
     for (int i = 0; i < 3; ++i) {
-      if (!use_vck) act_inplace(st, x, (size_t)C * T, ACT_LEAKY, 0.1f);
       const int To = Conv::out_len(ups[i].s, T);
       float* y = bufs[i];
       auto up = [&](float* dst) {
-        if (use_vck) vconv(vups[i], x, T, dst, To, VCK_PRE_LEAKY, 0.1f);
-        else conv.run(g, ups[i].s, ups[i].w, ups[i].b, x, 1, T, dst);
+        conv.run(g, ups[i].s, ups[i].w, ups[i].b, x, 1, T, dst, {VCK_PRE_LEAKY, 0.1f});
       };
       if (i == 2) {
         float* tmp = w[9].get((size_t)ups[i].s.cout * To);
@@ -855,8 +764,7 @@ struct S3Gen::Impl {
       float* si = w[10].get((size_t)C * T);
       const int Ts = Conv::out_len(sdown[i].s, Fs);
       TB_CHECK(Ts == T, "HiFT source length mismatch");
-      if (use_vck && i == 2) vconv(vsdown2, sst, Fs, si, Ts, VCK_PRE_NONE);
-      else conv.run(g, sdown[i].s, sdown[i].w, sdown[i].b, sst, 1, Fs, si);
+      conv.run(g, sdown[i].s, sdown[i].w, sdown[i].b, sst, 1, Fs, si);
       resblock_fwd(srb[i], si, C, T);
       add_inplace(st, y, si, (size_t)C * T);  // x + si
       // xs = sum of the 3 resblocks, / 3
@@ -875,12 +783,7 @@ struct S3Gen::Impl {
       x = y;
     }
     float* post = w[13].get((size_t)18 * T);
-    if (use_vck) {
-      vconv(vconv_post, x, T, post, T, VCK_PRE_LEAKY, 0.01f);
-    } else {
-      act_inplace(st, x, (size_t)C * T, ACT_LEAKY, 0.01f);
-      conv.run(g, conv_post.s, conv_post.w, conv_post.b, x, 1, T, post);
-    }
+    conv.run(g, conv_post.s, conv_post.w, conv_post.b, x, 1, T, post, {VCK_PRE_LEAKY, 0.01f});
     const int N = 4 * (T - 1);
     TB_CHECK(N == L, "HiFT output length mismatch");
     float* wav = w[14].get(N);

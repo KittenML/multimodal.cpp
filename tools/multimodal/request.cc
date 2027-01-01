@@ -140,6 +140,14 @@ private:
     std::ostream* sink_ = nullptr;
 };
 
+std::string lower_ending(const std::string& path) {
+    auto ending = file_path(path).extension().string();
+    if (!ending.empty()) ending.erase(0, 1);
+    std::transform(ending.begin(), ending.end(), ending.begin(),
+                   [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
+    return ending;
+}
+
 std::string media_bytes(const json& body, const char* key) {
     const auto it = body.find(key);
     if (it == body.end() || !it->is_string())
@@ -287,7 +295,20 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     }
 
     const bool speech = model.kind == "speech";
-    fields[speech ? "input" : "prompt"] = main.empty() ? prompt : read_input_file(inputs.at(main).get<std::string>());
+    // An image model without a prompt input (background removal) has its picture as the main input, sent as a file.
+    const bool wordless = model.kind == "image" && !model.inputs.contains("prompt");
+    const bool upscale = model.route == "/v1/images/upscale";  // its main input is a picture or a video; no prompt
+    if (upscale) {
+        const auto path = inputs.at(main).get<std::string>();
+        const bool video = video_input(path);
+        if (video) request.path = "/v1/videos/upscale";
+        fields[video ? "video" : "image"] = vc::base64(read_input_file(path, video ? max_recording_mb : max_request_mb));
+        fields["output_format"] = format;
+    }
+    else if (!wordless)
+        fields[speech ? "input" : "prompt"] = main.empty() ? prompt : read_input_file(inputs.at(main).get<std::string>());
+    else if (!prompt.empty())
+        fields["prompt"] = prompt;  // refused by the server, not dropped
     fields["response_format"] = speech ? format : "b64_json";
     if (speech) {
         const auto& input = fields["input"].get_ref<const std::string&>();
@@ -302,7 +323,7 @@ httplib::Request build_request(const Model& model, const json& params, const jso
         if (count > 1) fields["n"] = count;
     }
     for (const auto& [role, path] : inputs.items()) {
-        if (role == main) continue;
+        if (role == main && !wordless) continue;
         const auto field = input_field(model, role);
         if (path.is_array() && field == "image" && model.kind == "image") {
             fields[field] = json::array();
@@ -398,6 +419,11 @@ std::string no_live_speakers(const Model& model, const std::string& backend) {
     return "";
 }
 
+std::string no_live_turns(const Model& diarizer) {
+    if (diarizer.features.value("live_microphone", "") != "unsupported") return "";
+    return diarizer.id + " says who spoke after the whole recording, not during a talk";
+}
+
 json speakers_session(const std::string& server_model) {
     // The step of 1.12 seconds that NVIDIA gives this model beside a live speech model.
     return {{"model", server_model}, {"timestamp_granularities", json::array({"segment"})},
@@ -421,6 +447,30 @@ void probe_output(const std::string& output) {
             throw std::runtime_error("could not write output '" + output + "'");
     }
     const Output probe(output);
+}
+
+bool video_input(const std::string& path) {
+    const auto ending = lower_ending(path);
+    for (const char* video : {"mp4", "mov", "mkv", "webm", "avi", "flv", "gif", "ts", "m4v"})
+        if (ending == video) return true;
+    return false;
+}
+
+bool upscaler_input(const std::string& path) {
+    const auto ending = lower_ending(path);
+    for (const char* picture : {"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"})
+        if (ending == picture) return true;
+    return video_input(path);
+}
+
+std::string upscaled_name(const std::string& input) {
+    auto ending = lower_ending(input);
+    if (video_input(input)) ending = "mp4";
+    else if (!upscaler_input(input)) ending = "png";
+    auto name = file_path(input).stem();
+    name += "_out." + ending;
+    const auto utf8 = name.u8string();
+    return std::string(utf8.begin(), utf8.end());
 }
 
 std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream,
@@ -491,6 +541,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     client.set_read_timeout(reply_wait(request_timeout(), asr, count).count(), 0);
     client.set_write_timeout(30, 0);
     client.set_keep_alive(false);
+    if (speech && stream) request.headers.emplace("TE", vc::kStreamError);  // see server/src/util.h
     const auto start = Clock::now();
     std::atomic<size_t> chunks{0};
     std::atomic<int> first_step{0}, step{0}, steps{0};
@@ -510,8 +561,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 line << '\r' << (speech ? "speaking " : asr ? "listening" : "generating") << "  [" << bar << "]  "
                      << std::fixed << std::setprecision(1) << seconds_since(start) << " s";
                 const auto count = chunks.load();
-                if (all) {
-                    line << "    step " << std::min(done + 1, all) << " of " << all;  // the one being computed
+                if (all) {  // the step or frame being computed
+                    line << (request.path == "/v1/videos/upscale" ? "    frame " : "    step ") << std::min(done + 1, all) << " of " << all;
                     // The first step also loads and warms up, so the time left is counted from the next.
                     const double left = done > first_step ? (step_s - first_step_s) / (done - first_step) * (all - done) : 0;
                     if (left >= 90) line << ", " << std::lround(left / 60) << " min left";
@@ -613,8 +664,11 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             auto event = json::parse(std::string_view(line).substr(5), nullptr, false);
             if (!event.is_object()) continue;
             const auto type = event.value("type", "");
-            if (media_events && type == "error")
-                throw RunnerResponseError(500, error_field(event, "message", "the runner failed"), error_field(event, "hint"));
+            if (type == "error") {
+                if (live_text && text_stdout && !streamed_text.empty()) destination.write("\n", true);  // the error gets its own line
+                throw RunnerResponseError(event.value("status", 500), error_field(event, "message", "the runner failed"),
+                                          error_field(event, "hint"));
+            }
             if (type.ends_with(".progress") && event.value("steps", 0) > 0) {
                 steps = event.value("steps", 0);
                 step_s = seconds_since(start);
@@ -623,7 +677,6 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 step = done;
             }
             if (type.ends_with(".completed")) media.push_back(std::move(event));
-            if (type == "error") throw std::runtime_error(error_field(event, "message", "runner reported a streaming error"));
             if (type == "transcript.text.delta") text_delta(event.value("delta", ""));
             if (type == "transcript.text.snapshot") {
                 const auto replacement = event.value("text", "");
@@ -651,6 +704,11 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         throw ServerRefused("it does not answer");
     if (!response) throw RunnerConnectionError("could not read the runner response (" + httplib::to_string(response.error()) + ")");
     status = response->status;
+    // The engine failed after the audio had started. The output, if a file, is dropped as after any other error.
+    if (const auto failed = json::parse(response->get_header_value(vc::kStreamErrorTrailer), nullptr, false);
+        failed.is_object())
+        throw RunnerResponseError(failed.value("status", 500), error_field(failed, "message", "the runner failed"),
+                                  error_field(failed, "hint"));
     if (status < 200 || status >= 300) {
         const auto body = json::parse(buffered, nullptr, false);
         const auto fallback = "runner rejected the " + model.kind + " request (HTTP " + std::to_string(status) + ")";
@@ -711,7 +769,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         }
         if (media.size() != static_cast<size_t>(count))
             throw std::runtime_error("runner returned " + std::to_string(media.size()) + " of " + std::to_string(count) + " images");
-        const char* key = media_events || count > 1 ? "b64_json" : model.kind == "image" ? "image_b64" : "video_b64";
+        const bool video = model.kind == "video" || request.path == "/v1/videos/upscale";
+        const char* key = media_events || count > 1 ? "b64_json" : video ? "video_b64" : "image_b64";
         for (int index = 0; index < count; ++index) {
             const auto& item = media[static_cast<size_t>(index)];
             if (index == 0) {

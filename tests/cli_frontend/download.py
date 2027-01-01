@@ -1,4 +1,7 @@
-"""Exercise pull, resume, auth failures, checksums, and shared rm on loopback."""
+"""Exercise pull, resume, auth failures, checksums, and shared rm on loopback.
+
+With "retries" as the second argument, only the checks that wait out the whole retry window, about three minutes. ctest
+runs them as a test of their own, beside the others."""
 
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,9 +17,10 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
+import urllib.request
 
 
-def main(executable):
+def main(executable, retries):
     root = Path(__file__).resolve().parents[2]
     release = json.loads((root / "tools/gguf-release.json").read_text(encoding="utf-8"))
     repo, revision = release["repository"], release["revision"]
@@ -24,6 +28,14 @@ def main(executable):
     asset = "layout-version.txt"
     payload = b"Multimodal.cpp weights layout 2: one folder per model.\n"
     assert hashlib.sha256(payload).hexdigest() == release["sha256"][asset]
+
+    # A second pinned file with known content, for a model's extra file.
+    extra = "Z-Image-Turbo-GGUF/LICENSE.md"
+    extra_payload = (root / "models/kitten_tts/kt2n/licenses/Apache-2.0.txt").read_bytes()
+    assert hashlib.sha256(extra_payload).hexdigest() == release["sha256"][extra]
+    second = "VieNeu-TTS-v3-Turbo-GGUF/LICENSE"  # the same text, pinned under another name
+    third = "VieNeu-TTS-v3-Turbo-GGUF/licenses/SEA-G2P/LICENSE"
+    assert release["sha256"][second] == release["sha256"][extra] == release["sha256"][third]
 
     seen = []
     mode = "resume"
@@ -141,7 +153,9 @@ def main(executable):
             if mode == "hold" and not release_held.is_set():
                 held.set()
                 release_held.wait(20)
-            if self.path != resolve or mode == "missing":
+            if self.path.endswith(("/" + extra, "/" + second, "/" + third)) and mode == "public":  # it can be pinned at its own revision
+                status, body = 200, extra_payload
+            elif self.path != resolve or mode == "missing":
                 status = 404
             elif mode == "gate header":
                 status, error_code = 403, "GatedRepo"
@@ -215,6 +229,18 @@ def main(executable):
         manifest["precisions"] = {"q8_0": dict(small, files=["layout-map.json"], aliases=[])}
         encoders = {"full": {"file": "layout-map.json", "memory_gb": 1}, "small": {"file": asset, "memory_gb": 1}}
         (catalog / "fixture-encoder.json").write_text(json.dumps(dict(manifest, text_encoders=encoders)), encoding="utf-8")
+        # A file that only the setting paragraphs=true needs, one for notes=true, and one of the precision's own for
+        # two values of pack.
+        manifest["id"] = "fixture-extra"
+        manifest["precisions"] = {"q8_0": dict(small, files=[asset], aliases=[])}
+        own = {"q8_0": dict(manifest["precisions"]["q8_0"], extra_files={third: {"pack": ["de", "fr"]}})}
+        own["f16"] = dict(own["q8_0"], default_on=[])  # a second precision that lists the same file
+        params = dict(manifest.get("params", {}), paragraphs=dict(type="bool", default=False),
+                      notes=dict(type="bool", default=False), pack=dict(type="string", default=""))
+        (catalog / "fixture-extra.json").write_text(
+            json.dumps(dict(manifest, params=params, precisions=own,
+                            extra_files={extra: {"paragraphs": True}, second: {"notes": True}})),
+            encoding="utf-8")
         gated_model = json.loads(
             (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
         )
@@ -239,6 +265,199 @@ def main(executable):
             assert result.returncode == code, (args, result.returncode, result.stderr)
             return result
 
+        def cli_at(environment, *args, code=0):
+            result = subprocess.run([executable, *args], env=environment, capture_output=True, text=True, timeout=28)
+            assert result.returncode == code, (args, result.returncode, result.stderr)
+            return result
+
+        def check_extras(server):
+            fresh = {**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "extras-cache")}
+            files = Path(fresh["MULTIMODAL_HOME"]) / "models" / repo / revision
+            run = lambda *args, code=0: cli_at(fresh, *args, code=code)
+
+            def asked(since):
+                return sorted({path.rsplit("/", 1)[-1] for path, _, _ in seen[since:]})
+
+            # The model's own download leaves the extra file out, and so does a request without the setting.
+            since = len(seen)
+            run("pull", "fixture-extra")
+            assert "runner 'qwen-tts' was not found" in run("run", "fixture-extra", "Hello", code=4).stderr
+            assert asked(since) == [asset] and not (files / extra).exists(), seen[since:]
+            # A run that may not download says what to pull.
+            with subprocess.Popen([executable, "run", "fixture-extra", "Hello", "--set", "paragraphs=true"],
+                                  env=dict(fresh, MULTIMODAL_MCP_CALL="1"),
+                                  stdin=subprocess.PIPE,  # its end would stop the run
+                                  stderr=subprocess.PIPE, text=True) as assistant:
+                assert assistant.wait(timeout=20) == 3
+                said = assistant.stderr.read()
+            assert "is incomplete\nhint: run: multimodal pull fixture-extra:q8_0 --set paragraphs=true" in said, said
+            assert asked(since) == [asset], seen[since:]
+            # The first request with the setting gets it, once.
+            for _ in range(2):
+                run("run", "fixture-extra", "Hello", "--set", "paragraphs=true", code=4)
+            assert (files / extra).read_bytes() == extra_payload
+            assert len([path for path, _, _ in seen[since:] if path.endswith(extra)]) == 1, seen[since:]
+            # Another setting gets its own file and leaves the first.
+            for setting in ("notes=true", "paragraphs=true"):
+                run("run", "fixture-extra", "Hello", "--set", setting, code=4)
+                assert (files / extra).exists() and (files / second).exists(), setting
+            assert len([path for path, _, _ in seen[since:] if path.endswith((extra, second))]) == 2, seen[since:]
+            run("rm", "fixture-extra")
+            assert not (files / asset).exists() and not (files / extra).exists() and not (files / second).exists()
+            # A pull with a setting gets what that setting needs and no more; either value of the list will do.
+            for setting in ("pack=fr", "pack=de"):
+                since = len(seen)
+                run("pull", "fixture-extra", "--set", setting)
+                assert (files / third).read_bytes() == extra_payload and not (files / extra).exists(), setting
+                assert asked(since) == (sorted([asset, "LICENSE"]) if setting == "pack=fr" else []), seen[since:]
+            run("rm", "fixture-extra")
+            assert not (files / third).exists()
+            # A file that two precisions list stays until both are removed.
+            for tag in ("q8_0", "f16"):
+                run("pull", f"fixture-extra:{tag}", "--set", "pack=de")
+            run("rm", "fixture-extra:q8_0")
+            assert (files / third).exists()
+            run("rm", "fixture-extra:f16")
+            assert not (files / third).exists() and not (files / asset).exists()
+            # Ahead of time, two at once: each file is downloaded once.
+            since = len(seen)
+            pulls = [subprocess.Popen([executable, "pull", "fixture-extra", "--extras"], env=fresh,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+            for pull in pulls:
+                _, error = pull.communicate(timeout=30)
+                assert pull.returncode == 0, error
+            assert asked(since) == sorted([asset, "LICENSE", "LICENSE.md"]) and len(seen) == since + 4, seen[since:]
+            run("rm", "fixture-extra")
+
+            # The same over HTTP: the listing says what is missing, and a download can ask for it.
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                port = free.getsockname()[1]
+            served = subprocess.Popen([executable, "serve", "--port", str(port), "--no-ui"], env=fresh,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            address = f"http://127.0.0.1:{port}"
+
+            def listed():
+                deadline = time.monotonic() + 20
+                while True:
+                    try:
+                        with urllib.request.urlopen(address + "/v1/models", timeout=5) as reply:
+                            return next(m for m in json.load(reply)["data"] if m["id"] == "fixture-extra")
+                    except OSError:
+                        assert time.monotonic() < deadline and served.poll() is None, "serve did not answer"
+                        time.sleep(0.05)
+
+            def post(body):
+                request = urllib.request.Request(address + "/v1/models/pull", json.dumps(body).encode(),
+                                                 {"Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=10) as reply:
+                    return json.load(reply)
+
+            try:
+                missing = [{"param": name, "value": True, "missing_bytes": len(extra_payload)}
+                           for name in ("notes", "paragraphs")]  # the files in their order
+                assert listed()["extras"] == missing, listed()
+                here = [dict(entry, missing_bytes=0) for entry in missing]
+                own = lambda: next(p for p in listed()["precisions"] if p["id"] == "q8_0")["extras"]
+                assert own() == [{"param": "pack", "value": ["de", "fr"], "missing_bytes": len(extra_payload)}], own()
+                since = len(seen)
+                for wrong in ({"pak": "de"}, {"pack": "es"}, {"paragraphs": "true"}):
+                    try:
+                        post({"model": "fixture-extra", "extras": wrong})
+                    except urllib.error.HTTPError as error:
+                        assert error.code == 400, (wrong, error.code)
+                    else:
+                        raise AssertionError(f"{wrong} was accepted")
+                assert not seen[since:], seen[since:]
+                reply = post({"model": "fixture-extra", "extras": {"pack": "de"}})
+                assert reply["model"] == 'fixture-extra:q8_0 --extras {"pack":"de"}', reply
+                deadline = time.monotonic() + 20
+                while own()[0]["missing_bytes"]:
+                    assert time.monotonic() < deadline, listed()
+                    time.sleep(0.05)
+                assert asked(since) == sorted([asset, "LICENSE"]) and listed()["extras"] == missing, seen[since:]
+                for body, wanted in (({"model": "fixture-extra"}, missing), ({"model": "fixture-extra", "extras": True}, here)):
+                    since = len(seen)
+                    post(body)
+                    deadline = time.monotonic() + 20
+                    while not listed()["pulled"] or listed()["extras"] != wanted:
+                        assert time.monotonic() < deadline, listed()
+                        time.sleep(0.05)
+                    assert asked(since) == ([] if "extras" not in body else ["LICENSE", "LICENSE.md"]), seen[since:]
+            finally:
+                served.terminate()
+                served.wait(timeout=10)
+
+        def check_retries(server, partial):
+            nonlocal mode
+            # After ten retries (waits of 1, 2, 4, 8 and 16 s, then 30 s five times: 181 s) the failure is
+            # reported as before. A connection that is refused gets the same retries; it runs alongside, in its own
+            # cache, so the test waits out the backoff once.
+            retry_window = 181
+            with socket.socket() as unlistening:
+                unlistening.bind(("127.0.0.1", 0))
+                refused_port = unlistening.getsockname()[1]
+                # macOS does not refuse a connection to a port that is bound but not listening: it drops it, and each
+                # attempt then waits out the 15 s connect timeout. There the port is let go, so that it refuses.
+                if sys.platform == "darwin":
+                    unlistening.close()
+                refused_start = time.monotonic()
+                refused = subprocess.Popen(
+                    [executable, "pull", "fixture-one"],
+                    env={**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "refused-cache"),
+                         "HF_ENDPOINT": f"http://127.0.0.1:{refused_port}"},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                # So do the pulls over slow connections.
+                slow = {kind: subprocess.Popen(
+                    [executable, "pull", "fixture-one"],
+                    env={**env, **({"HTTPS_PROXY": "http://127.0.0.1:9", "NO_PROXY": "*"} if kind.endswith("curl") else {}),
+                         **({"MULTIMODAL_DOWNLOAD_PIECE_BYTES": "5"} if kind.startswith("crawl") else {}),
+                         "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / kind),
+                         "HF_ENDPOINT": f"http://127.0.0.1:{server.server_port}/{kind}"},
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for kind in paced}
+                try:
+                    mode = "drop always"
+                    broken["count"] = 0
+                    start = time.monotonic()
+                    failure = cli("pull", "fixture-one", code=3, timeout=retry_window + 60)
+                    assert any(text in failure.stderr for text in (
+                        "network read failed (connection closed or stalled)",  # built-in HTTPS client
+                        "network connection ended before the download completed",  # curl
+                        "server ended the download early",
+                    )), failure.stderr
+                    assert broken["count"] == 11 and time.monotonic() - start >= retry_window, broken
+                    partial.unlink(missing_ok=True)
+                    _, error = refused.communicate(timeout=60)
+                    for kind, pull in slow.items():
+                        if kind.startswith("line"):
+                            assert pull.poll() is None, (kind, paced)
+                            continue
+                        _, failed = pull.communicate(timeout=60)
+                        assert pull.returncode == 0, (kind, failed, paced)
+                finally:
+                    for process in (refused, *slow.values()):
+                        process.kill()
+                        process.wait()
+                assert refused.returncode == 3, (refused.returncode, error)
+                assert "network error" in error or "could not connect" in error, error
+                assert time.monotonic() - refused_start >= retry_window, "a refused connection is retried with backoff"
+                # A slow connection is replaced at the byte it had reached. On a slow line that happens twice in
+                # three minutes, and on a server that starts every file again it happens once.
+                for client in ("built-in", "curl"):
+                    reached = {kind: [int(asked[6:-1]) if asked else 0 for asked in paced[f"{kind}-{client}"]]
+                               for kind in ("first", "line", "whole", "refused")}
+                    assert len(reached["first"]) == 2 and 0 < reached["first"][1] < 20, paced
+                    assert len(reached["line"]) == 3 and 0 < reached["line"][1] < reached["line"][2], paced
+                    # A server too busy for another connection is asked again.
+                    assert len(reached["refused"]) == 3 and 0 < reached["refused"][1] == reached["refused"][2], paced
+                    # curl reports that it cannot resume, and asks once more for the whole file.
+                    assert 0 < reached["whole"][1] < 20 and reached["whole"][2:] in ([], [0]), paced
+                    # 11 pieces over 8 connections: each connection tries another twice, not twice for each piece.
+                    assert 11 < len(paced[f"crawl-{client}"]) <= 11 + 2 * 8, paced
+
         with ThreadingHTTPServer(("127.0.0.1", 0), Mirror) as server:
             env.update(
                 MULTIMODAL_HOME=str(home),
@@ -252,6 +471,11 @@ def main(executable):
                 dest = home / "models" / repo / revision / asset
                 partial = dest.with_name(dest.name + ".part")
                 dest.parent.mkdir(parents=True, exist_ok=True)
+                if retries:
+                    check_retries(server, partial)
+                    print("pull: the whole retry window for broken and refused connections, and replaced slow "
+                          "connections passed")
+                    return
                 partial.write_bytes(payload[:19])
                 full = cli("pull", "fixture-huge", "--device", "cpu", code=3).stderr
                 assert re.fullmatch(r"warning: fixture-huge:q8_0 needs about 80000 GB of memory and this computer has \S+ GB" "\n"
@@ -598,80 +822,15 @@ def main(executable):
                     os.close(controller)
                     assert b"retrying " in shown and b"attempt 2/11 in 1 s" in shown, shown
                     dest.unlink()
-                # After ten retries (waits of 1, 2, 4, 8 and 16 s, then 30 s five times: 181 s) the failure is
-                # reported as before. A connection that is refused gets the same retries; it runs alongside, in its own
-                # cache, so the test waits out the backoff once.
-                retry_window = 181
-                with socket.socket() as unlistening:
-                    unlistening.bind(("127.0.0.1", 0))
-                    refused_port = unlistening.getsockname()[1]
-                    # macOS does not refuse a connection to a port that is bound but not listening: it drops it, and each
-                    # attempt then waits out the 15 s connect timeout. There the port is let go, so that it refuses.
-                    if sys.platform == "darwin":
-                        unlistening.close()
-                    refused_start = time.monotonic()
-                    refused = subprocess.Popen(
-                        [executable, "pull", "fixture-one"],
-                        env={**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "refused-cache"),
-                             "HF_ENDPOINT": f"http://127.0.0.1:{refused_port}"},
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                    )
-                    # So do the pulls over slow connections.
-                    slow = {kind: subprocess.Popen(
-                        [executable, "pull", "fixture-one"],
-                        env={**env, **({"HTTPS_PROXY": "http://127.0.0.1:9", "NO_PROXY": "*"} if kind.endswith("curl") else {}),
-                             **({"MULTIMODAL_DOWNLOAD_PIECE_BYTES": "5"} if kind.startswith("crawl") else {}),
-                             "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / kind),
-                             "HF_ENDPOINT": f"http://127.0.0.1:{server.server_port}/{kind}"},
-                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for kind in paced}
-                    try:
-                        mode = "drop always"
-                        broken["count"] = 0
-                        start = time.monotonic()
-                        failure = cli("pull", "fixture-one", code=3, timeout=retry_window + 60)
-                        assert any(text in failure.stderr for text in (
-                            "network read failed (connection closed or stalled)",  # built-in HTTPS client
-                            "network connection ended before the download completed",  # curl
-                            "server ended the download early",
-                        )), failure.stderr
-                        assert broken["count"] == 11 and time.monotonic() - start >= retry_window, broken
-                        partial.unlink(missing_ok=True)
-                        _, error = refused.communicate(timeout=60)
-                        for kind, pull in slow.items():
-                            if kind.startswith("line"):
-                                assert pull.poll() is None, (kind, paced)
-                                continue
-                            _, failed = pull.communicate(timeout=60)
-                            assert pull.returncode == 0, (kind, failed, paced)
-                    finally:
-                        for process in (refused, *slow.values()):
-                            process.kill()
-                            process.wait()
-                    assert refused.returncode == 3, (refused.returncode, error)
-                    assert "network error" in error or "could not connect" in error, error
-                    assert time.monotonic() - refused_start >= retry_window, "a refused connection is retried with backoff"
-                    # A slow connection is replaced at the byte it had reached. On a slow line that happens twice in
-                    # three minutes, and on a server that starts every file again it happens once.
-                    for client in ("built-in", "curl"):
-                        reached = {kind: [int(asked[6:-1]) if asked else 0 for asked in paced[f"{kind}-{client}"]]
-                                   for kind in ("first", "line", "whole", "refused")}
-                        assert len(reached["first"]) == 2 and 0 < reached["first"][1] < 20, paced
-                        assert len(reached["line"]) == 3 and 0 < reached["line"][1] < reached["line"][2], paced
-                        # A server too busy for another connection is asked again.
-                        assert len(reached["refused"]) == 3 and 0 < reached["refused"][1] == reached["refused"][2], paced
-                        # curl reports that it cannot resume, and asks once more for the whole file.
-                        assert 0 < reached["whole"][1] < 20 and reached["whole"][2:] in ([], [0]), paced
-                        # 11 pieces over 8 connections: each connection tries another twice, not twice for each piece.
-                        assert 11 < len(paced[f"crawl-{client}"]) <= 11 + 2 * 8, paced
+                mode = "public"
+                check_extras(server)
             finally:
                 server.shutdown()
                 thread.join()
     print("pull: private or missing repo, gated 403, Range resume, several ranges at once, in-pull retry of broken or "
-          "stalled transfers, replaced slow connections, verified cache hits, shared rm, checksum failure, "
+          "stalled transfers, verified cache hits, shared rm, checksum failure, "
           "and anonymous repair passed")
 
 
 if __name__ == "__main__":
-    main(str(Path(sys.argv[1]).resolve()))
+    main(str(Path(sys.argv[1]).resolve()), sys.argv[2:] == ["retries"])

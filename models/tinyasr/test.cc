@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Self-check without a model file: the SIMD helpers against plain formulas, and the re-decode's audio compression.
+#include "context.h"
 #include "host.h"
 #include "pieces.h"
 
@@ -136,6 +137,66 @@ int main() {
       }
     }
   }
+#ifdef TA_NEON
+  {  // the front end's direct convolution: 8 points of 8 channels and 2 points of 32, from 3 input channels
+    constexpr size_t in = 3;
+    const auto conv = [&](auto points, size_t p, size_t out) {
+      const std::vector<float> w = random(9 * in * out, 1.f, 21), x = random(p * 9 * in, 1.f, 22);
+      std::vector<float> y(p * out);
+      std::vector<const float*> at(p * 9);
+      for (size_t i = 0; i < p * 9; ++i) at[i] = x.data() + i * in;
+      points(w.data(), static_cast<int>(in), reinterpret_cast<const float* const(*)[9]>(at.data()), y.data());
+      for (size_t j = 0; j < p; ++j) {
+        for (size_t o = 0; o < out; ++o) {
+          double want = 0;
+          for (size_t t = 0; t < 9; ++t) {
+            for (size_t c = 0; c < in; ++c) want += static_cast<double>(w[(t * in + c) * out + o]) * x[(j * 9 + t) * in + c];
+          }
+          near(y[j * out + o], static_cast<float>(want), "direct convolution");
+        }
+      }
+    };
+    conv(conv_points<8, 2>, 8, 8);
+    conv(conv_points<2, 8>, 2, 32);
+  }
+  if (QMat::usable(128, 64, true)) {  // i8mm: int4 and int8 rows times int8 activations, 1-8 rows of x
+    const size_t rows = 21, k = 128, group = 64;
+    const std::vector<float> w = random(rows * k, 1.f, 23), x = random(8 * k, 3.f, 24), sc = random(rows * 2, 1.f, 25);
+    const auto code4 = [&](size_t i, size_t c) { return static_cast<int>(std::lround(w[i * k + c] * 7)); };
+    const QMat q4 = QMat::pack(rows, k, group, true, code4, [&](size_t i, size_t g) { return sc[i * 2 + g]; });
+    QMat q8;
+    qmat_from_floats(w.data(), k, rows, k, group, q8);
+    for (const QMat* q : {&q4, static_cast<const QMat*>(&q8)}) {
+      for (int m = 1; m <= 8; ++m) {
+        const float* in[8];
+        std::vector<float> y(8 * rows);
+        float* out_[8];
+        for (int j = 0; j < m; ++j) in[j] = x.data() + j * k, out_[j] = y.data() + j * rows;
+        q->mm(in, m, out_);
+        for (int j = 0; j < m; ++j) {
+          for (size_t i = 0; i < rows; ++i) {
+            double want = 0, big = 0;
+            for (size_t g = 0; g < k / group; ++g) {
+              float xmax = 0, wmax = 0;
+              for (size_t c = g * group; c < (g + 1) * group; ++c) {
+                xmax = std::max(xmax, std::fabs(in[j][c]));
+                wmax = std::max(wmax, std::fabs(w[i * k + c]));
+              }
+              for (size_t c = g * group; c < (g + 1) * group; ++c) {
+                const double a = std::round(in[j][c] * (127.f / xmax)) * (xmax / 127.f);
+                const double b = q->int4 ? code4(i, c) * static_cast<double>(sc[i * 2 + g])
+                                         : std::round(w[i * k + c] * (127.f / wmax)) * (wmax / 127.f);
+                want += a * b;
+                big += std::fabs(a * b);
+              }
+            }
+            check(std::fabs(out_[j][i] - want) <= 1e-6 * big + 1e-6, q->int4 ? "int4 x int8" : "int8 x int8");
+          }
+        }
+      }
+    }
+  }
+#endif
   {  // mix: out[j] = sum_d c[d] rows[d][j], then added a second time
     const std::vector<float> c = random(5, 1.f, 5), rows = random(5 * n, 1.f, 6);
     mix(c.data(), rows.data(), n, 5, out.data(), n, false);
@@ -177,6 +238,51 @@ int main() {
     check(c.map.size() == 25 + 25 + 40 + 25, "compress keeps 1 s before speech and 1.6 s of a long pause");
     check(c.map.front() == 1000 + 25 && c.map.back() == 1000 + 174, "compress maps kept frames to their places");
     check(c.audio.size() == c.map.size() * kFrame + kTail, "compress pads 0.8 s");
+  }
+  {  // context biasing, as the publisher's own tests: a whole phrase keeps its bonus, a part of one gives it back
+    const std::vector<std::string> pieces{"<blk>", "\xe2\x96\x81x", "y", "z", "\xe2\x96\x81q"};
+    ContextText hot;
+    hot.phrases = {"xyz"};
+    hot.score = 1.5f;
+    const auto g = ContextGraph::make(pieces, {0, 1, 2, 3, 4}, hot);
+    check(g.has_value(), "context graph");
+    const auto total = [&g](const std::vector<uint32_t>& ids) {
+      uint16_t state = 0;
+      float sum = 0;
+      for (const uint32_t id : ids) {
+        const auto [next, delta] = g->step(state, id);
+        state = next, sum += delta;
+      }
+      return sum + g->finalize(state);
+    };
+    near(total({1, 2, 3, 4}), 4.5f, "a whole phrase");
+    near(total({1, 2, 4}), 0.f, "an abandoned phrase");
+    near(total({1, 2}), 0.f, "a phrase cut off at the end");
+    near(total({1, 2, 1, 2, 3}), 4.5f, "a phrase that starts again inside itself");
+    hot.phrases = {"x", "unknown"};
+    check(!ContextGraph::make(pieces, {0, 1, 2, 3, 4}, hot), "a single piece and an unknown word give no graph");
+  }
+  {  // rare words are taken from a text, common words of one piece are not
+    const std::vector<std::string> pieces{"<blk>",   "\xe2\x96\x81the", "\xe2\x96\x81" "channel", "\xe2\x96\x81official",
+                                          "\xe2\x96\x81hello", "\xe2\x96\x81video", "\xe2\x96\x81t", "iny", "as", "r",
+                                          "\xe2\x96\x81z", "ap", "<eou>", "form", "er"};
+    std::vector<uint32_t> ids(pieces.size());
+    std::iota(ids.begin(), ids.end(), 0);
+    ContextText text;
+    text.title = "TinyASR";
+    text.description = "hello the official channel video about Zapformer https://t.me/test";
+    const std::vector<std::string> found = context_phrases(pieces, ids, text);
+    check(found == std::vector<std::string>{"TinyASR", "Zapformer"}, "rare words of a text");
+  }
+  {  // the fewest pieces for a word, not the longest first piece
+    const std::vector<std::string> pieces{"<blk>", "\xe2\x96\x81" "Avias", "\xe2\x96\x81" "Avia", "sales", "a", "l", "e", "s"};
+    ContextText hot;
+    hot.phrases = {"Aviasales"};
+    const auto g = ContextGraph::make(pieces, {0, 1, 2, 3, 4, 5, 6, 7}, hot);
+    check(g.has_value(), "DP graph");
+    const auto [first, a] = g->step(0, 2);
+    near(a, kContextScore, "first of two pieces");
+    near(g->step(first, 3).second, kContextScore, "second of two pieces");
   }
   std::puts("tinyasr self-check OK");
   return 0;

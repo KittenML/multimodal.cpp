@@ -58,7 +58,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 ### Server and apps
 
 - **OpenAI-compatible API** for speech, transcription, images and video.
-- **Works with [Open WebUI and llama-swap](docs/apps.md)**, and with Claude and Cursor through [`multimodal mcp`](docs/cli.md#use-from-an-assistant).
+- **Works with [Open WebUI, SillyTavern, n8n and other apps](docs/apps.md)**, and with [Claude Code, Codex and other agents](docs/agents.md) through `multimodal mcp`.
 - **Voice for [Home Assistant](docs/home-assistant.md)**, through the Wyoming protocol proxy wyoming_openai.
 - **[Built-in web page](docs/ui.md)**, opened by `multimodal run`.
 - **Models load on demand** and unload when idle.
@@ -171,10 +171,13 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`qwen3-asr`](docs/models/qwen3-asr.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`tinyasr`](docs/models/tinyasr.md) | int4, f32, bf16, f16, q8_0, q4_k | CPU (Linux, macOS, Windows, Android, iPhone), CUDA (x86-64 Linux, Windows), ROCm (x86-64 Linux), Metal |
 | Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Transcription | [`whisper-base`, `-small`, `-large-v3`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux, Windows), ROCm, Metal |
 | Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA (Linux x86-64, Windows), ROCm (Linux x86-64), Metal |
+| Diarization | [`pyannote-community-1`](docs/models/pyannote.md) | f32, f16, bf16 | CPU, CUDA (Linux, Windows), ROCm (Linux), Metal |
 | Diarization | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md#diarization) | f32, f16, bf16 | CPU, CUDA (Linux, Windows) |
 | Speaker embedding | [`wespeaker-resnet34-lm`](docs/models/wespeaker.md) | f32, f16, bf16 | CPU, CUDA (Linux, Windows), ROCm (Linux), Metal |
+| Background removal | [`birefnet-lite`](docs/models/birefnet.md) | f32, f16 | CPU (Linux x86-64 and ARM64, Windows, Mac), CUDA (Linux x86-64, Windows), ROCm, Metal |
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`flux2`](docs/models/flux2.md) | f32, bf16, f16, fp8, nvfp4, q8_0, q6_k, q5_k, q5_1, q5_0, q4_k, q4_1, q4_0, q3_k, q2_k | CPU, CUDA, ROCm, Metal |
 | Image | [`z-image`](docs/models/z-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
@@ -182,6 +185,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Image | [`minimax-h3-image`](docs/models/minimax-h3.md) † | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
 | Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`qwen-image-2.1-turbo`](docs/models/qwen-image.md#turbo) | f32, bf16, f16, q8_0, q4_k | CPU (Linux, Windows, Android, macOS), CUDA (x86-64 Linux, Windows), ROCm (x86-64 Linux), Metal |
+| Upscaling | [`real-esrgan`](docs/models/real-esrgan.md) | f16, f32 | CPU (Linux, Windows, Android, macOS), CUDA (x86-64 Linux, Windows), ROCm (x86-64 Linux), Metal (macOS, iPhone) |
 | Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal (`q4_k` only) |
 | Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CPU (Linux, Windows), CUDA, ROCm |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |

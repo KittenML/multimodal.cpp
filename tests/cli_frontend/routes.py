@@ -191,6 +191,11 @@ class Runner(BaseHTTPRequestHandler):
             self.stream("text/event-stream", [delta[:12], delta[12:], final])
 
     def media(self, body):
+        if self.path == "/v1/images/upscale":
+            assert body["model"] == "fake-upscaler" and base64.b64decode(body["image"]) == PNG, body
+            assert body["response_format"] == "b64_json" and "prompt" not in body, body
+            self.json_reply({"image_b64": base64.b64encode(PNG + b"x%d" % body["repeats"]).decode()})
+            return
         assert body["prompt"] == "a kite" and body["response_format"] == "b64_json", body
         if self.path == "/v1/clips":
             if body["model"] in ("fake-ltx-2.5-distilled", "fake-ltx-2.5-dev"):
@@ -315,6 +320,8 @@ def fixtures(root):
         configured["precisions"]["f32"]["server_config"] = {"backend": "edge-ltx"}
         path.write_text(json.dumps(configured), encoding="utf-8")
     (root / "ref.mp4").write_bytes(MP4)
+    manifest(catalog, "upscaler", "upscale", "/v1/images/upscale", ["upscale"], {"image": dict(image, main=True)},
+             {"outscale": dict(type="float", min=0.1, max=16), "repeats": dict(type="int", default=1, min=1, max=4)}, ["png"])
     (root / "input.txt").write_text("read this from café", encoding="utf-8")
     (root / "ref.txt").write_text("reference transcript", encoding="utf-8")
     (root / "ref.wav").write_bytes(wav_bytes())
@@ -743,6 +750,20 @@ def test(executable, root):
     cli("image", "a kite", "-n", "2", "-o", "-", code=1)
     cli("video", "a kite", "-n", "2", code=1)
     print("PASS several images with consecutive seeds in numbered files")
+    chain = ("image", "a kite", "--set", "upscaler=upscaler")
+    result = cli(*chain, "--set", "repeats=2", "-o", "big.png")
+    assert result.stdout == b"big.png\n" and (root / "big.png").read_bytes() == PNG + b"x2", result.stdout
+    assert [line.split()[1] for line in result.stderr.splitlines() if line.startswith(b"wrote")] == [b"big.png"], result.stderr
+    result = cli(*chain, "-n", "2", "-o", "big.png")
+    assert result.stdout.split() == [b"big.png", b"big-2.png"] and (root / "big-2.png").read_bytes() == PNG + b"x1", result.stdout
+    reports = [json.loads(line) for line in cli(*chain, "-n", "2", "--seed", "-1", "--json", "-o", "big.png").stdout.splitlines()]
+    assert [(r["output_path"], r["seed"], r["generation"]["model"], "input" in r) for r in reports] == [
+        ("big.png", 1234, "image", False), ("big-2.png", 1235, "image", False)], reports
+    assert b"generating" not in cli(*chain, "--set", "outscale=99", code=1).stderr
+    cli("image", "a kite", "--set", "upscaler=voice", code=1)
+    cli(*chain, "-o", "big.mp4", code=1)
+    cli(*chain, "-n", "2", "-o", "-", code=1)
+    print("PASS an image model's picture goes through an upscaler")
     if os.name != "nt":
         import pty
 
@@ -845,6 +866,11 @@ def test_mcp(executable, root):
         wordless = dict(json.loads((catalog / "whisper.json").read_text()), id=name, aliases=[], runner="none", inputs={}, features={feature: "now"})
         (catalog / (name + ".json")).write_text(json.dumps(wordless))
         shutil.copytree(root / "cache" / "converted" / "whisper", root / "cache" / "converted" / name)
+    # A picture model that takes no description sorts before the one that draws, and make_image must not pick it.
+    cutout = dict(json.loads((catalog / "image.json").read_text()), id="cutout", aliases=[], server_model="cutout",
+                  inputs={"image": {"types": ["png", "jpg"], "main": True, "required": True, "server": "image"}})
+    (catalog / "cutout.json").write_text(json.dumps(cutout))
+    shutil.copytree(root / "cache" / "converted" / "image", root / "cache" / "converted" / "cutout")
     (home / "Downloads").mkdir(parents=True)
     (root / "tmp").mkdir()
     env = dict(os.environ, HOME=str(home), TMPDIR=str(root / "tmp"), MULTIMODAL_HOME=str(root / "cache"), MULTIMODAL_RUNNER_DIR=str(root),
@@ -903,7 +929,9 @@ def test_mcp(executable, root):
         assert listed["speak"]["required"] == ["text"] and listed["speak"]["properties"]["model"]["enum"] == ["copy", "voice"], listed
         assert "enum" not in listed["make_video"]["properties"]["model"], listed
         models = {model["model"]: model for model in json.loads(call("list_models"))}
-        assert list(models) == ["copy", "embed", "hear", "image", "voice", "whisper"] and models["voice"]["voices"] == ["anna"], models
+        assert list(models) == ["copy", "cutout", "embed", "hear", "image", "voice", "whisper"] and models["voice"]["voices"] == ["anna"], models
+        assert listed["make_image"]["properties"]["model"]["enum"] == ["image"], listed
+        assert "cutout takes no description" in call("make_image", True, prompt="a kite", model="cutout")
 
         spoken = Path(call("speak", text="say this", voice="calm"))
         assert spoken.parent == home / "Downloads" and spoken.suffix == ".wav" and spoken.read_bytes() == wav_bytes(), spoken

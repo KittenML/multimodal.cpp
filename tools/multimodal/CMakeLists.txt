@@ -7,6 +7,11 @@ target_link_libraries(multimodal PRIVATE mm_core_iface nlohmann_json::nlohmann_j
 target_include_directories(multimodal PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(multimodal SYSTEM PRIVATE
   "${PROJECT_SOURCE_DIR}/models/sano/hip/third_party/httplib")
+# Functions that nothing calls are left out of the program.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_options(multimodal PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(multimodal PRIVATE -Wl,--gc-sections)
+endif()
 # The frontend must reach the CPU check before any AVX2 instruction runs.
 set(MM_CPU_FLAGS "")
 mm_target(multimodal)
@@ -43,10 +48,13 @@ mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/voices.js" MM_UI_VOICES)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/pictures.js" MM_UI_PICTURES)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/library.js" MM_UI_LIBRARY)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/cast.js" MM_UI_CAST)
+mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/upscale.js" MM_UI_UPSCALE)
+mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/design.js" MM_UI_DESIGN)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/stream.js" MM_UI_STREAM)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/cloud.js" MM_UI_CLOUD)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/mic.js" MM_UI_MIC)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/microphone.js" MM_UI_MICROPHONE)
+mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/textfile.js" MM_UI_TEXTFILE)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/figtree.woff2" MM_UI_FONT)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/kitten.svg" MM_UI_KITTEN)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/examples/lake.webp" MM_UI_LAKE_WEBP)
@@ -154,9 +162,11 @@ if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
         endif()
         add_test(NAME multimodal_${mm_check} COMMAND "${Python3_EXECUTABLE}"
           "${PROJECT_SOURCE_DIR}/tests/cli_frontend/${mm_check}.py" ${mm_check_args})
-        # download waits out its network-retry backoff (181 s) once; list starts the CLI some hundred times.
+        # download_retries waits out the network-retry backoff (181 s) once; list starts the CLI some hundred times.
         if(mm_check MATCHES "^(download|list)$")
           set(mm_check_timeout 300)
+        elseif(mm_check STREQUAL "runner_errors")  # 23 s under AddressSanitizer, over 60 on a busy machine
+          set(mm_check_timeout 180)
         else()
           set(mm_check_timeout 60)
         endif()
@@ -165,8 +175,11 @@ if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
         if(mm_check MATCHES "^(routes|runner_errors)$")
           set_tests_properties(multimodal_${mm_check} PROPERTIES RESOURCE_LOCK mm_cli_fixture_ports)
         endif()
-        if(mm_check STREQUAL "download")
-          set_tests_properties(multimodal_download PROPERTIES COST 200)  # mostly waiting: start it first under ctest -j
+        if(mm_check STREQUAL "download")  # mostly waiting: both parts start first under ctest -j
+          add_test(NAME multimodal_download_retries COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tests/cli_frontend/download.py" ${mm_check_args} retries)
+          set_tests_properties(multimodal_download_retries PROPERTIES LABELS cpu TIMEOUT ${mm_check_timeout})
+          set_tests_properties(multimodal_download multimodal_download_retries PROPERTIES COST 200)
         endif()
       endif()
     endforeach()

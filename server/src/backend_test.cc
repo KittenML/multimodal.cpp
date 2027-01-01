@@ -276,11 +276,15 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
 #ifdef MM_QWEN_IMAGE_21
   if (b == "qwen-image-21") return make_qwen_image_21_backend(name, cfg, err);
 #endif
+#ifdef MM_REAL_ESRGAN
+  if (b == "real-esrgan") return make_real_esrgan_backend(name, cfg, err);
+#endif
 #ifdef MM_FLUX_IMAGE_3
   if (b == "flux-image-3") return make_flux_image_3_backend(name, cfg, err);
   if (b == "flux2-klein") return make_flux2_klein_backend(name, cfg, err);
   if (b == "z-image") return make_z_image_backend(name, cfg, err);
   if (b == "ideogram4") return make_ideogram4_backend(name, cfg, err);
+  if (b == "birefnet") return make_birefnet_backend(name, cfg, err);
 #endif
 #ifdef MM_WAN
   if (b == "wan") return make_wan_backend(name, cfg, err);
@@ -298,8 +302,11 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
 #ifdef MM_QWEN_IMAGE_21
          ", qwen-image-21"
 #endif
+#ifdef MM_REAL_ESRGAN
+         ", real-esrgan"
+#endif
 #ifdef MM_FLUX_IMAGE_3
-         ", flux-image-3, flux2-klein, z-image, ideogram4"
+         ", flux-image-3, flux2-klein, z-image, ideogram4, birefnet"
 #endif
 #ifdef MM_WAN
          ", wan"

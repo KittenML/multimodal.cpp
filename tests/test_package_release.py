@@ -428,7 +428,7 @@ if os.name != "nt":
             common.mkdir()
             copied = package_runtime.gpu_runtime(Path(directory) / "stage", common, "cuda", lambda *_: None,
                                                  {"CUDA_PATH": str(toolkit.parent)}, None, extras)
-            names = {path.name for path in copied if "cudnn" not in path.name}
+            names = {path.name for path in copied}
             assert {"libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12"} <= names and len(names) == count, names
 
 # hipBLAS as AMD ships it links rocSOLVER, so the package needs both. Built without it, rocSOLVER stays out.
@@ -495,7 +495,8 @@ def windows_archives(root, backend, only, build=package):
         "LICENSE", "NOTICE", "tools/multimodal/ui/OFL.txt", "models/sano/NOTICE",
         "models/sano/hip/third_party/httplib/LICENSE", "packaging/licenses/silero-vad.txt",
         "packaging/licenses/umap-learn.txt", "packaging/licenses/hdbscan.txt", "packaging/licenses/nlohmann-json.txt",
-        "packaging/licenses/pytorch.txt", "packaging/licenses/mlx.txt",
+        "packaging/licenses/pytorch.txt", "packaging/licenses/mlx.txt", "packaging/licenses/pyannote.txt",
+        "packaging/licenses/birefnet.txt", "packaging/licenses/eigen.txt",
         "models/kitten_tts/lite/licenses/spaCy.txt",  # copied for Mithi's native text front end
         "ffmpeg/bin/ffmpeg.exe", "ffmpeg/share/licenses/ffmpeg/COPYING",
         "espeak/libespeak-ng.dll", "espeak/espeak-ng-data/phontab", "espeak/share/licenses/espeak-ng/COPYING",
