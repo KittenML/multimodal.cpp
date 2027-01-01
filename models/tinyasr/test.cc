@@ -240,6 +240,14 @@ int main() {
     check(c.map.front() == 1000 + 25 && c.map.back() == 1000 + 174, "compress maps kept frames to their places");
     check(c.audio.size() == c.map.size() * kFrame + kTail, "compress pads 0.8 s");
   }
+  {
+    const std::vector<float> partial(kFrame + 17, 0.5f);
+    std::vector<float> padded = partial;
+    padded.resize(2 * kFrame, 0.f);
+    const Compressed reference = compress(padded.data(), 2, {true, true}, 10);
+    const Compressed clipped = compress(partial, {true, true}, 10);
+    check(clipped.map == reference.map && clipped.audio == reference.audio, "compress pads a partial final frame");
+  }
   {  // context biasing, as the publisher's own tests: a whole phrase keeps its bonus, a part of one gives it back
     const std::vector<std::string> pieces{"<blk>", "\xe2\x96\x81x", "y", "z", "\xe2\x96\x81q"};
     ContextText hot;

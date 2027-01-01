@@ -4,8 +4,10 @@
 
 #include "engine.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace tinyasr {
@@ -22,7 +24,8 @@ struct Compressed {
 
 // What a full pass hears of n frames starting at frame a: silence before the first speech cut to 1 s, pauses over 1.6 s
 // to 0.8 + 0.8 s, and 0.8 s of silence after.
-inline Compressed compress(const float* fr, size_t n, const std::vector<bool>& v, int64_t a) {
+inline Compressed compress(std::span<const float> audio, const std::vector<bool>& v, int64_t a) {
+  const size_t n = (audio.size() + kFrame - 1) / kFrame;
   const auto voiced = [&](size_t i) { return i < v.size() && v[i]; };
   size_t first = 0;
   while (first < n && !voiced(first)) ++first;
@@ -44,11 +47,19 @@ inline Compressed compress(const float* fr, size_t n, const std::vector<bool>& v
   Compressed out;
   out.audio.reserve(keep.size() * kFrame + kTail);
   for (const size_t k : keep) {
-    out.audio.insert(out.audio.end(), fr + k * kFrame, fr + (k + 1) * kFrame);
+    const auto begin = audio.begin() + k * kFrame;
+    const auto end = audio.begin() + std::min((k + 1) * kFrame, audio.size());
+    out.audio.insert(out.audio.end(), begin, end);
+    const size_t samples = end - begin;
+    if (samples < kFrame) out.audio.resize(out.audio.size() + kFrame - samples, 0.f);
     out.map.push_back(a + static_cast<int64_t>(k));
   }
   out.audio.resize(out.audio.size() + kTail, 0.f);
   return out;
+}
+
+inline Compressed compress(const float* fr, size_t n, const std::vector<bool>& v, int64_t a) {
+  return compress(std::span<const float>(fr, n * kFrame), v, a);
 }
 
 // Index j of the longest gap between word j and j + 1.

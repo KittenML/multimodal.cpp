@@ -3,7 +3,9 @@
 #include "pieces.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <span>
 
 namespace tinyasr {
 
@@ -128,19 +130,24 @@ void transcribe(Engine& engine, const float* audio, size_t n_samples, int lang, 
                 const std::function<bool(const std::vector<Word>&)>& piece, const ContextGraph* context) {
   const Weights& w = engine.model.weights;
   const Lang& language = w.langs[lang];
-  // whole 40 ms frames, the last one zero padded
-  std::vector<float> x(audio, audio + n_samples);
-  x.resize((n_samples + kFrame - 1) / kFrame * kFrame, 0.f);
-  const size_t n = x.size() / kFrame;
+  // Borrow the recording. The VAD and decoder zero-pad the last 40 ms frame as they read it.
+  const std::span<const float> x(audio, n_samples);
+  const size_t n = (n_samples + kFrame - 1) / kFrame;
   std::vector<bool> flags;  // speech per frame, as far as the VAD has heard
   VadState vad;
   bool speech = false;
   size_t heard_samples = 0;
+  const auto vad_at = [&](size_t offset) {
+    if (offset + kVadChunk <= x.size()) return engine.vad(vad, x.data() + offset);
+    std::array<float, kVadChunk> padded{};
+    if (offset < x.size()) std::copy_n(x.data() + offset, x.size() - offset, padded.begin());
+    return engine.vad(vad, padded.data());
+  };
   const auto hear_to = [&](size_t to) {
     to = std::min(to, n);
     for (size_t f = flags.size(); f < to; ++f) {
       while (heard_samples + kVadChunk <= (f + 1) * kFrame) {
-        const float p = engine.vad(vad, x.data() + heard_samples);
+        const float p = vad_at(heard_samples);
         speech = p > w.vad_on || (speech && p > w.vad_off);
         heard_samples += kVadChunk;
       }
@@ -148,6 +155,18 @@ void transcribe(Engine& engine, const float* audio, size_t n_samples, int lang, 
     }
   };
   const auto slice = [&](size_t a, size_t b) { return std::vector<bool>(flags.begin() + std::min(a, flags.size()), flags.begin() + std::min(b, flags.size())); };
+  const auto frames = [&](size_t a, size_t b) {
+    const size_t begin = std::min(a * kFrame, x.size());
+    return x.subspan(begin, std::min(b * kFrame, x.size()) - begin);
+  };
+  const auto score_turn = [&](size_t a, size_t b, size_t pad = 0) {
+    const auto raw = frames(a, b);
+    const size_t length = (b - a + pad) * kFrame;
+    if (raw.size() == length) return engine.eou(raw.data(), raw.size(), lang);
+    std::vector<float> turn(raw.begin(), raw.end());
+    turn.resize(length, 0.f);
+    return engine.eou(turn.data(), turn.size(), lang);
+  };
 
   size_t open0 = 0, ctx = 0, eou_tried = 0;
   bool ended = true;
@@ -186,7 +205,7 @@ void transcribe(Engine& engine, const float* audio, size_t n_samples, int lang, 
       std::optional<float> p;
       if (ctx == 0) {
         // the turn as a decoding hears it (long silences cut), up to this point of the pause
-        Compressed c = compress(x.data() + open0 * kFrame, b - open0, slice(open0, b), static_cast<int64_t>(open0));
+        Compressed c = compress(frames(open0, b), slice(open0, b), static_cast<int64_t>(open0));
         c.audio.resize(c.map.size() * kFrame);
         Encoded e = engine.encode(c.audio.data(), c.audio.size(), lang);
         p = engine.head(e, lang);
@@ -196,7 +215,7 @@ void transcribe(Engine& engine, const float* audio, size_t n_samples, int lang, 
         }
       } else {
         const size_t from = std::max(open0, b >= 750 ? b - 750 : 0);
-        p = engine.eou(x.data() + from * kFrame, (b - from) * kFrame, lang);
+        p = score_turn(from, b);
       }
       if (p && *p > 0.5f) {
         b = std::min(b + 6, n);
@@ -214,7 +233,7 @@ void transcribe(Engine& engine, const float* audio, size_t n_samples, int lang, 
       tokens = engine.model.decoder.search(shared->second, lang, beam, context);
       map = std::move(shared->first);
     } else {
-      Compressed c = compress(x.data() + a * kFrame, b - a, slice(a, b), static_cast<int64_t>(a));
+      Compressed c = compress(frames(a, b), slice(a, b), static_cast<int64_t>(a));
       tokens = engine.full(c.audio.data(), c.audio.size(), lang, beam, context);
       map = std::move(c.map);
     }
@@ -234,9 +253,9 @@ void transcribe(Engine& engine, const float* audio, size_t n_samples, int lang, 
       } else if (at_end && !ws.empty() && open_end(ws.back().w, language)) {
         // no mark or a plain full stop: the end-of-turn head gives a full stop if the speaker had finished, "..." if not
         const size_t from = std::max(open0, b >= 750 ? b - 750 : 0);
-        std::vector<float> turn(x.begin() + from * kFrame, x.begin() + b * kFrame);
-        turn.resize(turn.size() + (kPad - std::min(quiet, kPad)) * kFrame, 0.f);
-        if (const auto p = engine.eou(turn.data(), turn.size(), lang)) ws.back().w = close_word(ws.back().w, *p > 0.5f, language);
+        if (const auto p = score_turn(from, b, kPad - std::min(quiet, kPad))) {
+          ws.back().w = close_word(ws.back().w, *p > 0.5f, language);
+        }
       }
       keep = ws.size();
       next = b;
