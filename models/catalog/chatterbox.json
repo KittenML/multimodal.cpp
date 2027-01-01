@@ -1,0 +1,287 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "chatterbox",
+  "aliases": [
+    "chatterbox-original"
+  ],
+  "name": "Chatterbox",
+  "kind": "speech",
+  "runner": "cohere-asr",
+  "server_model": "chatterbox",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/ResembleAI/chatterbox/tree/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+  "gated": false,
+  "tasks": [
+    "tts",
+    "clone"
+  ],
+  "inputs": {
+    "text": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "input"
+    },
+    "ref_audio": {
+      "types": [
+        "wav"
+      ],
+      "tasks": [
+        "clone"
+      ],
+      "server": "reference_audio_b64",
+      "required": true
+    }
+  },
+  "params": {
+    "voice": {
+      "type": "enum",
+      "values": [
+        "default"
+      ],
+      "default": "default",
+      "flag": "--voice",
+      "server": "voice"
+    },
+    "exaggeration": {
+      "type": "float",
+      "min": 0,
+      "max": 10,
+      "default": 0.5,
+      "server": "control.exaggeration"
+    },
+    "cfg_weight": {
+      "type": "float",
+      "min": 0,
+      "max": 100,
+      "default": 0.5,
+      "server": "cfg_scale"
+    },
+    "seed": {
+      "type": "int",
+      "min": 0,
+      "max": 9223372036854775807,
+      "flag": "--seed",
+      "server": "seed"
+    },
+    "temperature": {
+      "type": "float",
+      "min": 0,
+      "max": 100,
+      "server": "temperature"
+    },
+    "top_p": {
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "engine": {
+        "above": 0
+      },
+      "server": "top_p"
+    },
+    "min_p": {
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "server": "min_p"
+    },
+    "repetition_penalty": {
+      "type": "float",
+      "min": 1,
+      "max": 100,
+      "server": "repetition_penalty"
+    },
+    "max_new_tokens": {
+      "type": "int",
+      "min": 1,
+      "max": 4096,
+      "server": "max_new_tokens"
+    }
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": [
+      "wav",
+      "mp3",
+      "flac",
+      "opus",
+      "aac",
+      "pcm"
+    ],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "backend_platforms": {
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "files": [
+        "Chatterbox-GGUF/chatterbox-f32.gguf",
+        "Chatterbox-GGUF/LICENSE.perth"
+      ],
+      "memory_gb": 4.7,
+      "server_config": {
+        "name": "chatterbox",
+        "plugin": "chatterbox",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-GGUF/chatterbox-f32.gguf",
+        "revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+        "dtype": "f32",
+        "quant": "none",
+        "default_voice": "default",
+        "max_chunk_chars": 300
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 4.7,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 4.3,
+          "memory_gb_source": "measured"
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "backend_platforms": {
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "default_on": [],
+      "files": [
+        "Chatterbox-GGUF/chatterbox-f16.gguf",
+        "Chatterbox-GGUF/LICENSE.perth"
+      ],
+      "memory_gb": 2.9,
+      "server_config": {
+        "name": "chatterbox",
+        "plugin": "chatterbox",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-GGUF/chatterbox-f16.gguf",
+        "revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+        "dtype": "f16",
+        "quant": "none",
+        "default_voice": "default",
+        "max_chunk_chars": 300
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 2.9,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 2.4,
+          "memory_gb_source": "measured"
+        }
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "files": [
+        "Chatterbox-GGUF/chatterbox-bf16.gguf",
+        "Chatterbox-GGUF/LICENSE.perth"
+      ],
+      "memory_gb": 2.9,
+      "server_config": {
+        "name": "chatterbox",
+        "plugin": "chatterbox",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-GGUF/chatterbox-bf16.gguf",
+        "revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+        "dtype": "bf16",
+        "quant": "none",
+        "default_voice": "default",
+        "max_chunk_chars": 300
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 2.9,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 2.4,
+          "memory_gb_source": "measured"
+        }
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "backend_platforms": {
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "default_on": [
+        "metal"
+      ],
+      "files": [
+        "Chatterbox-GGUF/chatterbox-q8_0.gguf",
+        "Chatterbox-GGUF/LICENSE.perth"
+      ],
+      "memory_gb": 2.1,
+      "server_config": {
+        "name": "chatterbox",
+        "plugin": "chatterbox",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-GGUF/chatterbox-q8_0.gguf",
+        "revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "default_voice": "default",
+        "max_chunk_chars": 300
+      },
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 2.1,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 1.7,
+          "memory_gb_source": "measured"
+        }
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "clone": "now",
+    "watermark": "now"
+  }
+}

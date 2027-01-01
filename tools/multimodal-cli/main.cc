@@ -334,6 +334,7 @@ int main(int argc, char** argv) try {
       p.format = format == "wav" ? MM_FORMAT_WAV : format == "f32" ? MM_FORMAT_F32 : MM_FORMAT_PCM;
       p.output = stream_option == "false" ? MM_OUTPUT_COMPLETE : MM_OUTPUT_STREAM;
       p.control_json = control ? control->c_str() : nullptr;
+      p.language = language ? language->c_str() : nullptr;
       if (seed) {
         p.seed = seed_value;
         p.flags |= MM_REQ_SEED;

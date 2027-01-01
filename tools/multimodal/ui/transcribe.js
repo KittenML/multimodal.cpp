@@ -194,6 +194,14 @@ const lengthOf = file => new Promise(done => {
   probe.onerror = () => end(0);
   probe.src = url;
 });
+// A file that waits for the model is opened here first, so that a broken one is said before the download. It still waits:
+// a server reads some files that a browser does not.
+async function checkWaiting(files) {
+  const lengths = await Promise.all(files.map(lengthOf)), bad = files[lengths.indexOf(0)];
+  if (!bad || S.files !== files) return;
+  S.transcription.problem = {message: t("This browser cannot open {0}.", bad.name), hint: t("It may be broken. Check that it plays before you download the model.")};
+  drawBox();
+}
 // Speakers are compared in one request, which holds every recording. One alone waits for the next.
 const compares = (id, there = inCloud(id)) => !there && !!S.manifests[id] && !!params(S.manifests[id]).similarity;
 let held = {files: []}; // what waits for another recording, or what could not be compared
@@ -203,7 +211,7 @@ async function compare(files) {
   held = files.length < 2 ? {model: at.model, files} : {files: []};
   at.problem = null;
   if (files.length < 2) { drawBox(); return note(t("Choose a recording to compare with {0}", files[0].name)); }
-  if (!ready(at.model)) { S.files = Object.assign([...files], {cloud: false}); return drawBox(); }
+  if (!ready(at.model)) { S.files = Object.assign([...files], {cloud: false}); checkWaiting(S.files); return drawBox(); }
   const compared = files.map(({name}) => ({name, length: 0}));
   const take = Object.assign(begin(files.map(file => file.name).join(", "), "Transcribing"), {format: "wav", compared}), {signal} = at.job.stop;
   try {
@@ -279,7 +287,7 @@ export async function useFiles(files) {
 async function useFile(file, mic, there) {
   const at = S.transcription;
   if (at.job) return note(t("Stop the other recording first, or wait for it."));
-  if (!ready(at.model, there)) { S.files = Object.assign([file, ...more.splice(0)], {cloud: there}); at.problem = null; away = false; return drawBox(); } // they start by themselves after the download
+  if (!ready(at.model, there)) { S.files = Object.assign([file, ...more.splice(0)], {cloud: there}); at.problem = null; away = false; checkWaiting(S.files); return drawBox(); } // they start by themselves after the download
   const labels = !there && settingsProblem(S.manifests[at.model]);
   if (labels) { more = []; S.files = []; at.problem = labels; select(undefined, "transcription"); drawBox(); return null; }
   const take = begin(file.name, "Transcribing", there), {signal} = at.job.stop;
