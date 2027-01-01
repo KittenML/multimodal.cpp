@@ -40,7 +40,7 @@ class SynthesisRunner {
   using FrameTrace = std::function<void(float, std::span<const float>)>;
 
   // The backend and weight tensors remain owned by the caller.
-  SynthesisRunner(ggml_backend_t backend, ggml_context* weights);
+  SynthesisRunner(ggml_backend_t backend, ggml_context* weights, int cpu_threads = 0, int gpu_device = -1);
   ~SynthesisRunner();
 
   // Emits mono PCM in order. A false sink return or a true cancellation check
