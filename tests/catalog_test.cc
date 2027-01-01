@@ -997,6 +997,22 @@ int main(int argc, char** argv) {
                 std::string("Wrong CPU default for ") + id + " on " + platform);
       }
     }
+    // Sano's CUDA and ROCm runners ship on Linux x86-64; CPU remains available on other platforms.
+    for (const std::string platform : {"linux-x86_64", "linux-arm64", "windows", "android-arm64"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      const auto& sano = find(there, "sano");
+      const auto& precision = sano.precisions.at("f32");
+      const auto expected = platform == "linux-x86_64" ? std::vector<std::string>{"cpu", "cuda", "rocm"}
+                                                       : std::vector<std::string>{"cpu"};
+      require(precision.backends == expected && precision.default_on == expected,
+              "Sano offers the wrong backends on " + platform);
+      const auto show = mm::render_show(sano);
+      require(platform == "linux-x86_64" ? show.find("cpu, cuda, rocm") != std::string::npos
+                                          : show.find("cpu, rocm") == std::string::npos,
+              "Sano show reports the wrong backends on " + platform);
+    }
     // Z-Image ships for x86-64 and ARM64 Linux and Windows (CPU and CUDA), with q8_0 and q4_k for macOS and q4_k for Android.
     // q8_0 and larger precisions run a 16 GB phone out of memory. Linux ARM64 retains GPU support for source builds.
     for (const std::string platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"}) {
