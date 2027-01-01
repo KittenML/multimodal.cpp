@@ -43,6 +43,7 @@ extern "C" {
 #include "vc/gguf_fallback.h"
 #include "vc/model.h"
 #include "vc/platform.h"
+#include "vc/platform/openmp_team.h"
 #include "vc/registry.h"
 #include "missed_speech.h"
 
@@ -385,6 +386,11 @@ SpeechModel open_speech(const vc::LoadContext& ctx, bool qwen, int32_t threads, 
   speech_model* raw_model = nullptr;
   check_speech(speech_model_load(ctx.desc->pack, params.get(), &raw_model));
   SpeechModel model(raw_model, speech_model_free);
+#if defined(__aarch64__)
+  // The warm-up computed on this thread. Requests compute on the worker thread, with an OpenMP team of its own, and two
+  // teams are more threads than CPUs. ARM64 only: an 8-core x86-64 machine gained 7 % idle and lost up to 11 % busy.
+  if (ctx.device_kind == MM_DEVICE_CPU) vc::platform::release_openmp_team();
+#endif
   raw_info = nullptr;
   check_speech(speech_model_get_info(model.get(), &raw_info));
   info.reset(raw_info);

@@ -174,7 +174,17 @@ RunOptions runner_launch_options(const fs::path& binary, const std::string& runn
     // 10 % later, and CPU time rose by 60 % or more.
     const bool kitten_gpu = runner == "kitten-asr" && options.backend != "cpu";
     if ((cpu_speech || kitten_gpu) && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
-        result.environment.emplace("GOMP_SPINCOUNT", cpu_speech ? "1000" : "30000");
+        // Mithi's waiting teams used to count against the CPUs, so libgomp waited 100 iterations whatever it was told.
+        // Now that they end (see openmp_team.h), 1000 made concurrent requests 5 to 12 % slower (8 cores, 16 threads).
+        const char* speech_spin = runner == "mithi" ? "100" : "1000";
+        result.environment.emplace("GOMP_SPINCOUNT", cpu_speech ? speech_spin : "30000");
+    }
+#elif defined(__linux__) && defined(__aarch64__) && !defined(__ANDROID__)
+    // Parakeet computes with one OpenMP team, as many threads as CPUs (see openmp_team.h), so libgomp spins its waiting
+    // threads. With the default count a request beside one busy program took 1.6 to 2 times as long (16 Graviton
+    // cores); with 20000 it stays within a few percent of what it took while they slept, and still gains when idle.
+    if (cpu_speech && runner == "gguf-asr" && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
+        result.environment.emplace("GOMP_SPINCOUNT", "20000");
     }
 #elif defined(_WIN32)
     // Only where it was measured to end stalls on a busy CPU without slowing an idle request by much. Others, such

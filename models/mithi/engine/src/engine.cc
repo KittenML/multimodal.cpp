@@ -1,5 +1,6 @@
 // engine.cc - Multimodal.cpp Mithi CPU engine: request slots, CPU allocator (rule v7), pinned OpenMP teams, pieces.
 #include "mithi/engine.h"
+#include "../../../../core/platform/include/vc/platform/openmp_team.h"
 #include "../../../../core/platform/include/vc/platform/usable_cpus.h"
 
 #include <omp.h>
@@ -275,6 +276,9 @@ class EngineImpl final : public Engine {
                 ++active_;
             }
             run(slot, *j);
+            // Each slot has its own OpenMP team. Teams that wait for a slot's next request still count, and past the
+            // CPU count every barrier of the running request sleeps (see openmp_team.h).
+            vc::platform::release_openmp_team();
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 --active_;

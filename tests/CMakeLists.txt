@@ -17,6 +17,13 @@ target_include_directories(mm_kt2n_elastic_pool_test PRIVATE ../models/kitten_tt
 mm_add_test(mm_registry_test SOURCES core/registry_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_layout_test SOURCES core/abi_layout_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static LABELS cpu)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(OpenMP COMPONENTS CXX)
+  if(OpenMP_CXX_FOUND AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")  # the release is libgomp's
+    mm_add_test(mm_openmp_team_test SOURCES openmp_team_test.cc LIBS mm_core_iface OpenMP::OpenMP_CXX ${CMAKE_DL_LIBS}
+      LABELS cpu)
+  endif()
+endif()
 mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core LABELS cpu)
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_kokoro_spoken_text_test SOURCES core/kokoro_spoken_text_test.cc LABELS cpu)
