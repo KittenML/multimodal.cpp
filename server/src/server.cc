@@ -72,6 +72,7 @@
 #include "util.h"
 #include "speakers.h"
 #include "subtitles.h"
+#include "upload_resample.h"
 #include "voice_detector.h"
 #include "realtime.h"
 #include "video_input.h"
@@ -1365,10 +1366,12 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   if (is_wav && *source_s > vc::kMaxDecodeSeconds)
     return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", vc::kTooLong, "file");
   if (!is_wav || rate != 16000) {
-    // Non-WAV containers and resampling go through ffmpeg in a child process (time-limited).
+    // A plain WAV at a common rate is resampled here. Non-WAV containers and the other WAVs go through ffmpeg in a
+    // child process (time-limited).
     std::vector<float> dec;
     std::string ferr;
-    if (vc::ffmpeg_decode(srv_.opt.ffmpeg, file.data, 16000, &dec, &ferr)) {
+    if ((is_wav && vc::resample_upload(file.data, &dec)) ||
+        vc::ffmpeg_decode(srv_.opt.ffmpeg, file.data, 16000, &dec, &ferr)) {
       pcm->swap(dec);
     } else if (is_wav) {
       *pcm = vc::resample(*pcm, rate, 16000);

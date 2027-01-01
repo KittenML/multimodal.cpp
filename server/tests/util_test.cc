@@ -15,6 +15,7 @@
 #include "host.h"
 #include "realtime.h"
 #include "subtitles.h"
+#include "upload_resample.h"
 #include "util.h"
 #include "voice_detector.h"
 #include "ltx_weights.h"
@@ -1189,6 +1190,88 @@ static void joint_test() {
   CHECK(join("\xed\x95\x9c", "\xea\xb8\x80") == "\xed\x95\x9c \xea\xb8\x80");  // Korean keeps its spaces
 }
 
+// A WAV of `frames` frames of a fixed noise-like signal.
+static std::string upload_wav(uint32_t rate, uint16_t channels, bool float32, size_t frames) {
+  std::string data;
+  for (size_t i = 0; i < frames; ++i)
+    for (size_t c = 0; c < channels; ++c) {
+      const int v = int((i * i * 31 + i * 7 + c * 12345) % 65536) - 32768;
+      const float f = float(v) / 32768;
+      const int16_t s = int16_t(v);
+      data.append(float32 ? reinterpret_cast<const char*>(&f) : reinterpret_cast<const char*>(&s), float32 ? 4 : 2);
+    }
+  std::string wav = vc::wav_header(int(rate), uint32_t(data.size()));
+  const auto put = [&](size_t at, uint32_t v, int bytes) {
+    for (int i = 0; i < bytes; ++i) wav[at + i] = char(v >> (8 * i));
+  };
+  const uint32_t frame = channels * (float32 ? 4u : 2u);
+  put(20, float32 ? 3 : 1, 2);
+  put(22, channels, 2);
+  put(28, rate * frame, 4);
+  put(32, frame, 2);
+  put(34, float32 ? 32 : 16, 2);
+  return wav + data;
+}
+
+static void upload_resample_test() {
+  // What `ffmpeg -i pipe:0 -f f32le -ac 1 -ar 16000` gives for 1000 frames: the samples, three of them, their energy.
+  struct Expected {
+    uint32_t rate;
+    uint16_t channels;
+    size_t samples;
+    float first, middle, last;
+    double energy;
+  };
+  const Expected expected[] = {
+      {8000, 1, 2000, -1, -0.381958008f, -0.653223991f, 661.330797},
+      {8000, 2, 2000, -1.14781845f, -0.273775131f, -0.653015971f, 712.04786},
+      {22050, 1, 726, -0.999971032f, 0.100446641f, -0.644507051f, 166.550795},
+      {22050, 2, 726, -1.14777744f, 0.239980161f, -0.647930682f, 182.480256},
+      {24000, 1, 667, -0.999963522f, 0.128774971f, -0.623723507f, 141.398902},
+      {24000, 2, 667, -1.14776683f, -0.176493317f, -0.609549105f, 153.396818},
+      {32000, 1, 500, -0.999935031f, 0.167682514f, -0.554896951f, 78.3692481},
+      {32000, 2, 500, -1.14772654f, 0.118839718f, -0.511700273f, 84.4462233},
+      {44100, 1, 363, -0.999918938f, 0.138795763f, -0.53659308f, 40.5662791},
+      {44100, 2, 363, -1.14767909f, -0.123317353f, -0.456406057f, 43.5683981},
+      {48000, 1, 333, -0.999806046f, 0.303354621f, -0.287693202f, 33.7203941},
+      {48000, 2, 333, -1.14733613f, -0.107116029f, -0.142688617f, 36.2774326},
+  };
+  for (const auto& e : expected) {
+    std::vector<float> out, from_float;
+    CHECK(vc::resample_upload(upload_wav(e.rate, e.channels, false, 1000), &out));
+    CHECK(vc::resample_upload(upload_wav(e.rate, e.channels, true, 1000), &from_float));
+    CHECK(out == from_float && out.size() == e.samples);
+    if (out.size() != e.samples) continue;
+    CHECK(std::abs(out.front() - e.first) < 1e-6f && std::abs(out[out.size() / 2] - e.middle) < 1e-6f &&
+          std::abs(out.back() - e.last) < 1e-6f);
+    double energy = 0;
+    for (float v : out) energy += double(v) * v;
+    CHECK(std::abs(energy - e.energy) < 1e-5 * e.energy);
+  }
+  // Everything else is left to ffmpeg.
+  std::vector<float> out{1.5f};
+  const std::string wav = upload_wav(48000, 1, false, 1000);
+  const auto changed = [&](size_t at, std::string_view bytes) {
+    std::string w = wav;
+    w.replace(at, bytes.size(), bytes);
+    return w;
+  };
+  for (const std::string& other :
+       {upload_wav(16000, 1, false, 1000), upload_wav(11025, 1, false, 1000), upload_wav(48000, 6, false, 1000),
+        upload_wav(48000, 1, false, 255), changed(20, "\xfe\xff"), changed(34, "\x18"), changed(32, "\x04"),
+        changed(36, "dat_"), changed(40, std::string_view("\xd2\x07\0\0", 4)),
+        changed(40, std::string_view("\xcf\x07\0\0", 4)), wav + std::string("data\2\0\0\0ab", 10),
+        wav + std::string("what\0\0\0\0", 8), std::string("ID3 not a WAV file")})
+    CHECK(!vc::resample_upload(other, &out));
+  std::string nonfinite = upload_wav(48000, 1, true, 1000);
+  for (float sample : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+    std::memcpy(nonfinite.data() + 44, &sample, sizeof(sample));
+    CHECK(!vc::resample_upload(nonfinite, &out));
+  }
+  CHECK(out == std::vector<float>{1.5f});
+  CHECK(vc::resample_upload(wav + std::string("LIST\4\0\0\0INFO", 12), &out));
+}
+
 // A model that revises its guesses: the deltas of the Realtime API only ever add, between whole characters.
 static void realtime_test() {
   using json = vc::json;
@@ -1352,6 +1435,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
   media_reply_test();
   client_json_test();
   joint_test();
+  upload_resample_test();
   speech_finder_limits_test();
   speech_timestamps_test();
   subtitle_test();
