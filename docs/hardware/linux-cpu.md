@@ -35,7 +35,7 @@ multimodal run kokoro "Hello" -o hello.wav
 
 ## Models
 
-On x86-64, every catalog model runs on the CPU. On ARM, ACE-Step does not run, and some models need more:
+On x86-64, every catalog model runs on the CPU. Some models have additional CPU requirements on Arm.
 
 | CPU | Models |
 |---|---|
