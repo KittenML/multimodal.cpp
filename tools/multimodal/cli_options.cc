@@ -1552,7 +1552,13 @@ const Precision& select_precision(const Model& model, std::string_view tag, cons
   }
   if (gated && !contains(gated->backends, device.backend)) {
     if (const auto limit = gated->backend_platforms.find(device.backend); limit != gated->backend_platforms.end()) {
-      throw CliError(2, label + " runs on " + device.label + " only on " + joined(limit->second),
+      auto platforms = limit->second;
+      for (auto& platform : platforms) {
+        if (platform == "darwin-arm64") platform = "macOS (Apple silicon)";
+        if (platform == "ios-arm64") platform = "iPhone";
+      }
+      throw CliError(2, label + " requires " + device_name(device.backend) + " on " + joined(platforms) +
+                           " (selected " + device.label + ")",
                      available.empty() ? "use --device cpu" : "available here: " + joined(available));
     }
   }
