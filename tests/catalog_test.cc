@@ -998,7 +998,7 @@ int main(int argc, char** argv) {
       }
     }
     // Sano's CUDA and ROCm runners ship on Linux x86-64; CPU remains available on other platforms.
-    for (const std::string platform : {"linux-x86_64", "linux-arm64", "windows", "android-arm64"}) {
+    for (const std::string platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64"}) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
       mm::override_cpu_platform("");
@@ -1009,8 +1009,13 @@ int main(int argc, char** argv) {
       require(precision.backends == expected && precision.default_on == expected,
               "Sano offers the wrong backends on " + platform);
       const auto show = mm::render_show(sano);
-      require(platform == "linux-x86_64" ? show.find("cpu, cuda, rocm") != std::string::npos
-                                          : show.find("cpu, rocm") == std::string::npos,
+      const auto start = show.find("\nPRECISIONS\n");
+      const auto end = show.find("\nREQUIREMENTS\n", start);
+      require(start != std::string::npos && end != std::string::npos,
+              "Sano show omits platform requirements on " + platform);
+      const auto listed = show.substr(start, end - start);
+      require(platform == "linux-x86_64" ? listed.find("cpu, cuda, rocm") != std::string::npos
+                                          : listed.find("cuda") == std::string::npos && listed.find("rocm") == std::string::npos,
               "Sano show reports the wrong backends on " + platform);
     }
     // Z-Image ships for x86-64 and ARM64 Linux and Windows (CPU and CUDA), with q8_0 and q4_k for macOS and q4_k for Android.
