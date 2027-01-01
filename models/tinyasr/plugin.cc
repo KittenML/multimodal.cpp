@@ -28,6 +28,9 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace {
 
@@ -409,7 +412,10 @@ class Instance final : public vc::ModelInstance {
       }
     }
     if (Status s = packs_.get(pack, code, first_.get(), &job.file); !s.ok()) return s;
-    if (job.file) job.model = job.file.get();
+    if (job.file) {
+      job.model = job.file.get();
+      unload();
+    }
     job.lang = job.model->language(own);
     if (job.lang < 0) {
       return Status::Error(MM_ERR_INVALID_LANGUAGE, "the TinyASR file " + std::string(pack) + " has the languages " +
@@ -525,24 +531,39 @@ class Instance final : public vc::ModelInstance {
     return std::make_unique<Runner>(model, file, make_());
   }
 
-  // No more are kept than there are workers: with several files the one idle longest goes. Nor is one whose file is no
-  // longer among the loaded ones, which would keep it loaded.
+  // No more are kept than there are workers: with several files the one idle longest goes.
   void give(std::unique_ptr<Runner> runner) {
-    std::vector<std::unique_ptr<Runner>> dropped;  // freed outside the lock
-    std::lock_guard lock(mutex_);
-    idle_.push_back(std::move(runner));
-    for (auto it = idle_.begin(); it != idle_.end();) {
-      if ((*it)->file && !packs_.holds((*it)->file.get())) {
-        dropped.push_back(std::move(*it));
-        it = idle_.erase(it);
-      } else {
-        ++it;
+    std::unique_ptr<Runner> dropped;  // freed outside the lock
+    {
+      std::lock_guard lock(mutex_);
+      idle_.push_back(std::move(runner));
+      if (idle_.size() > seats_) {
+        dropped = std::move(idle_.front());
+        idle_.erase(idle_.begin());
       }
     }
-    if (idle_.size() > seats_) {
-      dropped.push_back(std::move(idle_.front()));
-      idle_.erase(idle_.begin());
+    unload();
+  }
+
+  // Idle recognizers of a file that is no longer among the loaded ones go, and with the last of them its weights.
+  void unload() {
+    std::vector<std::unique_ptr<Runner>> dropped;  // freed outside the lock
+    {
+      std::lock_guard lock(mutex_);
+      for (auto it = idle_.begin(); it != idle_.end();) {
+        if ((*it)->file && !packs_.holds((*it)->file.get())) {
+          dropped.push_back(std::move(*it));
+          it = idle_.erase(it);
+        } else {
+          ++it;
+        }
+      }
     }
+    if (dropped.empty()) return;
+    dropped.clear();
+#ifdef __GLIBC__
+    malloc_trim(0);  // else the freed weights stay with the process and the next ones add to them
+#endif
   }
 
   // The oldest request a worker can do something for; requests past their deadline count as cancelled.
