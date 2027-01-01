@@ -166,7 +166,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.3}
+        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.3},
+        "linux-arm64": {"memory_gb": 0.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.3}
       },
       "server_config": {
         "name": "tinyasr",
@@ -229,7 +230,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.5}
+        "linux-x86_64": {"memory_gb": 1.1, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.5},
+        "linux-arm64": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.5}
       },
       "server_config": {
         "name": "tinyasr",
@@ -292,7 +294,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4},
+        "linux-arm64": {"memory_gb": 0.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
       },
       "server_config": {
         "name": "tinyasr",
@@ -355,7 +358,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4},
+        "linux-arm64": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
       },
       "server_config": {
         "name": "tinyasr",
@@ -418,7 +422,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+        "linux-x86_64": {"memory_gb": 1.0, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4},
+        "linux-arm64": {"memory_gb": 0.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
       },
       "server_config": {
         "name": "tinyasr",
@@ -481,7 +486,8 @@
         }
       },
       "cpu_memory_by_platform": {
-        "linux-x86_64": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
+        "linux-x86_64": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4},
+        "linux-arm64": {"memory_gb": 0.8, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.4}
       },
       "server_config": {
         "name": "tinyasr",
