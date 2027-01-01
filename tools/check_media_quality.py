@@ -351,6 +351,8 @@ def report(captures, output, args):
                     "error": row.get("error") or sample.artifact_error,
                     "timing": "observed" if elapsed is not None else "NOT RUN",
                     "elapsed_ms": elapsed}
+            if elapsed is None and row.get("t_send_ns") is not None and row.get("t_body_ns") is not None:
+                item["body_ms"] = (row["t_body_ns"] - row["t_send_ns"]) / 1_000_000
             if elapsed is None and not item["error"]:
                 item["error"] = "Capture recorded no elapsed time or error"
             if row.get("effective_mismatch"):
@@ -402,8 +404,10 @@ def report(captures, output, args):
         arms = case["arms"]
         candidate = arms["candidate"]
         case["metrics"] = scored.get((case["case"], case["round"]))
-        failed |= (candidate["status"] == "failed" or bool(candidate.get("effective_mismatch"))
-                   or (case["matched_request"] and not case["matched_shape"]))
+        case_failed = (candidate["status"] == "failed" or bool(candidate.get("effective_mismatch"))
+                       or (case["matched_request"] and not case["matched_shape"]))
+        case["quality_failure"] = case_failed
+        failed |= case_failed
         if kind == "clip_benchmark" and case["matched_shape"]:
             motion_rows = [arms[label].get("motion") for label in LABELS]
             if all(motion_rows):
@@ -414,11 +418,12 @@ def report(captures, output, args):
                     case["motion_delta_from_reference"] = distance
                     case["motion_repeat_floor"] = floor
                     if policy and "motion_margin" in policy:
-                        failed |= distance > floor + policy["motion_margin"]
-                    if any(ref) and any(repeat) and not any(result):
-                        failed = True
+                        case_failed |= distance > floor + policy["motion_margin"]
+                    case_failed |= any(ref) and any(repeat) and not any(result)
                 else:
-                    failed = True
+                    case_failed = True
+                case["quality_failure"] = case_failed
+                failed |= case_failed
             else:
                 missing.append("Some clips lack decoded motion measurements")
     verdict = "FAIL" if failed else "PASS" if not missing and quality["verdict"] == "PASS" else "UNPROVEN"
@@ -434,7 +439,11 @@ def report(captures, output, args):
         cells = []
         for label, item in case["arms"].items():
             duration = item.get("elapsed_ms")
-            time_text = f"{duration / 1000:.3f} s" if isinstance(duration, (int, float)) else "timing NOT RUN"
+            time_text = f"{duration / 1000:.3f} s" if isinstance(duration, (int, float)) else "completion timing NOT RUN"
+            if item.get("body_ms") is not None:
+                time_text += f' · response body {item["body_ms"] / 1000:.3f} s'
+            if label == "candidate" and case["quality_failure"]:
+                time_text += " · quality FAIL"
             media = ""
             if item.get("output"):
                 src = escaped(item["output"])
@@ -445,7 +454,7 @@ def report(captures, output, args):
                 time_text += f' · luma change {motion_values["mean_luma_delta"]:.2f}'
             if semantic_values:
                 time_text += f' · CLIP cosine {semantic_values["mean_cosine"]:.3f}'
-            error = escaped(str(item.get("error") or ""))
+            error = escaped(str(item.get("error") or ", ".join(item.get("effective_mismatch", []))))
             cells.append(f'<figure>{media}<figcaption>{label} · {item["status"]} · {time_text} {error}</figcaption></figure>')
         title = escaped(f'{case["case"]} · round {case["round"]} · seed {case["seed"]}')
         metrics = case.get("metrics") or {}
