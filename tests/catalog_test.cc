@@ -488,6 +488,19 @@ int main(int argc, char** argv) {
       mm::set_threads(entry, 3);
       require(entry.at("options").at("threads") == 3, "--threads should win over the KittenTTS 2 GGUF default");
     }
+    const auto& indic = find(catalog, "indic-conformer");
+    constexpr const char* indic_graph_switch = "GGML_CUDA_DISABLE_GRAPHS";
+    const char* indic_user_graph_value = std::getenv(indic_graph_switch);
+    const std::map<std::string, std::string> indic_graph_env{
+        {indic_graph_switch, indic_user_graph_value ? indic_user_graph_value : "1"}};
+    for (const auto& [tag, precision] : indic.precisions) {
+      for (const auto& backend : precision.backends) {
+        const auto env = mm::runner_environment(precision, backend, path);
+        const bool affected = backend == "rocm" && (tag == "bf16" || tag == "q8_0");
+        require(affected ? env == indic_graph_env : env.empty(),
+                "IndicConformer should scope its graph default to BF16 and Q8_0 ROCm runners");
+      }
+    }
     // Nemotron F16 and BF16 take 32 requests at once only on the cards where a batch gave each the words it gets alone.
     const auto& nemotron = find(catalog, "nemotron-3.5-asr-streaming");
     for (const char* tag : {"f16", "bf16"}) {
