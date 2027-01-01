@@ -481,7 +481,9 @@ def check_mac_defaults(manifests):
             memory = precision.get("memory_by_backend", {}).get("metal", precision)
             needs = memory.get("minimum_gb", memory.get("memory_gb", 0))
             # Ideogram's default text encoder is too large: docs/models/ideogram.md names a smaller one for such a Mac.
-            if "metal" in precision["default_on"] and needs > 16 * 2 / 3 and model != "ideogram-4.6-dev":
+            # Each Wan2.2 A14B transformer is 14.4 GiB in q8_0, its narrowest precision: a 16 GB Mac cannot run it.
+            if ("metal" in precision["default_on"] and needs > 16 * 2 / 3
+                    and model not in ("ideogram-4.6-dev", "wan2.2-t2v-a14b")):
                 raise ValueError(f"{model}:{tag}: needs {needs} GiB, too much for the GPU of a 16 GB Mac")
 
 

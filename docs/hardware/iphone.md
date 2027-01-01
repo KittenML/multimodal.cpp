@@ -172,6 +172,8 @@ The runner app includes these frameworks. Use the benchmark route to build a sta
 | `image` | [Real-ESRGAN](../models/real-esrgan.md) | — |
 | `video` | Wan2.2 TI2V-5B | `wan` |
 
+[Wan2.2 T2V A14B](../models/wan22-a14b.md) is unsupported. Its 5.6 GiB Q8_0 text encoder could not be mapped on the tested iPhone 17 Pro.
+
 ## Benchmarks
 
 Time to finish one request. Peak memory, real-time users and how we measured are on the [benchmark page](../benchmarks.md).

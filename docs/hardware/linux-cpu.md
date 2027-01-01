@@ -53,7 +53,7 @@ On x86-64, every catalog model runs on the CPU. Some models have additional CPU 
 | Forced alignment | Qwen3-ForcedAligner 0.6B |
 | Diarization | Nemotron 3 Diarization, pyannote Community-1 |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, MOSS-Image SFT, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
-| Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
+| Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 T2V A14B, Wan2.2 TI2V-5B |
 | Background removal | BiRefNet Lite |
 | Upscaling | Real-ESRGAN |
 | Sound classification | AST AudioSet |

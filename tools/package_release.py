@@ -152,6 +152,11 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     patches.append(ROOT / "tools" / "ggml_alloc_topology.patch")
     # A GGUF's numeric arrays are read in one call: embedded sidecar files made each open cost hundreds of milliseconds.
     patches.append(ROOT / "tools" / "ggml_gguf_bulk_arrays.patch")
+    # Weights larger than memory stay in the model file (models/media/paged_blocks.h): a CPU graph runs in parts.
+    patches.append(ROOT / "tools" / "ggml_cpu_graph_part.patch")
+    if variables["backend"] == "metal":
+        # Likewise on an Apple GPU, which reads mapped file pages through a buffer that stays out of the residency sets.
+        patches.append(ROOT / "tools" / "ggml_metal_paged_weights.patch")
     if variables["backend"] == "cuda":
         patches.append(ROOT / "tools" / "ggml_cuda_q8_mmq_admission.patch")
     if variables["backend"] in ("cuda", "rocm"):

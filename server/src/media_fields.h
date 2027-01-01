@@ -26,7 +26,7 @@ inline std::optional<std::pair<std::string, std::string>> refused_media_field(co
   static const Names video{
       "model", "prompt", "task", "image", "end_image", "audio_reference", "audio_start_time", "video_reference",
       "retake_start_time", "retake_end_time", "retake_video", "retake_audio", "retake_keep_source", "size", "width", "height",
-      "num_frames", "fps", "steps", "seed", "noise_seed", "guidance_scale", "flow_shift", "sampler", "strength", "negative_prompt",
+      "num_frames", "fps", "steps", "seed", "noise_seed", "guidance_scale", "guidance_scale_2", "boundary_ratio", "flow_shift", "sampler", "strength", "negative_prompt",
       "audio",
       "n", "response_format", "model_revision", "dtype", "quant"};
   // OpenAI image fields without a counterpart in these models: accepted, without effect.

@@ -869,7 +869,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       if (p.settings.contains("noise_seed")) p.settings.erase(seed);
       else *seed = int64_t(std::random_device{}());
     }
-    for (const auto& [key, max] : std::array<std::pair<const char*, double>, 2>{{{"guidance_scale", 100}, {"fps", 120}}}) {
+    for (const auto& [key, max] : std::array<std::pair<const char*, double>, 3>{{{"guidance_scale", 100}, {"guidance_scale_2", 100}, {"fps", 120}}}) {
       if (!body.contains(key)) continue;
       const auto& value = body[key];
       // An image's guidance 0 turns guidance off (distilled models' own default); backends that need guidance refuse it.
@@ -883,6 +883,12 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       if (!value.is_number() || !(value.get<double>() >= 0.01 && value.get<double>() <= 20))
         return send_error(invalid("flow_shift", "expected a number from 0.01 to 20"));
       p.settings["flow_shift"] = value.get<double>();
+    }
+    if (body.contains("boundary_ratio")) {  // Wan2.2: the share of the schedule's time the high-noise expert takes
+      const auto& value = body["boundary_ratio"];
+      if (!value.is_number() || !(value.get<double>() >= 0 && value.get<double>() <= 1))
+        return send_error(invalid("boundary_ratio", "expected a number from 0 to 1"));
+      p.settings["boundary_ratio"] = value.get<double>();
     }
     if (body.contains("strength")) {  // how closely a clip keeps its reference images
       const auto& value = body["strength"];

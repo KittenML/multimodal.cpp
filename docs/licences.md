@@ -47,6 +47,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Ideogram 4.6 dev | [Ideogram Non-Commercial Model Agreement](https://github.com/ideogram-oss/ideogram4.6/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) | Gated publisher download. Non-commercial use, or commercial use while annual revenue is under US$1 million. Not offered as a hosted service. [Conditions](#ideogram-46). |
 | Real-ESRGAN | [BSD-3-Clause](https://github.com/xinntao/Real-ESRGAN/blob/a4abfb2979a7bbff3f69f58f58ae324608821e27/LICENSE) | Open download |
 | Wan2.1 T2V 1.3B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B) | Open download |
+| Wan2.2 T2V A14B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B) | Open download |
 | Wan2.2 TI2V-5B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) | Open download |
 | LTX-2.5 | [LTX-2.x Community License](https://huggingface.co/Lightricks/LTX-2.5) | Open download. The publisher's licence applies. |
 

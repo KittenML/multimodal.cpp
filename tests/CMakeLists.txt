@@ -99,6 +99,15 @@ mm_add_test(mm_wan_prompt_clean_test SOURCES wan_prompt_clean_test.cc LABELS cpu
 target_include_directories(mm_wan_prompt_clean_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_wan_tiles_test SOURCES wan_tiles_test.cc LABELS cpu)
 target_include_directories(mm_wan_tiles_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+if(MM_SERVER_WITH_WAN)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_wan_graph_test SOURCES wan_graph_test.cc LIBS ggml::ggml ggml::ggml-base LABELS cpu)
+  target_include_directories(mm_wan_graph_test PRIVATE ${PROJECT_SOURCE_DIR}/models/media ${PROJECT_SOURCE_DIR}/core/include)
+  set_tests_properties(mm_wan_graph_test PROPERTIES SKIP_RETURN_CODE 77)
+  mm_add_test(mm_paged_blocks_test SOURCES paged_blocks_test.cc LIBS ggml::ggml ggml::ggml-base LABELS cpu)
+  target_include_directories(mm_paged_blocks_test PRIVATE ${PROJECT_SOURCE_DIR}/models/media ${PROJECT_SOURCE_DIR}/core/include)
+  set_tests_properties(mm_paged_blocks_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 mm_add_test(mm_sha256_test SOURCES sha256_test.cc LABELS cpu)
 # Check the legacy float stream under the project's host settings. The second GCC build enables contraction to check
 # that the normal sampler still uses separate multiply and add operations.

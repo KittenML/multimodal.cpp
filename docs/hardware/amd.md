@@ -68,7 +68,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Sound classification | AST AudioSet |
 | Music | ACE-Step 1.5 Turbo |
 | Image | FLUX.2 Klein, FLUX.3 Klein, Ideogram 4.6 dev, MiniMax-H3-Image †, MOSS-Image SFT, Qwen Image 2.1 and 2.1 Turbo, Z-Image Turbo |
-| Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 TI2V-5B |
+| Video | LTX-2.5, Wan2.1 T2V 1.3B, Wan2.2 T2V A14B, Wan2.2 TI2V-5B |
 | Background removal | BiRefNet Lite |
 | Upscaling | Real-ESRGAN |
 | Diarization | Nemotron 3 Diarization, pyannote Community-1 |

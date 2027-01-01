@@ -808,7 +808,7 @@ for (const [answer, said] of [
 // A new one either works without a file and belongs in this list, or waits for its file in needs(). With their file all are sent.
 {
   const alone = new Set(["width", "height", "frames", "fps", "steps", "seed", "embed_settings", "guidance", "guidance_scale", "negative", "negative_prompt", "cfg_normalization", "cfg_truncation",
-    "flow_shift", "sampler", "mu", "std", "alpha", "max_sequence_length", "publisher_precision", "min_generation_area", "pack_weights", "audio", "slg_scale", "slg_start", "slg_stop"]);
+    "guidance_scale_2", "boundary_ratio", "flow_shift", "sampler", "mu", "std", "alpha", "max_sequence_length", "publisher_precision", "min_generation_area", "pack_weights", "audio", "slg_scale", "slg_start", "slg_stop"]);
   const read = new Function("PICTURES", "needs", "usesSetting", "m", "S", "value", "isRefText", "soundOnly", "copied", "refRole", app.slice(app.indexOf("const levels = "), app.indexOf("// The same settings under the names")) + "return params(m, true);");
   const other = p => p.type === "bool" ? !p.default : p.type === "string" ? "text" : p.type === "enum" ? p.values.find(v => v !== p.default) : p.max;
   const usual = {inCloud: globalThis.inCloud, value: globalThis.value, values: S.values, refs: {image: S.image.refs, video: S.video.refs}};

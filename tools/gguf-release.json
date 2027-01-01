@@ -518,7 +518,14 @@
     "TinyASR-GGUF/tinyasr-zh-int4.gguf": "559f8b7ae8db76d5754a599d2341824399fddcc8",
     "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": "559f8b7ae8db76d5754a599d2341824399fddcc8",
     "TinyASR-GGUF/tinyasr-zh-q8_0.gguf": "559f8b7ae8db76d5754a599d2341824399fddcc8",
-    "Supertonic-3-GGUF/supertonic3-f32.gguf": "df95ddf66902c5845fe217d15c129471b3b5e2bd"
+    "Supertonic-3-GGUF/supertonic3-f32.gguf": "df95ddf66902c5845fe217d15c129471b3b5e2bd",
+    "Wan2.2-T2V-A14B-GGUF/LICENSE": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": "699e1d93418d974a91c56689eba568d02972bd41"
   },
   "sha256": {
     "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -1202,7 +1209,14 @@
     "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": "6105670aa348e078765c539796a2b7585843a5f678f8b8d3c8934d5e18fb7b98",
     "TinyASR-GGUF/tinyasr-en-es-it-pt-int4.gguf": "2dbdc14cbb29f0a3fef1e768541e1a8844f25aef89e44b0c8cdd5d608633315b",
     "TinyASR-GGUF/tinyasr-uz-int4.gguf": "8a7613fe8e0eb755fe0731f70449b2742d1153c380c64d6565fdb0b4c4865955",
-    "Supertonic-3-GGUF/supertonic3-f32.gguf": "f3e6199f2084bf36cea2cb774ba9262d6e54f25eb34a121c84cc5126f101eafb"
+    "Supertonic-3-GGUF/supertonic3-f32.gguf": "f3e6199f2084bf36cea2cb774ba9262d6e54f25eb34a121c84cc5126f101eafb",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": "08afd6ae985880412f938f2db46e32aebaba8f4c267340f130b2d7b037672013",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": "c148eb2e1fcde9edbdd6c055daec5811f9e59c37d2c0be0f2fc7b2efd584415e",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf": "7240287cf8d945ee94336454072fcfe404c4020ea502b1227bae5c3ceaaedefe",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": "ac40a2f4b58d157a8778a738f6549a53e56b26f07397dea316a999b2a9919640",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": "8e935d64b7113c04ef8d990f291c0c413a97a58d983088e3179b0241e2ad86e4",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": "3a5e863f093f703d5dec4ed46200b0a3efc91b10f218a09823a030706510b6f7",
+    "Wan2.2-T2V-A14B-GGUF/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
   },
   "sizes": {
     "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": 11358,
@@ -1886,7 +1900,14 @@
     "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": 74838080,
     "TinyASR-GGUF/tinyasr-en-es-it-pt-int4.gguf": 46873248,
     "TinyASR-GGUF/tinyasr-uz-int4.gguf": 48763776,
-    "Supertonic-3-GGUF/supertonic3-f32.gguf": 398157664
+    "Supertonic-3-GGUF/supertonic3-f32.gguf": 398157664,
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": 28587571360,
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": 28587571360,
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf": 15414835168,
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": 28587571360,
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": 28587571360,
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": 15414835168,
+    "Wan2.2-T2V-A14B-GGUF/LICENSE": 11357
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",

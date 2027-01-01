@@ -164,6 +164,17 @@ def serve_and_offload(executable, root, env):
             error = json.load(refused)["error"]
             assert refused.code == 400 and error["message"] == "Wan2.1 numeric offload budgets are unavailable", error
         assert not list((root / "cache" / "runners").glob(f"serve-{port}-*-wan-f32-*.json"))
+        # A dual-transformer Wan model keeps an explicit budget even above its streamed memory estimate.
+        a14b = speech(port, "wan-a14b")
+        a14b.data = json.dumps({"model": "wan-a14b", "input": "hello", "offload": "18GB"}).encode()
+        try:
+            urllib.request.urlopen(a14b, timeout=15).close()
+        except urllib.error.HTTPError as rejected:
+            # The fixture can run, then returns its configured voice error.
+            error = json.load(rejected)["error"]
+            assert rejected.code == 400 and error["message"] == VOICE_ERROR, error
+        [written] = (root / "cache" / "runners").glob(f"serve-{port}-*-wan-a14b-f32-*.json")
+        assert json.loads(written.read_text())["models"][0]["options"]["offload"] == {"device_budget_mib": 17166}
 
 
 def serve_and_check(executable, root, env, status):
@@ -202,6 +213,7 @@ def test(executable, backend="cpu"):
             "flux3": ("flux-image-3", {}),
             "ltx": ("edge-ltx", {"max_vram_gb": 23.3, "dit_offload": True}),
             "wan": ("wan", {}),
+            "wan-a14b": ("wan", {}),
             "qwen-q8": ("qwen-image-21", {"offload": "auto"}),
             "qwen-turbo-f32": ("qwen-image-21", {"stream_denoise_blocks": True}),
             "klein-f32": ("flux2-klein", {"stream_text": True}),
@@ -210,6 +222,7 @@ def test(executable, backend="cpu"):
             "wan-metal": ("edge-wan", {"max_vram_gb": 0}),
             "speech": ("multimodal", {}),
         }
+        marker = "layout-version.txt"  # a pinned file: serve only loads a model whose files are here
         for model, (backend_name, options) in offload_runners.items():
             manifest(catalog, model, "speech", "/v1/audio/speech", ["tts"],
                      {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
@@ -218,6 +231,9 @@ def test(executable, backend="cpu"):
             backends = ["cpu", "cuda", "metal"] if model == "klein" else ["cpu", "cuda"]
             content["precisions"]["f32"].update(backends=backends, default_on=backends,
                                                 server_config={"backend": backend_name, "options": options})
+            if model == "wan-a14b":
+                content["precisions"]["f32"].update(memory_gb=12, files=[marker])
+                content["precisions"]["f32"]["server_config"]["assets"] = {"diffusion_low_noise": "second.gguf"}
             path.write_text(json.dumps(content))
         manifest(catalog, "qwen3-asr", "transcription", "/v1/audio/transcriptions", ["transcribe"],
                  {"audio": {"main": True, "types": ["wav"]}}, {}, ["json"])
@@ -230,7 +246,6 @@ def test(executable, backend="cpu"):
                  {"text": {"main": True, "types": ["txt"]}}, {}, ["wav"])
         big = catalog / "big.json"
         content = json.loads(big.read_text())
-        marker = "layout-version.txt"  # a pinned file: serve only loads a model whose files are here
         release = json.loads((Path(__file__).resolve().parents[2] / "tools" / "gguf-release.json").read_text())
         weights = root / "cache" / "models" / release["repository"] / release["revision"] / marker
         weights.parent.mkdir(parents=True)
