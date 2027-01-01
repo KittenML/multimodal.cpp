@@ -3,6 +3,7 @@
 // greedy and beam search, and the end-of-turn head. It runs on the host: its steps are small and one per token.
 #pragma once
 
+#include "context.h"
 #include "host.h"
 #include "model.h"
 
@@ -28,8 +29,12 @@ class Decoder {
   DecoderState start(int lang) const;
   // Greedy decoding of e's frames, continuing from `dec`; frame numbers start at frame0.
   std::vector<Token> greedy(const Encoded& e, int lang, DecoderState& dec, uint32_t frame0) const;
-  // Beam search of this width over a complete segment (greedy for beam 1).
-  std::vector<Token> search(const Encoded& e, int lang, int beam) const;
+  // Beam search of this width over a complete segment (greedy for beam 1). `context` biases the beam search.
+  std::vector<Token> search(const Encoded& e, int lang, int beam, const ContextGraph* context = nullptr) const;
+  // The context graph of a request in one language; empty when the text gives nothing to bias toward.
+  std::optional<ContextGraph> context(int lang, const ContextText& text) const {
+    return ContextGraph::make(w_.pieces, ids_[static_cast<size_t>(lang)], text);
+  }
   bool has_head() const { return head_dim_ > 0; }
   // P(the speaker has finished) after e, given its tokens.
   float head(const Encoded& e, const std::vector<Token>& tokens) const;
@@ -74,8 +79,8 @@ class Decoder {
   // the language's output rows for n hypotheses' joint vectors at once
   void logits(int lang, const std::vector<std::vector<float>>& h, size_t n, std::vector<std::vector<float>>& out) const;
   std::vector<Token> greedy_tdt(const Encoded& e, int lang, DecoderState& dec, uint32_t frame0) const;
-  std::vector<Token> beam_rnnt(const Encoded& e, int lang, int beam) const;
-  std::vector<Token> beam_tdt(const Encoded& e, int lang, int beam) const;
+  std::vector<Token> beam_rnnt(const Encoded& e, int lang, int beam, const ContextGraph* context) const;
+  std::vector<Token> beam_tdt(const Encoded& e, int lang, int beam, const ContextGraph* context) const;
 
   const Weights& w_;
   const int8_t* emb_q_ = nullptr;  // dim_ x vocab_: int8 codes with one scale per row, or f32

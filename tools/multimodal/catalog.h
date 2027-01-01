@@ -41,12 +41,23 @@ struct MemoryPeak {
   bool minimum_gb_linux_only = false;  // minimum_gb is reached where an allocation is refused, not on Windows or WSL
 };
 
+// A file that only some settings need ("extra_files": {file: {param: value}}, the value alone or a list of values). It is
+// not part of the model's download: `run` gets it for the first request with such a setting, and `pull` ahead of time,
+// with the setting or with --extras for all of them.
+struct Extra {
+  std::string file, param;
+  json value;
+  std::string precision;  // the tag whose own file it is; empty: every precision's
+  std::string setting() const;  // param=value, the first of a list
+};
+
 struct Precision {
   std::string tag;
   std::string runner;  // the model's runner unless this precision names its own
   bool stream = false;  // streamed output; the model's outputs.stream unless this precision overrides it
   std::vector<std::string> backends, default_on, files;
   std::vector<std::string> voices;  // when this runner's presets differ from the model's voice parameter
+  std::vector<Extra> extras;        // extra files in this precision's own format
   double memory_gb = 0;
   json server_config;
   std::string source, convert_command;
@@ -88,6 +99,7 @@ struct Model {
   std::vector<std::string> text_encoders;  // names a precision's text encoder can be swapped for
   std::vector<std::string> text_tags;  // directions that a speech model takes in its text: "[sad]", "<sigh>", "(((word)))"
   bool gated = false;
+  std::vector<Extra> extras;  // the ones that every precision shares; a precision can have its own
   json manifest;
 
   bool accepts_local_weights() const { return id == "whisper-turbo" || id == "kokoro"; }
@@ -105,6 +117,8 @@ struct Catalog {
   std::map<std::string, std::pair<std::string, std::string>, std::less<>> aliases_;  // model ID, precision or ""
 };
 
+// The extra files that these params need with this precision; every one of them when `params` is null.
+std::vector<Extra> extra_files(const Model&, const Precision&, const json& params);
 // Names the "[words]" and "<word>" in the text that a model with text_tags does not know; "" without one.
 std::string unknown_tags(const Model&, std::string_view text);
 std::string default_precision(const Model&, std::string_view backend);

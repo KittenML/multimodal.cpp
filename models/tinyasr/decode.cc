@@ -39,6 +39,7 @@ struct Hyp {
   float logp = 0;
   std::vector<Token> tokens{};
   bool pending = false;  // the last token is not yet in `dec`
+  uint16_t context = 0;  // where the context graph is after the tokens
 };
 
 bool same_text(const Hyp& a, const Hyp& b) {
@@ -69,6 +70,12 @@ void advance_pending(std::vector<Hyp>& list, Advance&& advance) {
     hy.pending = false;
   }
   if (!decs.empty()) advance(decs.data(), ids.data(), decs.size());
+}
+
+// The end of a segment: unfinished phrases give their bonus back.
+void finalize(std::vector<Hyp>& list, const ContextGraph* context) {
+  if (!context) return;
+  for (Hyp& h : list) h.logp += context->finalize(h.context);
 }
 
 std::vector<Token> best(const std::vector<Hyp>& list) {
@@ -498,7 +505,7 @@ std::vector<Token> Decoder::greedy_tdt(const Encoded& e, int lang, DecoderState&
 }
 
 // icefall's modified_beam_search: at most one token per frame; hypotheses with the same text are merged.
-std::vector<Token> Decoder::beam_rnnt(const Encoded& e, int lang, int beam) const {
+std::vector<Token> Decoder::beam_rnnt(const Encoded& e, int lang, int beam, const ContextGraph* context) const {
   struct Cand {
     float score;
     size_t hyp, at;
@@ -518,13 +525,18 @@ std::vector<Token> Decoder::beam_rnnt(const Encoded& e, int lang, int beam) cons
     for (size_t n = 0; n < hyps.size(); ++n) {
       const std::vector<float>& logit = out[n];
       const float lse = log_sum_exp(logit, maximum(logit));
-      for (size_t k = 0; k < logit.size(); ++k) keep_best(cand, static_cast<size_t>(beam), Cand{hyps[n].logp + logit[k] - lse, n, k, logit[k] - lse});
+      for (size_t k = 0; k < logit.size(); ++k) {
+        float score = hyps[n].logp + logit[k] - lse;
+        if (context && ids[k] != 0) score += context->step(hyps[n].context, ids[k]).second;
+        keep_best(cand, static_cast<size_t>(beam), Cand{score, n, k, logit[k] - lse});
+      }
     }
     std::vector<Hyp> next;
     for (const Cand& c : cand) {
       Hyp hy = hyps[c.hyp];
       hy.logp = c.score;
       if (const uint32_t id = ids[c.at]; id != 0) {
+        if (context) hy.context = context->step(hy.context, id).first;
         hy.tokens.push_back({id, static_cast<uint32_t>(i), c.logp});
         hy.pending = true;
       }
@@ -533,10 +545,11 @@ std::vector<Token> Decoder::beam_rnnt(const Encoded& e, int lang, int beam) cons
     advance_pending(next, step);
     hyps = std::move(next);
   }
+  finalize(hyps, context);
   return best(hyps);
 }
 
-std::vector<Token> Decoder::beam_tdt(const Encoded& e, int lang, int beam) const {
+std::vector<Token> Decoder::beam_tdt(const Encoded& e, int lang, int beam, const ContextGraph* context) const {
   struct Top {
     float score;
     size_t at;
@@ -585,7 +598,10 @@ std::vector<Token> Decoder::beam_tdt(const Encoded& e, int lang, int beam) const
         dur_.apply(h[j].data(), ld);
         log_softmax(ld);
         top.clear();
-        for (size_t k = 0; k < lt.size(); ++k) keep_best(top, std::min<size_t>(beam, lt.size()), Top{lt[k], k});
+        for (size_t k = 0; k < lt.size(); ++k) {
+          const float bonus = context && ids[k] != 0 ? context->step(hy.context, ids[k]).second : 0.f;
+          keep_best(top, std::min<size_t>(beam, lt.size()), Top{lt[k] + bonus, k});
+        }
         cand.clear();
         for (const Top& t : top) {
           for (int d = 0; d < static_cast<int>(ld.size()); ++d) {
@@ -597,6 +613,7 @@ std::vector<Token> Decoder::beam_tdt(const Encoded& e, int lang, int beam) const
           Hyp nh = hy;
           nh.logp = c.score;
           if (const uint32_t id = ids[c.at]; id != 0) {
+            if (context) nh.context = context->step(nh.context, id).first;
             nh.tokens.push_back({id, static_cast<uint32_t>(i), lt[c.at]});
             nh.pending = true;
           }
@@ -612,11 +629,12 @@ std::vector<Token> Decoder::beam_tdt(const Encoded& e, int lang, int beam) const
       merge(i + 1 >= e.t ? done : buckets[i + 1], std::move(hy));
     }
   }
+  finalize(done, context);
   return best(done);
 }
 
-std::vector<Token> Decoder::search(const Encoded& e, int lang, int beam) const {
-  if (beam > 1) return dur_.rows ? beam_tdt(e, lang, beam) : beam_rnnt(e, lang, beam);
+std::vector<Token> Decoder::search(const Encoded& e, int lang, int beam, const ContextGraph* context) const {
+  if (beam > 1) return dur_.rows ? beam_tdt(e, lang, beam, context) : beam_rnnt(e, lang, beam, context);
   DecoderState dec = start(lang);
   return greedy(e, lang, dec, 0);
 }
