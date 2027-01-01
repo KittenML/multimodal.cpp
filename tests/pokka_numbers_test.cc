@@ -94,6 +94,11 @@ int main() {
        "At nine A M or five P M in the eighties, on two point four G."},
       {"A 100m race, 500g of it, MI6 and AB12-CD34.",
        "A one hundred M race, five hundred grams of it, M I six and A B twelve-C D thirty-four."},
+      // a list written without spaces
+      {"a,b;c:d $3;$4 and 1,000,red.",
+       "a, b; c: d three dollars; four dollars and one thousand, red."},
+      {"[read](/r,a/) it",
+       "[read](/r,a/) it"},
       {"<5G> and 0123456789abcdef0123456789",
        "<5G> and 0123456789abcdef0123456789"},
   };

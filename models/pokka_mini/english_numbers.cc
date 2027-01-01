@@ -648,12 +648,23 @@ std::optional<Rewrite> rewrite(std::string_view text, std::size_t i, bool americ
 std::string normalize_english_numbers(std::string_view text, bool american, std::vector<TextSpan>* expansions) {
   std::string result;
   result.reserve(text.size());
+  // "a,b" and "$3;$4" are read like "a, b": the model drops words from a list written without spaces. Not in the IPA
+  // of [word](/IPA/).
+  bool ipa = false;
+  const auto space_list = [&](char next) {
+    if (!ipa && letter(next) && !result.empty() && std::string_view(",;:").find(result.back()) != std::string_view::npos)
+      result.push_back(' ');
+  };
   for (std::size_t i = 0; i < text.size();) {
+    if (text.substr(i).starts_with("](/")) ipa = true;
+    else if (text.substr(i).starts_with("/)")) ipa = false;
     if (auto changed = rewrite(text, i, american)) {
+      space_list(changed->words.front());
       if (expansions) expansions->push_back({result.size(), result.size() + changed->words.size()});
       result.append(changed->words);
       i = changed->finish;
     } else {
+      space_list(text[i]);
       result.push_back(text[i++]);
     }
   }
