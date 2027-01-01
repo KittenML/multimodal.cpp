@@ -1124,7 +1124,8 @@ class VcBackend final : public Backend {
         }
         if (ev.data_len) silence(r);
         r.samples += ev.samples;
-        if (r.going_on && r.next == 1) r.first_sound.append(reinterpret_cast<const char*>(ev.data), ev.data_len);
+        if (ev.data_len && r.going_on && r.next == 1)
+          r.first_sound.append(reinterpret_cast<const char*>(ev.data), ev.data_len);
         sound(r, std::string(reinterpret_cast<const char*>(ev.data), ev.data_len), ev.is_final != 0, ev.at_ns);
         break;
       }

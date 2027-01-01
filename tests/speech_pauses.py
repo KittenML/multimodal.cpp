@@ -13,10 +13,13 @@ import time
 RATE = 24000
 
 
-def post(port, text, status=200, **fields):
+def post(port, text, status=200, *, accept=None, **fields):
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     body = dict({"model": "stub-tts", "input": text, "response_format": "pcm", "seed": 7}, **fields)
-    client.request("POST", "/v1/audio/speech", json.dumps(body), {"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    if accept:
+        headers["Accept"] = accept
+    client.request("POST", "/v1/audio/speech", json.dumps(body), headers)
     response = client.getresponse()
     raw = response.read()
     assert response.status == status, raw[:500]
@@ -78,7 +81,8 @@ def main(server):
             assert len(post(port, "a" * 600, stream=False)) == half_a_minute
             assert len(post(port, "a" * 600, response_format="wav")) == 44 + half_a_minute
             long_text = "[pause:8s] Hello."
-            ndjson = post(port, long_text, sample_rate=RATE, channels=1, encoding="pcm_s16le", stream=True, settings={})
+            ndjson = post(port, long_text, accept="application/x-ndjson", sample_rate=RATE, channels=1,
+                          encoding="pcm_s16le", stream=True, settings={})
             lines = ndjson.splitlines()
             assert max(map(len, lines)) < 350_000, "large PCM must be sent in bounded NDJSON events"
             metadata, *events, final = map(json.loads, lines)
