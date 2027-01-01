@@ -13,9 +13,9 @@ It is [ACE-Music/Ace-Step1.5](https://huggingface.co/ACE-Music/Ace-Step1.5) (MIT
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Text to music | NVIDIA GPUs with 24 GB, an AMD Radeon RX 7900 XT and an x86-64 CPU on Linux; an Apple M6 Mac with 16 GB, on its GPU and CPU; an x86-64 CPU on Windows with 32 GB; an NVIDIA L4 on Windows |
+| Text to music | NVIDIA GPUs with 24 GB, an AMD Radeon RX 7900 XT and an x86-64 or ARM64 CPU on Linux; an Apple M6 Mac with 16 GB, on its GPU and CPU; an x86-64 CPU on Windows with 32 GB; an NVIDIA L4 on Windows; iPhone 17 Pro (`q8_0`) |
 
-The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), x86-64 Windows (CPU or NVIDIA) and Apple silicon Macs. The publisher's editing modes (cover, repaint,
+The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), ARM64 Linux (CPU), x86-64 Windows (CPU or NVIDIA), Apple silicon Macs and iPhone. The publisher's editing modes (cover, repaint,
 extend, track extraction), reference audio and LoRA are not supported yet.
 
 ## Run it
@@ -43,6 +43,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/music \
 
 The reply holds the WAV in `audio_b64`. `effective` lists the settings that were used, with the tempo, key, time
 signature, caption and audio codes the language model wrote.
+
+For an [iPhone connected by USB](../hardware/iphone.md), use `ace-step:q8_0` and add `--device iphone` to the run command.
 
 ## Settings
 

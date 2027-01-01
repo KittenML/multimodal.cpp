@@ -224,15 +224,11 @@ GAPS = {
     ("ios-arm64", "z-image-turbo", "bf16"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "f32"),  # CLI: runs on CPU only on linux-x86_64
 
-    ("ios-arm64", "ace-step-1.5", "f32"),  # a 9 GB transformer and a 7 GB planner do not fit a phone
+    ("ios-arm64", "ace-step-1.5", "f32"),  # devicectl could not copy the 9 GB transformer to the iPhone 17 Pro
     ("ios-arm64", "z-image-turbo", "f16"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q8_0"),  # CLI: runs on CPU only on linux-x86_64
     ("ios-arm64", "z-image-turbo", "q4_k"),  # CLI: runs on CPU only on linux-x86_64
 
-    ("linux-arm64-cpu", "ace-step-1.5", "f32"),  # NOT RUN: not built or run there (#1215)
-    ("linux-arm64-cpu", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
-    ("linux-arm64-cpu", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
-    ("linux-arm64-cpu", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
 
     ("macos-arm64-cpu", "ace-step-1.5", "f32"),  # the runner stops on a 16 GB Mac; no larger one has run it (#1215)
@@ -244,9 +240,8 @@ GAPS = {
     ("android-arm64", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
     ("android-arm64", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
 
-    ("ios-arm64", "ace-step-1.5", "bf16"),  # NOT RUN: not built or run there (#1215)
-    ("ios-arm64", "ace-step-1.5", "f16"),  # NOT RUN: not built or run there (#1215)
-    ("ios-arm64", "ace-step-1.5", "q8_0"),  # NOT RUN: not built or run there (#1215)
+    ("ios-arm64", "ace-step-1.5", "bf16"),  # iPhone 17 Pro runner: ACE-Step does not fit in the device memory
+    ("ios-arm64", "ace-step-1.5", "f16"),  # iPhone 17 Pro runner: ACE-Step does not fit in the device memory
 }
 
 
