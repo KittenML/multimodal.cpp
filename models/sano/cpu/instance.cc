@@ -1,4 +1,4 @@
-// models/sano/cpu/instance.cc: the "sano" plugin's CPU backend: SanoTTS amy (piperlite) on x86-64
+// models/sano/cpu/instance.cc: the "sano" plugin's CPU backend: SanoTTS PiperLite on x86-64
 // AVX2+FMA or AArch64 NEON (lanes.json backend "cpu-sano"), served through the Multimodal.cpp C ABI
 // (multimodal.h). GPL distribution only (MM_GPL=ON): the eSpeak-ng front end is loaded in-process with dlopen.
 //
@@ -9,6 +9,7 @@
 // desc.pack: a directory with amy-f32.gguf and config.json (ampixa/sanoTTS @ 4a8194aa gguf/amy/).
 // desc.options_json (all optional except the eSpeak paths when they are not in the pack):
 //   "gguf", "config"                  default <pack>/amy-f32.gguf, <pack>/config.json
+//   "raw_manifest", "raw_package", "raw_weights", "raw_phonemes" select a pinned publisher FP16 pack.
 //   "espeak_library", "espeak_data"   default <pack>/libespeak-ng.so, <pack>/espeak-ng-data
 //                                     ("espeak_data" may also be a .tar holding espeak-ng-data/, extracted once next to it)
 //   "threads": 0                      scheduler workers (0 = CPUs in the process affinity mask)
@@ -414,8 +415,18 @@ Status load_cpu(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
   if (!::sano::safe_pack_id(voice) || !::sano::safe_pack_id(language))
     return Status::Error(MM_ERR_INVALID_ARGUMENT, "invalid sano voice or language", "options_json");
   ::sano::Options o;
-  o.model = in_pack("gguf", (voice + "-f32.gguf").c_str());
-  o.config = in_pack("config", "config.json");
+  o.raw_voice.manifest = opt.string_or("raw_manifest", "");
+  if (o.raw_voice.manifest.empty()) {
+    o.model = in_pack("gguf", (voice + "-f32.gguf").c_str());
+    o.config = in_pack("config", "config.json");
+  } else {
+    o.raw_voice.package = opt.string_or("raw_package", "");
+    o.raw_voice.voice = voice;
+    o.model = opt.string_or("raw_weights", "");
+    o.config = opt.string_or("raw_phonemes", "");
+    if (o.raw_voice.package.empty() || o.model.empty() || o.config.empty())
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "sano raw packs need raw_package, raw_weights and raw_phonemes", "pack");
+  }
 #if defined(__APPLE__)
   o.espeak_lib = in_pack("espeak_library", "libespeak-ng.dylib");
 #elif defined(_WIN32)
@@ -467,7 +478,8 @@ Status load_cpu(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
   } catch (const std::exception& e) {
     return Status::Error(MM_ERR_INTERNAL, std::string("sano load: ") + e.what(), "pack");
   }
-  const auto* revision = voice == "amy" ? kRevision : (ctx.desc && ctx.desc->revision ? ctx.desc->revision : "");
+  const auto* gguf_revision = voice == "amy" ? kRevision : (ctx.desc && ctx.desc->revision ? ctx.desc->revision : "");
+  const auto revision = o.raw_voice.manifest.empty() ? gguf_revision : opt.string_or("publisher_revision", "");
   *out = std::make_unique<SanoCpu>(ctx.sink, std::move(engine), o.default_chunk, max_inflight, backend, voice, language, revision);
   return Status::Ok();
 }

@@ -37,6 +37,7 @@ namespace sano {
 
 struct Options {  // engine + standalone-server options
     std::string model, config, espeak_lib, espeak_data, host = "127.0.0.1";
+    RawVoicePack raw_voice;
     int port = 8130;
     int threads = 0;
     int max_active = 4;
@@ -67,7 +68,7 @@ struct Result {
 class Engine {
 public:
     explicit Engine(const Options & o)
-        : opt_(o), model_(o.model, o.config),
+        : opt_(o), model_(o.model, o.config, o.raw_voice),
           frontend_(o.espeak_lib, o.espeak_data, model_.config().espeak_voice, model_.config().phoneme_id_map,
                     model_.config().max_tokens),
           sched_(threads_from(o), o.max_active, o.pin) {}

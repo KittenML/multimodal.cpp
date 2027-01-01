@@ -9,8 +9,10 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #if defined(__unix__) || defined(__APPLE__)
 #if defined(__unix__) || defined(__APPLE__)
@@ -76,13 +78,39 @@ struct FileView {
     const uint8_t * data() const { return p; }
 };
 
+uint64_t checked_integer(const json::Value & value, uint64_t max, const std::string & field) {
+    if (value.kind != json::Value::Number || !std::isfinite(value.num) || value.num < 0 ||
+        value.num > double(max) || std::floor(value.num) != value.num)
+        throw std::runtime_error("invalid PiperLite " + field);
+    return uint64_t(value.num);
+}
+
+float from_half(uint16_t bits) {
+    const int exponent = (bits >> 10) & 31;
+    const int fraction = bits & 1023;
+    if (exponent == 31) throw std::runtime_error("nonfinite PiperLite FP16 tensor");
+    const auto value = exponent ? std::ldexp(float(1024 + fraction), exponent - 25) : std::ldexp(float(fraction), -24);
+    return bits & 0x8000 ? -value : value;
+}
+
 struct Gguf {
     FileView data;
-    struct T { std::vector<uint64_t> dims; uint32_t type; uint64_t offset; };
+    struct T {
+        std::vector<uint64_t> dims;
+        uint32_t type = 0;
+        uint64_t offset = 0;
+        size_t raw_count = 0;
+        std::vector<float> widened;
+    };
     std::unordered_map<std::string, T> tensors;
     size_t data_start = 0;
+    bool raw = false;
 
-    explicit Gguf(const std::string & path) : data(path) {
+    Gguf(const std::string & path, const json::Value & manifest) : data(path), raw(manifest.kind != json::Value::Null) {
+        if (raw) {
+            read_raw(manifest);
+            return;
+        }
         size_t o = 0;
         auto need = [&](size_t n) { if (o + n > data.size()) throw std::runtime_error("truncated GGUF"); };
         auto u32 = [&] { need(4); uint32_t v; std::memcpy(&v, &data[o], 4); o += 4; return v; };
@@ -117,9 +145,66 @@ struct Gguf {
         }
         data_start = (o + alignment - 1) / alignment * alignment;
     }
+
+    void read_raw(const json::Value & manifest) {
+        if (checked_integer(manifest.at("weights_size_bytes"), data.size(), "weights size") != data.size())
+            throw std::runtime_error("PiperLite weights do not match the manifest size");
+        std::vector<std::pair<size_t, size_t>> extents;
+        const auto & components = manifest.at("components");
+        for (const std::string component : {"duration", "acoustic", "decoder"}) {
+            const auto & entries = components.at(component).at("tensors");
+            if (entries.kind != json::Value::Array || entries.arr.empty())
+                throw std::runtime_error("missing raw PiperLite " + component + " tensors");
+            for (const auto & entry : entries.arr) {
+                const auto & name = entry.at("name").str;
+                const auto & shape = entry.at("shape");
+                if (name.empty() || entry.at("dtype").str != "float16" || shape.kind != json::Value::Array ||
+                    shape.arr.empty() || shape.arr.size() > 4)
+                    throw std::runtime_error("invalid raw PiperLite tensor: " + name);
+                const auto offset = checked_integer(entry.at("offset_bytes"), data.size(), name + " offset");
+                const auto count_limit = (data.size() - offset) / 2;
+                T tensor;
+                size_t count = 1;
+                for (auto it = shape.arr.rbegin(); it != shape.arr.rend(); ++it) {
+                    const auto dim = checked_integer(*it, count_limit, name + " dimension");
+                    if (dim == 0 || count > count_limit / dim)
+                        throw std::runtime_error("raw PiperLite tensor out of range: " + name);
+                    count *= dim;
+                    tensor.dims.push_back(dim);
+                }
+                const auto bytes = count * 2;
+                if (checked_integer(entry.at("nbytes"), data.size(), name + " size") != bytes)
+                    throw std::runtime_error("raw PiperLite tensor size mismatch: " + name);
+                extents.emplace_back(offset, offset + bytes);
+                tensor.offset = offset;
+                tensor.raw_count = count;
+                if (!tensors.emplace(component + "." + name, std::move(tensor)).second)
+                    throw std::runtime_error("duplicate raw PiperLite tensor: " + name);
+            }
+        }
+        std::sort(extents.begin(), extents.end());
+        for (size_t i = 1; i < extents.size(); ++i) {
+            if (extents[i].first < extents[i - 1].second)
+                throw std::runtime_error("overlapping raw PiperLite tensors");
+        }
+        for (auto & entry : tensors) {
+            auto & tensor = entry.second;
+            tensor.widened.resize(tensor.raw_count);
+            for (size_t i = 0; i < tensor.raw_count; ++i) {
+                const auto * src = data.data() + tensor.offset + 2 * i;
+                tensor.widened[i] = from_half(uint16_t(src[0]) | (uint16_t(src[1]) << 8));
+            }
+        }
+    }
+
     const float * f32(const std::string & name, size_t expect_elems) const {
         auto it = tensors.find(name);
         if (it == tensors.end()) throw std::runtime_error("missing tensor " + name);
+        if (raw) {
+            const auto & values = it->second.widened;
+            if (expect_elems && values.size() != expect_elems) throw std::runtime_error("unexpected size for " + name);
+            return values.data();
+        }
         if (it->second.type != 0) throw std::runtime_error("tensor is not F32: " + name);
         size_t n = 1;
         for (auto d : it->second.dims) n *= d;
@@ -133,7 +218,7 @@ struct Gguf {
     // are never both fully resident: peak RSS during load ~ one copy of the weights, not two.
     void drop(const float * p, size_t elems) const {
 #if defined(__unix__) || defined(__APPLE__)
-        if (!data.map) return;
+        if (raw || !data.map) return;
         const uintptr_t page = 4096, a = (reinterpret_cast<uintptr_t>(p) + page - 1) & ~(page - 1),
                         b = (reinterpret_cast<uintptr_t>(p + elems)) & ~(page - 1);
         if (b > a) ::madvise(reinterpret_cast<void *>(a), b - a, MADV_DONTNEED);
@@ -157,6 +242,90 @@ std::string read_file(const std::string & path) {
 }
 
 int64_t i64(const json::Value & v, const char * k) { return int64_t(v.at(k).num); }
+
+json::Value raw_config(const json::Value & manifest, const std::string & phonemes_path, const RawVoicePack & raw) {
+    if (manifest.at("format").str != "roota.raw-fp16.v1" || manifest.at("package_name").str != raw.package ||
+        manifest.at("sample_rate").num != 22050 || manifest.at("hop_length").num != 256)
+        throw std::runtime_error("raw PiperLite package identity, version or audio format does not match");
+    const auto & components = manifest.at("components");
+    const auto & duration = components.at("duration").at("config");
+    const auto & acoustic = components.at("acoustic").at("config");
+    const auto & decoder = components.at("decoder").at("config");
+    if (duration.at("architecture").str != "duration_conv" || acoustic.at("architecture").str != "token_context" ||
+        decoder.at("variant").str != "piperlite" || decoder.at("activation").str != "leaky_relu" ||
+        decoder.at("res_layers").num != 1)
+        throw std::runtime_error("unsupported raw PiperLite graph");
+    const auto enabled = [](const json::Value & config, const char * name) {
+        const auto * value = config.find(name);
+        return value && (value->num != 0 || value->b || !value->arr.empty() || !value->obj.empty() || !value->str.empty());
+    };
+    if (enabled(acoustic, "output_adapter") || enabled(acoustic, "base_config") || enabled(decoder, "stage_affine") ||
+        enabled(decoder, "factorized_pre_rank") || enabled(decoder, "stage_projection_bottlenecks") ||
+        enabled(decoder, "piper_res_factor_rank_ratio") || enabled(decoder, "pre_tanh_repair_channels") ||
+        enabled(decoder, "post_filter_channels") || enabled(duration, "pause_preserve_scale") ||
+        enabled(duration, "long_preserve_scale"))
+        throw std::runtime_error("unsupported raw PiperLite graph options");
+
+    if (const auto * target = duration.find("target_duration_scale"); target && target->num != 1)
+        throw std::runtime_error("unsupported raw PiperLite duration target scale");
+
+    const auto phonemes = json::parse(read_file(phonemes_path));
+    const auto * type = phonemes.find("phoneme_type");
+    const auto & espeak = phonemes.at("espeak").at("voice");
+    if ((type && type->str != "espeak") || espeak.str.empty() || phonemes.at("audio").at("sample_rate").num != 22050)
+        throw std::runtime_error("unsupported raw PiperLite phoneme configuration");
+    if (enabled(phonemes, "phoneme_map"))
+        throw std::runtime_error("raw PiperLite phoneme substitutions are unsupported");
+    json::Value config;
+    config.kind = json::Value::Object;
+    config.obj["graph"].kind = json::Value::String;
+    config.obj["graph"].str = "piperlite";
+    config.obj["voice"].kind = json::Value::String;
+    config.obj["voice"].str = raw.voice;
+    config.obj["language"] = manifest.at("language");
+    config.obj["sample_rate"] = manifest.at("sample_rate");
+    config.obj["espeak_voice"] = espeak;
+    const auto & scale = manifest.at("inference").at("duration_length_scale");
+    if (scale.kind != json::Value::Number || !std::isfinite(scale.num) || scale.num <= 0 || scale.num > 10)
+        throw std::runtime_error("invalid raw PiperLite duration scale");
+    config.obj["duration_length_scale"] = scale;
+    auto shape = [](const json::Value & source, std::initializer_list<const char *> keys, bool has_kernel) {
+        json::Value result;
+        result.kind = json::Value::Object;
+        for (const char * key : keys) {
+            const auto & n = source.at(key);
+            if (checked_integer(n, 65535, key) == 0 && std::string_view(key) != "token_depth")
+                throw std::runtime_error(std::string("empty raw PiperLite dimension: ") + key);
+            result.obj[key] = n;
+        }
+        if (has_kernel) {
+            const auto & kernel = source.at("kernel_size");
+            if (checked_integer(kernel, 65535, "kernel_size") % 2 == 0)
+                throw std::runtime_error("raw PiperLite convolution needs an odd kernel");
+            result.obj["kernel"] = kernel;
+        }
+        return result;
+    };
+    config.obj["duration"] = shape(duration, {"vocab_size", "hidden", "depth", "max_tokens", "max_duration"}, true);
+    config.obj["acoustic"] = shape(acoustic, {"vocab_size", "hidden", "depth", "token_depth", "out_channels"}, true);
+    config.obj["decoder"] = decoder;
+    const auto & channels = decoder.at("channels");
+    if (channels.kind != json::Value::Array || channels.arr.size() != 4 ||
+        std::any_of(channels.arr.begin(), channels.arr.end(), [](const json::Value & n) { return checked_integer(n, 65535, "channels") == 0; }))
+        throw std::runtime_error("invalid raw PiperLite decoder channels");
+
+    const auto & ids = phonemes.at("phoneme_id_map");
+    if (ids.kind != json::Value::Object || ids.obj.empty()) throw std::runtime_error("empty raw PiperLite vocabulary");
+    auto & map = config.obj["phoneme_id_map"];
+    map.kind = json::Value::Object;
+    for (const auto & [symbol, values] : ids.obj) {
+        if (values.kind != json::Value::Array || values.arr.size() != 1)
+            throw std::runtime_error("raw PiperLite phonemes need one ID per symbol");
+        checked_integer(values.arr.front(), 65535, "phoneme ID");
+        map.obj[symbol] = values.arr.front();
+    }
+    return config;
+}
 
 // torch.linspace(0, 1, n) with exact CPU-kernel float semantics (audio.cpp graph_common.h).
 void linspace01(float * dst, int64_t n) {
@@ -249,8 +418,10 @@ size_t frame_storage_size(const Config & c, int frames) {
 
 }  // namespace
 
-Model::Model(const std::string & gguf_path, const std::string & config_path) {
-    const json::Value root = json::parse(read_file(config_path));
+Model::Model(const std::string & weights_path, const std::string & config_path, const RawVoicePack & raw) {
+    const bool is_raw = !raw.manifest.empty();
+    const json::Value manifest = is_raw ? json::parse(read_file(raw.manifest)) : json::Value{};
+    const json::Value root = is_raw ? raw_config(manifest, config_path, raw) : json::parse(read_file(config_path));
     if (root.at("graph").str != "piperlite") throw std::runtime_error("only the piperlite graph is supported");
     cfg_.voice = root.at("voice").str;
     cfg_.language = root.at("language").str;
@@ -290,7 +461,7 @@ Model::Model(const std::string & gguf_path, const std::string & config_path) {
     for (const auto & [sym, id] : root.at("phoneme_id_map").obj) cfg_.phoneme_id_map.emplace(sym, int32_t(id.num));
 
     const auto tl0 = std::chrono::steady_clock::now();
-    const Gguf g(gguf_path);
+    const Gguf g(weights_path, manifest);
     const auto tl1 = std::chrono::steady_clock::now();
     load_ms_[0] = std::chrono::duration<double, std::milli>(tl1 - tl0).count();
     const int H = int(cfg_.ac_hidden);

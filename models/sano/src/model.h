@@ -60,9 +60,13 @@ struct Weights {
 // Render [t0, t1) of the waveform, with total utterance length and decoder input including the required halo.
 void render_audio(const Weights & w, const k::Act & in, int total, int t0, int t1, float * audio);
 
+struct RawVoicePack {
+    std::string manifest, package, voice;
+};
+
 class Model {
 public:
-    Model(const std::string & gguf_path, const std::string & config_path);
+    Model(const std::string & weights_path, const std::string & config_path, const RawVoicePack & raw = {});
     const Config & config() const { return cfg_; }
     const Weights & weights() const { return w_; }
     // Writes the pre-packed weight file (GGUF v3 with packed ConvW blocks, see model.cpp load_packed); loading it
