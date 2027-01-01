@@ -3,14 +3,34 @@
   "revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
   "file_sources": {
     "SanoTTS-GGUF/voices/hfc/config.json": {
+      "path": "gguf/hfc/config.json",
       "repository": "ampixa/sanoTTS",
-      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577",
-      "path": "gguf/hfc/config.json"
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
     },
     "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": {
+      "path": "gguf/hfc/hfc-f32.gguf",
       "repository": "ampixa/sanoTTS",
-      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577",
-      "path": "gguf/hfc/hfc-f32.gguf"
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/id/config.json": {
+      "path": "gguf/id/config.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/id/id-f32.gguf": {
+      "path": "gguf/id/id-f32.gguf",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/vi/config.json": {
+      "path": "gguf/vi/config.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/vi/vi-f32.gguf": {
+      "path": "gguf/vi/vi-f32.gguf",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
     }
   },
   "file_revisions": {
@@ -861,6 +881,10 @@
     "SanoTTS-GGUF/espeak/espeak-ng-data.tar": "bfad014ac433e29684cb581a028850b45558f208d32779eae1abb7590ebefebd",
     "SanoTTS-GGUF/voices/hfc/config.json": "efe89a538552742252b1a94e404d30bcebe907829669298b5783ca3b874a745f",
     "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": "0cfdf86140c83822bf5d5c1aecffa1081bb98c6b0b6c15ab3493426d50315629",
+    "SanoTTS-GGUF/voices/id/config.json": "e93d194707cd96a810c455d18ac78398457cc6452c897dcdeb5f7592cb4e248b",
+    "SanoTTS-GGUF/voices/id/id-f32.gguf": "6eb7c447e31e337987a05c71c00e5d9dfd06368f8cc012fbe9b0cacbb1b77488",
+    "SanoTTS-GGUF/voices/vi/config.json": "d72b29f8c5dad7e442ba7fdf40232d6fd7cab0a9afd306e6d8ab2894ca0722f0",
+    "SanoTTS-GGUF/voices/vi/vi-f32.gguf": "a0bb03936b3f1be81e412e24d620cf273f9999264c89ecdb8fffc6b9f6200a58",
     "VieNeu-TTS-v3-Turbo-GGUF/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/NOTICE.md": "12ab8ec6f2fff00d9a682f6a55117e6b6a43ebd3eb172074fd6c35464442f5ff",
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/manifest.json": "c06a64302fb624a3fc2cbeb5ed017ec7061e65d18238595bedba4b1bc95b8300",
@@ -1554,6 +1578,10 @@
     "SanoTTS-GGUF/espeak/espeak-ng-data.tar": 18698240,
     "SanoTTS-GGUF/voices/hfc/config.json": 2722,
     "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": 7358208,
+    "SanoTTS-GGUF/voices/id/config.json": 2749,
+    "SanoTTS-GGUF/voices/id/id-f32.gguf": 6269312,
+    "SanoTTS-GGUF/voices/vi/config.json": 2661,
+    "SanoTTS-GGUF/voices/vi/vi-f32.gguf": 6282752,
     "VieNeu-TTS-v3-Turbo-GGUF/LICENSE": 11357,
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/NOTICE.md": 616,
     "VieNeu-TTS-v3-Turbo-GGUF/cpu/manifest.json": 984,
