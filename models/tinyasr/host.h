@@ -27,8 +27,11 @@
 #include <arm_neon.h>
 #define TA_NEON 1
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
 #include <sys/sysctl.h>
 #define TA_SME 1
+#endif
 #endif
 #endif
 
@@ -1281,7 +1284,7 @@ inline void QMat::mm(const float* const* x, int n, float* const* y) const {
   }
 }
 #ifdef TA_SME
-// ------------------------------------------------------------------- int4 weights on SME (Apple M4, A18 and later)
+// --------------------------------------------------------------------- int4 weights on SME (macOS, M4 and later)
 // SMOPA adds a 16 x 16 tile of int32 in one instruction: element (r, o) gets the dot product of row r's 4 codes and
 // output o's 4 codes. QMat's layout already holds each output's weights 8 in a run, so a lane of 4 bytes is 4 columns of
 // one output, and UZP of two panels' vectors lines up 16 outputs for one column quad. Four tiles take 32 rows x 32
