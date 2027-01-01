@@ -1,14 +1,18 @@
-# Whisper large-v3-turbo speech-to-text
+# Whisper speech-to-text
 
-Whisper large-v3-turbo writes down what is said in a recording.
+Whisper writes down what is said in a recording.
 
 ## Models
 
 | Model | Precisions |
 | --- | --- |
 | `whisper-large-v3-turbo` | `f16` (default), `f32`, `bf16`, `q8_0`, `q4_k` |
+| `whisper-large-v3` | `f16` (default), `f32`, `bf16`, `q8_0`, `q4_k` |
+| `whisper-small` | `f16` (default), `f32`, `bf16`, `q8_0`, `q4_k` |
+| `whisper-base` | `f16` (default), `f32`, `bf16`, `q8_0`, `q4_k` |
 
-It also answers to `whisper-1`, the name OpenAI clients send.
+- Turbo also answers to `whisper-1`, the name OpenAI clients send. The examples below use Turbo; the other names work the same way.
+- Base and small are quicker and use less memory, with more mistakes. Large-v3 is the slowest.
 
 ## Run it
 
@@ -89,7 +93,7 @@ multimodal run whisper-turbo:f16 speech.wav --set weights=my-turbo.gguf
 
 ### Languages
 
-Set a language hint, such as `en` for English.
+Set a language hint, such as `en` for English. `yue` (Cantonese) works with `whisper-large-v3-turbo` and `whisper-large-v3`; base and small do not have it.
 
 CLI:
 
@@ -205,7 +209,7 @@ Your own program sends sound over the [live transcription](../server.md#websocke
 
 ### Translation
 
-Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language, so the web page does not offer translation.
+Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language, so the web page does not offer translation with it. `whisper-base`, `whisper-small` and `whisper-large-v3` translate to English.
 
 CLI:
 
@@ -270,6 +274,14 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 See `multimodal show whisper-large-v3-turbo` for other memory figures.
 
+| `f16` model | NVIDIA device memory | CPU memory |
+| --- | --- | --- |
+| `whisper-base` | 0.8 GB | 0.3 GB |
+| `whisper-small` | 1.3 GB | 0.8 GB |
+| `whisper-large-v3` | 4.8 GB | 4.1 GB |
+
+An iPhone 17 Pro runs these in every precision except `whisper-large-v3:f32`, which is larger than the memory an app may use.
+
 ## Whisper notes
 
 ### Flash attention
@@ -294,6 +306,6 @@ On a Ryzen 9 7950X, a 5-second recording takes 3.9 seconds instead of 6.2. Other
 
 ### Larger beam size
 
-A request with a larger `beam_size` than any before is refused when there is no room for the larger cache (70 MiB at the default beam size of 5). This is because whisper.cpp cannot recover if growing it fails.
+A request with a larger `beam_size` than any before is refused when there is no room for the larger cache (at the default beam size of 5: 70 MiB for Turbo, 560 MiB for large-v3). This is because whisper.cpp cannot recover if growing it fails.
 
-[Build from source](../build.md) · [iPhone setup](../hardware/iphone.md)
+[Build from source](../build.md) · [Licences](../licences.md) · [iPhone setup](../hardware/iphone.md)

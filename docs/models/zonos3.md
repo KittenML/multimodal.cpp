@@ -99,6 +99,6 @@ Support is partial.
 - No text normalization, cloning from the raw recording (`reference` speaker mode), speech editing, accents, pause markers or steering.
 - A text of more than 300 characters is read in parts, cut at sentence ends where there are any. A part can still stop early, so check the audio of a long text.
 - Only English has been checked.
-- Windows has not been run, and NVIDIA GPUs are not offered there yet. Android and iPhone have only run `q4_0`.
+- NVIDIA GPUs on Windows are not offered yet.
 
 [Build from source](../build.md#development-builds).

@@ -1,4 +1,4 @@
-// The Upscale screen: pictures and videos in, larger ones out. It shares the queue, the grid and the preview of Images.
+// Upscaling, on Images and on Video: pictures and videos in, larger ones out. It shares their queue, grid and preview.
 import {t} from "./i18n.js";
 import {$, S, TONES, api, base64, curlJson, drawBox, esc, fields, icon, keyOf, letters, params, placed, quote, sentDevice} from "./app.js";
 import {add, see} from "./pictures.js";
@@ -42,7 +42,7 @@ export function upscaleAll() {
   for (const {name, blob, film} of files) {
     const own = {...set};
     if (!film) delete own.fps; // the engine refuses a frame rate for a picture
-    add({kind: "upscale", text: name, film, silent: false, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, own, false),
+    add({kind: "upscale", screen: S.media, text: name, film, silent: false, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, own, false),
       values: {...S.values[m.id]}, refs: {image: [{name, blob, film}]}, format: film ? "mp4" : fileType(m, name)});
   }
 }
@@ -57,8 +57,8 @@ export async function upscaleRequest(take, m, signal) {
 // The request of a result, for a terminal or a program.
 export function upscaleCommand(take, m, view) {
   if (view !== "Command") return curlJson(route(take), body(take, m, "..."));
-  const {device, offload} = sentDevice(take), {name} = take.refs.image[0];
+  const {device, offload, threads} = sentDevice(take), {name} = take.refs.image[0];
   const options = Object.entries(take.set).map(([key, v]) => m.params[key]?.flag ? `${m.params[key].flag} ${quote(String(v))}` : `--set ${key}=${quote(String(v))}`);
-  return ["multimodal run", take.key, quote(name), ...options, ...device ? [`--device ${device}`] : [], ...offload ? [`--offload ${offload}`] : [],
+  return ["multimodal run", take.key, quote(name), ...options, ...device ? [`--device ${device}`] : [], ...offload ? [`--offload ${offload}`] : [], ...threads ? [`--threads ${threads}`] : [],
     "-o", quote(`${name.replace(/\.[^.]*$/, "")}_out.${take.format}`)].join(" ");
 }
