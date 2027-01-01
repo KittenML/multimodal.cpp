@@ -246,13 +246,15 @@
     "ZONOS3-Mini-GGUF/zonos3-mini-q4_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
     "ZONOS3-Mini-GGUF/zonos3-mini-q8_0.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
     "ZONOS3-Mini-GGUF/zonos3-speaker.gguf": "82f940a0ac16f25c7d4b9b00436ecde56bdb0cbf",
-    "Wan2.2-T2V-A14B-GGUF/LICENSE": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9",
-    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf": "5077ea5f39e034f76c8402ea97300ff4c9e95ac9"
+    "Wan2.2-T2V-A14B-GGUF/LICENSE": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q4_k.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q4_k.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf": "699e1d93418d974a91c56689eba568d02972bd41",
+    "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": "699e1d93418d974a91c56689eba568d02972bd41"
   },
   "sha256": {
     "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": "298b367af4687b3067a7b47e8ff9c61ffe0839aa58a451a3b060f55866ca0594",
