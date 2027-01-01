@@ -19,10 +19,10 @@ It is [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD-3-Claus
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Pictures | NVIDIA and AMD GPUs on x86-64 Linux, x86-64 Linux and Windows CPUs, ARM64 Linux CPUs, an Apple M6 Mac, a Galaxy S25 (CPU) |
+| Pictures | NVIDIA and AMD GPUs on x86-64 Linux, an NVIDIA GPU on Windows, x86-64 Linux and Windows CPUs, ARM64 Linux CPUs, an Apple M6 Mac, an iPhone 17 Pro (GPU), a Galaxy S25 (CPU) |
 | Videos | x86-64 Linux and Windows CPUs, a Galaxy S25 (CPU) |
 
-The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), ARM64 Linux, Windows (CPU), Apple silicon macOS and Android (CPU).
+The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), ARM64 Linux, Windows (CPU or NVIDIA), Apple silicon macOS, Android (CPU) and the [iPhone app](../hardware/iphone.md).
 
 ## Run it
 

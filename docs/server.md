@@ -128,6 +128,13 @@ To use less graphics memory, add `"offload":"8GB"` to an image or video request:
 - `offload` in `GET /v1/models` is a size that helps, for the models that have one.
 - A request cannot use more than the server's own [`--offload`](cli.md) and `--max-memory`.
 
+To set the number of CPU threads, add `"threads":8` to a request:
+
+- It is what `--threads` sets on the command line, for the model of this request.
+- A change loads the model again once it is idle. Requests without the field keep the server's own count.
+- On the page, **Settings** has **Processor threads** for what you start in that browser.
+- It is accepted only on a server that is not open to the network.
+
 With `CUDA_VISIBLE_DEVICES` set, only the NVIDIA cards that it lists are offered. Radeon cards are not offered by name while it, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `GPU_DEVICE_ORDINAL` is set.
 
 ## Health and models
@@ -176,6 +183,7 @@ Each entry of `GET /v1/models/loaded` has:
 | `ram_gb` | The main memory its process uses now. Left out while unknown, such as during a load. |
 | `state` | `loading`, `idle`, `busy`, `unloading` or `exited` |
 | `offload` | Given if a request set it |
+| `threads` | Given if a request set it |
 | `expires_in` | Seconds left, when idle |
 
 `POST /v1/models/unload` takes `{"model":"kokoro"}` or `{"model":"kokoro:f32"}`.
@@ -200,6 +208,7 @@ Each entry of `GET /v1/models/loaded` has:
 | `offload` | A size that helps, for the models that have one (see [less graphics memory](#choose-the-hardware)) |
 | `text_encoder` | The text encoder that an image model loads when a request names none |
 | `text_encoders` | The sizes below for each text encoder it can load, with `pulled` |
+| `extras` | For a model with files that only some settings need: one entry each, with `param`, `value` (one, or a list of them) and `missing_bytes` (0 once downloaded). A precision has its own `extras` for files in its own format |
 | `precisions` | One entry for each precision, below |
 
 Each entry in `precisions` has:
@@ -230,6 +239,8 @@ Each entry in `precisions` has:
 
 ### System
 
+`GET /v1/models/{id}/threads` answers `{"max":16,"default":8}`: the most a request can name, and what the model takes without it. It follows the same access rule.
+
 `GET /v1/system` describes the computer in GB, so that a client can tell what fits. What cannot be read is left out. The route follows the access rule of the [download routes](#download-and-delete-models).
 
 | Field | Meaning |
@@ -243,6 +254,8 @@ Each entry in `precisions` has:
 | `max_memory_gb` | What loaded models may take together (`--max-memory`). One that needs more runs alone. |
 | `memory_gb` | There for graphics cards with their own memory, and for the GPU of a Mac, which can use that much of the main memory |
 | `offload` | There when the server was started with `--offload` |
+| `max_threads` | The most CPU threads a request can name in `threads` |
+| `threads` | There when the server was started with `--threads` |
 | `cloud` | The address set in `MULTIMODAL_CLOUD_URL` |
 | `waitlist` | The address that the page's [Cloud invite form](ui.md#kittenml-cloud) sends to. `MULTIMODAL_CLOUD_WAITLIST=0` turns the form off. |
 
@@ -273,7 +286,7 @@ curl -fsS -X DELETE http://127.0.0.1:8000/v1/models/kokoro:f32
 
 | Route | What it does |
 | --- | --- |
-| `POST /v1/models/pull` | Starts a download, or joins one that is already running, and answers at once |
+| `POST /v1/models/pull` | Starts a download, or joins one that is already running, and answers at once. With `"extras": {"language": "de"}`, also the files that these settings need; with `"extras": true`, all of them |
 | `POST /v1/models/pull/cancel` | With the same body, stops one and keeps the part already downloaded, so the next pull resumes |
 | `GET /v1/events` | Streams changes as server-sent events |
 | `DELETE /v1/models/{model:precision}` | Deletes the weights like `multimodal rm`. A model that is loaded or downloading is refused with HTTP 409. |
@@ -366,6 +379,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 - The release includes FFmpeg for formats the model cannot encode directly. A build from source uses the FFmpeg on `PATH`.
 - The speech body limit is 9 MiB.
 - The overall request body limit is 25 MiB, except for [recordings](#post-v1audiotranscriptions).
+
+### Sample rate of `pcm`
+
+`pcm` is mono 16-bit audio at the model's own rate, and the response does not name the rate. OpenAI's clients assume 24,000 Hz.
+
+| Model | Rate |
+| --- | --- |
+| `sano` | 22,050 Hz |
+| `drama`, `zonos3-mini` | 44,100 Hz |
+| `vieneu-v3-turbo` | 48,000 Hz |
+| Other speech models | 24,000 Hz |
+
+- `GET /v1/models/{id}` gives it as `outputs.sample_rate`, and `multimodal show <model>` prints it.
+- A `wav` response carries its rate. Ask for `wav` when your client cannot be told the rate of `pcm`.
 
 ### Pauses and voices in the text
 

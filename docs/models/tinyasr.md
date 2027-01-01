@@ -106,6 +106,46 @@ The second pass searches four alternatives by default. `beam_size` takes 1 to 16
 multimodal run tinyasr speech.wav --set beam_size=1
 ```
 
+### Context and hotwords
+
+Names and rare words come out better when TinyASR knows to expect them. Give it a text about the recording, or the
+words themselves.
+
+CLI:
+
+```sh
+multimodal run tinyasr speech.wav --set prompt="A speech by President Kennedy"
+multimodal run tinyasr speech.wav --set hotwords="Kennedy,fellow Americans"
+```
+
+HTTP:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=tinyasr -F file=@speech.wav -F language=en -F response_format=text \
+  -F prompt="A speech by President Kennedy"
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=tinyasr -F file=@speech.wav -F language=en -F response_format=text \
+  -F 'control={"hotwords":"Kennedy,fellow Americans"}'
+```
+
+| Setting | What it takes |
+| --- | --- |
+| `prompt` | A description of the recording. Its rare words are favoured. |
+| `context_title` | A title or names. Its words count the most. |
+| `context_caption` | A caption. Its words count more than those of the description. |
+| `hotwords` | Words and phrases to favour as they are written, separated by commas. |
+| `context_score` | How strongly they are favoured, 1.3 by default. |
+
+- On the command line each is a `--set` setting. Over HTTP, `prompt` is a field of its own and the others go in
+  `control`.
+- Give either `hotwords` or the texts, not both.
+- The texts together can be up to 16 KiB, and so can the hotwords. Of the hotwords, the first 64 are used.
+- A word that the model writes as a single token is common to it and is not favoured.
+- A high `context_score` can put the words where they were not said.
+- Context needs a `beam_size` above 1, as it is by default. In live audio it applies to the second decode of each
+  sentence.
+
 ## Precisions and memory
 
 `int4`, the default, is the publisher's quantized weights. The other precisions come from the publisher's float32 weights.
@@ -139,7 +179,7 @@ multimodal run tinyasr:q8_0 speech.wav
 
 ## TinyASR notes
 
-Paragraph breaks, language identification and context biasing of the publisher's library are not available.
+Paragraph breaks and language identification of the publisher's library are not available.
 
 [Speed and memory](../benchmarks/tinyasr.md)
 
