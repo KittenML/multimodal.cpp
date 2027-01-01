@@ -443,15 +443,16 @@ class Instance final : public vc::ModelInstance {
   }
 
   // A live stream's text so far: the final words, then the open ones and the streaming pass's tail.
-  void snapshot(Job& job, std::optional<float> end_of_turn) {
+  void snapshot(Job& job, const tinyasr::Event* end_of_turn = nullptr) {
     std::string text = job.text;
     for (const tinyasr::Word& w : job.shown) tinyasr::append(text, w);
     std::string fields = "{\"partial_snapshot\":{\"text\":" + vc::json::quote(text);
     if (job.words) fields += ",\"words\":[" + words_json(job.shown) + "]";
-    if (end_of_turn) {  // the end-of-turn head's P(the speaker has finished)
-      char p[48];
-      std::snprintf(p, sizeof(p), ",\"end_of_turn\":%.3f", *end_of_turn);
-      fields += p;
+    if (end_of_turn) {
+      char turn[96];
+      std::snprintf(turn, sizeof(turn), ",\"end_of_turn\":%.3f,\"end_of_turn_at\":%.3f",
+                    end_of_turn->p, end_of_turn->at);
+      fields += turn;
     }
     vc::EventRecord event;
     event.kind = MM_EVENT_TRANSCRIPT;
@@ -468,9 +469,9 @@ class Instance final : public vc::ModelInstance {
       } else if (e.kind == tinyasr::Event::kPartial) {
         job.shown = e.words;
         job.shown.insert(job.shown.end(), e.tail.begin(), e.tail.end());
-        snapshot(job, std::nullopt);
+        snapshot(job);
       } else {
-        snapshot(job, e.p);
+        snapshot(job, &e);
       }
     }
   }

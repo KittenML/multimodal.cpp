@@ -147,6 +147,10 @@ text can change then.
 {"type":"session.config","session":{"model":"tinyasr","language":"en"}}
 ```
 
+When TinyASR scores an end of turn, the event's `snapshot` object includes `end_of_turn` (probability) and
+`end_of_turn_at` (seconds from the start of the audio). A padded final frame can put the timestamp up to 40 ms
+past the last sample.
+
 On a slow computer, `"control":{"low_cpu":true}` in that message saves work during live audio.
 
 ### Beam size
