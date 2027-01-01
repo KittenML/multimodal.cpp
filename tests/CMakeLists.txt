@@ -100,8 +100,8 @@ target_include_directories(mm_wan_prompt_clean_test PRIVATE "${PROJECT_SOURCE_DI
 mm_add_test(mm_wan_tiles_test SOURCES wan_tiles_test.cc LABELS cpu)
 target_include_directories(mm_wan_tiles_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_sha256_test SOURCES sha256_test.cc LABELS cpu)
-# A seed's random numbers are the same on every platform; the second copy is built with GCC's default of fusing
-# multiply-adds, which the header turns off for itself.
+# Check the legacy float stream under the project's host settings. The second GCC build enables contraction to check
+# that the normal sampler still uses separate multiply and add operations.
 mm_add_test(mm_portable_random_test SOURCES portable_random_test.cc LIBS mm_core_iface LABELS cpu)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   mm_add_test(mm_portable_random_fused_test SOURCES portable_random_test.cc LIBS mm_core_iface LABELS cpu)

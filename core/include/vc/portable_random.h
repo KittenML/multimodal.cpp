@@ -1,10 +1,10 @@
-// Random numbers that are the same on every platform.
+// Seeded noise for models that use the project's host floating-point settings.
 //
 // The C++ standard fixes the words of std::mt19937 but not what its distributions make of them: libc++ (macOS, iOS,
 // Android) and MSVC (Windows) do not give what libstdc++ (Linux) gives, and logf differs between C libraries, so one
-// seed gave another picture. The normal draws target the Linux GCC 13/libstdc++ float stream used for the golden tests.
-// Use them for anything a user's seed decides; tests/portable_random_test.cc holds the values. C++17, so that patched
-// engines can include this file.
+// seed gave another picture. The normal draws target the legacy Linux GCC 13/libstdc++ float stream with separate
+// multiply and add operations and IEEE round-to-nearest. The canonical word conversion also serves OmniVoice, which
+// keeps its SDK build's arithmetic for range scaling. The header uses C++17 so patched engines can include it.
 //
 // log_unit adapts Arm Optimized Routines math/scalar/ha/{logf.c,logf_data.c}, revision
 // 38b7e2becbc24c8818186f66497bbe3578e8162c, to normal inputs in [2^-126, 1].
@@ -89,8 +89,8 @@ inline float canonical_float(Engine& engine) {
   return value < 1.0f ? value : 0x1.fffffep-1f;
 }
 
-// std::uniform_real_distribution<float>(low, high) of libstdc++. The compiler may fuse the multiply and the add, as it
-// does with the standard class: 64-bit Arm builds do, x86-64 builds without -mfma cannot.
+// Range scaling follows libstdc++ and keeps the compiler's contraction behavior. The fused expression can yield
+// different values from separate multiplication and addition.
 template <class Engine>
 inline float uniform_float(Engine& engine, float low, float high) {
   return canonical_float(engine) * (high - low) + low;

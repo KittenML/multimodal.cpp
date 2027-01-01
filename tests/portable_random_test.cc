@@ -1,6 +1,6 @@
-// vc::NormalDistribution and vc::uniform_float give what std::normal_distribution<float> and
-// std::uniform_real_distribution<float> give on Linux (libstdc++, GCC 13, x86-64), bit for bit, on every platform. The
-// expected values were drawn there with the standard classes.
+// Reference draws come from the Linux x86-64 standard library with GCC 13 and contraction disabled. Normal draws
+// must match under the project's host floating-point settings. The GCC contraction-enabled build checks normals only,
+// since the uniform range calculation follows the build's contraction setting.
 #undef NDEBUG
 #include <bit>
 #include <cassert>
@@ -65,7 +65,7 @@ int main() {
     if (bits != expected) std::printf("corner: %08x, not %08x\n", bits, expected);
     assert(bits == expected);
   }
-#ifndef MM_TEST_FUSED  // a uniform draw is fused where the standard class is
+#ifndef MM_TEST_FUSED  // The uniform golden uses separate multiply and add operations.
   std::mt19937 random(42);
   uint64_t hash = 14695981039346656037ull;
   for (int i = 0; i < kValues; ++i) {

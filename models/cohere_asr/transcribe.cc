@@ -233,7 +233,7 @@ std::vector<float> log_mel(std::span<const float> pcm, std::span<const float> fi
   for (int i = 0; i < window_size; ++i) {
     hann[i] = 0.5f - 0.5f * std::cos(2.f * std::numbers::pi_v<float> * i / (window_size - 1));
   }
-  // Match the publisher's noise magnitude and length-based seed, with the same values on every platform.
+  // Keep the publisher's noise magnitude and length-based seed with the shared normal sampler.
   std::mt19937 rng(static_cast<uint32_t>(pcm.size()));
   vc::NormalDistribution gaussian;
   std::vector<float> samples(pcm.size());
