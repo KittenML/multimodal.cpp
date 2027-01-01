@@ -265,10 +265,10 @@ index 0000000..7f2d706
 +}  // namespace ed_win
 diff --git a/src/utils/windows_files.h b/src/utils/windows_files.h
 new file mode 100644
-index 0000000..8519bb5
+index 0000000..2e54b49
 --- /dev/null
 +++ b/src/utils/windows_files.h
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,57 @@
 +// What edge-dit.cpp takes from <sys/mman.h>, <unistd.h> and <stdlib.h> elsewhere, for Windows: file mappings, reads and
 +// writes at a position, setenv.
 +#pragma once
@@ -301,6 +301,7 @@ index 0000000..8519bb5
 +    void open(const std::string& path) { good_ = (file_ = open_file(path, &size_)) >= 0; }
 +    bool is_open() const { return file_ >= 0; }
 +    explicit operator bool() const { return good_; }
++    size_t size() const { return size_; }
 +    void seekg(int64_t at) { at_ = static_cast<uint64_t>(at); }
 +    InputFile& read(char* data, int64_t n) {
 +        const uint64_t left = good_ && at_ < size_ ? size_ - at_ : 0;
@@ -336,19 +337,17 @@ diff --git a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.
  #include "ggml.h"
  #include "json.hpp"
  #include "vocab/vocab.h"
-@@ -357,11 +358,16 @@ Gemma2Tokenizer::Gemma2Tokenizer(const std::string& merges_utf8_str, const std::
+@@ -357,11 +358,14 @@ Gemma2Tokenizer::Gemma2Tokenizer(const std::string& merges_utf8_str, const std::
  }
  
  Gemma4Tokenizer::Gemma4Tokenizer(const std::string& tokenizer_path) {
 -    std::ifstream input(tokenizer_path, std::ios::binary);
 -    if (!input) {
 +    // One read of the whole file: Microsoft's std::ifstream reads it 4 KB at a time.
-+    size_t size     = 0;
-+    const int file  = ed_win::open_file(tokenizer_path, &size);
-+    std::string text(file < 0 ? 0 : size, '\0');
-+    const bool read = file >= 0 && ed_win::read_at(file, text.data(), text.size(), 0);
-+    ed_win::close_file(file);
-+    if (!read) {
++    ed_win::InputFile input;
++    input.open(tokenizer_path);
++    std::string text(input ? input.size() : 0, '\0');
++    if (!input || !input.read(text.data(), static_cast<int64_t>(text.size()))) {
          throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
      }
 -    const auto document = nlohmann::json::parse(input);
