@@ -10,3 +10,4 @@
 | Graviton4 CPU | Multimodal.cpp | F16 | 10 s | 14.03 / 15.97 s | 1.47 |
 | Graviton4 CPU | Multimodal.cpp | F32 | 10 s | 21.93 / 22.99 s | 2.21 |
 | Graviton4 CPU | Multimodal.cpp | Q8_0 | 10 s | 10.54 / 12.49 s | 1.13 |
+| iPhone 17 Pro Metal | Multimodal.cpp | Q8_0 | 10 s | 12.02 / 12.71 s | 1.21 |
