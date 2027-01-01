@@ -44,6 +44,7 @@ bool is_alphanumeric(char32_t c);
 // The character properties of Rust's char, as the publisher uses them.
 bool is_alphabetic(char32_t c);
 bool is_numeric(char32_t c);
+bool is_space(char32_t c);  // Unicode White_Space
 bool is_uppercase(char32_t c);
 bool is_lowercase(char32_t c);
 std::u32string uppercase_of(char32_t c);

@@ -62,16 +62,11 @@ class Bpe {
   std::vector<uint32_t> allowed_;  // ascending
 };
 
-bool space(char32_t c) {
-  return (c >= 0x9 && c <= 0xD) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
-         c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
-}
-
 std::vector<u32string> split(const u32string& text) {
   std::vector<u32string> out;
   u32string word;
   for (const char32_t c : text) {
-    if (!space(c)) {
+    if (!is_space(c)) {
       word += c;
     } else if (!word.empty()) {
       out.push_back(std::move(word));
@@ -92,7 +87,7 @@ u32string title_case(const u32string& s) {
   u32string out;
   bool first = true;
   for (const char32_t c : s) {
-    if (space(c)) {
+    if (is_space(c)) {
       out += c;
       first = true;
     } else if (first) {
@@ -107,8 +102,8 @@ u32string title_case(const u32string& s) {
 
 u32string trim(const u32string& s) {
   size_t a = 0, b = s.size();
-  while (a < b && space(s[a])) ++a;
-  while (b > a && space(s[b - 1])) --b;
+  while (a < b && is_space(s[a])) ++a;
+  while (b > a && is_space(s[b - 1])) --b;
   return s.substr(a, b - a);
 }
 

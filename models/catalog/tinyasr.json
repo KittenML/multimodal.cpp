@@ -160,6 +160,11 @@
       "default": 0,
       "server": "beam_size"
     },
+    "paragraphs": {
+      "type": "bool",
+      "default": false,
+      "server": "control.paragraphs"
+    },
     "low_cpu": {
       "type": "bool",
       "default": false,
@@ -212,7 +217,10 @@
     "stream": true
   },
   "route": "/v1/audio/transcriptions",
-  "extra_files": {"TinyASR-GGUF/tinyasr-lid.gguf": {"language": "auto"}},
+  "extra_files": {
+    "TinyASR-GGUF/tinyasr-lid.gguf": {"language": "auto"},
+    "TinyASR-GGUF/tinyasr-paragraphs.gguf": {"paragraphs": true}
+  },
   "precisions": {
     "int4": {
       "backends": [
@@ -273,7 +281,8 @@
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-int4.gguf",
         "options": {
-          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf",
+          "paragraphs": "$file:TinyASR-GGUF/tinyasr-paragraphs.gguf"
         },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
@@ -571,7 +580,8 @@
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f32.gguf",
         "options": {
-          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf",
+          "paragraphs": "$file:TinyASR-GGUF/tinyasr-paragraphs.gguf"
         },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
@@ -878,7 +888,8 @@
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-f16.gguf",
         "options": {
-          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf",
+          "paragraphs": "$file:TinyASR-GGUF/tinyasr-paragraphs.gguf"
         },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp16",
@@ -1185,7 +1196,8 @@
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-bf16.gguf",
         "options": {
-          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf",
+          "paragraphs": "$file:TinyASR-GGUF/tinyasr-paragraphs.gguf"
         },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "bf16",
@@ -1492,7 +1504,8 @@
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q8_0.gguf",
         "options": {
-          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf",
+          "paragraphs": "$file:TinyASR-GGUF/tinyasr-paragraphs.gguf"
         },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
@@ -1799,7 +1812,8 @@
         "backend": "multimodal",
         "pack": "$file:TinyASR-GGUF/tinyasr-en-ru-uk-q4_k.gguf",
         "options": {
-          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf"
+          "lid": "$file:TinyASR-GGUF/tinyasr-lid.gguf",
+          "paragraphs": "$file:TinyASR-GGUF/tinyasr-paragraphs.gguf"
         },
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
