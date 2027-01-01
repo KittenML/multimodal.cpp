@@ -49,6 +49,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 - **Audio and video files**, several at once, with SRT or WebVTT subtitles from models that give times.
 - **[Speaker diarization](docs/cli.md#who-said-what)** adds speaker labels when transcribing a recording with a model that provides word timestamps.
 - **Skip silence and noise** with `--set vad=true`.
+- **Word alignment** for a known transcript with [Qwen3-ForcedAligner](docs/models/qwen3-forced-aligner.md).
 
 ### Image and video generation
 
@@ -173,6 +174,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`nemotron-3.5-asr-streaming`](docs/models/nemotron-asr.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`moonshine-streaming-tiny`, `-small`, `-medium`](docs/models/moonshine.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`parakeet`](docs/models/parakeet.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Alignment | [`qwen3-forced-aligner`](docs/models/qwen3-forced-aligner.md) | bf16, f32, f16, q8_0 | CPU, CUDA, ROCm (Linux x86-64), Metal |
 | Transcription | [`qwen3-asr`](docs/models/qwen3-asr.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`tinyasr`](docs/models/tinyasr.md) | int4, f32, bf16, f16, q8_0, q4_k | CPU (Linux, macOS, Windows, Android, iPhone), CUDA (x86-64 Linux, Windows), ROCm (x86-64 Linux), Metal |
 | Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |

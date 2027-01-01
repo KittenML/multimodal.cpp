@@ -28,6 +28,7 @@ VOICE_RATE = 48000
 CATALOG_RATE = 24000
 PNG = b"\x89PNG\r\n\x1a\nfixture"
 MP4 = b"\x00\x00\x00\x0cftypmp42"
+ALIGNED = {"text": "hello world", "words": [{"word": "hello", "start": 0.08, "end": 0.4}, {"word": "world", "start": 0.4, "end": 0.8}]}
 ESPEAK = "libespeak-ng.1.dylib" if sys.platform == "darwin" else "libespeak-ng.so.1"
 
 
@@ -162,7 +163,7 @@ class Runner(BaseHTTPRequestHandler):
             if name == "file":
                 assert parts[name] == short_wav_inputs().get(part.get_filename(), wav_bytes()), part.get_filename()
         assert "weights" not in parts, parts.keys()
-        assert parts["model"] in (b"fake-whisper", b"fake-kitten-asr-tiny", b"fake-diar") and "file" in parts, parts.keys()
+        assert parts["model"] in (b"fake-whisper", b"fake-kitten-asr-tiny", b"fake-diar", b"fake-aligner") and "file" in parts, parts.keys()
         if parts["model"] == b"fake-diar":
             return self.json_reply({"text": "speaker_0", "segments": [{"speaker": "speaker_0", "start": 0.1, "end": 0.5}]})
         if "vad_threshold" in parts:
@@ -173,6 +174,10 @@ class Runner(BaseHTTPRequestHandler):
             if parts["response_format"] == b"rttm":
                 return self.reply(b"SPEAKER ref 1 0.100 0.400 <NA> <NA> speaker_0 <NA> <NA>\n", "text/plain")
             return self.reply(b"1\n00:00:00,100 --> 00:00:00,500\nspeaker_0: hello\n\n", "text/plain")
+        if parts["model"] == b"fake-aligner":
+            assert parts["response_format"] == b"verbose_json", parts
+            assert json.loads(parts["control"]) == {"align_text": "hello world"}, parts
+            return self.json_reply(ALIGNED)
         if self.path.endswith("translations"):
             assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
             self.reply(b"1\n00:00:00,000 --> 00:00:01,000\nhello\n", "text/plain")
@@ -302,6 +307,8 @@ def fixtures(root):
              {"audio": dict(audio, main=True)}, {}, ["verbose_json"])
     manifest(catalog, "kitten-asr-tiny", "transcription", "/v1/audio/transcriptions", ["transcribe"],
              {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text"], True)
+    manifest(catalog, "aligner", "transcription", "/v1/audio/transcriptions", ["transcribe"],
+             {"audio": dict(audio, main=True)}, {"align_text": dict(type="string", server="control.align_text")}, ["verbose_json", "srt"])
     manifest(catalog, "image", "image", "/v1/images/generations", ["t2i", "i2i"],
              {"prompt": text, "image": dict(image, tasks=["i2i"])},
              {"seed": dict(type="int", flag="--seed", default=42), "width": dict(type="int", default=512),
@@ -720,6 +727,10 @@ def test(executable, root):
     assert (root / "corrected.txt").read_bytes() == b"hello world again\n"
     print("PASS revised KittenASR streaming output in stdout, JSON and file")
 
+    result = cli("aligner", "ref.wav", "--set", "align_text=hello world")
+    assert json.loads(result.stdout) == ALIGNED, result.stdout
+    print("PASS an alignment prints its times, not only the text it was given")
+
     cli("image", "a kite", "--seed", "42", "-o", "generated.png")
     cli("image", "a kite", "--task", "i2i", "--in", "image=ref.png", "--seed", "42", "-o", "edited.png")
     assert (root / "generated.png").read_bytes() == (root / "edited.png").read_bytes() == PNG
@@ -861,8 +872,8 @@ def test_mcp(executable, root):
             pack = root / "cache" / "converted" / model / "f32"
             pack.mkdir(parents=True)
             (pack / "weights").touch()
-    # Models that name sounds or embed voices come first in the list, and are not the one that writes down speech.
-    for name, feature in (("embed", "speaker_embedding"), ("hear", "audio_classification")):
+    # Models that time a given text, name sounds or embed voices come first in the list, and are not the one that writes down speech.
+    for name, feature in (("align", "alignment"), ("embed", "speaker_embedding"), ("hear", "audio_classification")):
         wordless = dict(json.loads((catalog / "whisper.json").read_text()), id=name, aliases=[], runner="none", inputs={}, features={feature: "now"})
         (catalog / (name + ".json")).write_text(json.dumps(wordless))
         shutil.copytree(root / "cache" / "converted" / "whisper", root / "cache" / "converted" / name)
@@ -929,7 +940,7 @@ def test_mcp(executable, root):
         assert listed["speak"]["required"] == ["text"] and listed["speak"]["properties"]["model"]["enum"] == ["copy", "voice"], listed
         assert "enum" not in listed["make_video"]["properties"]["model"], listed
         models = {model["model"]: model for model in json.loads(call("list_models"))}
-        assert list(models) == ["copy", "cutout", "embed", "hear", "image", "voice", "whisper"] and models["voice"]["voices"] == ["anna"], models
+        assert list(models) == ["align", "copy", "cutout", "embed", "hear", "image", "voice", "whisper"] and models["voice"]["voices"] == ["anna"], models
         assert listed["make_image"]["properties"]["model"]["enum"] == ["image"], listed
         assert "cutout takes no description" in call("make_image", True, prompt="a kite", model="cutout")
 

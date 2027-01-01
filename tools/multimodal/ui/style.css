@@ -502,7 +502,7 @@ label output{float:right;color:var(--dim);font-weight:400;font-variant-numeric:t
 label.check{display:flex;align-items:center;gap:9px;min-height:36px}
 label.check input{width:17px;height:17px;margin:0;accent-color:var(--act)}
 input:not([type=checkbox],[type=range],[type=file]),select{width:100%;height:38px;padding:0 11px;border:1px solid var(--edge);border-radius:9px;background-color:var(--card);box-shadow:var(--lift);font-weight:400}
-.words textarea{display:block;width:100%;padding:9px 11px;border:1px solid var(--edge);border-radius:9px;background:var(--card);color:var(--ink);resize:vertical;font-weight:400;line-height:1.45}
+#fields textarea,.words textarea{display:block;width:100%;padding:9px 11px;border:1px solid var(--edge);border-radius:9px;background:var(--card);color:var(--ink);resize:vertical;font-weight:400;line-height:1.45}
 input[type=range]{width:100%;height:24px;margin:0;accent-color:var(--act)}
 
 /* models */

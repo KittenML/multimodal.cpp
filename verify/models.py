@@ -21,6 +21,7 @@ SENTENCE = "The quick brown fox jumps over the lazy dog, and then it sleeps quie
 SECOND = "Please call me back tomorrow morning, because the meeting has moved to Friday."
 # Models that do not speak English: (sentence, language).
 SENTENCES = {"vieneu-v3-turbo": ("Xin chào, hôm nay trời rất đẹp. Chúng tôi đi dạo trong công viên.", "vi")}
+TIMES_LIMIT = 0.6  # seconds from an even reading; Kokoro says SENTENCE within 0.32
 HINDI_URL = ("https://raw.githubusercontent.com/rockerritesh/omnivoice-tts.cpp/"
              "5f69b9cfccdd7b4ebb0a44c91552f623230afa6a/samples/hi.wav")  # as docs/models/indicconformer.md
 HINDI_TEXT = "नमस्ते यह पूरी तरह से C++ में चलने वाला बहुभाषी वाक संश्लेषण है"
@@ -47,6 +48,21 @@ def wer(expected, heard):
 def judge_words(expected, heard, limit):
     error = wer(expected, heard)
     return error <= limit, f"{error:.0%} of words wrong: {heard.strip()[:80]}"
+
+
+def judge_times(expected, timed, seconds):
+    """Every word once and in order, near where an even reading of the sentence would say it."""
+    said = words(expected)
+    if [w for t in timed for w in words(t["word"])] != said:
+        return False, f"timed other words: {' '.join(t['word'] for t in timed)[:80]}"
+    letters, before, furthest = sum(map(len, said)), 0, 0.0
+    first, last = timed[0]["start"], timed[-1]["end"]
+    for word, t in zip(said, timed):
+        furthest = max(furthest, abs(t["start"] - first - (last - first) * before / letters))
+        before += len(word)
+    ordered = all(a["start"] <= a["end"] <= b["start"] + 0.001 for a, b in zip(timed, timed[1:]))
+    ok = ordered and 0.6 * seconds < last - first <= seconds and last <= seconds + 0.1 and furthest < TIMES_LIMIT
+    return ok, f"{len(timed)} words from {first:.2f} to {last:.2f} s, at most {furthest:.2f} s from an even reading"
 
 
 def sounds_right(expected, seconds, loudness):
@@ -223,6 +239,10 @@ class Checker:
         elif mid == "ast-audioset":
             yield "transcribe", [str(self.speech("english", SENTENCE))], \
                 lambda r: ("speech" in r.get("text", "").lower().split(";")[0], f"tags: {r.get('text', '')[:80]!r}")
+        elif "align_text" in manifest.get("params", {}) and "verbose_json" == manifest["outputs"]["default"]:  # forced alignment
+            clip = self.speech("english", SENTENCE)
+            yield "transcribe", [str(clip), "--set", f"align_text={SENTENCE}"], \
+                lambda r: judge_times(SENTENCE, json.loads(r["text"])["words"], wav(clip)[0])
         elif "transcribe" in tasks:
             if manifest.get("params", {}).get("language", {}).get("values") == ["hi"]:
                 yield "transcribe", [str(self.hindi())], lambda r: judge_words(HINDI_TEXT, r.get("text", ""), 0.4)
@@ -384,6 +404,11 @@ def selftest():
     assert not judge_speech(SENTENCE, "something else entirely", 6.7, 0.1)[0], "wrong words"
     assert not judge_speech(SENTENCE, SENTENCE, 6.7, 0.0)[0], "silence"
     assert not judge_speech(SENTENCE, SENTENCE, 60.0, 0.1)[0], "far too long"
+    even = [{"word": w, "start": 0.3 + 0.32 * i, "end": 0.6 + 0.32 * i} for i, w in enumerate(words(SENTENCE))]
+    assert judge_times(SENTENCE, even, 6.7)[0], judge_times(SENTENCE, even, 6.7)
+    assert not judge_times(SENTENCE, even[:-1], 6.7)[0], "a word is missing"
+    assert not judge_times(SENTENCE, [dict(t, start=0.0, end=0.0) for t in even], 6.7)[0], "all at the start"
+    assert not judge_times(SENTENCE, [dict(t, start=t["start"] ** 2 / 6, end=t["end"] ** 2 / 6) for t in even], 6.7)[0], "crowded"
     smooth = bytes((x + y) * 2 for y in range(64) for x in range(64))
     noise = bytes((i * 2654435761 >> 13) & 255 for i in range(4096))
     assert judge_frame(smooth)[0]

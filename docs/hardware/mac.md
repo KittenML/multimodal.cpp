@@ -39,6 +39,7 @@ These models run on Metal.
 | Background removal | BiRefNet Lite |
 | Upscaling | Real-ESRGAN |
 | Sound classification | AST AudioSet |
+| Word timestamps | Qwen3-ForcedAligner 0.6B |
 
 These models run on the CPU:
 
