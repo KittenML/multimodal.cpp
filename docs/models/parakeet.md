@@ -118,9 +118,11 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
+[Parakeet Ultra benchmarks](../benchmarks/parakeet-ultra.md)
+
 ## Precisions and memory
 
-On a CPU, use `q8_0`: `bf16` is slower there with no fewer word errors.
+For Parakeet TDT 0.6B v3 on a CPU, use `q8_0`: `bf16` is slower there with no fewer word errors.
 
 | CPU | `bf16` time against `q8_0` |
 | --- | --- |
