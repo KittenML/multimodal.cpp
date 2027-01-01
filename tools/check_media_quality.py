@@ -241,7 +241,8 @@ def motion(path):
     log = run_command(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-an",
                        "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YDIF:file=-",
                        "-f", "null", "-"], 300)
-    values = [float(value) for value in re.findall(r"lavfi\.signalstats\.YDIF=([0-9.]+)", log)][1:]
+    values = [float(line.split("=", 1)[1]) for line in log.splitlines()
+              if line.startswith("lavfi.signalstats.YDIF=")][1:]
     if not values:
         raise ValueError("No adjacent decoded frame pairs")
     return {"luma_delta": values, "mean_luma_delta": statistics.mean(values),
@@ -290,7 +291,10 @@ def clip_screen(revision):
 def quality_policy(args, record):
     if args.policy is None:
         return [], None
-    policy = json.loads(args.policy.read_text()).get(model_id(record)[0], {}).get(args.track)
+    policies = json.loads(args.policy.read_text())
+    if not isinstance(policies, dict):
+        raise ValueError("Model policies must be a JSON object")
+    policy = policies.get(model_id(record)[0], {}).get(args.track)
     if policy is None:
         return [], None
     for value in (*policy.get("budget", {}).values(), *policy.get("margins", {}).values(),
@@ -327,8 +331,11 @@ def report(captures, output, args):
     policy_args, policy = quality_policy(args, record)
     review = json.loads(args.review.read_text()) if args.review else {}
     gates = json.loads(args.candidate_gates.read_text()) if args.candidate_gates else None
-    if gates and (kind != "clip_benchmark" or gates.get("kind") != "clip_gates"
-                  or gates.get("data", {}).get("bench_evidence") != candidate_id):
+    if not isinstance(review, dict):
+        raise ValueError("Review must be a JSON object")
+    if args.candidate_gates and (not isinstance(gates, dict) or kind != "clip_benchmark"
+                                 or gates.get("kind") != "clip_gates"
+                                 or gates.get("data", {}).get("bench_evidence") != candidate_id):
         raise ValueError("Clip gates must name this candidate's benchmark evidence ID")
     combined_keys = {f"r{key[1]}/{key[0]}" for key, _, _, comparable in pairs if comparable}
     review_keys = review.get("clips")
@@ -383,16 +390,17 @@ def report(captures, output, args):
             example["arms"][label] = item
         items.append(example)
     quality = score(output, pairs, kind, args.metrics_python, policy_args, model)
-    scored = {(row["id"], row["round"]): row
-               for row in quality.get("engines", {}).get("candidate", {}).get("per_clip", []) }
+    engine_score = quality.get("engines", {}).get("candidate", {})
+    scored = {(row["id"], row["round"]): row for row in engine_score.get("per_clip", [])}
     validity = [arm.record.get("data", {}).get("claim_validity", {}).get("violations", []) for arm in captures]
     gate_verdict = gates.get("data", {}).get("verdict") if gates else None
-    failed = (quality["verdict"] == "FAIL" or review.get("verdict") == "not_acceptable"
+    score_failed = quality["verdict"] == "FAIL" and (policy is not None or engine_score.get("shape_mismatch"))
+    failed = (bool(score_failed) or review.get("verdict") == "not_acceptable"
               or gate_verdict == "FAIL" or bool(validity[-1]))
     missing = []
     if any(validity[:-1]):
         missing.append("InferenceKit reported a violation in the reference or its repeat")
-    if kind == "clip_benchmark" and gate_verdict != "PASS":
+    if kind == "clip_benchmark" and gate_verdict not in ("PASS", "FAIL"):
         missing.append("No passing InferenceKit clip gates for the candidate capture")
     if not policy:
         missing.append("No registered model policy")
