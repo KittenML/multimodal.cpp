@@ -14,6 +14,14 @@ IPHONE = "ios-arm64"
 # The app does not request extended-virtual-addressing: an iPhone 17 Pro could not map a 7.34 GB file (the largest it
 # loaded is 5.08 GB).
 IPHONE_MAP_LIMIT = 7_300_000_000
+# MOSS-Image Q8 reads this encoder in bounded chunks on iPhone Metal instead of mapping the full file (#1269).
+IPHONE_STREAMED_METAL_FILES = {
+    (
+        "moss-image-sft",
+        "q8_0",
+        "MOSS-Image-SFT-GGUF/moss-image-sft-text-encoder-q8_0.gguf",
+    ): 9_409_413_664,
+}
 # Precisions these rules would let the app run that an iPhone 17 Pro could not, or never loaded: see GAPS.
 IPHONE_FAILED = {("cohere-transcribe-2.0", "bf16"), ("wan2.2-ti2v-5b", "q4_k"), ("wan2.2-ti2v-5b", "q8_0"),
                  ("whisper-large-v3", "f32")}
@@ -303,21 +311,24 @@ def iphone_gaps(packaging, catalog, sizes, script):
         limits = {"cpu": precision.get("cpu_platforms"), **precision.get("backend_platforms", {})}
         return {backend for backend in precision["backends"] if not limits.get(backend) or IPHONE in limits[backend]}
 
-    def runs(model, precision):
+    def runs(model, tag, precision):
         if model["id"] not in models.get(precision.get("runner", model["runner"]), ()):
             return False
         if model.get("source") == "convert" or precision.get("source") == "convert":
             return False  # converted on a computer, and only release files reach the phone
-        if any(sizes[name] >= IPHONE_MAP_LIMIT for name in precision["files"]):
+        supported = backends(precision)
+        streamed = IPHONE_STREAMED_METAL_FILES if "metal" in supported else {}
+        if any(sizes[name] >= IPHONE_MAP_LIMIT and sizes[name] != streamed.get((model["id"], tag, name))
+               for name in precision["files"]):
             return False
-        if "metal" in backends(precision):
+        if "metal" in supported:
             return True
         # The CLI refuses a CPU precision of a model that also runs on the GPU.
-        return "cpu" in backends(precision) and not any(
+        return "cpu" in supported and not any(
             "metal" in backends(other) for other in model["precisions"].values())
 
     return {(model["id"], tag) for model in catalog
-            for tag, precision in model["precisions"].items() if not runs(model, precision)}
+            for tag, precision in model["precisions"].items() if not runs(model, tag, precision)}
 
 
 class PackageModelsTest(unittest.TestCase):
