@@ -767,6 +767,11 @@ def routing(router):
     transcribed = expect_ok(router.request(ASR, multipart, "multipart/form-data; boundary=serve-test"))
     assert transcribed["route"] == ASR and transcribed["multipart"], transcribed
     assert RUNNERS["whisper"] in transcribed["contents"] and "RIFF\x00sample" in transcribed["contents"], transcribed
+    assert 'name="precision_selector"' not in transcribed["contents"], transcribed
+    selected = multipart.replace(b"\r\nwhisper\r\n", b"\r\nwhisper:q8_0\r\n")
+    qualified = expect_ok(router.request(ASR, selected, "multipart/form-data; boundary=serve-test"))
+    assert 'name="precision_selector"\r\n\r\nwhisper:q8_0\r\n' in qualified["contents"], qualified
+    assert RUNNERS["whisper"] in qualified["contents"] and qualified["port"] == transcribed["port"], qualified
     alignment = multipart.replace(b"--serve-test--", b'--serve-test\r\nContent-Disposition: form-data; name="text"\r\n\r\nsaid words\r\n--serve-test--')
     aligned = expect_ok(router.request("/v1/audio/alignments", alignment, "multipart/form-data; boundary=serve-test"))
     assert aligned["route"] == "/v1/audio/alignments" and "said words" in aligned["contents"], aligned
@@ -3731,11 +3736,14 @@ def live_turns(router, places):
     def spoken():
         return begin(talk(router, past_waiting=False, model="whisper", diarizer=None, device=None))[2]
 
+    pings = []
+
     def realtime():
         conn, stream = begin(ws_connect(router, "/v1/realtime"))
         ws_frame(stream)
         ws_send(conn, 1, json.dumps({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
             "transcription": {"model": "whisper"}}}}}).encode())
+        pings.append((conn, stream))
         return lambda: json.loads(ws_frame(stream)[1])
 
     with ThreadPoolExecutor(1) as executor:
@@ -3755,6 +3763,11 @@ def live_turns(router, places):
             waits = hear()
             assert waits["type"] == "session.waiting" and time.monotonic() - started < 2, waits
             assert ("event_id" in waits) == (late is realtime), waits
+            if late is realtime:  # a client with a keepalive would give up on a session that answers no ping
+                conn, stream = pings[-1]
+                for word in (b"alive", b"still"):
+                    ws_send(conn, 9, word)
+                    assert (pong := ws_frame(stream)) == (10, word), pong
             held.pop(0).close()
             assert "session" in (goes_on := hear()), goes_on
         expect_ok(recording.result(timeout=10))
@@ -3762,6 +3775,8 @@ def live_turns(router, places):
             one.close()
     config = json.loads(next((router.home / "runners").glob("*whisper*.json")).read_text())["models"][0]
     assert "live_max_inflight" not in config and config.get("max_inflight", 16) > places, config
+    # Only where talks share the model does an upload go to it in parts a talk can wait for.
+    assert config.get("upload_part_s") == (300 if places > 1 else None), config
     print(f"{places} talks at once, and the next one heard that it waits")
 
 

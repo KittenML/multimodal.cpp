@@ -54,6 +54,8 @@ using Model = std::unique_ptr<audiocpp_model, decltype(&audiocpp_model_free)>;
 using Session = std::unique_ptr<audiocpp_session, decltype(&audiocpp_session_free)>;
 using Request = std::unique_ptr<audiocpp_request, decltype(&audiocpp_request_free)>;
 using Result = std::unique_ptr<audiocpp_result, decltype(&audiocpp_result_free)>;
+// The most audio one request returns: 50,000 characters of text are a few hours of speech.
+constexpr size_t kMaxAudioSeconds = 6 * 3600;
 
 struct Family {
   const char* id;
@@ -647,7 +649,7 @@ class Instance final : public vc::ModelInstance {
     if (speed && !(params.speed >= 0.5 && params.speed <= 2.0))
       return Status::Error(MM_ERR_INVALID_REQUEST, "speed must be between 0.5 and 2", "speed");
     // BreezeTTS sizes its KV cache by max_tokens before it generates (about 0.1 MiB of GPU and 0.2 MiB of host memory
-    // each, twice that with cfg_scale). 16384 frames are twice the 600 s of audio a request may return.
+    // each, twice that with cfg_scale). 16384 frames are 20 minutes of speech.
     const int64_t token_limit = breeze_ ? 16384 : 100000;
     const auto token_error = [token_limit] {
       return Status::Error(MM_ERR_INVALID_REQUEST, "max_tokens must be a whole number from 1 to " + std::to_string(token_limit),
@@ -1052,11 +1054,11 @@ class Instance final : public vc::ModelInstance {
         std::vector<float> pcm;
         std::exception_ptr error;
         size_t limit;
-      } output{{}, {}, static_cast<size_t>(rate_) * 600};
+      } output{{}, {}, static_cast<size_t>(rate_) * kMaxAudioSeconds};
       const auto capture = [](const float* pcm, size_t samples, void* opaque) noexcept -> int {
         auto& out = *static_cast<Output*>(opaque);
         try {
-          if (samples > out.limit - out.pcm.size()) throw std::runtime_error("speech.cpp output exceeds 600 seconds");
+          if (samples > out.limit - out.pcm.size()) throw std::runtime_error("speech.cpp output exceeds 6 hours");
           out.pcm.insert(out.pcm.end(), pcm, pcm + samples);
           return 0;
         } catch (...) {
@@ -1108,7 +1110,7 @@ class Instance final : public vc::ModelInstance {
   }
   vc::EventRecord encode_audio(const Job& job, const float* wave, size_t frames, int rate, int channels,
                                size_t offset, int index, int final) const {
-    if (!wave || !frames || frames > static_cast<size_t>(rate_) * 600 - offset || channels != 1 || rate != rate_)
+    if (!wave || !frames || frames > static_cast<size_t>(rate_) * kMaxAudioSeconds - offset || channels != 1 || rate != rate_)
       throw std::runtime_error("unexpected waveform size, channel count or sample rate");
 
     vc::EventRecord audio;

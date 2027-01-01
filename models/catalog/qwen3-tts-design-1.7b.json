@@ -48,6 +48,7 @@
         "pack": "$file:Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-f32.gguf",
         "dtype": "fp32+fp32-codec",
         "quant": "none",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-design-native",
         "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
@@ -73,6 +74,7 @@
         "pack": "$file:Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-bf16.gguf",
         "dtype": "bf16+fp32-codec",
         "quant": "none",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-design-native",
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$backend": {
@@ -97,6 +99,7 @@
         "pack": "$file:Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-f16.gguf",
         "dtype": "fp16+fp32-codec",
         "quant": "none",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-design-native",
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"}
       }
@@ -118,6 +121,7 @@
         "pack": "$file:Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-q8_0.gguf",
         "dtype": "q8_0+fp32-codec",
         "quant": "q8_0",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-design-native",
         "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
@@ -144,6 +148,7 @@
         "pack": "$file:Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-talker-q4_k_m.gguf",
         "dtype": "q4_k+fp32-codec",
         "quant": "q4_k",
+        "max_chunk_chars": 300,
         "plugin": "qwen3-tts-design-native",
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"}
       }

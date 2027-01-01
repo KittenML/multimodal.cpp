@@ -19,6 +19,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -145,6 +146,18 @@ class StubTts final : public vc::ModelInstance {
     if (p.speed != 0 && p.speed != 1)
       return Status::Error(MM_ERR_UNSUPPORTED, "stub-tts supports speed 1.0 only", "speed");
     if (p.voice > 2) return Status::Error(MM_ERR_INVALID_VOICE, "unknown voice", "voice");
+    const std::string_view control = p.control_json ? p.control_json : "";
+    const bool require_extended = control.find("\"require_extended_deadline\":true") != std::string_view::npos;
+    const bool require_short = control.find("\"require_short_deadline\":true") != std::string_view::npos;
+    if (require_extended || require_short) {
+      using namespace std::chrono;
+      const auto now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+      const auto remaining = nanoseconds(p.deadline_ns - now);
+      if (require_extended && remaining < minutes(15))
+        return Status::Error(MM_ERR_INVALID_INPUT, "the default speech deadline was not extended", "input");
+      if (require_short && (remaining <= nanoseconds(0) || remaining > seconds(2)))
+        return Status::Error(MM_ERR_INVALID_INPUT, "the short speech deadline was not preserved", "input");
+    }
     auto job = std::make_shared<TtsJob>();
     job->id = h.id;
     job->text.assign(p.text, p.text_len);
@@ -152,6 +165,10 @@ class StubTts final : public vc::ModelInstance {
     job->seed = (p.flags & MM_REQ_SEED) ? p.seed : 0x5eed;
     // Another sound, so a test can tell which parts of a text were asked for with expression.
     if (p.control_json && std::strstr(p.control_json, "\"emotion\":true")) job->seed ^= 1;
+    // A part that goes on from the first one of a long text sounds different, for the server's tests.
+    if (p.control_json && std::strstr(p.control_json, "\"continue_audio_b64\":\"UklGR") &&
+        std::strstr(p.control_json, "\"continue_text\":\"Hello.\""))
+      job->seed ^= 2;
     job->format = p.format;
     job->output = p.output;
     track(job);

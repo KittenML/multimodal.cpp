@@ -1,12 +1,13 @@
 # Parakeet TDT 0.6B v3 speech-to-text
 
-Parakeet writes down what is said in a recording.
+Parakeet writes down what is said in a recording. [Parakeet Ultra](#parakeet-ultra) is Moondream's version of it.
 
 ## Models
 
 | Model | Precisions |
 | --- | --- |
 | `parakeet` | `q8_0` (default), `f32`, `f16`, `q4_k`, and `bf16` on CPU and on an iPhone (with Metal) |
+| `parakeet-ultra` | The same |
 
 ## Run it
 
@@ -98,9 +99,30 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F 'timestamp_granularities[]=segment' -F response_format=srt -o speech.srt
 ```
 
+## Parakeet Ultra
+
+[Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) is Moondream's further training of Parakeet TDT 0.6B v3 (CC BY 4.0). It has the same size and languages, and everything above works the same way: put `parakeet-ultra` where the commands say `parakeet`.
+
+CLI:
+
+```sh
+multimodal pull parakeet-ultra
+multimodal run parakeet-ultra speech.wav
+```
+
+HTTP:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=parakeet-ultra -F file=@speech.wav \
+  -F response_format=text
+```
+
+[Parakeet Ultra benchmarks](../benchmarks/parakeet-ultra.md)
+
 ## Precisions and memory
 
-On a CPU, use `q8_0`: `bf16` is slower there with no fewer word errors.
+For Parakeet TDT 0.6B v3 on a CPU, use `q8_0`: `bf16` is slower there with no fewer word errors.
 
 | CPU | `bf16` time against `q8_0` |
 | --- | --- |

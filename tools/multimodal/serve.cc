@@ -438,6 +438,7 @@ class RunnerPool {
         const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
         select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
+        if (model.kind == "transcription") entry["precision_selector"] = model.id + ":" + precision.tag;
         if (engine_checks) keep_engine_check(entry);
         if (!slot.weights.empty()) {
           entry["pack"] = utf8(slot.weights);
@@ -457,6 +458,8 @@ class RunnerPool {
         // and talks take turns with it.
         slot.talks = entry.value("live_max_inflight", 0);
         entry.erase("live_max_inflight");
+        // A talk waits for the part of an upload that the model has, so those parts are short: 5 minutes of audio.
+        if (slot.talks) entry["upload_part_s"] = 300;
         // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
         if (model.kind == "transcription" && (slot.talks || entry.contains("max_inflight")))
           entry["max_inflight"] = 16 * (slot.seats + 1) + slot.talks;
@@ -2263,11 +2266,14 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
             // speaker_turns is what this router adds after running the diarizer; a client names the diarizer instead.
-            if (key == "device" || key == "offload" || key == "threads" || key == "diarizer" || key == "speaker_turns" || key == "weights") continue;
+            if (key == "device" || key == "offload" || key == "threads" || key == "diarizer" || key == "speaker_turns" ||
+                key == "weights" || key == "precision_selector") continue;
             if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
         }
+        if (request.get_file_value("model").content.find(':') != std::string::npos)
+            form.push_back({"precision_selector", model.id + ":" + precision.tag, "", ""});
         apply_param_defaults(model, [&](const std::string& field) { return request.files.count(field) > 0; },
             [&](const std::string& field, const json& value) {
                 form.push_back({field, value.is_string() ? value.get<std::string>() : value.dump(), "", ""});
@@ -2414,12 +2420,19 @@ public:
     // after that audio tells that the client has left. So this reads some of it each time and keeps it for the runner.
     bool connected() {
         if (ahead_.size() >= max_request_body) return wire::is_socket_alive(socket());  // 5 minutes of audio are less
-        if (wire::select_read(socket(), 0, 0) == 0) return true;
-        std::array<char, 65536> data;
-        const auto n = socket_.read(data.data(), data.size());
-        if (n > 0) ahead_.append(data.data(), static_cast<size_t>(n));
-        return n > 0;
+        if (wire::select_read(socket(), 0, 0) != 0) {
+            std::array<char, 65536> data;
+            const auto n = socket_.read(data.data(), data.size());
+            if (n <= 0) return false;
+            ahead_.append(data.data(), static_cast<size_t>(n));
+        }
+        if (answer_pings) pong();
+        return true;
     }
+
+    // Set while a WebSocket session waits for its model: nothing else reads its frames, and a client whose pings get no
+    // answer gives up.
+    bool answer_pings = false;
 
     void begin_http_request() {
         read_budget_ = 256u << 10;
@@ -2467,6 +2480,37 @@ public:
     socket_t socket() const override { return socket_.socket(); }
 
 private:
+    // Answers the pings among the frames read ahead, and takes them out so that the runner does not answer them again.
+    // The first call comes where a frame begins.
+    void pong() {
+        if (offset_ != end_) {
+            ahead_.insert(ahead_read_, buffer_.data() + offset_, end_ - offset_);
+            offset_ = end_ = 0;
+        }
+        for (;;) {
+            const size_t at = ahead_read_ + framed_, left = ahead_.size() - std::min(ahead_.size(), at);
+            if (left < 2) return;
+            const auto byte = [&](size_t i) { return static_cast<unsigned char>(ahead_[at + i]); };
+            uint64_t length = byte(1) & 0x7f;
+            const size_t extra = length == 126 ? 2 : length == 127 ? 8 : 0;
+            const size_t header = 2 + extra + (byte(1) & 0x80 ? 4 : 0);
+            if (left < header) return;
+            if (extra) length = 0;
+            for (size_t i = 0; i < extra; ++i) length = (length << 8) | byte(2 + i);
+            if (length > left - header) return;
+            const auto size = header + static_cast<size_t>(length);
+            // A final, masked ping. The socket takes it without blocking, as the caller may hold the lock of the pool.
+            if (byte(0) != 0x89 || !(byte(1) & 0x80) || length > 125 || wire::select_write(socket(), 0, 0) <= 0) {
+                framed_ += size;
+                continue;
+            }
+            std::string frame{static_cast<char>(0x8a), static_cast<char>(length)};
+            for (size_t i = 0; i < length; ++i) frame += static_cast<char>(byte(header + i) ^ byte(2 + i % 4));
+            ahead_.erase(at, size);
+            wire::write_data(*this, frame.data(), frame.size());
+        }
+    }
+
     ssize_t read_buffered(char* data, size_t size) {
         if (offset_ == end_ && !ahead_.empty()) {
             const auto n = ahead_.copy(data, size, ahead_read_);
@@ -2505,6 +2549,7 @@ private:
     size_t offset_ = 0, end_ = 0;
     std::string ahead_;  // what connected() has read; it comes after buffer_
     size_t ahead_read_ = 0;
+    size_t framed_ = 0;  // of it, the whole frames that pong() has passed
 };
 
 thread_local ProxyStream* downstream_stream = nullptr;
@@ -3568,6 +3613,7 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
         if (realtime) event["event_id"] = "event_" + id + "_waiting";
         write_websocket_frame(client, 1, event.dump());
     };
+    client.answer_pings = true;
     auto selection = select.model(model, device, waiting, error);
     if (!selection) return websocket_error(client, error);
     request.headers.erase("Sec-WebSocket-Extensions");
@@ -3585,6 +3631,7 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
             error = {};
         }
     }
+    client.answer_pings = false;  // from here on the frames go to the runner, which answers them
     (*options)["model"] = selection->server_model;
     if (const auto type = message.find("type"); !realtime && type != message.end() && *type == "speech.create") {
         try {  // the body of POST /v1/audio/speech

@@ -367,9 +367,12 @@ SpeechModel open_speech(const vc::LoadContext& ctx, bool qwen, int32_t threads, 
   check_speech(speech_model_info_open(ctx.desc->pack, &raw_info));
   SpeechInfo info(raw_info, speech_model_info_free);
   check_speech(speech_model_info_source(info.get(), &repository, &revision));
-  const std::string_view expected = qwen ? "https://huggingface.co/Qwen/Qwen3-ASR-0.6B" :
-      "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3";
-  if (!repository || repository != expected || speech_model_info_task(info.get()) != SPEECH_TASK_RECOGNITION)
+  const std::string_view source = repository ? repository : "";
+  // Parakeet Ultra is parakeet-tdt-0.6b-v3 trained further: the same architecture and tokenizer.
+  const bool expected = qwen ? source == "https://huggingface.co/Qwen/Qwen3-ASR-0.6B" :
+      source == "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3" ||
+      source == "https://huggingface.co/moondream/parakeet-ultra";
+  if (!expected || speech_model_info_task(info.get()) != SPEECH_TASK_RECOGNITION)
     throw std::invalid_argument("the speech.cpp pack does not match the requested ASR model");
   if (qwen && ctx.device_kind == MM_DEVICE_CUDA) {
     const char* precision = std::getenv("GGML_CUDA_MMQ_PREC");

@@ -90,6 +90,7 @@ class VoiceDetector;
 
 struct AsrParams {
   std::string model, language, prompt, request_id;
+  std::string precision_selector;
   double temperature = 0.0;
   double source_duration_s = 0.0;
   int beam_size = 0;
