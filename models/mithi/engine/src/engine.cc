@@ -18,6 +18,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <new>
 #include <set>
 #include <sstream>
 #include <system_error>
@@ -125,6 +126,13 @@ struct Job {
     std::atomic<bool> cancelled{false};
     std::atomic<int> cancel_i{0};   // the decoder graph's cooperative cancel flag (InferenceModel::set_cancel_flag)
     double t_submit = 0;
+};
+
+struct Completion {
+    int status = 0;
+    const char* code = nullptr;
+    std::string message;
+    Result result;
 };
 
 class EngineImpl final : public Engine {
@@ -275,21 +283,30 @@ class EngineImpl final : public Engine {
                 queue_.pop_front();
                 ++active_;
             }
+            Completion completion;
 #if defined(__linux__) && !defined(__ANDROID__)
             // Scope the OpenMP team to the request worker so idle slots do not retain teams.
             std::thread worker;
             try {
-                worker = std::thread([this, slot, j] {
+                worker = std::thread([this, slot, &j, &completion] {
                     omp_set_dynamic(0);
-                    run(slot, *j);
+                    completion = run(slot, *j);
                 });
             } catch (const std::system_error&) {
-                run(slot, *j);
+                // The OS could not start a worker. Let the slot handle the request.
+            } catch (const std::bad_alloc&) {
+                // The worker could not allocate its callable state. Use the same fallback.
             }
-            if (worker.joinable()) worker.join();
+            if (worker.joinable()) {
+                worker.join();
+            } else {
+                completion = run(slot, *j);
+            }
 #else
-            run(slot, *j);
+            completion = run(slot, *j);
 #endif
+            // Deliver completion on the persistent slot after request resources have been released.
+            finish(*j, completion.status, completion.code, completion.message, std::move(completion.result));
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 --active_;
@@ -308,9 +325,9 @@ class EngineImpl final : public Engine {
         j.done(http, code, msg, std::move(r));
     }
 
-    void run(int slot, Job& j) {
+    Completion run(int slot, Job& j) {
         const double t0 = now_s();
-        if (j.cancelled) return finish(j, 499, "request_cancelled", "cancelled", Result{});
+        if (j.cancelled) return {499, "request_cancelled", "cancelled", {}};
         Settings s = model_->defaults();
         s.pin = pin_;
         if (j.req.writer_temp) s.writer_temp = *j.req.writer_temp;
@@ -321,10 +338,10 @@ class EngineImpl final : public Engine {
         std::string err;
         bool user_error = false;
         if (!fe_->run(j.req.text, j.req.lang, s.max_phonemes, &pieces, &err, &user_error))
-            return finish(j, user_error ? 400 : 500, user_error ? "invalid_input" : "speech_generation_failed", err, Result{});
-        if (pieces.empty()) return finish(j, 400, "invalid_input", "no speakable text", Result{});
+            return {user_error ? 400 : 500, user_error ? "invalid_input" : "speech_generation_failed", std::move(err), {}};
+        if (pieces.empty()) return {400, "invalid_input", "no speakable text", {}};
         const double t_fe = now_s();
-        if (j.cancelled) return finish(j, 499, "request_cancelled", "cancelled", Result{});
+        if (j.cancelled) return {499, "request_cancelled", "cancelled", {}};
         // 2. CPUs for this request (rule v7), team pinned one thread per CPU (not under a limit)
         int n;
         {
@@ -340,7 +357,8 @@ class EngineImpl final : public Engine {
         PieceTiming tm;
         std::vector<float> audio;
         int status = 200;
-        std::string code = "ok", msg;
+        const char* code = "ok";
+        std::string msg;
         // The decoder pass stops before its next graph node when the request is cancelled (tts08 cooperative cancel,
         // kokoro-cpu eff16f6): work after a cancel is at most one node, not one whole decoder pass.
         decoders_[slot]->set_cancel_flag(&j.cancel_i);
@@ -387,7 +405,7 @@ class EngineImpl final : public Engine {
                 {"audio_s", audio.size() / 24000.0}};
         res.timing_json = tj.dump();
         if (cfg_.timing_log) std::fprintf(stderr, "{\"event\":\"mithi_request\",%s\n", res.timing_json.c_str() + 1);
-        finish(j, status, code.c_str(), msg, std::move(res));
+        return {status, code, std::move(msg), std::move(res)};
     }
 
     EngineConfig cfg_;
