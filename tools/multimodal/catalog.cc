@@ -151,6 +151,75 @@ void add_text_encoders(Model& model, const json& encoders) {
   }
 }
 
+// A voice can narrow a precision's platforms, including when loaded for a different platform.
+void narrow_voice_platforms(std::vector<std::string>& platforms, std::vector<std::string> requested) {
+  if (!platforms.empty())
+    std::erase_if(requested, [&](const auto& platform) { return !contains(platforms, platform); });
+  if (requested.empty()) throw std::runtime_error("voice pack platform restriction has no supported platforms");
+  platforms = std::move(requested);
+}
+
+void add_voice_packs(const Model& model, Precision& precision, const json& entry) {
+  const auto packs = entry.find("voice_packs");
+  if (packs == entry.end()) return;
+  const auto voices = model.params.find("voice");
+  if (!packs->is_object() || voices == model.params.end() || voices->second.type != "enum")
+    throw std::runtime_error("voice_packs needs an object and an enum voice parameter");
+  const auto listed_backends = entry.at("backends").get<std::vector<std::string>>();
+  const auto& listed_voices = precision.voices.empty() ? voices->second.values : precision.voices;
+  std::map<std::string, std::shared_ptr<const Precision>, std::less<>> variants;
+  for (const auto& [name, pack] : packs->items()) {
+    if (name.empty() || name == "amy" || name == "default" || !contains(listed_voices, name) ||
+        name.front() == '-' || name.front() == '_' ||
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != name.npos)
+      throw std::runtime_error("invalid alternate voice pack name: " + name);
+    auto copy = std::make_shared<Precision>(precision);
+    copy->voice = name;
+    copy->voices = {name, "default"};
+    copy->earlier.reset();  // the original converted pack can hold a different voice
+    copy->files = pack.at("files").get<std::vector<std::string>>();
+    if (copy->files.empty() || contains(copy->files, ""))
+      throw std::runtime_error("voice pack needs files for " + name);
+    std::erase_if(copy->sha256_sidecars, [&](const auto& file) { return !contains(copy->files, file); });
+    const auto backends = pack.at("backends").get<std::vector<std::string>>();
+    if (backends.empty() || !std::ranges::all_of(backends, [&](const auto& backend) {
+          return contains(listed_backends, backend);
+        }))
+      throw std::runtime_error("voice pack backends must be a subset of the precision's backends for " + name);
+    std::erase_if(copy->backends, [&](const auto& backend) { return !contains(backends, backend); });
+    std::erase_if(copy->backend_platforms, [&](const auto& item) { return !contains(backends, item.first); });
+    if (!contains(backends, "cpu")) copy->cpu_platforms.clear();
+    if (const auto cpu = pack.find("cpu_platforms"); cpu != pack.end()) {
+      if (!contains(backends, "cpu")) throw std::runtime_error("voice pack cpu_platforms needs the cpu backend");
+      narrow_voice_platforms(copy->cpu_platforms, cpu->get<std::vector<std::string>>());
+      if (!contains(copy->cpu_platforms, cpu_platform())) std::erase(copy->backends, std::string("cpu"));
+    }
+    if (const auto limits = pack.find("backend_platforms"); limits != pack.end()) {
+      if (!limits->is_object()) throw std::runtime_error("voice pack backend_platforms must be an object");
+      for (const auto& [backend, platforms] : limits->items()) {
+        if (backend == "cpu" || !contains(backends, backend))
+          throw std::runtime_error("voice pack backend_platforms needs a listed GPU backend");
+        auto& supported = copy->backend_platforms[backend];
+        narrow_voice_platforms(supported, platforms.get<std::vector<std::string>>());
+        if (!contains(supported, cpu_platform())) std::erase(copy->backends, backend);
+      }
+    }
+    copy->cpu_elsewhere = contains(backends, "cpu") && !contains(copy->backends, "cpu");
+    copy->cpu_default = copy->cpu_default && contains(copy->backends, "cpu");
+    std::erase_if(copy->default_on, [&](const auto& backend) { return !contains(copy->backends, backend); });
+    if (const auto config = pack.find("server_config"); config != pack.end()) {
+      if (!config->is_object()) throw std::runtime_error("voice pack server_config must be an object");
+      copy->server_config.merge_patch(*config);
+    }
+    copy->server_config["default_voice"] = name;
+    // The base pack's reservation is an estimate for other weights, even if it was measured for the base.
+    if (copy->memory_gb > 0) copy->memory_gb_source = "estimate";
+    for (auto& [backend, peak] : copy->memory_by_backend) peak.source = "estimate";
+    variants.emplace(name, std::move(copy));
+  }
+  precision.voice_packs = std::move(variants);
+}
+
 // A setting's backends, without the platform names: "cuda-windows" stands in for "cuda" on Windows, as in server_config.
 json backends_here(const json& patches) {
   const auto platform = std::string("-") + cpu_platform();
@@ -371,6 +440,7 @@ Model load_model(const std::filesystem::path& path) {
       earlier->server_config.merge_patch(*patch);
       precision.earlier = std::move(earlier);
     }
+    add_voice_packs(model, precision, entry);
     model.precisions.emplace(tag, std::move(precision));
   }
   add_text_encoders(model, doc.value("text_encoders", json::object()));
@@ -811,6 +881,14 @@ const Precision* with_text_encoder(const Precision& precision, std::string_view 
   if (name.empty() || name == precision.default_encoder) return &precision;
   const auto found = precision.other_encoders.find(name);
   return found == precision.other_encoders.end() ? nullptr : found->second.get();
+}
+
+const Precision* with_voice(const Precision& precision, std::string_view name) {
+  const auto voice = lower(std::string(name));
+  if (voice.empty() || voice == precision.voice) return &precision;
+  if (precision.voice.empty() && (voice == "amy" || voice == "default")) return &precision;
+  const auto found = precision.voice_packs.find(voice);
+  return found == precision.voice_packs.end() ? nullptr : found->second.get();
 }
 
 std::string Extra::setting() const {

@@ -17,6 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
+from urllib.parse import quote
 import urllib.request
 
 
@@ -24,6 +25,7 @@ def main(executable, retries):
     root = Path(__file__).resolve().parents[2]
     release = json.loads((root / "tools/gguf-release.json").read_text(encoding="utf-8"))
     repo, revision = release["repository"], release["revision"]
+    publisher_file = next(iter(release.get("file_sources", {})), None)
     # A small pinned file with known content: the weights layout marker at the repository root.
     asset = "layout-version.txt"
     payload = b"Multimodal.cpp weights layout 2: one folder per model.\n"
@@ -229,6 +231,10 @@ def main(executable, retries):
         manifest["precisions"] = {"q8_0": dict(small, files=["layout-map.json"], aliases=[])}
         encoders = {"full": {"file": "layout-map.json", "memory_gb": 1}, "small": {"file": asset, "memory_gb": 1}}
         (catalog / "fixture-encoder.json").write_text(json.dumps(dict(manifest, text_encoders=encoders)), encoding="utf-8")
+        if publisher_file:
+            publisher_pack = dict(small, files=[publisher_file], aliases=[])
+            publisher_manifest = dict(manifest, id="fixture-publisher", precisions={"q8_0": publisher_pack})
+            (catalog / "fixture-publisher.json").write_text(json.dumps(publisher_manifest), encoding="utf-8")
         # A file that only the setting paragraphs=true needs, one for notes=true, and one of the precision's own for
         # two values of pack.
         manifest["id"] = "fixture-extra"
@@ -496,6 +502,15 @@ def main(executable, retries):
                 )
                 mode = "missing"
                 assert cli("pull", "fixture-one", code=3).stderr == unavailable.replace("401", "404")
+                if publisher_file:
+                    # Exercise the resolve URL through the relay without fetching any weights.
+                    source = release["file_sources"][publisher_file]
+                    address = f"/{source['repository']}/resolve/{source['revision']}/{quote(source['path'])}"
+                    first = len(seen)
+                    missing = cli("pull", "fixture-publisher", "--device", "cpu", code=3)
+                    assert "HTTP 404" in missing.stderr, missing.stderr
+                    assert {path for path, _, _ in seen[first:]} == {address}, seen[first:]
+                    assert not (home / "models" / repo / revision / publisher_file).exists()
                 mode = "resume"
                 assert cli("pull", "fixture-one", token="wrong-loopback-token", code=3).stderr == (
                     "error: access to fixture-one files was denied (HTTP 403)\n"

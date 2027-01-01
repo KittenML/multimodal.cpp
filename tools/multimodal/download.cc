@@ -536,7 +536,53 @@ Url parse_url(const std::string& value) {
   return {value.substr(0, path_start), std::move(path), https};
 }
 
-std::string asset_url(const std::string& file) {
+struct AssetSource {
+  std::string repository, revision, path;
+};
+
+AssetSource asset_source(const std::string& file) {
+  const auto& pinned = release();
+  AssetSource result{pinned.at("repository").get<std::string>(), pinned.at("revision").get<std::string>(), file};
+  auto& [repository, revision, source_path] = result;
+  // A file published after the pinned revision names its own commit. The cache folder stays the release's.
+  if (const auto files = pinned.find("file_revisions"); files != pinned.end()) {
+    if (const auto entry = files->find(file); entry != files->end()) revision = entry->get<std::string>();
+  }
+  // A publisher can keep the original artifact in its own repository at an immutable revision.
+  if (const auto sources = pinned.find("file_sources"); sources != pinned.end()) {
+    const auto invalid = [&] {
+      return DownloadError("invalid pinned source for '" + file + "'", "use a catalog from the same Multimodal.cpp release");
+    };
+    if (!sources->is_object()) throw invalid();
+    if (const auto source = sources->find(file); source != sources->end()) {
+      if (!source->is_object() || !source->contains("repository") || !source->at("repository").is_string() ||
+          !source->contains("revision") || !source->at("revision").is_string() ||
+          !source->contains("path") || !source->at("path").is_string())
+        throw invalid();
+      repository = source->at("repository").get<std::string>();
+      revision = source->at("revision").get<std::string>();
+      source_path = source->at("path").get<std::string>();
+      const auto safe_repo_part = [](std::string_view part) {
+        return !part.empty() && part != "." && part != ".." &&
+               part.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == part.npos;
+      };
+      const auto slash = repository.find('/');
+      if (slash == repository.npos || !safe_repo_part(std::string_view(repository).substr(0, slash)) ||
+          !safe_repo_part(std::string_view(repository).substr(slash + 1)) ||
+          revision.size() != 40 || revision.find_first_not_of("0123456789abcdef") != revision.npos ||
+          source_path.empty() || source_path.front() == '/' || source_path.back() == '/' ||
+          source_path.find("//") != source_path.npos || source_path.find_first_of("\\:") != source_path.npos ||
+          std::ranges::any_of(source_path, [](unsigned char c) { return c < 32 || c == 127; }))
+        throw invalid();
+      const auto path = fs::path(source_path);
+      if (std::any_of(path.begin(), path.end(), [](const auto& part) { return part == "." || part == ".."; }))
+        throw invalid();
+    }
+  }
+  return result;
+}
+
+std::string asset_url(const AssetSource& source) {
   auto endpoint = env("HF_ENDPOINT");
   if (endpoint.empty()) endpoint = "https://huggingface.co";
   parse_url(endpoint);
@@ -545,7 +591,7 @@ std::string asset_url(const std::string& file) {
   }
   while (endpoint.back() == '/') endpoint.pop_back();
   std::string encoded;
-  for (const unsigned char c : file) {
+  for (const unsigned char c : source.path) {
     if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
         c == '-' || c == '.' || c == '_' || c == '~' || c == '/') {
       encoded.push_back(static_cast<char>(c));
@@ -554,13 +600,7 @@ std::string asset_url(const std::string& file) {
       encoded += {'%', hex[c >> 4], hex[c & 15]};
     }
   }
-  const auto& pinned = release();
-  // A file published after the pinned revision names its own commit. The cache folder stays the release's.
-  auto revision = pinned.at("revision").get<std::string>();
-  if (const auto files = pinned.find("file_revisions"); files != pinned.end()) {
-    if (const auto entry = files->find(file); entry != files->end()) revision = entry->get<std::string>();
-  }
-  return endpoint + '/' + pinned.at("repository").get<std::string>() + "/resolve/" + revision + '/' + encoded;
+  return endpoint + '/' + source.repository + "/resolve/" + source.revision + '/' + encoded;
 }
 
 struct Transfer {
@@ -1024,15 +1064,15 @@ Transfer fetch_curl(const std::string& address, const fs::path& partial, const s
   return {headers.status, {}, true};
 }
 
-[[noreturn]] void gated_model(const DownloadOptions& options) {
+[[noreturn]] void gated_model(const DownloadOptions& options, const AssetSource& source) {
   std::string url = options.gated ? options.license_url : std::string{};
-  if (url.empty()) url = "https://huggingface.co/" + release().at("repository").get<std::string>();
+  if (url.empty()) url = "https://huggingface.co/" + source.repository;
   throw DownloadError("this model is gated on Hugging Face", "accept the licence at " + url + ", then set HF_TOKEN");
 }
 
-[[noreturn]] void unavailable_model(const DownloadOptions& options, const std::string& file, int status, bool token) {
+[[noreturn]] void unavailable_model(const DownloadOptions& options, const AssetSource& source, int status, bool token) {
   const auto model = options.label.empty() ? std::string("model") : options.label.substr(0, options.label.find(':'));
-  const auto repo = release().at("repository").get<std::string>();
+  const auto& repo = source.repository;
   if (!token) {
     throw DownloadError(model + " files are unavailable (HTTP " + std::to_string(status) +
                         "); set HF_TOKEN if " + repo + " is private.", "");
@@ -1047,7 +1087,7 @@ Transfer fetch_curl(const std::string& address, const fs::path& partial, const s
                         "check access to " + repo + " and the permissions of HF_TOKEN");
   }
   throw DownloadError(model + " files are not available (HTTP 404, private or missing repo)",
-                      "verify '" + file + "' is published in " + repo + ", or set HF_TOKEN with access to the repo");
+                      "verify '" + source.path + "' is published in " + repo + ", or set HF_TOKEN with access to the repo");
 }
 
 Transfer fetch(const std::string& address, const fs::path& part, const std::string& token, const Piece& piece,
@@ -1272,7 +1312,8 @@ void download_file(const std::string& file, const fs::path& dest, const std::str
   if (token.find_first_of("\"'") != std::string::npos) {
     throw DownloadError("HF_TOKEN contains quotes", "set HF_TOKEN to the token alone, without the quotes from the .env line");
   }
-  const auto address = asset_url(file);
+  const auto source = asset_source(file);
+  const auto address = asset_url(source);
   const auto size = release().at("sizes").value(file, std::uint64_t{0});
   Progress progress(options, file, many);
   progress.replaceable = true;
@@ -1306,9 +1347,9 @@ void download_file(const std::string& file, const fs::path& dest, const std::str
       if (offset && attempt == 0) continue;
       throw DownloadError("SHA-256 verification failed for '" + file + "'", download_hint);
     }
-    if (response.status == 403 && response.gated) gated_model(options);
+    if (response.status == 403 && response.gated) gated_model(options, source);
     if (response.status == 401 || response.status == 403 || response.status == 404) {
-      unavailable_model(options, file, response.status, !token.empty());
+      unavailable_model(options, source, response.status, !token.empty());
     }
     const auto reason = response.status ? "HTTP " + std::to_string(response.status) : response.error;
     throw DownloadError("could not download '" + file + "' (" + reason + ')', download_hint, false, response.retry);
@@ -1534,6 +1575,10 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
   if (!precision.text_encoder.empty()) {
     options.label += " --text-encoder " + precision.text_encoder;
     options.cache_key += ".te-" + precision.text_encoder;
+  }
+  if (!precision.voice.empty()) {
+    options.label += " --voice " + precision.voice;
+    options.cache_key += ".voice-" + precision.voice;
   }
   options.sha256_sidecars = precision.sha256_sidecars;
   options.gated = model.gated;
@@ -1833,15 +1878,18 @@ std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, cons
   if (!needs_conversion(model, precision)) {
     // An older release recorded this precision under its own model name; drop that record and what only it names.
     std::size_t removed = 0;
-    for (const auto& old : model.manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
-      removed += remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
+    if (precision.voice.empty())
+      for (const auto& old : model.manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
+        removed += remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
     for (const auto& [name, other] : precision.other_encoders)  // what was pulled with another text encoder
       removed += remove_files(files_dir, other->files, {}, download_options(model, *other).cache_key, options);
+    for (const auto& [name, voice] : precision.voice_packs)
+      removed += remove_files(files_dir, voice->files, {}, download_options(model, *voice).cache_key, options);
     if (precision.earlier) removed += remove_weights(home, files_dir, model, *precision.earlier, options);
     removed += remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
     // A precision's own extra files go with it, the ones that all share with the model's last precision.
     auto extras = precision.extras;
-    if (std::ranges::none_of(model.precisions, [&](const auto& other) {
+    if (precision.voice.empty() && std::ranges::none_of(model.precisions, [&](const auto& other) {
           return other.first != precision.tag && pulled(home, files_dir, model, other.second);
         }))
       extras.insert(extras.end(), model.extras.begin(), model.extras.end());

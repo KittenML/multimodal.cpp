@@ -2,6 +2,7 @@
 #include "vc/platform/usable_cpus.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -24,6 +25,73 @@ static const mm::Model& find(const mm::Catalog& catalog, std::string_view id) {
   return *model;
 }
 
+static void test_voice_packs(const mm::Model& sano) {
+  const auto& amy = sano.precisions.at("f32");
+  require(mm::with_voice(amy, "") == &amy && mm::with_voice(amy, "Amy") == &amy &&
+              mm::with_voice(amy, "default") == &amy,
+          "Sano's default selections must keep the original precision");
+
+  struct Fixture {
+    std::filesystem::path dir;
+    ~Fixture() {
+      std::error_code error;
+      std::filesystem::remove_all(dir, error);
+    }
+  };
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto dir = std::filesystem::temp_directory_path() / ("mm-voice-packs-" + std::to_string(stamp));
+  require(std::filesystem::create_directory(dir), "could not create the voice-pack fixture directory");
+  const Fixture fixture{dir};
+  auto manifest = sano.manifest;
+  manifest["params"]["voice"]["values"] = {"amy", "default", "hfc", "cs"};
+  auto& packs = manifest["precisions"]["f32"]["voice_packs"];
+  packs = json::object();
+  auto& hfc_pack = packs["hfc"];
+  hfc_pack["files"] = {"voices/hfc.gguf", "voices/hfc.json", "shared/espeak.tar"};
+  hfc_pack["backends"] = {"cpu"};
+  hfc_pack["cpu_platforms"] = {"linux-x86_64"};
+  hfc_pack["server_config"]["options"] = {{"gguf", "$file:voices/hfc.gguf"},
+                                          {"config", "$file:voices/hfc.json"},
+                                          {"espeak_data", "$file:shared/espeak.tar"}};
+  auto& cs_pack = packs["cs"];
+  cs_pack["files"] = {"voices/cs.gguf"};
+  cs_pack["backends"] = {"cpu", "cuda"};
+  cs_pack["backend_platforms"]["cuda"] = {"linux-x86_64"};
+  {
+    std::ofstream output(dir / "sano.json");
+    output << manifest.dump();
+    require(bool(output), "could not write the voice-pack fixture");
+  }
+  mm::override_cpu_platform("linux-x86_64");
+  const auto linux_catalog = mm::Catalog::load(dir);
+  mm::override_cpu_platform("windows");
+  const auto windows_catalog = mm::Catalog::load(dir);
+  mm::override_cpu_platform("");
+
+  const auto& linux_sano = find(linux_catalog, "sano-amy");
+  const auto& linux_base = linux_sano.precisions.at("f32");
+  require(linux_base.files == amy.files && linux_base.server_config == amy.server_config,
+          "alternate voices must preserve the existing Amy assets and config");
+  const auto* hfc = mm::with_voice(linux_base, "HFC");
+  require(hfc && hfc->voice == "hfc" && hfc->tag == "f32" && hfc->backends == std::vector<std::string>{"cpu"} &&
+              hfc->files == std::vector<std::string>{"voices/hfc.gguf", "voices/hfc.json", "shared/espeak.tar"},
+          "an alternate voice must project just its own full file list and eligible backends");
+  require(!mm::with_voice(linux_base, "unknown") && !mm::with_voice(*hfc, "amy"),
+          "an absent voice must not fall back to a different pack");
+  const auto entry = mm::runner_config(linux_sano, *hfc, "cpu", dir).at("models").at(0);
+  require(entry.at("default_voice") == "hfc" && entry.at("name") == "sano" &&
+              std::filesystem::path(entry.at("options").at("gguf").get<std::string>()) == dir / "voices/hfc.gguf" &&
+              std::filesystem::path(entry.at("options").at("espeak_data").get<std::string>()) == dir / "shared/espeak.tar",
+          "a projected config must resolve its own files and preserve the public runner name");
+  const auto& windows_base = find(windows_catalog, "sano").precisions.at("f32");
+  const auto* windows_hfc = mm::with_voice(windows_base, "hfc");
+  const auto* windows_cs = mm::with_voice(windows_base, "cs");
+  require(windows_hfc && windows_hfc->backends.empty() && windows_hfc->cpu_elsewhere &&
+              windows_cs && windows_cs->backends == std::vector<std::string>{"cpu"} &&
+              mm::with_voice(windows_base, "amy") == &windows_base,
+          "voice-specific platform restrictions must not change the original selection or advertise an unavailable backend");
+}
+
 int main(int argc, char** argv) {
   try {
     require(argc == 2 || argc == 6,
@@ -37,6 +105,7 @@ int main(int argc, char** argv) {
       return 0;
     }
 
+    test_voice_packs(find(catalog, "sano"));
     for (const auto* model : catalog.all()) {
       require(catalog.find(model->id) == model, "canonical lookup failed for " + model->id);
       for (const auto& alias : model->aliases) {

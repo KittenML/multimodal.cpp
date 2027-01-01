@@ -294,6 +294,10 @@ def check_manifests(manifests, checksums, runners_path):
             for file in precision["files"]:
                 if not re.fullmatch(r"[0-9a-f]{64}", checksums.get(file, "")):
                     raise ValueError(f"{model}:{tag}: no valid SHA-256 for {file} in tools/gguf-release.json")
+            for voice, pack in precision.get("voice_packs", {}).items():
+                files = pack["files"]
+                if not files or not all(re.fullmatch(r"[0-9a-f]{64}", checksums.get(file, "")) for file in files):
+                    raise ValueError(f"{model}:{tag}: voice {voice} needs pinned files in tools/gguf-release.json")
             for file in precision.get("sha256_sidecars", []):
                 if file not in precision["files"]:
                     raise ValueError(f"{model}:{tag}: checksum sidecar refers to an unlisted file {file}")
@@ -527,6 +531,15 @@ def main():
         for file, revision in release.get("file_revisions", {}).items():
             if file not in checksums or not re.fullmatch(r"[0-9a-f]{40}", revision):
                 raise ValueError(f"tools/gguf-release.json: file revision for {file} needs a pinned SHA-256 and a commit")
+        for file, source in release.get("file_sources", {}).items():
+            repository, revision, path = (source[name] for name in ("repository", "revision", "path"))
+            if (not re.fullmatch(r"[0-9a-f]{64}", checksums.get(file, ""))
+                    or not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repository)
+                    or {".", ".."}.intersection(repository.split("/"))
+                    or not re.fullmatch(r"[0-9a-f]{40}", revision)
+                    or {"", ".", ".."}.intersection(path.split("/"))
+                    or re.search(r"[\\:\x00-\x1f\x7f]", path)):
+                raise ValueError(f"tools/gguf-release.json: invalid pinned publisher source for {file}")
         sizes = release["sizes"]
         for file in checksums.keys() ^ sizes.keys():
             raise ValueError(f"tools/gguf-release.json: {file} needs both a SHA-256 and a size in bytes")
