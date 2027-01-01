@@ -446,9 +446,10 @@ std::vector<float> Transformer::run(Device& device, Pass& p, int step, const std
   auto& m = *impl_;
   if (check_cancel) check_cancel();
   const auto times = int64_t(m.sigmas.size()) + 1;
-  // Graph memory and the lent blocks' places; when the card is full, more blocks leave it.
+  // The lent blocks' places, then graph memory: the kernels' scratch must fit beside the places. When the card is full,
+  // more blocks leave it.
   for (;;) {
-    if (device.allocate(p.g) && (!m.lender || m.lender->reserve_places())) break;
+    if ((!m.lender || m.lender->reserve_places()) && device.allocate(p.g)) break;
     if (!m.lender) {
       if (device.cpu() || !LentBlocks::supported(device.backend))
         throw std::runtime_error("the Qwen Image Edit request does not fit on the device");
