@@ -44,7 +44,11 @@
         "dtype": "fp32",
         "quant": "none",
         "default_voice": "charvi",
-        "options": {"text": "$file:Mithi-V1-Flash-GGUF/mithi-v1-flash-text.tar"}
+        "options": {"text": "$file:Mithi-V1-Flash-GGUF/mithi-v1-flash-text.tar"},
+        "$backend": {
+          "cuda": {"max_chunk_chars": 20000},
+          "rocm": {"max_chunk_chars": 20000}
+        }
       },
       "converted_config": {"pack": "$file:.", "options": {"text": null, "assets": "$file:fe_assets"}}
     }
