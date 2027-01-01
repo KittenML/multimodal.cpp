@@ -574,6 +574,9 @@
         "windows",
         "ios-arm64"
       ],
+      "cpu_default_platforms": [
+        "ios-arm64"
+      ],
       "backend_platforms": {
         "cuda": [
           "linux-x86_64", "windows"
