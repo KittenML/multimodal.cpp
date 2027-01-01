@@ -14,6 +14,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Kyutai TTS | [CC BY 4.0](https://huggingface.co/kyutai/tts-1.6b-en_fr/tree/f65439609986c392cb12df63938abcc550c3fb15) | Open download. The ready CPU pack's `0a67` voice is CC0 1.0. |
 | VoxCPM2 | [Apache-2.0](https://huggingface.co/openbmb/VoxCPM2/tree/7936080b41163874f38610f46f438e2c0757f9fd) | Open download |
 | Mithi V1 Flash | [Apache-2.0](https://huggingface.co/Oomni/mithi-v1-flash/tree/01716823f690fe90d986d2deeb2d52e589fbf157) | Open download. Its text data includes eSpeak NG's, which is GPL-3.0-or-later. |
+| Smart Turn v3.2 | [BSD-2-Clause](https://huggingface.co/KittenML/multimodal.cpp-ggufs/blob/4fbbcb5b665dcda7f8fb90b757c5cb61a9a78de3/Smart-Turn-v3-GGUF/LICENSE) | Open download |
 | AST AudioSet | [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593/tree/f826b80d28226b62986cc218e5cec390b1096902) | Open download |
 | WeSpeaker ResNet34-LM | [CC BY 4.0](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/tree/f0c48c298fd835726c27956a5d617bad7115627e) | Open download |
 | pyannote Community-1 | [CC BY 4.0](https://huggingface.co/pyannote/speaker-diarization-community-1/tree/3533c8cf8e369892e6b79ff1bf80f7b0286a54ee) | Open download. The converted files carry the publisher's credits, with WeSpeaker's (CC BY 4.0) and BUT Speech@FIT's for the parts inside. |

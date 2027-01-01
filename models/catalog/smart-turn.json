@@ -1,0 +1,83 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "smart-turn",
+  "aliases": [],
+  "name": "Smart Turn v3.2",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "smart-turn",
+  "license": "BSD-2-Clause",
+  "license_url": "https://huggingface.co/KittenML/multimodal.cpp-ggufs/blob/4fbbcb5b665dcda7f8fb90b757c5cb61a9a78de3/Smart-Turn-v3-GGUF/LICENSE",
+  "gated": false,
+  "tasks": [
+    "transcribe"
+  ],
+  "inputs": {
+    "audio": {
+      "types": [
+        "wav"
+      ],
+      "main": true,
+      "max_items": 1
+    }
+  },
+  "params": {},
+  "outputs": {
+    "formats": [
+      "txt",
+      "verbose_json"
+    ],
+    "default": "verbose_json",
+    "stream": false
+  },
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64",
+        "ios-arm64"
+      ],
+      "files": [
+        "Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf"
+      ],
+      "server_config": {
+        "name": "smart-turn",
+        "backend": "multimodal",
+        "pack": "$file:Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf",
+        "revision": "f766f81d3cfdf7737ac64aad813d91bbfd56bf93",
+        "dtype": "f32",
+        "quant": "none"
+      },
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
+          "linux-x86_64"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      }
+    }
+  },
+  "features": {
+    "audio_classification": "now"
+  }
+}

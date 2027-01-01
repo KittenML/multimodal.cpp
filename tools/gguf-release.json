@@ -2,6 +2,7 @@
   "repository": "KittenML/multimodal.cpp-ggufs",
   "revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
   "file_revisions": {
+    "Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf": "4fbbcb5b665dcda7f8fb90b757c5cb61a9a78de3",
     "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": "85bac6f379bc99f6070509416c22f6392eaa036a",
     "ACE-Step-1.5-GGUF/LICENSE.md": "85bac6f379bc99f6070509416c22f6392eaa036a",
     "ACE-Step-1.5-GGUF/NOTICE-text-encoder.txt": "85bac6f379bc99f6070509416c22f6392eaa036a",
@@ -521,6 +522,7 @@
     "Supertonic-3-GGUF/supertonic3-f32.gguf": "df95ddf66902c5845fe217d15c129471b3b5e2bd"
   },
   "sha256": {
+    "Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf": "11f0206e008279b9e8740bde40e6911243003b644c76154659a671b1a4fd5e62",
     "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "ACE-Step-1.5-GGUF/LICENSE.md": "05a6bce42a62636d2cfb24139cc008b6b899754e244175814bb5dd2f4a485357",
     "ACE-Step-1.5-GGUF/NOTICE-text-encoder.txt": "abcef2f80dbb01a06c253e96a152a84ed6b84fd012c598d8866d96b92a6350e8",
@@ -1205,6 +1207,7 @@
     "Supertonic-3-GGUF/supertonic3-f32.gguf": "f3e6199f2084bf36cea2cb774ba9262d6e54f25eb34a121c84cc5126f101eafb"
   },
   "sizes": {
+    "Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf": 32006240,
     "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": 11358,
     "ACE-Step-1.5-GGUF/LICENSE.md": 1064,
     "ACE-Step-1.5-GGUF/NOTICE-text-encoder.txt": 301,

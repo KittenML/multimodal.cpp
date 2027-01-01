@@ -175,6 +175,15 @@ const LanesTable& LanesTable::builtin() {
     add("cohere-transcribe-2.0-nano", "nvidia", "cohere-asr-ggml-cuda", "X", "bf16", "");
     add("cohere-transcribe-2.0-nano", "amd", "cohere-asr-ggml-rocm", "X", "bf16", "");
 #endif
+#if defined(MM_HAVE_MODEL_SMART_TURN)
+    add("smart-turn", "cpu-x86_64", "smart-turn-ggml-cpu", "X", "fp32", "");
+    add("smart-turn", "cpu-arm64", "smart-turn-ggml-cpu", "X", "fp32", "");
+    add("smart-turn", "android-arm64", "smart-turn-ggml-cpu", "X", "fp32", "");
+    add("smart-turn", "ios-arm64", "smart-turn-ggml-cpu", "X", "fp32", "");
+    add("smart-turn", "nvidia", "smart-turn-ggml-cuda", "X", "fp32", "");
+    add("smart-turn", "amd", "smart-turn-ggml-rocm", "X", "fp32", "");
+    add("smart-turn", "metal", "smart-turn-ggml-metal", "X", "fp32", "");
+#endif
 #if defined(MM_HAVE_MODEL_AST_AUDIOSET)
     add("ast-audioset", "cpu-x86_64", "ast-audioset-ggml-cpu", "X", "fp32", "");
     add("ast-audioset", "cpu-arm64", "ast-audioset-ggml-cpu", "X", "fp32", "");

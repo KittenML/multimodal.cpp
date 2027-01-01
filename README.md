@@ -181,6 +181,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`tinyasr`](docs/models/tinyasr.md) | int4, f32, bf16, f16, q8_0, q4_k | CPU (Linux, macOS, Windows, Android, iPhone), CUDA (x86-64 Linux, Windows), ROCm (x86-64 Linux), Metal |
 | Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`whisper-base`, `-small`, `-large-v3`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Turn detection | [`smart-turn`](docs/models/smart-turn.md) | f32 | CPU, CUDA and ROCm (Linux x86-64), Metal (macOS) |
 | Sound classification | [`ast-audioset`](docs/models/ast.md) | f32, f16, bf16, q8_0 | CPU, CUDA (Linux, Windows), ROCm, Metal |
 | Diarization | [`nemotron-3-diarization`](docs/models/nemotron-diar.md) | f32, bf16, f16, q8_0 | CPU, CUDA (Linux x86-64, Windows), ROCm (Linux x86-64), Metal |
 | Diarization | [`pyannote-community-1`](docs/models/pyannote.md) | f32, f16, bf16 | CPU, CUDA (Linux, Windows), ROCm (Linux), Metal |

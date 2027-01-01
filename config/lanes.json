@@ -2,6 +2,13 @@
   "schema": "multimodal.lanes.v1",
   "notes": "One entry per (model, lane, mode). status: active | planned | skipped | disabled (skipped/disabled need a reason). tier: X (same precision as the registered reference) or P (labelled). evidence: public evidence for the selected backend, when available. Lane keys may identify a device family, a specific device, or * for any lane.",
   "entries": [
+    {"model": "smart-turn", "lane": "cpu-x86_64", "mode": "default", "backend": "smart-turn-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "smart-turn", "lane": "cpu-arm64", "mode": "default", "backend": "smart-turn-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "smart-turn", "lane": "android-arm64", "mode": "default", "backend": "smart-turn-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "smart-turn", "lane": "ios-arm64", "mode": "default", "backend": "smart-turn-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "smart-turn", "lane": "nvidia", "mode": "default", "backend": "smart-turn-ggml-cuda", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "smart-turn", "lane": "amd", "mode": "default", "backend": "smart-turn-ggml-rocm", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "smart-turn", "lane": "metal", "mode": "default", "backend": "smart-turn-ggml-metal", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "supertonic-3", "lane": "cpu-x86_64", "mode": "default", "backend": "supertonic-3-ggml-cpu", "tier": "P", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "supertonic-3", "lane": "cpu-arm64", "mode": "default", "backend": "supertonic-3-ggml-cpu", "tier": "P", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "supertonic-3", "lane": "android-arm64", "mode": "default", "backend": "supertonic-3-ggml-cpu", "tier": "P", "precision": "fp32", "evidence": "", "status": "active"},
