@@ -22,7 +22,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > cat.mp4
 ```
 
-Without settings you get a 5 second clip (81 frames at 16 fps) with 40 steps; a CPU defaults to 17 frames and Apple silicon to 33. This is a large model: expect long runs, and far longer ones on a CPU. It reads at most 512 tokens of a prompt and ignores the rest.
+Without settings you get a 5 second clip (81 frames at 16 fps) with 40 steps; a CPU defaults to 17 frames and Apple silicon to 33. This is a large model: expect long runs. On a CPU the default clip takes hours; raise the 4 hour request timeout with `MULTIMODAL_REQUEST_TIMEOUT` (see [the CLI page](../cli.md)), or ask for a smaller clip. It reads at most 512 tokens of a prompt and ignores the rest.
 
 ### Generation settings
 
