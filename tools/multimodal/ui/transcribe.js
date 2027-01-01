@@ -114,7 +114,7 @@ function hear(take, event) {
     (job.voices ??= new Set()).add(event.speaker);
     if (job.voices.size !== before && noMoreNames(take, job.voices) && S.kind === "transcription") drawDock();
   }
-  if (S.transcription.job?.named && ["delta", "snapshot", "segment"].some(kind => event.type === `transcript.text.${kind}`)) take.text = namedSoFar(event);
+  if (S.transcription.job?.named && ["delta", "snapshot", "segment"].some(kind => event.type === `transcript.text.${kind}`)) take.text = namedSoFar(event, take.set.timestamps === "word");
   else if (event.type === "transcript.text.delta") take.text += event.delta;
   else if (event.type === "transcript.text.snapshot") take.text = event.text;
   else if (event.speaker) take.text = turnsSoFar(event);
@@ -136,10 +136,19 @@ function hear(take, event) {
   }
 }
 // Each finished sentence with its speaker, then the words that have none yet. The two may differ in their spaces.
-function namedSoFar({type, delta, text, speaker}) {
+function namedSoFar({type, delta, text, speaker, words}, wordTimes) {
   const {job} = S.transcription, letters = text => text.replace(/\s+/g, "").length;
   if (type === "transcript.text.segment") {
-    job.named.push(transcriptLine({speaker, text: text.trim()}));
+    const line = wordTimes && words?.length && lines({text, segments: [{text}], words})[0];
+    if (line?.words?.length === words?.length && words?.some(word => word.speaker)) {
+      const groups = [];
+      for (const [i, [, , part]] of line.words.entries()) {
+        const who = words[i].speaker;
+        if (groups.length && groups.at(-1).speaker === who) groups.at(-1).text += part;
+        else groups.push({speaker: who, text: part});
+      }
+      for (const group of groups) job.named.push(transcriptLine({...group, text: group.text.trim()}));
+    } else job.named.push(transcriptLine({speaker, text: text.trim()}));
     job.printed = (job.printed ?? 0) + letters(text);
   } else job.heard = delta === undefined ? text : (job.heard ?? "") + delta;
   const {named, heard = ""} = job;
