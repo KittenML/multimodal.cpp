@@ -24,7 +24,7 @@ endif()
 
 if(MM_BUILD_TESTS)
   add_executable(tinyasr_self_test test.cc model.cc decode.cc engine.cc session.cc audio.cc text.cc context.cc lid.cc)
-  target_link_libraries(tinyasr_self_test PRIVATE mm_platform ggml::ggml)
+  target_link_libraries(tinyasr_self_test PRIVATE mm_core_iface mm_platform ggml::ggml)
   if(MM_GPU STREQUAL "CUDA" AND NOT GGML_BACKEND_DL)
     target_link_libraries(tinyasr_self_test PRIVATE ggml::ggml-cuda)
   endif()

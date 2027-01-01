@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Self-check without a model file: the SIMD helpers against plain formulas, and the re-decode's audio compression.
 #include "context.h"
+#include "extra.h"
 #include "host.h"
 #include "lid.h"
 #include "pieces.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
-#include <numeric>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -298,5 +303,26 @@ int main() {
     check(pick({"xx"}).empty(), "no known candidate");
   }
   std::puts("tinyasr self-check OK");
+  {  // a file that only some requests need: until it is here a request is told what to pull, then it is read, once
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("tinyasr_extra_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const std::u8string name = path.u8string();
+    tinyasr::Extra<int> extra(std::string(name.begin(), name.end()));
+    int reads = 0;
+    const auto read = [&](const std::string&) {
+      ++reads;
+      return std::make_unique<const int>(7);
+    };
+    const auto load = [&](tinyasr::Extra<int>& file) { return file.load(read, "paragraphs", "control", "paragraphs=true"); };
+    const vc::Status before = load(extra);
+    check(!before.ok() && before.param == "control" &&
+              before.message == "paragraphs needs a file that is not downloaded: multimodal pull tinyasr --set paragraphs=true",
+          "the pull command for a missing file");
+    std::ofstream(path) << "x";  // pulled while the model is loaded
+    check(load(extra).ok() && load(extra).ok() && reads == 1 && *extra.loaded() == 7, "a pulled file is read once");
+    std::filesystem::remove(path);
+    tinyasr::Extra<int> none("");
+    check(!load(none).ok() && reads == 1, "a server that was given no file");
+  }
   return 0;
 }
