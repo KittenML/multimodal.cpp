@@ -210,7 +210,10 @@ def stage_scoring(output, pairs, kind):
             else:
                 retained = output / label / f"{number:05d}{sample.output.suffix}"
                 link = target.parent / f"{case}{sample.output.suffix}"
-                link.symlink_to(os.path.relpath(retained, target.parent))
+                try:
+                    os.link(retained, link)
+                except OSError:
+                    shutil.copyfile(retained, link)
             write_json(output / "scoring" / "inputs" / label / f"{relative}.json", requested_input(sample))
 
 
