@@ -1383,8 +1383,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
-        "models": ["ast-audioset", "nemotron-3.5-asr-streaming", "wespeaker-resnet34-lm", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium", "nemotron-3-diarization", "chatterbox", "chatterbox-multilingual", "pyannote-community-1", "pokka-mini", "voxcpm2", "qwen3-forced-aligner", "supertonic-3"],
-        "configure": ["cmake", "--preset", "windows-cuda", "-B", "${build}", "-DMM_MODELS=stub;ast_audioset;nemotron_asr;wespeaker;moonshine_asr;nemotron_diar;chatterbox;pyannote;pokka_mini;voxcpm2;qwen3_aligner;supertonic3", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+        "models": ["ast-audioset", "nemotron-3.5-asr-streaming", "wespeaker-resnet34-lm", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium", "nemotron-3-diarization", "chatterbox", "chatterbox-multilingual", "pyannote-community-1", "pokka-mini", "voxcpm2", "qwen3-forced-aligner", "supertonic-3", "smart-turn"],
+        "configure": ["cmake", "--preset", "windows-cuda", "-B", "${build}", "-DMM_MODELS=stub;ast_audioset;nemotron_asr;wespeaker;moonshine_asr;nemotron_diar;chatterbox;pyannote;pokka_mini;voxcpm2;qwen3_aligner;supertonic3;smart_turn", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
