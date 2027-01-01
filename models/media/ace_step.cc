@@ -12,6 +12,13 @@
 #include <optional>
 #include <random>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
+#endif
+
 namespace vc::media {
 namespace {
 
@@ -171,6 +178,17 @@ float rms_norm_of(const std::vector<float>& values) {
   return float(std::sqrt(sum));
 }
 
+// What a stage may still take: the device's free memory, and on an iPhone no more than iOS still lets the app use
+// before it stops it. Metal and the CPU report the whole phone's memory there, far above that limit.
+size_t free_memory(ggml_backend* backend) {
+  size_t free = 0, total = 0;
+  ggml_backend_dev_memory(ggml_backend_get_device(backend), &free, &total);
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+  free = std::min<size_t>(free, os_proc_available_memory());
+#endif
+  return free;
+}
+
 }  // namespace
 
 struct AceStep::Impl {
@@ -195,9 +213,7 @@ struct AceStep::Impl {
         planner(lm, backend), tokenizer(text_encoder), planner_bytes(planner.bytes()), turbo_bytes(file_bytes(transformer)),
         text_bytes(file_bytes(text_encoder)), vae_bytes(file_bytes(vae_path)) {
     // Everything that fits stays loaded, so that the first request pays no loading.
-    size_t free = 0, total = 0;
-    ggml_backend_dev_memory(ggml_backend_get_device(backend), &free, &total);
-    if (turbo_bytes + planner_bytes + text_bytes + vae_bytes + (size_t(4) << 30) <= free) {
+    if (turbo_bytes + planner_bytes + text_bytes + vae_bytes + (size_t(4) << 30) <= free_memory(backend)) {
       load_text();
       load_planner();
       load_turbo();
@@ -219,10 +235,8 @@ struct AceStep::Impl {
   // Runs one stage. When the device cannot hold it beside the other stages' weights, they are freed and it runs again.
   template <class Work>
   auto run(Stage stage, size_t bytes, bool loaded, const Work& work) {
-    size_t free = 0, total = 0;
-    ggml_backend_dev_memory(ggml_backend_get_device(backend), &free, &total);
     const size_t workspace = size_t(stage == Stage::vae ? 3 : 2) << 30;
-    if (!loaded && free < bytes + workspace) keep_only(stage);
+    if (!loaded && free_memory(backend) < bytes + workspace) keep_only(stage);
     try {
       return work();
     } catch (const std::runtime_error& error) {
