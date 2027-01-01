@@ -197,6 +197,8 @@ main>section{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .cards [aria-pressed=true]{border-color:var(--act);box-shadow:0 0 0 1px var(--act)}
 .cards .voice{display:grid}
 .cards .voice>*{grid-area:1/1;min-width:0}
+.cards .sano-voice>*{grid-area:auto}
+.cards .sano-voice>[data-voice],.cards .sano-voice>.hear{grid-area:1/1}
 .cards .voice[hidden]{display:none}
 .cards .voice:has(.hear)>[data-voice]{padding-inline-end:52px}
 .cards button.hear{justify-self:end;align-self:center;justify-content:center;width:44px;min-height:44px;margin-inline-end:4px;padding:0;border:0;background:none;box-shadow:none}
