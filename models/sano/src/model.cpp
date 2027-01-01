@@ -234,6 +234,12 @@ constexpr int32_t kSchwaFallbackId = 59;
 
 int round24(int64_t v) { return int((v + 23) / 24 * 24); }
 
+size_t frame_storage_size(const Config & c, int frames) {
+    // The acoustic output and the decoder pre output can have different channel counts.
+    const size_t rows = 4 * size_t(c.ac_hidden) + 3 + size_t(c.ac_out) + size_t(c.channels[0]);
+    return k::stride_for(frames) * rows;
+}
+
 }  // namespace
 
 Model::Model(const std::string & gguf_path, const std::string & config_path) {
@@ -516,7 +522,7 @@ void ChunkJob::run_front() {
     const auto & ch = c.channels;
     const int H = int(c.ac_hidden);
     const size_t sF = k::stride_for(F);
-    const size_t frame_sz = sF * size_t((H + 3) + 3 * H + 2 * ch[0]);
+    const size_t frame_sz = frame_storage_size(c, F);
     const size_t st[3] = {5 * size_t(ch[1]) * k::stride_for(F * 8), 5 * size_t(ch[2]) * k::stride_for(F * 64),
                           5 * size_t(ch[3]) * k::stride_for(F * 256)};
     const size_t P = std::max(frame_sz + st[0], st[2]);
@@ -528,7 +534,7 @@ void ChunkJob::run_front() {
     h_ = k::make_act(p, H, F); p += sF * size_t(H);
     h2_ = k::make_act(p, H, F); p += sF * size_t(H);
     a_ = k::make_act(p, H, F); p += sF * size_t(H);
-    lat_ = k::make_act(p, int(ch[0]), F); p += sF * size_t(ch[0]);
+    lat_ = k::make_act(p, int(c.ac_out), F); p += sF * size_t(c.ac_out);
     A0_ = k::make_act(p, int(ch[0]), F);
     // expand context + frame features into xf
     for (int cc = 0; cc < H; ++cc) {
@@ -640,12 +646,11 @@ int ChunkJob::begin_stage(int i) {
     if (i >= int(steps_.size())) return 0;
     const Step & s = steps_[size_t(i)];
     if (s.kind == Up) {
-        const auto & ch = m_.config().channels;
+        const auto & c = m_.config();
+        const auto & ch = c.channels;
         const int C = int(ch[s.a + 1]);
         const int T = (s.T - 1) * m_.weights().up_stride[s.a];
-        const int H = int(m_.config().ac_hidden);
-        const size_t sF = k::stride_for(int(frames_));
-        const size_t frame_sz = sF * size_t((H + 3) + 3 * H + 2 * ch[0]);
+        const size_t frame_sz = frame_storage_size(c, int(frames_));
         const size_t st0 = 5 * size_t(ch[1]) * k::stride_for(int(frames_) * 8);
         const size_t st2 = 5 * size_t(ch[3]) * k::stride_for(int(frames_) * 256);
         const size_t P = std::max(frame_sz + st0, st2);
@@ -823,15 +828,15 @@ void ChunkJob::frame_range(int a, int b) {
     const int hp = w.pre.k / 2;
     const int halo = depth * 2 * hk + hp;
     const int lo = a - halo, hi = b + halo, len = hi - lo;
-    const int C0 = int(m_.config().channels[0]);
+    const int latent_channels = int(m_.config().ac_out);
     const size_t sw = k::stride_for(len);
     thread_local k::Buf scratch;
-    const size_t need = (3 * size_t(H) + size_t(C0)) * sw;
+    const size_t need = (3 * size_t(H) + size_t(latent_channels)) * sw;
     if (scratch.n < need) scratch = k::Buf(need);
     float * p = scratch.p;
     const k::Act hw[2] = {k::make_window(p, H, lo, len), k::make_window(p + size_t(H) * sw, H, lo, len)};
     const k::Act aw = k::make_window(p + 2 * size_t(H) * sw, H, lo, len);
-    const k::Act latw = k::make_window(p + 3 * size_t(H) * sw, C0, lo, len);
+    const k::Act latw = k::make_window(p + 3 * size_t(H) * sw, latent_channels, lo, len);
     auto rng = [&](int h, int & r0, int & r1) { r0 = std::max(0, a - h); r1 = std::min(F, b + h); };
     auto pad_zero = [&](const k::Act & x) { zero_outside(x, lo - k::kMargin, hi + k::kMargin, F); };
     int r0, r1;
