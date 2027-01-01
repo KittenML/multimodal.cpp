@@ -10,6 +10,7 @@ The publisher's INT4 pack, bit for bit:
 --ggml is needed for f16, bf16, q8_0 and q4_k: ggml's own converters write those values.
 """
 import argparse
+import re
 import ctypes
 import gzip
 import json
@@ -94,7 +95,53 @@ def f32(x):
     return x.f32() if isinstance(x, Packed) else np.asarray(x, np.float32)
 
 
-def read_checkpoint(folder):
+OUTPUT_ROWS = ("decoder.embedding.weight", "joiner.output_linear.weight", "joiner.output_linear.bias")
+
+
+def fit_vocabulary(cfg, tensors, pieces, pack_bias=None):
+    """Make the output rows of a float32 checkpoint those of the publisher's model file. Some checkpoints leave out
+    the vocabulary blocks that hold only "<unused>" pieces (the publisher's train/dequantize.py removes them; the
+    languages of such a file all write the first block): their rows come back as ones the decoder never picks. The uz
+    checkpoint has one language more than its model file: the model file's output bias says which to leave out."""
+    rows = tensors[OUTPUT_ROWS[2]].shape[0]
+    count = len(pieces)
+    if rows == count:
+        return
+    size, shared = cfg.get("lang_size", 0), cfg.get("shared", 0)
+    wrong = f"the checkpoint has {rows} output rows for {count} pieces"
+    if not size or any(tensors[k].shape[0] != rows for k in OUTPUT_ROWS):
+        raise ValueError(wrong)
+    blocks = [range(i, i + size) for i in range(shared, count, size)]
+    if rows < count:
+        keep = list(range(shared))
+        for block in blocks:
+            if any(pieces[i] != "<unused>" for i in block):
+                keep.extend(block)
+        if len(keep) != rows:
+            raise ValueError(wrong)
+        for name in OUTPUT_ROWS:
+            full = np.full((count, *tensors[name].shape[1:]), -1e9 if name.endswith("bias") else 0, np.float32)
+            full[keep] = tensors[name]
+            tensors[name] = full
+        return
+    if pack_bias is None:
+        raise ValueError(wrong + "; give the publisher's model file with --pack to say which rows it keeps")
+    bias = tensors[OUTPUT_ROWS[2]]
+    keep, languages = list(range(shared)), []
+    for block in blocks:
+        same = [i for i in range(shared, rows, size) if np.array_equal(bias[i:i + size], pack_bias[block.start:block.stop])]
+        if len(same) != 1:
+            raise ValueError(wrong + " and the model file's output bias does not say which to keep")
+        keep.extend(range(same[0], same[0] + size))
+        languages.append((same[0] - shared) // size)
+    for name in OUTPUT_ROWS:
+        tensors[name] = tensors[name][keep]
+    for name in ("lang_embed.weight", "lang_dec.weight"):  # one row for each language, in the order of the blocks
+        if name in tensors:
+            tensors[name] = tensors[name][languages]
+
+
+def read_checkpoint(folder, pack=None):
     from safetensors.numpy import load_file
     model = next(p for p in (folder / "model.safetensors", folder / "model.dequantized.safetensors") if p.exists())
     tensors = {k: v.astype(np.float32) for k, v in load_file(str(model)).items()}
@@ -114,6 +161,8 @@ def read_checkpoint(folder):
             if k.startswith("encoder.encoders.") and k.endswith(".proj.weight"):
                 w = tensors[k]
                 tensors[k] = w * ((w.shape[1] ** -0.5) / 0.3)
+    bias = None if pack is None else np.asarray(read_tzf(pack)[2][OUTPUT_ROWS[2]], np.float32)
+    fit_vocabulary(cfg, tensors, pieces, bias)
     return cfg, text, tensors, pieces
 
 
@@ -345,6 +394,9 @@ def main():
     ap.add_argument("--vad", type=Path, required=True, help="silero_vad.onnx (MIT, shipped by the publisher)")
     ap.add_argument("--type", default="f32", choices=["f32", "f16", "bf16", "q8_0", "q4_k", "int4"])
     ap.add_argument("--ggml", type=Path, help="libggml-base of this build")
+    ap.add_argument("--pack", type=Path, help="the publisher's .tzf file of a checkpoint with other output rows (uz)")
+    ap.add_argument("--q4-k-everywhere", action="store_true",
+                    help="q4_k: every matrix in Q4_K, not only the feed-forward layers (the en-ru-uk file is made this way)")
     args = ap.parse_args()
 
     import gguf
@@ -352,7 +404,7 @@ def main():
     packed = not args.source.is_dir()
     if packed != (args.type == "int4"):
         ap.error("int4 converts the publisher's .tzf pack; the other types convert a float32 checkpoint folder")
-    cfg, text, tensors, pieces = read_tzf(args.source) if packed else read_checkpoint(args.source)
+    cfg, text, tensors, pieces = read_tzf(args.source) if packed else read_checkpoint(args.source, args.pack)
     if len(pieces) < cfg.get("shared", 0) + cfg["n_langs"] * cfg.get("lang_size", 0):
         raise ValueError("fewer pieces than the languages use")
     named = layout(cfg, tensors)
@@ -418,6 +470,10 @@ def main():
             value = value.f32()
         value = np.ascontiguousarray(value, np.float32)
         qtype = types.get(args.type) if kind == "mat" and value.ndim == 2 else None
+        # Only the feed-forward layers in Q4_K: with more of the weights in it, some files lose words (Slovenian: 17.4%
+        # word errors against 8.1% with float32; 9.0% like this).
+        if qtype == T.Q4_K and not args.q4_k_everywhere and not re.match(r"enc\.\d+\.\d+\.ff\d\.", name):
+            qtype = T.Q8_0
         if qtype in (T.Q8_0, T.Q4_K) and value.shape[1] % (256 if qtype == T.Q4_K else 32):
             qtype = T.Q8_0 if value.shape[1] % 32 == 0 else None
         if qtype is None:
