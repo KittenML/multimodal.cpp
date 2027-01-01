@@ -32,7 +32,7 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | AMD RX 7900 XTX | 1024x1024, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 99.6 s<br>91.7 s | 15.2 GiB<br>16.3 GiB | – |
 | AMD RX 7900 XTX | 512x512, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload)<br>PyTorch (CPU offload) | 26.3 s<br>22.6 s<br>46.1 s | 11.0 GiB<br>15.5 GiB<br>16.2 GiB | 30.7 s<br>55.1 s<br>109 s |
 | AMD RX 7900 XTX | 1024x1024, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload)<br>PyTorch (CPU offload) | 93.0 s<br>99.9 s<br>189 s | 13.1 GiB<br>15.9 GiB<br>16.2 GiB | – |
-| AMD RX 7900 XTX | 512x512, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 31.3 s<br>26.3 s | 11.1 GiB<br>15.3 GiB | 37.2 s<br>54.2 s |
+| AMD RX 7900 XTX | 512x512, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload)<br>PyTorch (CPU offload) | 31.3 s<br>26.3 s<br>55.7 s | 11.1 GiB<br>15.3 GiB<br>16.2 GiB | 37.2 s<br>54.2 s<br>71.5 s |
 | AMD RX 7900 XTX | 1024x1024, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 112 s<br>101 s | 13.2 GiB<br>15.9 GiB | – |
 | AMD RX 7900 XTX | 512x512, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 57.1 s<br>58.7 s | 20.5 GiB<br>19.3 GiB | 64.4 s<br>135 s |
 | AMD RX 7900 XTX | 1024x1024, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 196 s<br>210 s | 22.5 GiB<br>20.3 GiB | – |
@@ -48,3 +48,5 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | iPhone 17 Pro Max, Metal | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 27.1 s warm | 686 MiB footprint | 819 s with weight transfer |
 
 The Windows L4 rows report requested settings and two images per precision after one warmup. The Radeon Q4 runs overlapped staging other precision files. The Pixel timings each cover one first request. Multimodal.cpp loads the model during the request. stable-diffusion.cpp loads it before the request. Pixel memory is peak RSS. Swap is the highest sampled value.
+
+Radeon PyTorch `f32` was NOT RUN. The host ran out of RAM while loading the encoder and killed the server (exit `-9`).
