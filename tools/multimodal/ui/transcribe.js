@@ -537,9 +537,9 @@ export function drawRecorder(m, loading) {
     : busy && (job.nameless || job.voices && noMoreNames(job.take, job.voices));
   $("#mic-title").textContent = opening ? t("Starting microphone…") : busy ? t("Listening") : shows ? t("Live microphone") : t("Record audio");
   $("#mic-help").textContent = opening ? t("Allow access if asked. Wait for Listening before you speak.") :
-    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : (about ? about + " " : "") + (shows && pauses && !job.queued ? t("Words appear after each pause. Click Stop to finish.") : t("Click Stop to finish.")) : job ? job.doing === "Finishing" ? about || t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
+    busy ? job.afterStop ? t("Live text is unavailable. Keep speaking, then click Stop to transcribe.") : (about ? about + " " : "") + (shows && pauses && !job.queued ? t("Words appear after each pause, or every 10 to 20 seconds without one. Click Stop to finish.") : t("Click Stop to finish.")) : job ? job.doing === "Finishing" ? about || t("Finishing transcript…") : t("Transcribing audio…") : reason ? reason.message
     : switching ? t("Updating the device…") : !enabled ? available && !needs_conversion ? t("You can record when the model is downloaded.") : t("Choose a ready model to record.") :
-    shows ? saysMore(m) ? t("Click the mic to see who is speaking.") : (pauses ? t("Click the mic to see words after each pause.") : t("Click the mic to see words as you speak.")) + (params(m).diarizer ? " " + labelsWhen(m) : "") : t("Click the mic to record. Transcription starts when you stop.");
+    shows ? saysMore(m) ? t("Click the mic to see who is speaking.") : (pauses ? t("Click the mic to see words after each pause, or every 10 to 20 seconds without one.") : t("Click the mic to see words as you speak.")) + (params(m).diarizer ? " " + labelsWhen(m) : "") : t("Click the mic to record. Transcription starts when you stop.");
   if (!busy) { $("#transcribe-time").textContent = "0:00"; $("#meter path").removeAttribute("d"); }
 }
 export const drawDrop = () => {

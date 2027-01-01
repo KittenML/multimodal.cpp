@@ -2263,6 +2263,7 @@ void WsSession::on_message() {
     vc::TtsParams p;
     if (vc::Error e = vc::TtsParams::parse(body, &p, srv_.opt.max_input_chars))
       return fail(e, websocket::close_code::policy_error);
+    p.stream_asked = p.stream;  // a socket takes the audio as it comes unless told otherwise
     p.request_id = rid_;
     p.deadline_ns = vc::now_ns() + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
     oneshot_ = true;

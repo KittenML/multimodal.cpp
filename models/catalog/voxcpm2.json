@@ -1,0 +1,434 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "voxcpm2",
+  "aliases": [],
+  "name": "VoxCPM2",
+  "kind": "speech",
+  "runner": "cohere-asr",
+  "server_model": "voxcpm2",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/openbmb/VoxCPM2/tree/7936080b41163874f38610f46f438e2c0757f9fd",
+  "gated": false,
+  "tasks": [
+    "tts",
+    "clone"
+  ],
+  "inputs": {
+    "text": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "input"
+    },
+    "ref_audio": {
+      "types": [
+        "wav"
+      ],
+      "tasks": [
+        "clone"
+      ],
+      "server": "reference_audio_b64",
+      "required": true,
+      "needs_words": false
+    },
+    "ref_text": {
+      "types": [
+        "txt"
+      ],
+      "tasks": [
+        "clone"
+      ],
+      "server": "reference_text"
+    }
+  },
+  "params": {
+    "reference_text": {
+      "type": "string",
+      "server": "reference_text"
+    },
+    "instructions": {
+      "type": "string",
+      "flag": "--instructions",
+      "placeholder": "A young woman, gentle and sweet voice.",
+      "server": "instructions"
+    },
+    "seed": {
+      "type": "int",
+      "min": 0,
+      "max": 9223372036854775807,
+      "flag": "--seed",
+      "server": "seed"
+    },
+    "cfg_scale": {
+      "type": "float",
+      "min": 0,
+      "max": 20,
+      "default": 2.0,
+      "server": "cfg_scale"
+    },
+    "inference_timesteps": {
+      "type": "int",
+      "min": 1,
+      "max": 100,
+      "default": 10,
+      "server": "control.inference_timesteps"
+    },
+    "max_new_tokens": {
+      "type": "int",
+      "min": 1,
+      "max": 4096,
+      "server": "max_new_tokens"
+    },
+    "chunk_chars": {
+      "type": "int",
+      "min": 0,
+      "max": 65536,
+      "default": 800,
+      "server": "control.chunk_chars"
+    },
+    "min_len": {
+      "type": "int",
+      "min": 0,
+      "max": 4096,
+      "default": 2,
+      "server": "control.min_len"
+    },
+    "clone_mode": {
+      "type": "enum",
+      "values": [
+        "reference",
+        "ultimate",
+        "continuation"
+      ],
+      "server": "control.clone_mode"
+    },
+    "retry_badcase": {
+      "type": "bool",
+      "default": true,
+      "server": "control.retry_badcase"
+    },
+    "retry_badcase_max_times": {
+      "type": "int",
+      "min": 1,
+      "max": 10,
+      "default": 3,
+      "server": "control.retry_badcase_max_times"
+    },
+    "retry_badcase_ratio_threshold": {
+      "type": "float",
+      "min": 0.1,
+      "max": 100,
+      "default": 6.0,
+      "server": "control.retry_badcase_ratio_threshold"
+    }
+  },
+  "outputs": {
+    "sample_rate": 48000,
+    "formats": [
+      "wav",
+      "mp3",
+      "flac",
+      "opus",
+      "aac",
+      "pcm"
+    ],
+    "default": "wav",
+    "stream": true
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "files": [
+        "VoxCPM2-GGUF/voxcpm2-bf16.gguf",
+        "VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
+      ],
+      "memory_gb": 5.2,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 6.0,
+          "memory_gb_source": "estimate"
+        },
+        "cuda": {
+          "memory_gb": 5.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak over 16 sentences"
+        },
+        "rocm": {
+          "memory_gb": 5.2,
+          "memory_gb_source": "estimate"
+        },
+        "metal": {
+          "memory_gb": 6.0,
+          "memory_gb_source": "estimate"
+        }
+      },
+      "server_config": {
+        "name": "voxcpm2",
+        "plugin": "voxcpm2",
+        "backend": "multimodal",
+        "pack": "$file:VoxCPM2-GGUF/voxcpm2-bf16.gguf",
+        "revision": "7936080b41163874f38610f46f438e2c0757f9fd",
+        "dtype": "bf16",
+        "quant": "none",
+        "options": {
+          "vae": "$file:VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
+        },
+        "$backend": {
+          "cuda": {
+            "max_inflight": 32
+          },
+          "rocm": {
+            "max_inflight": 32
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
+      "default_on": [],
+      "files": [
+        "VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
+        "VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
+      ],
+      "memory_gb": 3.2,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 4.0,
+          "memory_gb_source": "estimate"
+        },
+        "cuda": {
+          "memory_gb": 3.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak over 16 sentences"
+        },
+        "rocm": {
+          "memory_gb": 3.2,
+          "memory_gb_source": "estimate"
+        },
+        "metal": {
+          "memory_gb": 4.0,
+          "memory_gb_source": "estimate"
+        }
+      },
+      "server_config": {
+        "name": "voxcpm2",
+        "plugin": "voxcpm2",
+        "backend": "multimodal",
+        "pack": "$file:VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
+        "revision": "7936080b41163874f38610f46f438e2c0757f9fd",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "options": {
+          "vae": "$file:VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
+        },
+        "$backend": {
+          "cuda": {
+            "max_inflight": 32
+          },
+          "rocm": {
+            "max_inflight": 32
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
+      "default_on": [],
+      "files": [
+        "VoxCPM2-GGUF/voxcpm2-f16.gguf",
+        "VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
+      ],
+      "memory_gb": 5.2,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 6.0,
+          "memory_gb_source": "estimate"
+        },
+        "cuda": {
+          "memory_gb": 5.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak over 16 sentences"
+        },
+        "rocm": {
+          "memory_gb": 5.2,
+          "memory_gb_source": "estimate"
+        },
+        "metal": {
+          "memory_gb": 6.0,
+          "memory_gb_source": "estimate"
+        }
+      },
+      "server_config": {
+        "name": "voxcpm2",
+        "plugin": "voxcpm2",
+        "backend": "multimodal",
+        "pack": "$file:VoxCPM2-GGUF/voxcpm2-f16.gguf",
+        "revision": "7936080b41163874f38610f46f438e2c0757f9fd",
+        "dtype": "f16",
+        "quant": "none",
+        "options": {
+          "vae": "$file:VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
+        },
+        "$backend": {
+          "cuda": {
+            "max_inflight": 32
+          },
+          "rocm": {
+            "max_inflight": 32
+          }
+        }
+      }
+    },
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64",
+          "windows"
+        ],
+        "metal": [
+          "darwin-arm64"
+        ]
+      },
+      "cpu_platforms": [
+        "linux-x86_64",
+        "linux-arm64",
+        "darwin-arm64",
+        "windows",
+        "android-arm64"
+      ],
+      "default_on": [],
+      "files": [
+        "VoxCPM2-GGUF/voxcpm2-f32.gguf",
+        "VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
+      ],
+      "memory_gb": 9.5,
+      "memory_gb_source": "measured",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 10.5,
+          "memory_gb_source": "estimate"
+        },
+        "cuda": {
+          "memory_gb": 9.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak over 16 sentences"
+        },
+        "rocm": {
+          "memory_gb": 9.5,
+          "memory_gb_source": "estimate"
+        },
+        "metal": {
+          "memory_gb": 10.5,
+          "memory_gb_source": "estimate"
+        }
+      },
+      "server_config": {
+        "name": "voxcpm2",
+        "plugin": "voxcpm2",
+        "backend": "multimodal",
+        "pack": "$file:VoxCPM2-GGUF/voxcpm2-f32.gguf",
+        "revision": "7936080b41163874f38610f46f438e2c0757f9fd",
+        "dtype": "f32",
+        "quant": "none",
+        "options": {
+          "vae": "$file:VoxCPM2-GGUF/voxcpm2-vae-f32.gguf"
+        },
+        "$backend": {
+          "cuda": {
+            "max_inflight": 32
+          },
+          "rocm": {
+            "max_inflight": 32
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "clone": "now",
+    "voice_design": "now",
+    "stream": "now",
+    "languages": "now"
+  }
+}

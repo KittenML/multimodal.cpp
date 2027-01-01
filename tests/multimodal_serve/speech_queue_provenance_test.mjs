@@ -20,7 +20,7 @@ const context = vm.createContext({
   formatOf: () => 'wav', copyProblem: () => null, tagOf: () => 'f32',
   SOUND_ONLY: 'x_vector_only', isRefText: p => p.server === 'reference_text',
   speechOptions: () => ({response_format: 'wav'}), sentDevice: take => ({...take.threads && {threads: take.threads}}), speechTake: () => ({threads: 4, ref: 'Unrelated.wav', set: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}, values: {ref_text: 'unrelated', x_vector_only: true, speed: 1.2}}), deviceField: () => ({}),
-  params: () => ({ref_text: 'unrelated', x_vector_only: true, speed: 1.2}), watching: () => false, grow() {}, drawSpeechQueue() {}, drawDock() {}, note() {},
+  params: () => ({ref_text: 'unrelated', x_vector_only: true, speed: 1.2}), watching: () => false, streamOn: () => false, grow() {}, drawSpeechQueue() {}, drawDock() {}, note() {},
 });
 vm.runInContext(provenance + '\n' + helpers + '\n' + queue + `
   speak();

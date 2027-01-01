@@ -331,6 +331,12 @@ class VcBackend final : public Backend {
   }
 
   Error start_tts(const TtsParams& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    // VoxCPM2 can only redo a runaway answer that it has not sent, so it streams when the request asks for that.
+    if (plugin_ == "voxcpm2" && p.stream && !p.stream_asked && p.stream_format != "sse") {
+      TtsParams whole = p;
+      whole.stream = false;
+      return start_tts(whole, std::move(sink), handle);
+    }
     Error e = start_speech(p, std::move(sink), handle);
     if (e.http == 400) e.param = speech_refused_field(e.param, e.message, p.sampler, p.control);
     return e;
@@ -340,7 +346,7 @@ class VcBackend final : public Backend {
     if (stopping_) return unavailable_error("model is shutting down");
     const bool ggml_custom = plugin_ == "qwen3-tts-custom";
     if (!p.instructions.empty() && !ggml_custom && plugin_ != "qwen3-tts-custom-native" &&
-        plugin_ != "qwen3-tts-design-native")
+        plugin_ != "qwen3-tts-design-native" && plugin_ != "voxcpm2")
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model takes no instructions: leave the field out, or use a model that does, such as "
                          "OmniVoice or Qwen3-TTS CustomVoice",
@@ -389,8 +395,9 @@ class VcBackend final : public Backend {
     // A tag anywhere counts for the whole text, and the model sees one part at a time. A client's own choice stands.
     if (expression_tags_ && has_expression(p.input) && !req->speech.control.contains("emotion"))
       req->speech.control["emotion"] = true;
-    // Without a seed Qwen3-TTS draws one for each call; the parts of one text are spoken with the same one.
-    if (!p.seed && plugin_.starts_with("qwen3-tts-") && plugin_.ends_with("-native")) req->speech.seed = std::random_device{}();
+    // Without a seed Qwen3-TTS and VoxCPM2 draw one for each call; the parts of one text are spoken with the same one.
+    if (!p.seed && (plugin_ == "voxcpm2" || (plugin_.starts_with("qwen3-tts-") && plugin_.ends_with("-native"))))
+      req->speech.seed = std::random_device{}();
     return submit_piece(req, handle);
   }
 
