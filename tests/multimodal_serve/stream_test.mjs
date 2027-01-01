@@ -57,7 +57,7 @@ function sent([m, tag], {kept = {}, set = {}, kind = true} = {}) {
     redoes, speechOptions, switchOn, watching, store: {get: key => kept[key] ?? null}, value: (_, name) => set[name],
     S: {speech: {model: m.id, stream: kind, job: null}, manifests: {[m.id]: m}}, box: {value: "Good night.", focus() {}},
     micOpen: () => false, note() {}, t: x => x, keyOf: x => x, refRole: () => undefined, names: () => [], cast: () => [],
-    formatOf: () => "wav", copyProblem: () => null, drawDock() {}, drawSpeechQueue() {}, grow() {}, tagOf: () => tag,
+    formatOf: () => "wav", copyProblem: () => null, drawDock() {}, drawSpeechQueue() {}, grow() {}, keepText() {}, tagOf: () => tag,
     speechTake: () => ({values: {}, set: {}}), withoutReference: (_, x) => x, params: () => ({seed: 6}), sentDevice: () => ({}),
     savedVoices: () => [], captureVoiceTokens: () => [], speechQueueId: 0, speechQueue: [], runSpeech: item => { body = item.body; },
   });

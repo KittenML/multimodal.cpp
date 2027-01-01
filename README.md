@@ -37,7 +37,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 
 ### Text-to-speech
 
-- **Voice cloning** from a short clip (Qwen3-TTS Base, OmniVoice, BreezeTTS 2, Chatterbox Turbo, VoxCPM2). Save a voice and use it by name.
+- **Voice cloning** from a short clip (Qwen3-TTS Base, OmniVoice, BreezeTTS 2, Chatterbox, Chatterbox Turbo, VoxCPM2). Save a voice and use it by name.
 - **Preset voices and speed control.** Several voices in one text with `[voice:NAME]`, pauses with `[pause:1s]`.
 - **Streaming** as PCM, server-sent events or WebSocket.
 - **WAV, MP3, Opus, AAC, FLAC or PCM** output.
@@ -138,6 +138,8 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Kind | Model | Precisions | Platforms |
 |---|---|---|---|
 | Speech | [`breeze`](docs/models/breeze.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Speech | [`chatterbox`](docs/models/chatterbox.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm, Metal (macOS) |
+| Speech | [`chatterbox-multilingual`](docs/models/chatterbox.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm, Metal (macOS) |
 | Speech | [`chatterbox-turbo`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA; Metal (iPhone) |
 | Speech | [`drama`](docs/models/drama.md) | iq3_xxs | CPU, CUDA, ROCm, Metal |

@@ -151,7 +151,7 @@ jobs:
       - name: Configure and build the Cohere runner
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
-          models='stub;cohere_asr;moonshine_asr;ast_audioset;nemotron_asr;wespeaker;nemotron_diar;pyannote;zonos3;pokka_mini;tinyasr;voxcpm2'
+          models='stub;cohere_asr;moonshine_asr;ast_audioset;nemotron_asr;wespeaker;nemotron_diar;pyannote;zonos3;pokka_mini;tinyasr;voxcpm2;chatterbox'
           if [[ $RUNNER_OS == Linux ]]; then models+=';qwen3_aligner'; fi
           # The Qwen3-TTS sampler with its patch, for mm_ggml_qwen_tts_sampler_test.
           git init -q build/qwentts

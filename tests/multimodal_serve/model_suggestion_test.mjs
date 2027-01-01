@@ -159,9 +159,14 @@ Object.assign(missing.precisions[0], {available: false, missing_runner: true});
 const installed = model("local", "speech", 1, {pulled: true, pulled_precisions: ["q8"]});
 Object.assign(sized, {name: "Qwen3-TTS", license: "Apache-2.0", tasks: ["clone"]});
 const cloud = {models: new Set(), url: ""};
-const choices = runInNewContext(source.slice(start, end) + menu, {...context, esc: String, icon: () => "", inCloud: () => false,
+const choices = runInNewContext(source.slice(start, end) + menu, {...context, esc: String, icon: () => "", inCloud: () => false, suggestions: () => [],
   KIND: {speech: "Speech"}, cloud, S: {...S, kind: "speech", models: new Map([missing, unsized, sized, installed, large].map(m => [m.id, m]))}});
 const listing = choices("");
+// The model that the setup screen suggests for a task is marked and listed first.
+const suggesting = runInNewContext(source.slice(start, end) + menu, {...context, esc: String, icon: () => "", inCloud: () => false, suggestions: () => [{m: installed, fit: "yes"}],
+  KIND: {speech: "Speech"}, cloud, S: {...S, computer: {}, kind: "speech", models: new Map([sized, installed].map(m => [m.id, m]))}})("");
+assert.match(suggesting, /Good first choice/);
+assert.ok(suggesting.indexOf('data-pick="local"') < suggesting.indexOf('data-pick="unsized"') || suggesting.indexOf('data-pick="local"') < suggesting.indexOf('Qwen3-TTS'), suggesting);
 assert.match(listing, /<b>Qwen3-TTS<\/b><small>1\.2 GB<\/small>/);
 assert.match(listing, /<b>unsized<\/b><small><\/small>/);
 assert.match(listing, /Engine not installed[\s\S]*engine-note[\s\S]*data-catalog="no-engine"[^>]*><b>no-engine<\/b><small>Files on disk/);
@@ -202,7 +207,7 @@ for (const action of ["save", "not now", "switch model", "choose local"]) {
   assert.equal(state.video.cloud, action === "save", action);
 }
 // "{model} should fit" never names a larger download than the one that does not fit, unless it streams its weights.
-const at = source.indexOf("function advice(m)"), after = source.indexOf("const load = p =>", at);
+const at = source.indexOf("function advice(m)"), after = source.indexOf("const load = (p, name) =>", at);
 const advise = runInNewContext(`${source.slice(start, end)}\n${source.slice(at, after)}\nadvice`, {S, store, WORDLESS: [], console, t});
 const weighing = (id, memory_gb, bytes, extra = {}) => ({id, available: true, memory_gb, download_bytes: bytes, missing_bytes: bytes, ...extra});
 const breeze = model("breeze", "speech", 1, {precisions: [weighing("q8", 20, 5e9), weighing("f16", 7, 9e9), weighing("q4", 4, 4e9)]});
