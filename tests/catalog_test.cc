@@ -43,10 +43,13 @@ static void test_voice_packs(const mm::Model& sano) {
   require(std::filesystem::create_directory(dir), "could not create the voice-pack fixture directory");
   const Fixture fixture{dir};
   auto manifest = sano.manifest;
-  manifest["params"]["voice"]["values"] = {"amy", "default", "hfc", "cs"};
+  manifest["params"]["voice"]["values"] = {"amy", "default", "hfc", "cs", "id", "vi"};
   manifest["voice_catalog"].push_back({{"id", "hfc-alias"}, {"canonical_id", "hfc"}, {"license", nullptr}});
   auto& packs = manifest["precisions"]["f32"]["voice_packs"];
+  const auto id_pack = packs.at("id"), vi_pack = packs.at("vi");
   packs = json::object();
+  packs["id"] = id_pack;
+  packs["vi"] = vi_pack;
   auto& hfc_pack = packs["hfc"];
   hfc_pack["files"] = {"voices/hfc.gguf", "voices/hfc.json", "shared/espeak.tar"};
   hfc_pack["backends"] = {"cpu"};
@@ -101,6 +104,21 @@ static void test_voice_packs(const mm::Model& sano) {
               windows_cs && windows_cs->backends == std::vector<std::string>{"cpu"} &&
               mm::with_voice(windows_base, "amy") == &windows_base,
           "voice-specific platform restrictions must not change the original selection or advertise an unavailable backend");
+  const auto voice_row = [](const std::string& show, const std::string& id) {
+    const auto start = show.find("\n" + id + " ");
+    require(start != std::string::npos, "voice missing from show: " + id);
+    return show.substr(start, show.find('\n', start + 1) - start);
+  };
+  const auto linux_show = mm::render_show(linux_sano);
+  const auto windows_show = mm::render_show(find(windows_catalog, "sano"));
+  for (const auto* id : {"hfc", "id", "vi"}) {
+    require(voice_row(linux_show, id).find("available") != std::string::npos,
+            "supported voice must remain available in show");
+    require(voice_row(windows_show, id).find("CPU: linux-x86_64 only") != std::string::npos,
+            "show must explain the voice pack CPU platform restriction");
+  }
+  require(voice_row(windows_show, "ar").find("needs a matching GGUF export") != std::string::npos,
+          "an unimplemented voice must keep its catalog blocker");
 }
 
 int main(int argc, char** argv) {

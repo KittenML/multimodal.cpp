@@ -1556,16 +1556,21 @@ std::string render_show(const Model& model) {
     std::vector<std::vector<std::string>> rows{{"ID", "LANGUAGE", "LICENSE", "DEVICES", "COVERAGE"}};
     for (const auto& entry : *voices) {
       const auto id = entry.at("id").get<std::string>();
-      std::vector<std::string> devices;
+      std::vector<std::string> devices, cpu_platforms;
       for (const auto& [tag, precision] : model.precisions) {
         if (const auto* voice = with_voice(precision, entry.at("canonical_id").get<std::string>())) {
+          if (voice->cpu_elsewhere)
+            for (const auto& platform : voice->cpu_platforms)
+              if (!contains(cpu_platforms, platform)) cpu_platforms.push_back(platform);
           for (const auto& backend : voice->backends)
             if (!contains(devices, backend)) devices.push_back(backend);
         }
       }
       const auto& license = entry.at("license");
       rows.push_back({id, entry.at("language").get<std::string>(), license.is_string() ? license.get<std::string>() : "unverified",
-                      devices.empty() ? "-" : join(devices), devices.empty() ? entry.value("blocker", "no installed voice pack") : "available"});
+                      devices.empty() ? "-" : join(devices), !devices.empty() ? "available"
+                        : !cpu_platforms.empty() ? "CPU: " + join(cpu_platforms) + " only"
+                        : entry.value("blocker", "no installed voice pack")});
     }
     table(out, rows);
   }
