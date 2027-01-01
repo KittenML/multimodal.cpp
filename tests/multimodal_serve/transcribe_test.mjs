@@ -645,10 +645,10 @@ const tellsOf = m => { drawRecorder(m, false); return help.textContent; }; // wh
   assert.match(tells("partial", false), /starts when you stop/);
   assert.match(tells(undefined), /starts when you stop/);
   settings = {diarizer: "nemotron-3-diarization"};
-  assert.equal(tells("partial"), "Click the mic to see words after each pause. Speaker labels appear when the recording is finished.");
+  assert.equal(tells("partial"), "Click the mic to see words after each pause, or every 10 to 20 seconds without one. Speaker labels appear when the recording is finished.");
   settings = {};
   S.transcription.job = {doing: "Listening"};
-  assert.match(tells("partial"), /after each pause\. Click Stop/);
+  assert.match(tells("partial"), /after each pause, or every 10 to 20 seconds without one\. Click Stop/);
   assert.equal(tells("now"), "Click Stop to finish.");
   S.transcription.job = null;
   S.manifests.asr.features = {live_microphone: "now"};
@@ -757,7 +757,7 @@ const tellsOf = m => { drawRecorder(m, false); return help.textContent; }; // wh
     if (unavailable) opened.onmessage({data: JSON.stringify({type: "speakers.unavailable", error: {message: "not enough free memory for x beside y"}})});
     const why = unavailable ? "Not enough memory to show speakers live, so they appear when the recording is finished. " : "";
     assert.equal(tellsOf(S.manifests.asr), why + "Click Stop to finish.");
-    assert.equal(tellsOf({...S.manifests.asr, features: {live_microphone: "partial"}}), why + "Words appear after each pause. Click Stop to finish.");
+    assert.equal(tellsOf({...S.manifests.asr, features: {live_microphone: "partial"}}), why + "Words appear after each pause, or every 10 to 20 seconds without one. Click Stop to finish.");
     says("delta", {delta: " Hello."});
     says("delta", {delta: " Yes. And"});
     const before = S.takes[0].text;
