@@ -34,12 +34,17 @@ class LentBlocks {
     // Block i into a buffer of its own; null when the card has no room. It takes the block's tensors out of the buffer
     // they were in first: that one may be gone, also when an earlier call failed part way.
     std::function<Buffer(size_t)> load;
+    // Optional. Block i's weights from where they came into these tensors in system memory, in the order of `tensors`.
+    // With it a lent block never goes to the card and back: reading 0.65 GiB back from an RTX 4090 took 1.5 s.
+    std::function<void(size_t, const std::vector<ggml_tensor*>&)> read{};
   };
 
   // NVIDIA cards, with a ggml that can compute a graph in parts.
   static bool supported(ggml_backend* backend) {
-    return std::string_view(ggml_backend_name(backend)).starts_with("CUDA") && part_of(backend) != nullptr;
+    return std::string_view(ggml_backend_name(backend)).starts_with("CUDA") && can_compute_parts(backend);
   }
+  // Also true for AMD cards (tools/image_ggml_hip_wmma.patch).
+  static bool can_compute_parts(ggml_backend* backend) { return part_of(backend) != nullptr; }
 
   // told: the caller has already said that this run is slower, so lend() keeps quiet.
   LentBlocks(ggml_backend* backend, Source source, bool told = false)
@@ -55,6 +60,9 @@ class LentBlocks {
   LentBlocks& operator=(const LentBlocks&) = delete;
 
   size_t lent() const { return lent_; }
+
+  // The budget known before the blocks have places: those over it are lent from the start and never take card memory.
+  void limit(size_t bytes) { limit_ = bytes; }
 
   // Moves three more blocks off the card. False when none is left.
   bool lend() {
@@ -288,11 +296,36 @@ class LentBlocks {
     if (!block.host) return false;
     auto* base = static_cast<char*>(ggml_backend_buffer_get_base(block.host.get()));
     block.host_offsets.clear();
-    for (size_t t = 0; t < block.tensors.size(); ++t) {
-      block.host_offsets.push_back(size_t(static_cast<char*>(block.host_tensors[t]->data) - base));
-      ggml_backend_tensor_get(block.tensors[t], block.host_tensors[t]->data, 0, ggml_nbytes(block.tensors[t]));
+    for (const auto* tensor : block.host_tensors)
+      block.host_offsets.push_back(size_t(static_cast<const char*>(tensor->data) - base));
+    if (source_.read) {
+      source_.read(size_t(&block - blocks_.data()), block.host_tensors);
+    } else {
+      for (size_t t = 0; t < block.tensors.size(); ++t)
+        ggml_backend_tensor_get(block.tensors[t], block.host_tensors[t]->data, 0, ggml_nbytes(block.tensors[t]));
     }
     return true;
+  }
+
+  // A block straight into system memory, without a buffer on the card first. False when that memory cannot be had.
+  bool lend_unloaded(State& block) {
+    if (!source_.read || !copy_to_host(block)) return false;
+    point(block, block.host.get(), block.host_offsets);
+    ++lent_;
+    return true;
+  }
+
+  // The offsets and the size that the block's tensors have in a buffer on the card, as ggml places them.
+  void lay_out(State& block) {
+    auto* type = ggml_backend_get_default_buffer_type(backend_);
+    const size_t alignment = ggml_backend_buft_get_alignment(type);
+    block.offsets.clear();
+    block.bytes = 0;
+    for (const auto* tensor : block.tensors) {
+      block.offsets.push_back(block.bytes);
+      block.bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(type, tensor), alignment);
+    }
+    place_bytes_ = std::max(place_bytes_, block.bytes);
   }
 
   // Moves up to `count` blocks from the card to system memory.
@@ -322,6 +355,10 @@ class LentBlocks {
     for (size_t b = 0; b < blocks_.size(); ++b) {
       auto& block = blocks_[b];
       if (block.card || block.host) continue;
+      if (source_.read) {  // a block that is to be lent anyway, or that the hold() has no room for
+        lay_out(block);
+        if ((lent_ < kStep || held(on_card() + block.bytes, lent_) > limit_) && lend_unloaded(block)) continue;
+      }
       // under a hold(), make the room before the block takes it
       while (held(on_card() + block.bytes, lent_) > limit_) {
         const auto before = lent_;
@@ -329,11 +366,13 @@ class LentBlocks {
         if (lent_ == before) break;
       }
       while (!(block.card = source_.load(b))) {
+        if (lend_unloaded(block)) break;  // the card is full: this one waits in system memory
         const auto before = lent_;
         move_out(1);
         if (lent_ == before && !free_places())
           throw std::runtime_error("no room on the GPU for part of the model: free some GPU memory and try again");
       }
+      if (!block.card) continue;
       const auto* base = static_cast<const char*>(ggml_backend_buffer_get_base(block.card.get()));
       block.offsets.clear();
       for (const auto* tensor : block.tensors)

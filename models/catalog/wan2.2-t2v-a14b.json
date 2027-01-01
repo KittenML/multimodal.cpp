@@ -1,0 +1,490 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "wan2.2-t2v-a14b",
+  "aliases": [
+    "wan2.2-a14b"
+  ],
+  "name": "Wan2.2 T2V A14B",
+  "kind": "video",
+  "runner": "wan",
+  "server_model": "wan2.2-t2v-a14b",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B",
+  "gated": false,
+  "tasks": [
+    "t2v"
+  ],
+  "inputs": {
+    "prompt": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "prompt"
+    }
+  },
+  "params": {
+    "width": {
+      "type": "int",
+      "server": "width",
+      "default": 832,
+      "min": 32,
+      "max": 1280,
+      "step": 16
+    },
+    "height": {
+      "type": "int",
+      "server": "height",
+      "default": 480,
+      "min": 32,
+      "max": 1280,
+      "step": 16
+    },
+    "size": {
+      "type": "size",
+      "server": "size",
+      "min": 32,
+      "max": 1280,
+      "step": 16,
+      "flag": "--size"
+    },
+    "frames": {
+      "type": "int",
+      "server": "num_frames",
+      "default": 81,
+      "min": 1,
+      "max": 625,
+      "step": 4,
+      "$backend": {
+        "cpu": {
+          "default": 17
+        },
+        "metal": {
+          "default": 33
+        }
+      }
+    },
+    "fps": {
+      "type": "int",
+      "server": "fps",
+      "default": 16,
+      "min": 1,
+      "max": 120
+    },
+    "steps": {
+      "type": "int",
+      "server": "steps",
+      "default": 40,
+      "min": 1,
+      "max": 250,
+      "flag": "--steps"
+    },
+    "seed": {
+      "type": "int",
+      "server": "seed",
+      "default": 84037,
+      "min": -1,
+      "max": 9223372036854775807,
+      "flag": "--seed"
+    },
+    "guidance_scale": {
+      "type": "float",
+      "server": "guidance_scale",
+      "default": 4.0,
+      "min": 0.01,
+      "max": 100
+    },
+    "negative_prompt": {
+      "type": "string",
+      "server": "negative_prompt",
+      "default": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
+    },
+    "flow_shift": {
+      "type": "float",
+      "server": "flow_shift",
+      "default": 12.0,
+      "min": 0.01,
+      "max": 20
+    },
+    "sampler": {
+      "type": "enum",
+      "values": [
+        "unipc",
+        "euler"
+      ],
+      "default": "unipc",
+      "server": "sampler"
+    },
+    "guidance_scale_2": {
+      "type": "float",
+      "server": "guidance_scale_2",
+      "default": 3.0,
+      "min": 0.01,
+      "max": 100
+    },
+    "boundary_ratio": {
+      "type": "float",
+      "server": "boundary_ratio",
+      "default": 0.875,
+      "min": 0,
+      "max": 1
+    }
+  },
+  "outputs": {
+    "formats": [
+      "mp4"
+    ],
+    "default": "mp4",
+    "stream": false
+  },
+  "route": "/v1/clips",
+  "precisions": {
+    "mixed": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda"
+      ],
+      "files": [
+        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf",
+        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 12,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.2-t2v-a14b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "c8c270b13ee05bfa474194ac9fb07a5868a97cea",
+          "dtype": "mixed",
+          "quant": "q8_0"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf",
+          "diffusion_low_noise": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 40,
+          "guidance_scale": 4.0,
+          "guidance_scale_2": 3.0,
+          "boundary_ratio": 0.875,
+          "flow_shift": 12.0
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 17
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0",
+              "stage_weights": true
+            }
+          }
+        }
+      },
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 30,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one part at a time: text encoder, transformer, VAE"
+        }
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf",
+        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-bf16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 18,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.2-t2v-a14b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "c8c270b13ee05bfa474194ac9fb07a5868a97cea",
+          "dtype": "bf16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-bf16.gguf",
+          "diffusion_low_noise": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-bf16.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-bf16.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 40,
+          "guidance_scale": 4.0,
+          "guidance_scale_2": 3.0,
+          "boundary_ratio": 0.875,
+          "flow_shift": 12.0
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 17
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0",
+              "stage_weights": true
+            }
+          }
+        }
+      },
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 30,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one part at a time: text encoder, transformer, VAE"
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [],
+      "files": [
+        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf",
+        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 18,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.2-t2v-a14b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "c8c270b13ee05bfa474194ac9fb07a5868a97cea",
+          "dtype": "fp16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-f16.gguf",
+          "diffusion_low_noise": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-f16.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f16.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 40,
+          "guidance_scale": 4.0,
+          "guidance_scale_2": 3.0,
+          "boundary_ratio": 0.875,
+          "flow_shift": 12.0
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 17
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0",
+              "stage_weights": true
+            }
+          }
+        }
+      },
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 30,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one part at a time: text encoder, transformer, VAE"
+        }
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm",
+        "metal"
+      ],
+      "default_on": [
+        "rocm",
+        "metal"
+      ],
+      "files": [
+        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf",
+        "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+        "Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+      ],
+      "memory_gb": 11,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.2-t2v-a14b",
+        "backend": "wan",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "c8c270b13ee05bfa474194ac9fb07a5868a97cea",
+          "dtype": "q8_0",
+          "quant": "q8_0"
+        },
+        "assets": {
+          "diffusion": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-high-noise-q8_0.gguf",
+          "diffusion_low_noise": "$file:Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+          "vae": "$file:Wan2.1-T2V-1.3B-GGUF/wan2.1-vae-f16.gguf",
+          "tokenizer": "$file:Wan2.1-T2V-1.3B-GGUF/umt5-xxl-tokenizer.gguf"
+        },
+        "defaults": {
+          "negative_prompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
+          "width": 832,
+          "height": 480,
+          "num_frames": 81,
+          "fps": 16,
+          "steps": 40,
+          "guidance_scale": 4.0,
+          "guidance_scale_2": 3.0,
+          "boundary_ratio": 0.875,
+          "flow_shift": 12.0
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 4
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 3600000,
+            "defaults": {
+              "num_frames": 17
+            },
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          },
+          "metal": {
+            "defaults": {
+              "num_frames": 33
+            },
+            "options": {
+              "device": "MTL0",
+              "stage_weights": true
+            }
+          }
+        }
+      },
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 18,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "one part at a time: text encoder, transformer, VAE"
+        }
+      }
+    }
+  },
+  "features": {
+    "text_to_video": "now",
+    "flow_shift": "now",
+    "publisher_resolution": "now"
+  }
+}

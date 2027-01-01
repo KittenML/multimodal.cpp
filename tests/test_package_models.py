@@ -209,6 +209,11 @@ GAPS = {
     ("ios-arm64", "wan2.1-t2v-1.3b", "q8_0"),  # NOT RUN: no iPhone route for the wan runner
     ("ios-arm64", "wan2.1-t2v-1.3b", "q4_k"),  # NOT RUN: no iPhone route for the wan runner
 
+    ("ios-arm64", "wan2.2-t2v-a14b", "mixed"),  # not supported: the weights do not fit on iPhone (each transformer is 28.6 GB)
+    ("ios-arm64", "wan2.2-t2v-a14b", "bf16"),  # not supported: the weights do not fit on iPhone (each transformer is 28.6 GB)
+    ("ios-arm64", "wan2.2-t2v-a14b", "f16"),  # not supported: the weights do not fit on iPhone (each transformer is 28.6 GB)
+    ("ios-arm64", "wan2.2-t2v-a14b", "q8_0"),  # iPhone 17 Pro could not map the 5.6 GiB text encoder under its app limit.
+
     ("ios-arm64", "wan2.2-ti2v-5b", "mixed"),  # CLI: does not run on the iPhone
     ("ios-arm64", "wan2.2-ti2v-5b", "bf16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free
     ("ios-arm64", "wan2.2-ti2v-5b", "f16"),  # NOT RUN: 22.8 GB in all, the test host had 19 GB free

@@ -1,4 +1,5 @@
-// Wan2.1 text to video: the transformer and the pipeline around it (Diffusers WanPipeline is the reference).
+// Wan2.1 and Wan2.2 A14B text to video: the transformer and the pipeline around it (Diffusers WanPipeline is the
+// reference).
 #include "wan.h"
 
 #include "cpu_gemm.h"
@@ -12,6 +13,7 @@
 #include "vc/portable_random.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -75,6 +77,7 @@ struct Dit {
     head_modulation = weights.at(kRoot + "head.modulation", {width, 2});
     for (int i = 0; weights.contains(kRoot + "blocks." + std::to_string(i) + ".modulation"); ++i) {
       const auto name = "blocks." + std::to_string(i) + ".";
+      weights.block(i);
       Block block;
       block.modulation = weights.at(kRoot + name + "modulation", {width, 6});
       block.self = {rotated(name + "self_attn.q"), rotated(name + "self_attn.k"), linear(name + "self_attn.v"),
@@ -88,6 +91,7 @@ struct Dit {
       block.ffn_out = linear(name + "ffn.2");
       blocks.push_back(block);
     }
+    weights.block(-1);
   }
 
   Linear linear(const std::string& name) {
@@ -136,44 +140,53 @@ size_t denoise_graph_capacity(const Dit& dit, int64_t tokens, CpuGemm cpu, bool 
 }
 
 // The graph of one transformer call: patches [64, tokens] and the prompt's states in, the velocity [64, tokens] out.
+// With two prompts (both sides of classifier-free guidance) it runs each block for the one and then for the other, so that
+// weights read from the model file are read once for the pair.
 // fused: CUDA's fused kernels (dit_ops.h) with 16-bit activations; then `cosine` holds cos and sin, [128, tokens].
 struct Denoise {
   const bool rounds_keys;
   wan::Graph g;
-  ggml_tensor *patches, *context, *frequency, *cosine, *sine = nullptr, *result;
+  ggml_tensor *patches, *frequency, *cosine, *sine = nullptr;
+  std::array<ggml_tensor*, 2> context{}, result{};  // the second ones only with two prompts
   ggml_context* c = g.context.get();
   CpuGemm cpu = CpuGemm::none;
   ggml_backend* device;
   // The fused blocks' activations: F16 for F16 weights, else BF16, as the publisher's pipeline at that precision.
   ggml_type act = GGML_TYPE_BF16;
 
-  Denoise(const Dit& dit, int64_t tokens, CpuGemm kernel, bool fused, ggml_backend* backend)
+  Denoise(const Dit& dit, int64_t tokens, CpuGemm kernel, bool fused, ggml_backend* backend, int prompts = 1)
       : rounds_keys(attention_rounds_keys(backend)),
         g(denoise_graph_capacity(dit, tokens, kernel, fused, rounds_keys)),
         cpu(kernel), device(backend) {
     if (dit.blocks.front().self.q.weight->type == GGML_TYPE_F16) act = GGML_TYPE_F16;
     patches = wan::input(c, GGML_TYPE_F32, kPatch, tokens);
-    context = wan::input(c, GGML_TYPE_F32, kText, kContext);
+    for (int p = 0; p < prompts; ++p) context[p] = wan::input(c, GGML_TYPE_F32, kText, kContext);
     frequency = wan::input(c, GGML_TYPE_F32, kFrequency);
     cosine = wan::input(c, GGML_TYPE_F32, fused ? kHead : kHead / 2, fused ? tokens : 1, fused ? 1 : tokens);
     if (!fused) sine = wan::input(c, GGML_TYPE_F32, kHead / 2, 1, tokens);
 
-    auto* text = linear(dit.text_out, ggml_gelu(c, linear(dit.text_in, context)));
+    std::array<ggml_tensor*, 2> text{}, x{};
+    for (int p = 0; p < prompts; ++p) text[p] = linear(dit.text_out, ggml_gelu(c, linear(dit.text_in, context[p])));
     auto* time = linear(dit.time_out, ggml_silu(c, linear(dit.time_in, frequency)));
     auto* six = ggml_reshape_2d(c, linear(dit.projection, ggml_silu(c, time)), dit.width, 6);
-    auto* x = linear(dit.patch, patches);
+    auto* first = linear(dit.patch, patches);
     if (fused) {
-      text = ggml_cast(c, text, act);
-      x = ggml_cast(c, x, act);
-      for (const auto& block : dit.blocks) x = run_fused(dit, block, x, text, six);
-      x = ggml_cast(c, x, GGML_TYPE_F32);
-    } else {
-      for (const auto& block : dit.blocks) x = run(dit, block, x, text, six);
+      for (int p = 0; p < prompts; ++p) text[p] = ggml_cast(c, text[p], act);
+      first = ggml_cast(c, first, act);
     }
+    for (int p = 0; p < prompts; ++p) x[p] = first;
+    for (const auto& block : dit.blocks)
+      for (int p = 0; p < prompts; ++p) {
+        x[p] = fused ? run_fused(dit, block, x[p], text[p], six) : run(dit, block, x[p], text[p], six);
+        if (prompts > 1) ggml_build_forward_expand(g.graph, x[p]);  // this block for both before the next block
+      }
     auto* e = ggml_add(c, dit.head_modulation, ggml_reshape_2d(c, time, dit.width, 1));
-    result = linear(dit.head, modulated(x, part(e, 0), part(e, 1)));
-    ggml_set_output(result);
-    ggml_build_forward_expand(g.graph, result);
+    for (int p = 0; p < prompts; ++p) {
+      auto* out = fused ? ggml_cast(c, x[p], GGML_TYPE_F32) : x[p];
+      result[p] = linear(dit.head, modulated(out, part(e, 0), part(e, 1)));
+      ggml_set_output(result[p]);
+      ggml_build_forward_expand(g.graph, result[p]);
+    }
   }
 
   ggml_tensor* linear(const Linear& layer, ggml_tensor* x) { return ggml_add(c, ggml_mul_mat(c, layer.weight, x), layer.bias); }
@@ -327,6 +340,14 @@ std::vector<float> sinusoid(float time) {
   return result;
 }
 
+// One transformer with its weights.
+struct Expert {
+  Dit dit;
+  wan::Part part;
+  Expert(const std::filesystem::path& file, ggml_backend* backend, wan::Streaming streaming)
+      : dit(file, backend), part(dit.weights, backend, streaming) {}
+};
+
 }  // namespace
 
 struct Wan::Impl {
@@ -334,27 +355,44 @@ struct Wan::Impl {
   bool staged;
   GpuScratch scratch;
   Umt5 text;
-  Dit dit;
+  Expert high;  // the only transformer of Wan2.1
+  std::unique_ptr<Expert> low;
   WanVae vae;
   CpuGemm cpu = CpuGemm::none;
   bool fused = false;
 
-  Impl(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
-       const std::filesystem::path& tokenizer, const std::filesystem::path& vae_file, ggml_backend* device, bool stage)
-      : backend(device), staged(stage), scratch(device), text(text_encoder, tokenizer, device), dit(transformer, device),
-        vae(vae_file, device) {
+  Impl(const std::filesystem::path& transformer, const std::filesystem::path& low_noise,
+       const std::filesystem::path& text_encoder, const std::filesystem::path& tokenizer,
+       const std::filesystem::path& vae_file, ggml_backend* device, bool stage, wan::Streaming streaming)
+      : backend(device), staged(stage), scratch(device), text(text_encoder, tokenizer, device, streaming),
+        high(transformer, device, streaming), vae(vae_file, device) {
+    if (!low_noise.empty()) {
+      low = std::make_unique<Expert>(low_noise, device, streaming);
+      if (low->dit.width != high.dit.width || low->dit.blocks.size() != high.dit.blocks.size())
+        throw std::runtime_error("the two Wan transformers differ in size");
+    }
     if (is_cpu_backend(device)) cpu = cpu_gemm_kernel();
     // FP32 weights keep FP32 activations. MM_WAN_PLAIN measures the graph without the fused kernels.
     fused = std::getenv("MM_WAN_PLAIN") == nullptr && dit_compute_capability(device) >= 800 &&
-            dit.blocks.front().self.q.weight->type != GGML_TYPE_F32;
-    if (!staged) text.load(), dit.weights.load(), vae.load();
+            high.dit.blocks.front().self.q.weight->type != GGML_TYPE_F32;
+    if (!staged) {
+      text.load(), high.part.load(), vae.load();
+      if (low) low->part.load();
+    }
+  }
+
+  // Staged: nothing stays on the device between requests, also after one that failed or was cancelled.
+  void unload() {
+    text.unload(), high.part.unload(), vae.unload();
+    if (low) low->part.unload();
   }
 };
 
-Wan::Wan(const std::filesystem::path& transformer, const std::filesystem::path& text_encoder,
-         const std::filesystem::path& tokenizer, const std::filesystem::path& vae, ggml_backend* backend, bool staged)
-    : impl_(std::make_unique<Impl>(transformer, text_encoder, tokenizer.empty() ? text_encoder : tokenizer, vae, backend,
-                                   staged)) {}
+Wan::Wan(const std::filesystem::path& transformer, const std::filesystem::path& low_noise,
+         const std::filesystem::path& text_encoder, const std::filesystem::path& tokenizer,
+         const std::filesystem::path& vae, ggml_backend* backend, bool staged, bool stream, size_t stream_budget)
+    : impl_(std::make_unique<Impl>(transformer, low_noise, text_encoder, tokenizer.empty() ? text_encoder : tokenizer,
+                                   vae, backend, staged, wan::Streaming{stream, stream_budget})) {}
 Wan::~Wan() = default;
 
 WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& cancel,
@@ -374,7 +412,8 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
   };
   const GraphCancellation cancel_graphs({impl.backend}, cancel);
 
-  const bool guided = request.guidance_scale > 1;
+  const bool guided = request.guidance_scale > 1 || (impl.low && request.guidance_scale_2 > 1);
+  if (impl.staged) impl.unload();
   std::vector<std::vector<float>> contexts;
   if (impl.staged) impl.text.load();
   for (const auto* prompt : {&request.prompt, &request.negative_prompt}) {
@@ -400,11 +439,9 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
   const auto at = [&](int64_t channel, int64_t t, int64_t y, int64_t x, int dy, int dx) {
     return size_t(((channel * frames + t) * height + 2 * y + dy) * width + 2 * x + dx);
   };
+  int high_noise_steps = 0;
   {
     check();
-    if (impl.staged) impl.dit.weights.load();
-    Denoise model(impl.dit, tokens, impl.cpu, impl.fused, impl.backend);
-    model.g.allocate(impl.backend, impl.scratch);
     const auto sigmas = flow_unipc_sigmas(request.steps, request.flow_shift);
     FlowUniPc solver(sigmas);
     auto [cosine, sine] = angles(frames, rows, columns);
@@ -417,6 +454,9 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
       cosine = std::move(table);
     }
     std::vector<float> patches(size_t(tokens) * kPatch), velocity(samples), denoised(samples);
+    Expert* expert = nullptr;
+    std::unique_ptr<Denoise> model;
+    int prompts = 1;
     for (int step = 0; step < request.steps; ++step) {
       for (int64_t t = 0, token = 0; t < frames; ++t)
         for (int64_t y = 0; y < rows; ++y)
@@ -428,18 +468,33 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
       const double s = 1.0 - step * (1.0 - 1.0 / 1000) / request.steps;
       double sigma = request.flow_shift * s / (1 + (request.flow_shift - 1.0) * s);
       if (std::fabs(sigma - 1) < 1e-6) sigma -= 1e-6;
-      const auto frequency = sinusoid(float(int64_t(sigma * 1000)));
+      const int64_t time = int64_t(sigma * 1000);
+      const auto frequency = sinusoid(float(time));
+      const bool high = !impl.low || double(time) >= double(request.boundary) * 1000;
+      Expert& next = high ? impl.high : *impl.low;
+      const float guidance = high ? request.guidance_scale : request.guidance_scale_2;
+      high_noise_steps += high;
+      if (&next != expert) {  // the time step only falls, so a request changes over once
+        model.reset();
+        // The blocks it lent would still hold their places on the card.
+        if (expert && (impl.staged || expert->part.lent())) expert->part.unload();
+        expert = &next;
+        // Weights read from the file: both prompts in one graph, which reads them once.
+        prompts = guidance > 1 && contexts.size() > 1 && expert->part.reads_file() ? 2 : 1;
+        model = std::make_unique<Denoise>(expert->dit, tokens, impl.cpu, impl.fused, impl.backend, prompts);
+        expert->part.prepare(model->g, impl.scratch);
+      }
       std::vector<float> outputs[2];
-      for (size_t i = 0; i < contexts.size(); ++i) {
+      for (size_t i = 0; i < (guidance > 1 ? contexts.size() : 1); i += size_t(prompts)) {
         check();
         // All inputs before every run: the allocator reuses an input's memory once its last reader has run.
-        wan::set(model.patches, patches.data());
-        wan::set(model.frequency, frequency.data());
-        wan::set(model.cosine, cosine.data());
-        if (model.sine) wan::set(model.sine, sine.data());
-        wan::set(model.context, contexts[i].data());
-        model.g.compute(impl.backend, impl.scratch);
-        outputs[i] = wan::get(model.result);
+        wan::set(model->patches, patches.data());
+        wan::set(model->frequency, frequency.data());
+        wan::set(model->cosine, cosine.data());
+        if (model->sine) wan::set(model->sine, sine.data());
+        for (int p = 0; p < prompts; ++p) wan::set(model->context[p], contexts[i + size_t(p)].data());
+        expert->part.compute(model->g, impl.scratch);
+        for (int p = 0; p < prompts; ++p) outputs[i + size_t(p)] = wan::get(model->result[p]);
       }
       for (int64_t t = 0, token = 0; t < frames; ++t)
         for (int64_t y = 0; y < rows; ++y)
@@ -448,8 +503,8 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
               for (int dx = 0; dx < 2; ++dx)
                 for (int channel = 0; channel < kChannels; ++channel, ++i) {
                   const size_t from = size_t(token * kPatch + i);
-                  const float v = guided ? outputs[1][from] + request.guidance_scale * (outputs[0][from] - outputs[1][from])
-                                         : outputs[0][from];
+                  const float v = guidance > 1 ? outputs[1][from] + guidance * (outputs[0][from] - outputs[1][from])
+                                               : outputs[0][from];
                   velocity[at(channel, t, y, x, dy, dx)] = v;
                 }
       if (request.euler) {
@@ -461,15 +516,16 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
       }
       if (progress) progress(step + 1);
     }
+    model.reset();
+    if (impl.staged && expert) expert->part.unload();
   }
-  if (impl.staged) impl.dit.weights.unload();
 
   check();
   if (impl.staged) impl.vae.load();
   auto pixels = impl.vae.decode(latent, width, height, frames, impl.scratch, check);
   if (impl.staged) impl.vae.unload();
 
-  WanOutput output{request.width, request.height, request.frames, request.steps, {}, std::move(latent), {}};
+  WanOutput output{request.width, request.height, request.frames, request.steps, high_noise_steps, {}, std::move(latent), {}};
   const size_t plane = size_t(request.width) * size_t(request.height);
   output.rgb.resize(plane * 3 * size_t(request.frames));
   for (size_t f = 0; f < size_t(request.frames); ++f)
@@ -482,11 +538,7 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
   return output;
 } catch (...) {
   // The request's graphs and upload temporaries have already unwound.
-  if (impl_->staged) {
-    impl_->text.unload();
-    impl_->dit.weights.unload();
-    impl_->vae.unload();
-  }
+  if (impl_->staged) impl_->unload();
   if (cancel) cancel();  // a graph stopped by the cancellation reports the cancellation, not a compute fault
   throw;
 }

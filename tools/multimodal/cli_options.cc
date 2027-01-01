@@ -1090,10 +1090,16 @@ json offload_value(const std::string& value) {
   return {{"device_budget_mib", static_cast<int64_t>(mib)}};
 }
 
+static bool has_wan_low_noise_transformer(const json& config) {
+  const auto assets = config.find("assets");
+  return assets != config.end() && assets->contains("diffusion_low_noise");
+}
+
 void check_offload(const Model& model, const Precision& precision, const Device& device, const json& offload) {
   if (!offload.is_object()) return;
   const auto config = runner_config(model, precision, device.backend, ".", gpu_kind(device));
-  if (config.at("models").at(0).value("backend", "") == "wan")
+  const auto& entry = config.at("models").at(0);
+  if (entry.value("backend", "") == "wan" && !has_wan_low_noise_transformer(entry))
     throw CliError(1, "Wan2.1 numeric offload budgets are unavailable", "leave out offload, or use auto");
 }
 
@@ -1204,8 +1210,10 @@ std::string request_offload(const std::string& asked, const json& server, double
   const auto options = config.value("options", json::object());
   const bool video = runner == "edge-wan" || runner == "edge-ltx";
   const bool fills = runner == "minimax-h3-image";  // all the free memory, or its budget
+  // A14B's catalog estimate is for a streamed run. A budget above it can still change how much of a transformer stays on the card.
+  const bool wan_a14b = runner == "wan" && has_wan_low_noise_transformer(config);
   double usual = std::numeric_limits<double>::infinity();
-  if (!fills && !(video && server == "none")) {  // with "none" the video engine has no limit
+  if (!fills && !wan_a14b && !(video && server == "none")) {  // with "none" the video engine has no limit
     if (const double needs = memory_gb(precision, device.backend); needs > 0) usual = needs + runner_context_gib;
     if (const double own = video ? options.value("max_vram_gb", 21.0) : 0; own > 0) usual = std::min(usual, own);
   }

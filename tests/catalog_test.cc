@@ -114,7 +114,8 @@ int main(int argc, char** argv) {
     require(mm::validate_request(ltx, {{"size", "512x320"}, {"frames", 25}}, no_inputs, task).empty(),
             "LTX rejected valid dimensions and frame count");
     for (const auto* model : catalog.all()) {  // H.264 holds 36,864 blocks of 16x16 pixels, in any shape
-      if (model->kind != "video" || model->id == "wan2.1-t2v-1.3b") continue;  // Wan2.1 takes at most 1280 on a side
+      if (model->kind != "video" || model->id == "wan2.1-t2v-1.3b" || model->id == "wan2.2-t2v-a14b")
+        continue;  // Wan2.1 and Wan2.2 A14B take at most 1280 on a side
       const auto of_size = [&](const json& size) { return mm::validate_request(*model, size, no_inputs, "t2v"); };
       for (const char* size : {"4096x2304", "2304x4096", "3072x3072"})
         require(of_size({{"size", size}}).empty(), model->id + " refused " + size + ": " + of_size({{"size", size}}));
@@ -145,7 +146,7 @@ int main(int argc, char** argv) {
       const auto& model = find(catalog, id);
       return mm::validate_request(model, params, no_inputs, model.tasks.front());
     };
-    for (const auto* id : {"wan2.2-ti2v-5b", "wan2.1-t2v-1.3b", "ltx-2.5", "ltx-2.5-distilled", "qwen-image-2.1", "flux", "minimax-h3-image"}) {
+    for (const auto* id : {"wan2.2-ti2v-5b", "wan2.1-t2v-1.3b", "wan2.2-t2v-a14b", "ltx-2.5", "ltx-2.5-distilled", "qwen-image-2.1", "flux", "minimax-h3-image"}) {
       require(media_error(id, {{"seed", -1}, {"size", "512x320"}}).empty(), std::string(id) + " refused a random seed or a size");
       require(!media_error(id, {{"seed", -2}}).empty(), std::string(id) + " accepted seed -2");
       const bool image = find(catalog, id).kind == "image";
@@ -157,6 +158,7 @@ int main(int argc, char** argv) {
              {"wan2.1-t2v-1.3b", {{"frames", 10}}}, {"wan2.1-t2v-1.3b", {{"width", 500}}},
              {"wan2.1-t2v-1.3b", {{"width", 16}}}, {"wan2.1-t2v-1.3b", {{"height", 16}}},
              {"wan2.1-t2v-1.3b", {{"size", "16x32"}}}, {"wan2.1-t2v-1.3b", {{"size", "32x16"}}},
+             {"wan2.2-t2v-a14b", {{"boundary_ratio", 1.5}}}, {"wan2.2-t2v-a14b", {{"guidance_scale_2", 0}}},
              {"ltx-2.5", {{"strength", 1.5}}}, {"ltx-2.5-distilled", {{"strength", -0.1}}},
              {"qwen-image-2.1", {{"size", "520x512"}}}, {"qwen-image-2.1", {{"guidance_scale", 0}}}, {"flux", {{"height", 520}}}})
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
@@ -335,6 +337,19 @@ int main(int argc, char** argv) {
       }
       mm::override_cpu_platform("");
     }
+    const auto& experts = find(catalog, "wan2.2-t2v-a14b");
+    for (const auto& [tag, precision] : experts.precisions)
+      for (const auto& backend : precision.backends) {
+        const auto config = mm::runner_config(experts, precision, backend, path).at("models").at(0);
+        const auto defaults = config.at("defaults");
+        require(config.at("assets").contains("diffusion") && config.at("assets").contains("diffusion_low_noise"),
+                "Wan2.2 A14B " + tag + " needs both transformers");
+        for (const auto& [name, value] : std::map<std::string, double>{
+                 {"steps", 40}, {"guidance_scale", 4}, {"guidance_scale_2", 3}, {"boundary_ratio", 0.875},
+                 {"flow_shift", 12}})
+          require(defaults.at(name) == value && experts.params.at(name).def == value,
+                  "Wan2.2 A14B " + tag + " should default to the publisher's " + name);
+      }
     require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
                 mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",
             "LTX Metal should show a measured 7.7 GB process footprint");

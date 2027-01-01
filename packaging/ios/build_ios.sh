@@ -403,6 +403,11 @@ image)
   # BiRefNet's sampling op.
   grep -q birefnet_sample "$S/media-ggml/src/ggml-metal/ggml-metal-device.m" ||
     git -C "$S/media-ggml" apply "$repo/tools/ggml_metal_birefnet.patch"
+  # Weights larger than memory stay in the model file (models/media/paged_blocks.h).
+  for patch in ggml_cpu_graph_part ggml_metal_paged_weights; do
+    git -C "$S/media-ggml" apply -C1 --reverse --check "$repo/tools/$patch.patch" 2>/dev/null ||
+      git -C "$S/media-ggml" apply -C1 "$repo/tools/$patch.patch"
+  done
   P="$out/sdk/media"
   cmake -S "$S/media-ggml" -B "$out/b-media-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
     -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$P"

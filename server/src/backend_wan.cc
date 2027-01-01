@@ -1,4 +1,4 @@
-// Wan2.1 text to video on the shared ggml (models/media/wan.h).
+// Wan2.1 and Wan2.2 A14B text to video on the shared ggml (models/media/wan.h).
 #include "buffered_media_queue.h"
 #include "ggml_cpu_backend.h"
 #include "mp4_encode.h"
@@ -32,13 +32,14 @@ Device open_device(const std::string& name, int threads) {
 }
 
 // Hold each part's weights on the device only while it runs: asked for with "stage_weights" or "offload", and by default
-// when the three files together leave less than 6 GB of the device's free memory for the work itself.
+// when the files together leave less than 6 GB of the device's free memory for the work itself. Staged or not, a part
+// with no room on an NVIDIA or AMD card streams its blocks from system memory unless "offload" is "none".
 bool staged(const json& options, const json& assets, ggml_backend* device, Offload offload) {
   if (options.contains("stage_weights")) return options.at("stage_weights").get<bool>();
-  if (offload.mode != Offload::Mode::unset) return offload.mode == Offload::Mode::automatic;
+  if (offload.mode != Offload::Mode::unset) return offload.streams();
   uint64_t weights = 0;
-  for (const char* asset : {"diffusion", "text_encoder", "vae"})
-    weights += std::filesystem::file_size(assets.at(asset).get<std::string>());
+  for (const char* asset : {"diffusion", "diffusion_low_noise", "text_encoder", "vae"})
+    if (assets.contains(asset)) weights += std::filesystem::file_size(assets.at(asset).get<std::string>());
   size_t free = 0, total = 0;
   ggml_backend_dev_memory(ggml_backend_get_device(device), &free, &total);
   return free < weights + (uint64_t{6} << 30);
@@ -60,10 +61,18 @@ class WanBackend final : public Backend {
   WanBackend(const std::string& name, const json& config, Offload offload)
       : name_(name), identity_(config.value("identity", json::object())), options_(config.value("options", json::object())),
         device_(options_.value("device", "CUDA0")), backend_(open_device(device_, options_.value("threads", 4))),
-        runtime_(path(config, "diffusion"), path(config, "text_encoder"),
+        experts_(config.at("assets").contains("diffusion_low_noise")),
+        runtime_(path(config, "diffusion"), experts_ ? path(config, "diffusion_low_noise") : std::filesystem::path(),
+                 path(config, "text_encoder"),
                  config.at("assets").contains("tokenizer") ? path(config, "tokenizer") : std::filesystem::path(),
-                 path(config, "vae"), backend_.get(), staged(options_, config.at("assets"), backend_.get(), offload)),
+                 path(config, "vae"), backend_.get(), staged(options_, config.at("assets"), backend_.get(), offload),
+                 offload.mode != Offload::Mode::none,
+                 offload.mode == Offload::Mode::budget ? size_t(offload.budget_mib) << 20 : SIZE_MAX),
         queue_([this] { cancelled_.store(true); }) {
+    // Wan2.2 A14B's high-noise and low-noise transformers: the publisher's example (Diffusers and the original code).
+    if (experts_)
+      defaults_.update({{"steps", 40}, {"guidance_scale", 4.0}, {"guidance_scale_2", 3.0}, {"boundary_ratio", 0.875},
+                        {"flow_shift", 12.0}});
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = check_wan_settings(defaults_)) throw std::invalid_argument(error.message);
     queue_.start();
@@ -77,7 +86,7 @@ class WanBackend final : public Backend {
   json stats() override { return json::object(); }
 
   Error start_media(MediaParams&& request, std::shared_ptr<Sink> sink, uint64_t* handle) override {
-    if (!request.reference.empty() || !request.image_references.empty()) return wan_invalid("image", "Wan2.1 T2V takes no picture");
+    if (!request.reference.empty() || !request.image_references.empty()) return wan_invalid("image", "this Wan model takes no picture");
     auto settings = defaults_;
     for (const auto& [key, value] : request.settings.items()) {
       if (identity_.contains(key)) {
@@ -114,6 +123,10 @@ class WanBackend final : public Backend {
     request.frames = settings.at("num_frames");
     request.steps = settings.at("steps");
     request.guidance_scale = settings.at("guidance_scale");
+    if (experts_) {
+      request.guidance_scale_2 = settings.at("guidance_scale_2");
+      request.boundary = settings.at("boundary_ratio");
+    }
     request.flow_shift = settings.at("flow_shift");
     request.euler = settings.at("sampler") == "euler";
     const auto seed = settings.at("seed").get<int64_t>();
@@ -151,6 +164,7 @@ class WanBackend final : public Backend {
     effective["model"] = name_;
     effective["frames"] = output.frames;
     effective["steps_run"] = output.steps;
+    if (experts_) effective["high_noise_steps"] = output.high_noise_steps;
     return {{"video_b64", encode_mp4(Clip{frames.data(), output.frames}, output.width, output.height, fps, false)},
             {"format", "mp4"}, {"effective", std::move(effective)}, {"cache", json::array()}};
   }
@@ -162,6 +176,7 @@ class WanBackend final : public Backend {
   json defaults_{{"width", 832}, {"height", 480}, {"num_frames", 81}, {"fps", 16}, {"steps", 50}, {"seed", 84037},
                  {"guidance_scale", 5.0}, {"negative_prompt", ""}, {"flow_shift", 3.0}, {"sampler", "unipc"}};
   Device backend_;
+  bool experts_;
   media::Wan runtime_;
   std::atomic<bool> cancelled_{false};
   BufferedMediaQueue queue_;
@@ -172,7 +187,8 @@ class WanBackend final : public Backend {
 std::unique_ptr<Backend> make_wan_backend(const std::string& name, const json& config, std::string* err) {
   try {
     const auto offload = parse_offload(config.value("options", json::object()));
-    if (offload.mode == Offload::Mode::budget)
+    // A budget is for Wan2.2 A14B, whose transformers can keep blocks in system memory; Wan2.1 takes none.
+    if (offload.mode == Offload::Mode::budget && !config.at("assets").contains("diffusion_low_noise"))
       throw std::invalid_argument("Wan2.1 numeric offload budgets are unavailable. Use --offload auto or --offload none.");
     return std::make_unique<WanBackend>(name, config, offload);
   } catch (const std::exception& error) {
