@@ -114,11 +114,13 @@ export const where = (id, remote) => {
 };
 
 // Sano voice inventory is scoped to the device used for the request.
+const sanoFamily = device => (device ?? "").split(":")[0];
+const sanoSupports = (row, device) => !device || !!row.devices?.includes(sanoFamily(device));
 const sanoVoiceId = voice => !voice || voice === "default" ? "amy" : voice;
 const sanoVoice = (voices, id) => voices.find(voice => voice.id === sanoVoiceId(id));
 const sanoVoiceReady = (voices, id, device = "") => {
   const voice = sanoVoice(voices, id);
-  return !!voice && voice.status === "available" && voice.pulled === true && (!device || voice.devices?.includes(device));
+  return !!voice && voice.status === "available" && voice.pulled === true && sanoSupports(voice, device);
 };
 const sanoVoiceKey = (model, voice) => {
   const id = sanoVoiceId(voice);
@@ -126,7 +128,7 @@ const sanoVoiceKey = (model, voice) => {
 };
 function sanoVoicePull(model, device, voice, voices) {
   const id = sanoVoiceId(voice), row = sanoVoice(voices, id);
-  if (!row || row.status !== "available" || (device && !row.devices?.includes(device))) return null;
+  if (!row || row.status !== "available" || !sanoSupports(row, device)) return null;
   return {model, ...device && {device}, ...id !== "amy" && {voice: id}};
 }
 let sanoInventory = null, sanoInventoryVersion = 0;
@@ -1937,7 +1939,7 @@ function drawDock() {
   if (!m) { swap(bar, invite); $("#alert").innerHTML = S.problem ? problem(S.problem) : ""; return; }
   const p = precisionOf(m.id), remote = inCloud(m.id), focus = document.activeElement;
   const sanoRow = m.id === "sano" && !remote ? sanoVoice(sanoInventory ?? [], sanoChosen()) : null;
-  const sanoBlocked = m.id === "sano" && !remote && (!sanoRow || sanoRow.status !== "available" || sanoDevice() && !sanoRow.devices?.includes(sanoDevice()));
+  const sanoBlocked = m.id === "sano" && !remote && (!sanoRow || sanoRow.status !== "available" || !sanoSupports(sanoRow, sanoDevice()));
   const media = S.kind in PICTURES;
   $("#upscale-add").hidden = !(S.kind === "image" || S.kind === "video") || !list("upscale").length;
   $("#cutout-add").hidden = S.kind !== "image" || !remover() || bare();
@@ -2063,9 +2065,9 @@ const voicePreviewButton = voice => {
   return `<button type="button" class="hear" data-hear="${esc(voice)}" aria-label="${esc(t("Hear {0}", name))}" title="${esc(t("Hear {0}", name))}">${icon("play")}</button>`;
 };
 function sanoVoiceCard(row, i) {
-  const device = S.runOn.sano ?? "", supported = row.status === "available" && (!sanoDevice() || row.devices?.includes(sanoDevice()));
+  const device = S.runOn.sano ?? "", supported = row.status === "available" && sanoSupports(row, sanoDevice());
   const key = sanoVoiceKey(`sano:${tagOf("sano")}`, row.id), sameDevice = (S.sanoPullDevices[key] ?? "") === device, job = sameDevice && S.pulls[key];
-  const label = row.name || row.id, license = /^https:\/\//.test(row.license_url ?? "") ? `<a href="${esc(row.license_url)}" target="_blank" rel="noopener noreferrer">${esc(row.license ?? "")}</a>` : esc(row.license ?? "");
+  const label = row.name || row.id, license = row.license ? (/^https:\/\//.test(row.license_url ?? "") ? `<a href="${esc(row.license_url)}" target="_blank" rel="noopener noreferrer">${esc(row.license)}</a>` : esc(row.license)) : esc(t("License unverified"));
   const detail = [row.language, ...(row.devices ?? [])].filter(Boolean).map(esc).join(" · ");
   const state = row.status === "pending" ? esc(row.blocker || t("Not for this device")) : !supported ? esc(row.blocker || t("Not for this device")) : "";
   const hear = supported && row.pulled ? voicePreviewButton(row.id) : "";
@@ -2074,15 +2076,20 @@ function sanoVoiceCard(row, i) {
 // Preserve the open sheet and search while the selected device's pull state changes.
 function syncSanoCards() {
   if (!sanoInventory || S.model !== "sano") return;
+  const rows = new Map(sanoInventory.map((row, index) => [row.id, {row, index}]));
   for (const card of $$("#voices [data-voice]")) {
-    const row = sanoVoice(sanoInventory, card.dataset.voice);
-    if (!row) continue;
+    const entry = rows.get(card.dataset.voice);
+    if (!entry) continue;
     const parent = card.parentElement, hidden = parent.hidden, focused = parent.contains(document.activeElement);
-    parent.outerHTML = sanoVoiceCard(row, sanoInventory.indexOf(row));
-    const replacement = $$("#voices [data-voice]").find(one => one.dataset.voice === row.id);
-    if (replacement) { replacement.parentElement.hidden = hidden; if (focused) replacement.focus({preventScroll: true}); }
+    const focusTarget = focused ? ["voice", "hear", "sanoPull", "cancel"].find(name => document.activeElement.dataset[name] !== undefined) : null;
+    parent.insertAdjacentHTML("beforebegin", sanoVoiceCard(entry.row, entry.index));
+    const replacement = parent.previousElementSibling;
+    replacement.hidden = hidden;
+    parent.remove();
+    if (focused) (replacement.querySelector(({voice: "[data-voice]", hear: "[data-hear]", sanoPull: "[data-sano-pull]", cancel: "[data-cancel]"})[focusTarget]) ?? replacement.querySelector("[data-voice]"))?.focus({preventScroll: true});
   }
 }
+
 function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); swap($("#voices"), ""); swap($("#transcripts"), history()); return showTools(); }
   const m = S.manifests[S.model], all = m ? voices(m) : [];

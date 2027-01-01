@@ -217,7 +217,7 @@ console.log("PASS typed text survives a reload");
 
 // Sano uses voice-specific readiness and ignores stale device inventories.
 {
-const start = source.indexOf("const sanoVoiceId ="), end = source.indexOf("let sanoInventory =", start);
+const start = source.indexOf("const sanoFamily ="), end = source.indexOf("let sanoInventory =", start);
 assert.ok(start >= 0 && end > start);
 const {sanoVoiceId, sanoVoiceReady, sanoVoiceKey, sanoVoicePull} = new Function(source.slice(start, end) + "\nreturn {sanoVoiceId, sanoVoiceReady, sanoVoiceKey, sanoVoicePull};")();
 const rows = [{id: "amy", status: "available", pulled: true, devices: ["cpu"]},
@@ -226,6 +226,8 @@ const rows = [{id: "amy", status: "available", pulled: true, devices: ["cpu"]},
 assert.equal(sanoVoiceId("default"), "amy");
 assert.equal(sanoVoiceReady(rows, "default", "cpu"), true);
 assert.equal(sanoVoiceReady(rows, "default", "cuda"), false);
+assert.equal(sanoVoiceReady([{id:"amy", status:"available", pulled:true, devices:["cuda"]}], "amy", "cuda:0"), true);
+assert.deepEqual(sanoVoicePull("sano:f32", "cuda:0", "amy", [{id:"amy", status:"available", devices:["cuda"]}]), {model:"sano:f32", device:"cuda:0"});
 assert.equal(sanoVoiceReady(rows, "other"), false);
 assert.equal(sanoVoiceReady(rows, "pending"), false);
 assert.equal(sanoVoiceKey("sano:f32", "amy"), "sano:f32");
@@ -256,12 +258,13 @@ console.log("PASS Sano inventory discards stale device responses");
 {
   const code = source.slice(source.indexOf("function sanoVoiceCard("), source.indexOf("// Preserve the open sheet", source.indexOf("function sanoVoiceCard(")));
   const S = {runOn: {sano: "cpu"}, sanoPullDevices: {}, pulls: {}};
-  const render = new Function("S", "sanoDevice", "sanoVoiceKey", "tagOf", "sanoChosen", "voicePreviewButton", "pulling", "active", "problem", "pullProblem", "glyph", "esc", "t", "TONES", code + "\nreturn sanoVoiceCard;")(
-    S, () => "cpu", (key, voice) => voice === "amy" ? key : `${key} --voice ${voice}`, () => "f32", () => "amy", () => "PLAY", () => "PROGRESS", j => j?.state === "downloading", e => e.message, j => j.error, () => "GLYPH", String, (text, name) => text.replace("{0}", name), 5);
+  const render = new Function("S", "sanoDevice", "sanoSupports", "sanoVoiceKey", "tagOf", "sanoChosen", "voicePreviewButton", "pulling", "active", "problem", "pullProblem", "glyph", "esc", "t", "TONES", code + "\nreturn sanoVoiceCard;")(
+    S, () => "cpu", (row, device) => !device || row.devices?.includes(device.split(":")[0]), (key, voice) => voice === "amy" ? key : `${key} --voice ${voice}`, () => "f32", () => "amy", () => "PLAY", () => "PROGRESS", j => j?.state === "downloading", e => e.message, j => j.error, () => "GLYPH", String, (text, name) => text.replace("{0}", name), 5);
   const pending = render({id: "later", name: "Later", status: "pending", blocker: "Approval pending", devices: ["cpu"]}, 0);
   assert.match(pending, / disabled/); assert.match(pending, /Approval pending/); assert.doesNotMatch(pending, /data-sano-pull/);
   const available = render({id: "new", name: "New", status: "available", pulled: false, devices: ["cpu"], language: "en", license: "MIT"}, 1);
   assert.match(available, /data-sano-pull="new"/); assert.match(available, /en/); assert.match(available, /MIT/);
+  assert.match(render({id:"unknown", name:"Unknown", status:"available", devices:["cpu"]}, 1), /License unverified/);
   const wrong = render({id: "gpu", name: "GPU", status: "available", pulled: false, devices: ["cuda"]}, 2);
   assert.match(wrong, / disabled/); assert.doesNotMatch(wrong, /data-sano-pull/);
 }

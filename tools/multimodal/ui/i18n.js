@@ -1101,6 +1101,7 @@ const translations = {
   "Image to video": ["Imagen a vídeo", "图像转视频", "تحويل الصورة إلى فيديو"],
   "Install a package for your device that includes this engine. Restart the server and reopen the app.": ["Instala un paquete para tu dispositivo que incluya este motor. Reinicia el servidor y vuelve a abrir la aplicación.", "请安装适用于你设备且包含此引擎的软件包。重启服务器，再重新打开应用。", "ثبّت حزمة مخصّصة لجهازك تتضمّن هذا المحرّك. أعِد تشغيل الخادم وافتح التطبيق مجددًا."],
   "Let the server choose": ["Dejar que el servidor elija", "让服务器选择", "دع الخادم يختار"],
+  "License unverified": ["Licencia sin verificar", "许可证未核实", "الترخيص غير متحقق منه"],
   "License": ["Licencia", "许可证", "الترخيص"],
   "Loading model details…": ["Cargando detalles del modelo…", "正在加载模型详情…", "جارٍ تحميل تفاصيل النموذج…"],
   "Local commands": ["Comandos locales", "本地命令", "أوامر محلية"],
