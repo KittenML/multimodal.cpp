@@ -365,7 +365,11 @@ def report(captures, output, args):
             item = {"status": "completed" if row.get("ok") else "failed",
                     "error": row.get("error") or sample.artifact_error,
                     "timing": "observed" if elapsed is not None else "NOT RUN",
-                    "elapsed_ms": elapsed}
+                    "elapsed_ms": elapsed,
+                    "effective": row.get("effective") or {
+                        key: row[key] for key in ("dtype", "steps_run", "w", "h", "frames", "fps")
+                        if row.get(key) is not None
+                    }}
             if elapsed is None and row.get("t_send_ns") is not None and row.get("t_body_ns") is not None:
                 item["body_ms"] = (row["t_body_ns"] - row["t_send_ns"]) / 1_000_000
             if elapsed is None and not item["error"]:
@@ -459,11 +463,15 @@ def report(captures, output, args):
     write_json(output / "comparison.json", comparison)
     escaped = html.escape
     display_arms = {}
-    for label, identity in identities.items():
+    for (label, identity), capture in zip(identities.items(), captures):
         model_info = identity["model"]
         precision = " / ".join(v for v in (model_info.get("dtype"), model_info.get("quant")) if v and v != "none")
         if not precision and ":" in model_info["id"]:
             precision = model_info["id"].split(":", 1)[1]
+        if not precision:
+            reported = {sample.request["dtype"] for sample in capture.samples.values() if sample.request.get("dtype")}
+            if len(reported) == 1:
+                precision = reported.pop()
         display_arms[label] = escaped(f"{label} ({precision})" if precision else label)
     blocks = []
     for case in items:
