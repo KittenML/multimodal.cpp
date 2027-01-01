@@ -149,6 +149,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_windows_stack_align.patch")
         # Loadable CPU backends are found beside ggml.dll, which several runners share, and not in the current folder.
         patches.append(ROOT / "tools" / "ggml_windows_backend_dir.patch")
+        patches.append(ROOT / "tools" / "ggml_windows_cpu_state.patch")
     # Arm kernels for matmuls of BF16 weights, which ggml runs one product at a time.
     patches.append(ROOT / "tools" / "ggml_arm_bf16.patch")
     # A memory plan is reused only for a graph wired like the one it was made for.
