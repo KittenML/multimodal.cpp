@@ -77,10 +77,14 @@ inline float canonical_float(Engine& engine) {
   static_assert((Engine::min)() == 0 && ((Engine::max)() == UINT32_MAX || (Engine::max)() == UINT64_MAX));
   constexpr float step = (Engine::max)() == UINT32_MAX ? 0x1p-32f : 0x1p-64f;
   uint64_t word = engine();
-  // Clang turns a pair of these conversions into 64-bit Arm vector code that rounds twice, to double and then to float.
-  // A word too long for a double keeps its last 11 bits as one sticky bit, which the float rounds the same way.
-  if (word >> 53) word = (word & ~uint64_t{0x7ff}) | (((word & 0x7ff) + 0x7ff) & 0x800);
-  const float value = static_cast<float>(word) * step;
+  float scale = step;
+  // A word too long for a double goes in as its upper 53 bits, the lower 11 in the last bit, and rounds the same way.
+  // Without that, Clang turns a pair of these conversions into 64-bit Arm vector code that rounds twice, by way of double.
+  if (word >> 53) {
+    word = (word >> 11) | static_cast<uint64_t>((word & 0x7ff) != 0);
+    scale *= 0x1p11f;
+  }
+  const float value = static_cast<float>(static_cast<int64_t>(word)) * scale;
   return value < 1.0f ? value : 0x1.fffffep-1f;
 }
 

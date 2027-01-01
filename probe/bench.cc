@@ -7,6 +7,9 @@
 #include <random>
 #include <vector>
 #include "vc/portable_random.h"
+#include "vc_plain.h"
+#include "vc_inplace.h"
+#include "vc_libmlog.h"
 static uint64_t hash(const std::vector<float>& v) {
   uint64_t h = 14695981039346656037ull;
   const auto* b = reinterpret_cast<const unsigned char*>(v.data());
@@ -34,6 +37,9 @@ static void fill(std::vector<float>& out) {
 int main() {
   run("normal64 std", fill<std::mt19937_64, std::normal_distribution<float>>);
   run("normal64 vc", fill<std::mt19937_64, vc::NormalDistribution>);
+  run("normal64 plain", fill<std::mt19937_64, vc_plain::NormalDistribution>);
+  run("normal64 inplace", fill<std::mt19937_64, vc_inplace::NormalDistribution>);
+  run("normal64 libmlog", fill<std::mt19937_64, vc_libmlog::NormalDistribution>);
   run("normal32 std", fill<std::mt19937, std::normal_distribution<float>>);
   run("normal32 vc", fill<std::mt19937, vc::NormalDistribution>);
   run("uniform std", [](std::vector<float>& out) {
