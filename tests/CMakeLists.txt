@@ -46,6 +46,7 @@ mm_add_test(mm_pokka_long_text_test SOURCES pokka_long_text_test.cc ../models/po
     ../models/kitten_tts/kt2n/src/textplan/tokenizer.cc ../models/kitten_tts/kt2n/src/core/json.cc LABELS cpu)
 target_include_directories(mm_pokka_long_text_test PRIVATE ../models/kitten_tts/kt2n/include ../models/kitten_tts/kt2n/src/core)
 if(TARGET mm_model_pokka_mini)
+  find_package(ggml 1.2 CONFIG REQUIRED)
   set(pokka "${PROJECT_SOURCE_DIR}/models/pokka_mini")
   set(kt2n "${PROJECT_SOURCE_DIR}/models/kitten_tts/kt2n")
   mm_add_test(mm_pokka_model_test SOURCES pokka_model_test.cc "${pokka}/english_frontend.cc" "${pokka}/english_numbers.cc"
