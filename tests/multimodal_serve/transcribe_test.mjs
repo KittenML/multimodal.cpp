@@ -178,10 +178,15 @@ assert.equal(FILES.txt({byWord: true, text: "First, then second.", lines: [{text
   const text = segments.map(segment => segment.text).join("");
   hear(take, {type: "transcript.text.done", text, segments});
   assert.deepEqual(take.lines.map(line => Boolean(line.para)), [false, false, true]);
-  assert.doesNotMatch(paperLine(take.lines[1], 1, true, false), /class="para"/);
-  assert.match(paperLine(take.lines[2], 2, true, false), /class="para"/);
+  assert.match(paperLine(take.lines[1], 1, true, false), /^<li class="line-break"><button[^>]*data-at="1"/);
+  assert.match(paperLine(take.lines[2], 2, true, false), /^<li class="para">/);
+  const style = readFileSync(new URL("../../tools/multimodal/ui/style.css", import.meta.url), "utf8");
+  assert.match(style, /#paper \.paragraphs\.reading li\.line-break::before,#paper \.paragraphs\.reading li\.para::before\{content:"";display:block\}/);
+  assert.match(style, /#paper \.paragraphs\.reading li\.para::before\{margin-top:\.9em\}/);
   assert.equal(FILES.txt(take), text + "\n");
-  assert.equal(JSON.parse(FILES.json(take)).text, text);
+  const exported = JSON.parse(FILES.json(take));
+  assert.equal(exported.text, text);
+  assert.deepEqual(exported.segments, segments.map(segment => ({...segment, text: segment.text.trim()})));
 }
 assert.match(FILES.srt(labelled), /00:00:01,000 --> 00:00:02,000\nspeaker_1: Yes\./);
 assert.match(FILES.vtt(labelled), /00:00:01.000 --> 00:00:02.000\nspeaker_1: Yes\./);

@@ -166,7 +166,8 @@ function lines({text, segments = [], words = []}, diarizer, byWord) {
   const all = segments.map((segment, i) => {
     const line = {start: segment.start, end: segment.end, text: segment.text.trim()}, until = segments[i + 1]?.start ?? Infinity, cuts = [];
     if (diarizer && segment.speaker) line.speaker = segment.speaker;
-    if (segment.text.startsWith("\n\n")) line.para = true; // a single newline starts an ordinary line
+    if (segment.text.startsWith("\n\n")) line.para = true;
+    else if (segment.text.startsWith("\n")) line.lineBreak = true;
     // Enhanced KittenASR returns these per segment. Keep the display independent of the raw marker syntax.
     if (Array.isArray(segment.word_level_annotations)) {
       line.word_level_annotations = segment.word_level_annotations;
@@ -768,7 +769,8 @@ function paperLine(line, i, timed, edit) {
   const text = edit ? esc(line.text) : line.words ? line.words.map(([start, , word]) => `<span data-at="${start}">${esc(word.trimEnd())}</span>${/\s$/.test(word) ? " " : ""}`).join("") : expression(line.text, line.word_level_annotations);
   const spoken = `<p data-line="${i}" dir="auto" ${edit ? `contenteditable="plaintext-only" role="textbox" aria-label="${esc(t("Line {0}", i + 1))}"` : timed ? `data-at="${line.start}"` : ""}>${text}</p>`;
   const content = line.speaker ? `<div><b class="speaker-label" data-tone="${letters(String(line.speaker)) % TONES}" dir="auto">${esc(line.speaker)}</b>${spoken}</div>` : spoken;
-  return `<li${line.para ? ` class="para"` : ""}>${time}${content}</li>`;
+  const breakClass = line.para ? ' class="para"' : line.lineBreak ? ' class="line-break"' : "";
+  return `<li${breakClass}>${time}${content}</li>`;
 }
 // Both views share the same lines, so a search match and the playing word survive a change of view.
 let reading = false;
@@ -892,7 +894,7 @@ export const FILES = {
   srt: take => take.lines.map((line, i) => `${i + 1}\n${stamp(line.start, ",")} --> ${stamp(line.end, ",")}\n${transcriptLine(line)}\n`).join("\n"),
   vtt: take => "WEBVTT\n\n" + take.lines.map(line => `${stamp(line.start, ".")} --> ${stamp(line.end, ".")}\n${transcriptLine(line).replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n`).join("\n"),
   json: take => JSON.stringify({text: take.text, ...take.language && {language: take.language}, ...hasTimes(take) && {
-    segments: take.lines.map(({words, para, ...line}) => ({...line, ...words && {words: words.map(([start, end, word]) => ({start, end, word: word.trim()}))}}))}}, null, 1) + "\n",
+    segments: take.lines.map(({words, para, lineBreak, ...line}) => ({...line, ...words && {words: words.map(([start, end, word]) => ({start, end, word: word.trim()}))}}))}}, null, 1) + "\n",
 };
 export function saveMenu() {
   const take = current(), markers = take.lines.some(line => line.enrich_text);

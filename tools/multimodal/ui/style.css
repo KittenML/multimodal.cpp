@@ -396,7 +396,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #paper .paragraphs.reading{display:block}
 #paper .paragraphs.reading li,#paper .paragraphs.reading li p{display:inline;padding-inline:0}
 #paper .paragraphs.reading li p::after{content:" "}
-#paper .paragraphs.reading li.para::before{content:"";display:block;margin-top:.9em}
+#paper .paragraphs.reading li.line-break::before,#paper .paragraphs.reading li.para::before{content:"";display:block}
+#paper .paragraphs.reading li.para::before{margin-top:.9em}
 #paper p.now{background:var(--soft)}
 #paper span.now{border-radius:5px;background:var(--tone);color:var(--on);box-shadow:0 0 0 2px var(--tone)}
 #paper [contenteditable]{background:var(--soft)}
