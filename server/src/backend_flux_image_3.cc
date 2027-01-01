@@ -65,6 +65,7 @@ RgbImage read_png(const std::string& bytes) {
   const std::unique_ptr<png_image, decltype(&png_image_free)> release(&png, &png_image_free);
   if (png.width > 4096 || png.height > 4096) throw std::invalid_argument("FLUX Image references may have up to 4096 pixels a side");
   png.format = PNG_FORMAT_RGB;
+  png.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;  // 16-bit with no gamma chunk is sRGB, not linear light
   std::string pixels(PNG_IMAGE_SIZE(png), '\0');
   if (!png_image_finish_read(&png, nullptr, pixels.data(), 0, nullptr)) throw std::invalid_argument(png.message);
   int width = int(png.width), height = int(png.height);

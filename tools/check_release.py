@@ -646,7 +646,7 @@ def kind_of(manifest):
         return "classify"
     if features.get("speaker_embedding") == "now":
         return "embed"
-    if features.get("diarization") == "now" and "transcription" not in features:
+    if "now" in (features.get("diarization"), features.get("speaker_diarization")) and "transcription" not in features:
         return "diarize"
     return "asr"
 

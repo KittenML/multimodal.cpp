@@ -150,16 +150,17 @@ console.log("PASS waiting files start when their screen opens");
 
 // A reload keeps what was typed on each screen; a box left empty stays empty, and no sample comes back over it.
 {
-  const keep = source.slice(source.indexOf('addEventListener("pagehide", () => {\n  const asked'), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
+  const keep = source.slice(source.indexOf('addEventListener("pagehide", () => {\n  // A cut-out'), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
   const editor = source.slice(source.indexOf("function claimDraft("), source.indexOf("function show(kind)"));
   let full = false;
   const session = new Map(), sessionStorage = {getItem: key => session.get(key) ?? null, removeItem: key => session.delete(key),
     setItem(key, value) { if (full) throw new Error("full"); session.set(key, value); }};
+  const waiting = []; // pictures that are running or waiting
   const open = async () => {
     const S = {speech: {}, image: {}, video: {}}, box = {value: ""}, listeners = {}, ASK = {speech: "", image: "", video: ""};
     const {switchDraft} = new Function("S", "box", "location", "PAGES", "ASK", editor + "\nreturn {switchDraft}")(S, box, {hash: ""}, {}, ASK);
     await new AsyncFunction("addEventListener", "sessionStorage", "S", "box", "ASK", "records", "refresh", "FIRST_MODEL", "speechQueue", "picturesAsked", keep)(
-      (type, listener) => listeners[type] = listener, sessionStorage, S, box, ASK, async () => [], () => {}, {speech: 1, image: 1, video: 1}, [], () => []);
+      (type, listener) => listeners[type] = listener, sessionStorage, S, box, ASK, async () => [], () => {}, {speech: 1, image: 1, video: 1}, [], () => waiting);
     return {box, type(kind, text) { switchDraft(kind); box.value = text; }, show(kind) { switchDraft(kind); return box.value; }, leave: () => listeners.pagehide()};
   };
   // Firefox would put the text of the screen that was open last into the box.
@@ -169,6 +170,13 @@ console.log("PASS waiting files start when their screen opens");
   page.type("image", "a red kite"); page.type("video", "waves"); page.type("speech", ""); page.leave();
   page = await open();
   assert.deepEqual(["speech", "image", "video"].map(page.show), ["", "a red kite", "waves"]);
+  // Words being made come back; the file names of backgrounds being removed are no words.
+  waiting.push({kind: "image", cutout: true, text: "my dog.jpg"}, {kind: "image", cutout: true, text: "cat.png"});
+  page.leave();
+  assert.equal((await open()).show("image"), "a red kite");
+  waiting.push({kind: "image", text: "a blue boat"});
+  page.leave();
+  assert.equal((await open()).show("image"), "a blue boat\n\na red kite");
   full = true;
   page.leave();
   assert.equal(session.has("drafts"), false); // no older text comes back when the new one does not fit

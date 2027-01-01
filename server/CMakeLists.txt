@@ -156,7 +156,8 @@ if(MM_SERVER_WITH_FLUX_IMAGE_3)
     "${media_root}/flux_image_3_pipeline.cc" "${media_root}/flux_image_3_text.cc" "${media_root}/flux_image_3_vae.cc"
     src/backend_flux2_klein.cc "${media_root}/flux2_klein.cc"
     src/backend_z_image.cc "${media_root}/z_image.cc" "${media_root}/qwen_image_tokenizer.cc"
-    src/backend_ideogram4.cc "${media_root}/ideogram4.cc")
+    src/backend_ideogram4.cc "${media_root}/ideogram4.cc"
+    src/backend_birefnet.cc "${media_root}/birefnet.cc")
   target_compile_definitions(mm_server_host PRIVATE MM_FLUX_IMAGE_3=1)
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
     include(CheckCXXSourceCompiles)
@@ -310,6 +311,14 @@ if(MM_BUILD_TESTS)
     mm_target(mm_photo_input_test)
     add_test(NAME server_photo_input COMMAND mm_photo_input_test)
     set_tests_properties(server_photo_input PROPERTIES LABELS "cpu;server")
+    if(TARGET ggml::ggml)  # the PNG reader of the image backends
+      add_executable(mm_picture_decode_test tests/picture_decode_test.cc)
+      target_include_directories(mm_picture_decode_test PRIVATE src "${PROJECT_SOURCE_DIR}/models/media")
+      target_link_libraries(mm_picture_decode_test PRIVATE ggml::ggml PNG::PNG nlohmann_json::nlohmann_json)
+      mm_target(mm_picture_decode_test)
+      add_test(NAME server_picture_decode COMMAND mm_picture_decode_test)
+      set_tests_properties(server_picture_decode PROPERTIES LABELS "cpu;server")
+    endif()
     add_executable(mm_video_seats_test tests/video_seats_test.cc)  # with the "test-image" backend
     target_link_libraries(mm_video_seats_test PRIVATE mm_server_host)
     mm_target(mm_video_seats_test)
