@@ -288,7 +288,7 @@ diff --git a/src/engines/qwen3-asr-engine.cpp b/src/engines/qwen3-asr-engine.cpp
 index bf78500..33372cf 100644
 --- a/src/engines/qwen3-asr-engine.cpp
 +++ b/src/engines/qwen3-asr-engine.cpp
-@@ -21,11 +21,31 @@ public:
+@@ -21,11 +21,37 @@ public:
          const qwen3_asr::Recognition found = recognizer_.recognize(samples, request, [&](double done) { return run.progress(done); });
          if (run.stopped()) return {};
          run.progress(1);
@@ -307,15 +307,21 @@ index bf78500..33372cf 100644
 +                          const std::function<bool(void * tag)> & stopped) override {
 +        qwen3_asr::Queue queue;
 +        queue.next = [&](int running) -> std::optional<qwen3_asr::Queued> {
-+            std::optional<Queued> in = next(running);
-+            if (!in) return std::nullopt;
-+            qwen3_asr::Queued out;
-+            out.tag = in->tag;
-+            out.samples = std::move(in->samples);
-+            out.request.language = forced_language(in->values.string(SPEECH_OPT_LANGUAGE));
-+            out.request.context = in->values.string(SPEECH_OPT_PROMPT);
-+            out.request.draft = in->values.string(SPEECH_OPT_DRAFT);
-+            return out;
++            while (std::optional<Queued> in = next(running)) {
++                try {
++                    qwen3_asr::Queued out;
++                    out.tag = in->tag;
++                    out.samples = std::move(in->samples);
++                    out.request.language = forced_language(in->values.string(SPEECH_OPT_LANGUAGE));
++                    out.request.context = in->values.string(SPEECH_OPT_PROMPT);
++                    out.request.draft = in->values.string(SPEECH_OPT_DRAFT);
++                    return out;
++                } catch (...) {  // it was taken, so it ends here
++                    const std::exception_ptr failure = std::current_exception();
++                    done(in->tag, [&]() -> Recognized { std::rethrow_exception(failure); });
++                }
++            }
++            return std::nullopt;
 +        };
 +        queue.done = [&](void * tag, const std::function<qwen3_asr::Recognition()> & result) {
 +            done(tag, [&] { return recognized(result()); });
@@ -325,7 +331,7 @@ index bf78500..33372cf 100644
      }
  
      void warm_up() override {
-@@ -34,6 +54,14 @@ public:
+@@ -34,6 +60,14 @@ public:
      }
  
  private:
@@ -476,7 +482,7 @@ index cceee39..55161a1 100644
  }  // namespace
  
  Recognizer::Recognizer(const std::string & path, ggml_backend_t backend, std::optional<Qwen3Attention> attention)
-@@ -78,6 +86,176 @@ Recognition Recognizer::recognize(const std::vector<float> & samples, const Reco
+@@ -78,6 +86,179 @@ Recognition Recognizer::recognize(const std::vector<float> & samples, const Reco
      return out;
  }
  
@@ -498,9 +504,11 @@ index cceee39..55161a1 100644
 +    std::vector<Queued> lone;  // cannot share the cache: run once no row does, and nothing is admitted before that
 +    const int64_t shared = kCells - kBlock;  // the last block is the idle rows'
 +
-+    // A recognition on its own, as recognize() runs it: the same text as without a queue.
++    // A recognition on its own, as recognize() runs it: the same text as without a queue. A std::function of a
++    // reference takes no memory, here and in finish(), so a recognition taken off the queue always reaches done().
 +    const auto alone = [&](const Queued & in) {
-+        queue.done(in.tag, [&] { return recognize(in.samples, in.request, [&](double) { return !queue.stopped(in.tag); }); });
++        const auto run = [&] { return recognize(in.samples, in.request, [&](double) { return !queue.stopped(in.tag); }); };
++        queue.done(in.tag, std::ref(run));
 +    };
 +    // The job of `in`, or none where it failed here or waits in `lone`.
 +    const auto prepare = [&](Queued && in) -> std::optional<Job> {
@@ -551,7 +559,7 @@ index cceee39..55161a1 100644
 +    const auto finish = [&](Row & r, bool limited) {
 +        const Job job = std::move(*r.job);
 +        r.job.reset();
-+        queue.done(job.in.tag, [&] {
++        const auto read = [&] {
 +            const Parsed parsed = transcript_.parse(tokenizer_.decode(r.ids), job.in.request.language);
 +            Recognition out;
 +            out.text = parsed.text;
@@ -562,7 +570,8 @@ index cceee39..55161a1 100644
 +            }
 +            out.limited = limited;
 +            return out;
-+        });
++        };
++        queue.done(job.in.tag, std::ref(read));
 +    };
 +    // Takes the row's next token, and ends the row where it ends the text or runs out of its cells.
 +    const auto write = [&](Row & r, int32_t id) {
