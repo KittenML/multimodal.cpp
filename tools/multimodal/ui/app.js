@@ -590,7 +590,11 @@ async function remove(key) {
       await unload(key);
       await api(path, {method: "DELETE"});
     });
-    for (const [job, state] of Object.entries(S.pulls)) if (state.model.split("+")[0] === key) delete S.pulls[job];
+    for (const [job, state] of Object.entries(S.pulls)) {
+      if (state.model.split(/\+| --/, 1)[0] !== key) continue;
+      delete S.pulls[job];
+      delete S.sanoPullDevices[job];
+    }
     tabs?.postMessage("models");
     note(t("Deleted {0}.", key));
   } catch (error) { S.refused = {key, error}; } // shown in the row of the model until that page is left

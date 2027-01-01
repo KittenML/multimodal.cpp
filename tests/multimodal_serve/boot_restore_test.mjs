@@ -171,6 +171,16 @@ console.log("PASS only the page of a model run stays awake");
   await start(job, false);
   assert.deepEqual(starts, [{url: "/v1/models/pull", body: {model: "other:f32"}}]);
   assert.equal(S.pulls[job].state, "queued");
+
+  const alternate = `${selector} --voice hfc`;
+  S.pulls[alternate] = {model: alternate, state: "done"};
+  S.sanoPullDevices[alternate] = "cpu";
+  const removeCode = source.slice(source.indexOf("async function remove(key)"), source.indexOf("const problem = error"));
+  const remove = new Function("S", "api", "tabs", "note", "t", "refresh", "drawPulls", "document", removeCode + "\nreturn remove;")(
+    S, async () => {}, null, () => {}, x => x, async () => {}, () => {}, {activeElement: {}});
+  await remove(selector);
+  assert.deepEqual(Object.keys(S.pulls), [job]);
+  assert.deepEqual(S.sanoPullDevices, {});
 }
 console.log("PASS backend file sets keep independent progress, completion and cancellation");
 
