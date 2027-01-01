@@ -297,7 +297,7 @@ class RunnerPool {
     }
     // shortcut: --max-memory stays one total, so a processor copy takes room from a card's; split it per device
     // when that unloads models that would have fitted.
-    auto key = id + ' ' + precision.text_encoder + ' ' + device.name + ' ' + device.visible + ' ' + offload;
+    auto key = id + ' ' + precision.text_encoder + ' ' + precision.voice + ' ' + device.name + ' ' + device.visible + ' ' + offload;
     if (!weights.empty()) key += ' ' + utf8(weights.filename());
     if (threads == options_.threads) threads = 0;  // the server's own: the copy that it has serves
     if (threads) key += " threads " + std::to_string(threads);
@@ -432,7 +432,8 @@ class RunnerPool {
         const auto dir = options_.home / "runners";
         fs::create_directories(dir);
         const auto te = precision.text_encoder.empty() ? "" : "-te-" + precision.text_encoder;
-        const auto path = dir / (config_prefix_ + model.id + "-" + precision.tag + te + slot.config_suffix + "-" + device.backend +
+        const auto voice = precision.voice.empty() ? "" : "-voice-" + precision.voice;
+        const auto path = dir / (config_prefix_ + model.id + "-" + precision.tag + te + voice + slot.config_suffix + "-" + device.backend +
                                  std::to_string(device.index) + (device.visible.empty() ? "" : "-only") + ".json");
         auto config = runner_config(model, precision, device.backend, files, gpu_kind(device));
         const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
@@ -1006,7 +1007,8 @@ class PullQueue {
     const auto& name = precision.text_encoder.empty() ? precision.default_encoder : precision.text_encoder;
     const bool has = std::find(model.text_encoders.begin(), model.text_encoders.end(), encoder_) != model.text_encoders.end();
     const bool usual = name.empty() || name == (has ? encoder_ : precision.default_encoder);
-    return model.id + ":" + precision.tag + (usual ? "" : "+" + name) + extras_suffix(extras);
+    return model.id + ":" + precision.tag + (usual ? "" : "+" + name) +
+           (precision.voice.empty() ? "" : " --voice " + precision.voice) + extras_suffix(extras);
   }
 
   static std::string extras_suffix(const json& extras) {
@@ -1057,6 +1059,7 @@ class PullQueue {
   void forget(const Model& model, const Precision& precision) {
     std::vector<std::string> keys{job_key(model, precision)};
     for (const auto& [name, other] : precision.other_encoders) keys.push_back(job_key(model, *other));
+    for (const auto& [name, other] : precision.voice_packs) keys.push_back(job_key(model, *other));
     std::lock_guard lock(mutex_);
     for (const auto packs = keys.size(); const auto& [key, job] : jobs_)
       for (size_t i = 0; i < packs; ++i)
@@ -1914,6 +1917,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         if (!params.emplace(param_name(model, key), value).second)
             invalid_proxy_input("'" + key + "' sets a param that is already set under its other name", "send one of the two", key);
     }
+    if (model.manifest.contains("voice_catalog")) use_listed_voice(model, params, &precision);
 
     for (auto field : {"task", "prompt"}) {
         if (body.contains(field) && !body.at(field).is_string())
@@ -2206,6 +2210,17 @@ std::string runner_field(const httplib::Request& request, const std::string& nam
     return found->get<std::string>();
 }
 
+std::string speech_catalog_voice(const httplib::Request& request) {
+    const auto body = proxy_json(request);
+    const auto fields = request.path == "/v1/generate" ? body.value("params", json::object()) : body;
+    const auto voice = fields.is_object() ? fields.find("voice") : fields.end();
+    if (voice == fields.end() || voice->is_null()) return {};
+    if (voice->is_string()) return voice->get<std::string>();
+    if (request.path != "/v1/generate" && voice->is_object() && voice->contains("id") && voice->at("id").is_string())
+        return voice->at("id").get<std::string>();
+    invalid_proxy_input("voice must name a voice ID", "see GET /v1/audio/voices", "voice");
+}
+
 ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision,
                            std::string_view backend, bool phone, size_t max_body) {
     if (request.path == "/v1/generate") return generic_request(request, model, precision, backend, phone);
@@ -2292,7 +2307,10 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     body.erase("text_encoder");  // these two chose the runner
     body.erase("offload");
     body.erase("threads");
-    if (speech) speech_params(model, backend, body);
+    if (speech) {
+        speech_params(model, backend, body);
+        if (!precision.voice.empty()) body["voice"] = precision.voice;
+    }
     if (const auto voice = speech ? saved_for(request, model, body) : std::nullopt) {
         const auto copied = voice_fields(model);
         body.erase("voice");
@@ -4105,6 +4123,29 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       throw ServeError{400, error.what(), error.hint, "invalid_request", "device"};
     }
   };
+  const auto voice_device_for = [&](const std::string& asked, const Model& model, std::string_view tag,
+                                    std::string_view encoder, std::string_view voice) {
+    auto device = device_for(asked, &model, tag, encoder);
+    if (!asked.empty() || !args.device.empty() || voice.empty() || device.backend == "cpu") return device;
+    const auto found = model.precisions.find(tag.empty() ? default_precision(model, device.backend) : std::string(tag));
+    if (found != model.precisions.end()) {
+      if (const auto* pack = select_voice_pack(model, found->second, voice);
+          pack && !pack->voice.empty() && std::ranges::find(pack->backends, device.backend) == pack->backends.end() &&
+          std::ranges::find(pack->backends, "cpu") != pack->backends.end())
+        return device_for("cpu", &model, tag, encoder);
+    }
+    return device;
+  };
+  const auto request_voice_pack = [&](const Model& model, const Precision& precision, const Device& device,
+                                      std::string_view voice) -> const Precision& {
+    if (const auto* pack = select_voice_pack(model, precision, voice)) {
+      if (pack->voice.empty() || std::ranges::find(pack->backends, device.backend) != pack->backends.end()) return *pack;
+      throw ServeError{400, "voice '" + pack->voice + "' is unavailable on " + device.name,
+                       "see devices at GET /v1/audio/voices?model=" + model.id, "voice_device_unavailable", "device"};
+    }
+    throw ServeError{400, voice_blocker(model, voice), "see GET /v1/audio/voices?model=" + model.id,
+                     catalog_voice(model, voice) ? "voice_pending" : "invalid_request", "voice"};
+  };
   const auto pulled_precisions = [&](const Model& model, const std::string& asked, SeenFiles& seen) {
     std::vector<std::string> pulled;
     for (const auto& [tag, listed] : model.precisions) {
@@ -4271,6 +4312,29 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       if (colon != wanted.npos && !only->precisions.contains(tag)) {
         return error_response(res, 400, "invalid model selector '" + wanted + "'", "use model[:precision]", "invalid_model");
       }
+      if (const auto entries = only->manifest.find("voice_catalog"); entries != only->manifest.end()) {
+        const auto device = device_for(device_value(req.get_param_value("device")), only, tag);
+        if (tag.empty()) tag = default_precision(*only, device.backend);
+        const auto found = only->precisions.find(tag);
+        const auto& precision = found == only->precisions.end() ? only->precisions.begin()->second : found->second;
+        json voices = *entries;
+        SeenFiles seen;
+        std::optional<std::set<std::string>> on_phone;
+        for (auto& entry : voices) {
+          const auto* pack = with_voice(precision, entry.at("canonical_id").get<std::string>());
+          entry["devices"] = pack ? json(pack->backends) : json::array();
+          const bool available = pack && runs_on(*pack, device);
+          entry["status"] = available ? "available" : "pending";
+          if (available && !device.phone.empty() && !on_phone) {
+            const auto files = iphone::phone_files(device.phone, home);
+            on_phone.emplace(files.begin(), files.end());
+          }
+          entry["pulled"] = available && (on_phone ? phone_precision_cached(*pack, *on_phone) : is_pulled(*only, *pack, seen));
+          if (available) entry.erase("blocker");
+          else if (pack) entry["blocker"] = "This installation cannot run this voice on " + device.name;
+        }
+        return json_response(res, 200, {{"voices", std::move(voices)}, {"default_voice", "amy"}});
+      }
       if (tag.empty() && precision_voices(*only)) {
         const auto device = device_for(device_value(req.get_param_value("device")), only);
         tag = precision_to_run(*only, "", device).tag;
@@ -4349,7 +4413,10 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     if (const auto copying = copying_precision(*model); tag.empty() && !copying.empty() && copies_voice(req, *model)) tag = copying;
     auto encoder = model->kind == "image" ? runner_field(req, "text_encoder") : std::string();
     if (encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
-    auto device = device_for(asked, model, tag, encoder);
+    const auto wanted_voice = model->manifest.contains("voice_catalog") ? speech_catalog_voice(req) : std::string();
+    const auto voice = req.path == "/v1/audio/speech" && vc::openai_voice(wanted_voice) && !catalog_voice(*model, wanted_voice)
+        ? std::string() : wanted_voice;
+    auto device = voice_device_for(asked, *model, tag, encoder, voice);
     const auto asked_offload = runner_field(req, "offload");
     if (!asked_offload.empty()) device.keep_default = true;  // as `run --offload` does
     if (!weights.empty()) {
@@ -4359,7 +4426,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     std::string why;
     const auto& listed = weights.empty() ? precision_to_run(*model, tag, device, encoder, {}, &why)
                                          : select_precision(*model, tag, device);
-    const auto& precision = select_text_encoder(*model, listed, encoder);
+    const auto& precision = request_voice_pack(*model, select_text_encoder(*model, listed, encoder), device, voice);
     if (!why.empty()) say_once(why.starts_with("picked ") ? why : model->id + ": " + why);
     if (!declared.empty() && declared != precision.tag)
       invalid_proxy_input("local Whisper weights declare " + declared + ", but you selected " + precision.tag,
@@ -4664,7 +4731,8 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     const auto [model, tag] = named(selector);
     auto encoder = download ? runner_field(*download, "text_encoder") : std::string();
     if (download && encoder.empty() && !model->text_encoders.empty()) encoder = args.text_encoder;  // the server's own
-    auto device = device_for(asked, model, tag, encoder);
+    const auto voice = download && model->manifest.contains("voice_catalog") ? runner_field(*download, "voice") : std::string();
+    auto device = voice_device_for(asked, *model, tag, encoder, voice);
     device.keep_default |= !download;  // DELETE only: it names the published default. Cancel names what pull started
     if (!device.phone.empty()) {
       throw ServeError{400, "models on the iPhone cannot be managed over HTTP",
@@ -4672,7 +4740,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     }
     const auto found = model->precisions.find(std::string(tag));
     const auto& listed = !pull && found != model->precisions.end() ? found->second : select_precision(*model, tag, device);
-    const auto& precision = select_text_encoder(*model, listed, encoder);
+    const auto& precision = request_voice_pack(*model, select_text_encoder(*model, listed, encoder), device, voice);
     request_log.model = model->id + ":" + precision.tag;
     if (pull) {
       check_architecture(*model, precision, device, model->id, false);

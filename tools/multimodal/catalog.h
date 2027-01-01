@@ -130,6 +130,10 @@ std::string unknown_tags(const Model&, std::string_view text);
 std::string default_precision(const Model&, std::string_view backend);
 // The precision with the named text encoder: itself for "" or its own, a copy for another. Null when there is no such one.
 const Precision* with_text_encoder(const Precision&, std::string_view name);
+// Metadata for a named upstream voice, including voices without a runnable pack.
+const json* catalog_voice(const Model&, std::string_view name);
+const Precision* select_voice_pack(const Model&, const Precision&, std::string_view name);
+std::string voice_blocker(const Model&, std::string_view name);
 // The phone records its files without recording which text encoder was selected for a precision.
 bool phone_precision_cached(const Precision&, const std::set<std::string>& files);
 std::vector<std::string> unshared_phone_files(const Catalog&, const Model&, const Precision&,

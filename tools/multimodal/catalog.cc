@@ -1209,13 +1209,39 @@ json load_options(const Model& model, const json& request) {
   return options;
 }
 
+const json* catalog_voice(const Model& model, std::string_view name) {
+  const auto entries = model.manifest.find("voice_catalog");
+  if (entries == model.manifest.end()) return nullptr;
+  const auto wanted = lower(std::string(name));
+  const auto found = std::find_if(entries->begin(), entries->end(), [&](const json& entry) {
+    return entry.at("id") == wanted;
+  });
+  return found == entries->end() ? nullptr : &*found;
+}
+
+const Precision* select_voice_pack(const Model& model, const Precision& precision, std::string_view name) {
+  if (!model.manifest.contains("voice_catalog")) return &precision;
+  if (const auto* entry = catalog_voice(model, name)) return with_voice(precision, entry->at("canonical_id").get<std::string>());
+  return with_voice(precision, name);
+}
+
+std::string voice_blocker(const Model& model, std::string_view name) {
+  if (const auto* voice = catalog_voice(model, name))
+    return "voice '" + std::string(name) + "' is pending: " + voice->value("blocker", "no installed voice pack");
+  return "unknown voice '" + std::string(name) + "'";
+}
+
 void use_listed_voice(const Model& model, json& params, const Precision* precision) {
   const auto voice = params.find("voice");
   const auto param = model.params.find("voice");
   if (voice == params.end() || !voice->is_string() || param == model.params.end()) return;
   const auto& voices = precision && !precision->voices.empty() ? precision->voices : param->second.values;
-  const auto wanted = voice->get<std::string>();
-  if (contains(voices, wanted)) return;
+  auto wanted = voice->get<std::string>();
+  if (const auto* entry = catalog_voice(model, wanted)) wanted = entry->value("canonical_id", wanted);
+  if (contains(voices, wanted)) {
+    *voice = wanted;
+    return;
+  }
   const auto typed = lower(wanted);
   const auto found = std::find_if(voices.begin(), voices.end(), [&](const auto& name) { return lower(name) == typed; });
   if (found != voices.end()) *voice = *found;
@@ -1417,6 +1443,25 @@ std::string render_show(const Model& model) {
         ? "--set weights=FILE (run only, matching GGUF with FILE.sha256)"
         : "--set weights=FILE (run only, GGUF matching the selected precision)"});
   table(out, details);
+
+  if (const auto voices = model.manifest.find("voice_catalog"); voices != model.manifest.end()) {
+    out << "\nVOICES\n";
+    std::vector<std::vector<std::string>> rows{{"ID", "LANGUAGE", "LICENSE", "DEVICES", "COVERAGE"}};
+    for (const auto& entry : *voices) {
+      const auto id = entry.at("id").get<std::string>();
+      std::vector<std::string> devices;
+      for (const auto& [tag, precision] : model.precisions) {
+        if (const auto* voice = with_voice(precision, entry.at("canonical_id").get<std::string>())) {
+          for (const auto& backend : voice->backends)
+            if (!contains(devices, backend)) devices.push_back(backend);
+        }
+      }
+      const auto& license = entry.at("license");
+      rows.push_back({id, entry.at("language").get<std::string>(), license.is_string() ? license.get<std::string>() : "unverified",
+                      devices.empty() ? "-" : join(devices), devices.empty() ? entry.value("blocker", "no installed voice pack") : "available"});
+    }
+    table(out, rows);
+  }
 
   out << "\nPRECISIONS\n";
   std::vector<std::vector<std::string>> precisions{{"TAG", "BACKENDS", "DEFAULT ON", "SOURCE"}};

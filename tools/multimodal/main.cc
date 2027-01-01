@@ -116,6 +116,7 @@ constexpr std::string_view help =
     "  --text-encoder NAME                    (also pull and serve; names in: multimodal show <model>)\n"
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
+    "  --voice NAME                          (also pull: download this voice for Sano)\n"
     "  --lyrics TEXT       --duration SECONDS   (music)\n"
     "  --stream            --play             -o FILE|-          -n IMAGES\n"
     "  --no-ui                                Run without the Playground (API only with no model)\n"
@@ -395,9 +396,11 @@ fs::path private_config_dir() {
 
 json run_report(const Model& model, const Precision& precision, const Device& device,
                 const json& timings, json output_path) {
-  return {{"model", model.id}, {"precision", precision.tag}, {"device", device.name},
+  json report = {{"model", model.id}, {"precision", precision.tag}, {"device", device.name},
           {"backend", device.backend}, {"timings", timings}, {"output_path", std::move(output_path)},
           {"warnings", json::array()}};
+  if (!precision.voice.empty()) report["voice"] = precision.voice;
+  return report;
 }
 
 void render_catalog(const Catalog& catalog, const fs::path& home, const fs::path& files_dir, const CliOptions& options,
@@ -645,7 +648,21 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   const auto recording = std::ranges::find(voiced.inputs, copied.audio, &Assignment::name);
   const bool copies = !copied.audio.empty() && recording != voiced.inputs.end();
   if (copies && tag.empty()) tag = copying_precision(*model);
-  auto device = select_device(options.device, model, tag, options.text_encoder, false, options.command == "run" || listening);
+  const auto voice = std::ranges::find(voiced.params, "voice", &Assignment::name);
+  const auto wanted_voice = model->manifest.contains("voice_catalog") && voice != voiced.params.end() ? voice->value : "";
+  auto requested_device = options.device;
+  auto device = select_device(requested_device, model, tag, options.text_encoder, false, options.command == "run" || listening);
+  if (!wanted_voice.empty() && requested_device.empty() && device.backend != "cpu") {
+    const auto found = model->precisions.find(tag.empty() ? default_precision(*model, device.backend) : std::string(tag));
+    if (found != model->precisions.end()) {
+      if (const auto* pack = select_voice_pack(*model, found->second, wanted_voice);
+          pack && !pack->voice.empty() && std::ranges::find(pack->backends, device.backend) == pack->backends.end() &&
+          std::ranges::find(pack->backends, "cpu") != pack->backends.end()) {
+        requested_device = "cpu";
+        device = select_device(requested_device, model, tag, options.text_encoder);
+      }
+    }
+  }
   // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
   // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
   const bool started_before = kept && kept->port != 0;
@@ -653,7 +670,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   std::string alone;  // why a server on this computer does not take it
 #ifdef MM_HAVE_SERVE
   if (options.command == "run" && !local_weights && !started_before && !options.verbose && device.phone.empty()) {
-    if (options.device.empty()) {
+    if (requested_device.empty()) {
       const auto served = select_device("", model, tag, options.text_encoder, true);
       if ((server = local_server(options, home, *model, tag, served, alone))) device = served;
     }
@@ -671,11 +688,16 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
                      : runs ? precision_to_run(*model, tag, device, options.text_encoder, id, &picked)
                             : select_precision(*model, tag, device, id, &picked);
   const auto& chosen = select_text_encoder(*model, listed, options.command == "rm" ? "" : options.text_encoder);
-  const auto& precision = options.command == "rm" ? chosen : installed_form(home, *model, chosen, device.backend);
+  const auto* pack = select_voice_pack(*model, chosen, wanted_voice);
+  if (!pack) throw CliError(1, voice_blocker(*model, wanted_voice), "see voices in multimodal show " + model->id);
+  if (!pack->voice.empty() && std::ranges::find(pack->backends, device.backend) == pack->backends.end())
+    throw CliError(2, "voice '" + pack->voice + "' is unavailable on " + device.name,
+                   "see supported devices in multimodal show " + model->id);
+  const auto& precision = options.command == "rm" ? *pack : installed_form(home, *model, *pack, device.backend);
   if (!check_offload(*model, precision, device, options.offload, id) && options.offload == "auto" && !options.json && !options.quiet)
     std::cerr << "note     " << id << " does not support --offload\n";
-  const auto label = model->id + ":" + precision.tag;
-  const auto key = model->id + "--" + precision.tag;
+  const auto label = model->id + ":" + precision.tag + (precision.voice.empty() ? "" : " --voice " + precision.voice);
+  const auto key = model->id + "--" + precision.tag + (precision.voice.empty() ? "" : "-voice-" + precision.voice);
   const bool show_stages = !options.json && !options.quiet;
   const bool progress = show_stages && terminal(stderr);
   const auto started = Clock::now();
@@ -1325,7 +1347,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (show_stages)
         std::cerr << "note     multimodal serve did not take it (" << refused.what() << "), so this run loads the model itself\n";
       server.reset();
-      if (options.device.empty()) {  // on its own, this command judges the card's free memory after all
+      if (requested_device.empty() && precision.voice.empty()) {  // on its own, this command judges the card's free memory after all
         device = select_device("", model, tag, options.text_encoder);
         device_detail = label + " on " + device.label;
         if (show_stages && !device.cpu_reason.empty())
