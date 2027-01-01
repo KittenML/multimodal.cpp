@@ -152,7 +152,7 @@
         "sdk_dirs": ["${sdk}/lite"]
       },
       "gguf-asr": {
-        "models": ["qwen3-asr", "parakeet"],
+        "models": ["qwen3-asr", "parakeet", "parakeet-ultra"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}/speech"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -354,7 +354,7 @@
         "drop_libraries": ["libggml-blas.so"]
       },
       "gguf-asr": {
-        "models": ["qwen3-asr", "parakeet"],
+        "models": ["qwen3-asr", "parakeet", "parakeet-ultra"],
         "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -501,7 +501,7 @@
         "sdk_owner": "ggml-tts"
       },
       "gguf-asr": {
-        "models": ["qwen3-asr", "parakeet"],
+        "models": ["qwen3-asr", "parakeet", "parakeet-ultra"],
         "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}", "-DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -680,7 +680,7 @@
         "sdk_dirs": ["${sdk}/lite"]
       },
       "gguf-asr": {
-        "models": ["qwen3-asr", "parakeet"],
+        "models": ["qwen3-asr", "parakeet", "parakeet-ultra"],
         "needs_armv8_2": true,
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}/speech", "-DMM_CPU_ISA=NEON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
@@ -851,7 +851,7 @@
         "sdk_owner": "ggml-tts"
       },
       "gguf-asr": {
-        "models": ["qwen3-asr", "parakeet"],
+        "models": ["qwen3-asr", "parakeet", "parakeet-ultra"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -1073,7 +1073,7 @@
         "sdk_owner": "ggml-tts"
       },
       "gguf-asr": {
-        "models": ["qwen3-asr", "parakeet"],
+        "models": ["qwen3-asr", "parakeet", "parakeet-ultra"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -1195,7 +1195,7 @@
         "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "gguf-asr": {
-        "models": ["qwen3-asr", "parakeet"],
+        "models": ["qwen3-asr", "parakeet", "parakeet-ultra"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk": [
@@ -1413,7 +1413,7 @@
         "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "gguf-asr": {
-        "models": ["qwen3-asr", "parakeet"],
+        "models": ["qwen3-asr", "parakeet", "parakeet-ultra"],
         "configure": ["cmake", "--preset", "windows-cuda", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_SPEECH_CPP_ROOT=${sdk}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk": [
@@ -1768,7 +1768,7 @@
         "sdk_dirs": ["${sdk}/sea-g2p"]
       },
       "gguf-asr": {
-        "models": ["qwen3-asr", "parakeet"],
+        "models": ["qwen3-asr", "parakeet", "parakeet-ultra"],
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [

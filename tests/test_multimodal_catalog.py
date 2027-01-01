@@ -455,8 +455,8 @@ def check_reference_words(manifests):
 
 
 def check_iphone_bf16(manifests):
-    """BF16 Parakeet and Qwen3-ASR use Metal on the iPhone only; every other platform keeps them on the CPU."""
-    for model in ("parakeet", "qwen3-asr"):
+    """BF16 Parakeet (v3 and Ultra) and Qwen3-ASR use Metal on the iPhone only; every other platform keeps them on the CPU."""
+    for model in ("parakeet", "parakeet-ultra", "qwen3-asr"):
         bf16 = manifests[model]["precisions"]["bf16"]
         for platform in sorted(PLATFORMS):
             offered = {backend for backend in bf16["backends"]

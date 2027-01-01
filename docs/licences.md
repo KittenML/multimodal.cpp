@@ -33,6 +33,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | ZONOS3-Mini | [Apache-2.0](https://huggingface.co/Zyphra/ZONOS3-Mini/tree/8843977b1f3340c2bd8d7082692809ad5189e33c) | Open download |
 | TinyASR | [Apache-2.0](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239) | Open download |
 | Parakeet TDT 0.6B v3 | [NVIDIA model terms](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Open download |
+| Parakeet Ultra | [CC-BY-4.0](https://huggingface.co/moondream/parakeet-ultra/tree/73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b) (Moondream, from NVIDIA's Parakeet TDT 0.6B v3) | Open download |
 | OmniVoice | [CC BY-NC](https://huggingface.co/k2-fsa/OmniVoice) | Non-commercial. Review the tokenizer's separate terms. |
 | BreezeTTS 2 | [BreezeBlue model terms](https://huggingface.co/BreezeBlue/Breeze-TTS-2) | Open download |
 | Drama3 | [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3) | Check the release terms for the selected pack |

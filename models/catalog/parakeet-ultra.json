@@ -1,0 +1,153 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "parakeet-ultra",
+  "aliases": [],
+  "name": "Parakeet Ultra",
+  "kind": "transcription",
+  "runner": "gguf-asr",
+  "server_model": "parakeet-ultra",
+  "license": "CC-BY-4.0",
+  "license_url": "https://huggingface.co/moondream/parakeet-ultra/tree/73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
+  "params": {"diarizer": {"type": "enum", "values": ["nemotron-3-diarization", "pyannote-community-1"], "server": "diarizer"}, "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"}, "vad": {"type": "bool", "default": false, "server": "vad"}, "vad_threshold": {"type": "float", "needs": "vad", "min": 0, "max": 1, "server": "vad_threshold"}},
+  "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Parakeet-Ultra-GGUF/parakeet-ultra-f32.gguf"],
+      "memory_gb": 3.3,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {"memory_gb": 2.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 2.6},
+        "cuda": {
+          "memory_gb": 3.1,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 2.8,
+          "memory_gb_source": "measured"
+        },
+        "metal": {
+          "memory_gb": 2.5,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "parakeet-ultra",
+        "backend": "multimodal",
+        "plugin": "parakeet",
+        "pack": "$file:Parakeet-Ultra-GGUF/parakeet-ultra-f32.gguf",
+        "revision": "73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
+        "dtype": "fp32",
+        "quant": "none",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"max_inflight": 64, "options": {"decode_on_cpu": false}}}
+      }
+    },
+    "bf16": {
+      "backends": ["cpu", "metal"],
+      "backend_platforms": {"metal": ["ios-arm64"]},
+      "default_on": [],
+      "files": ["Parakeet-Ultra-GGUF/parakeet-ultra-bf16.gguf"],
+      "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 1.5, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.5}},
+      "server_config": {
+        "name": "parakeet-ultra",
+        "backend": "multimodal",
+        "plugin": "parakeet",
+        "pack": "$file:Parakeet-Ultra-GGUF/parakeet-ultra-bf16.gguf",
+        "revision": "73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
+        "dtype": "bf16",
+        "quant": "none",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"max_inflight": 64, "options": {"decode_on_cpu": false}}}
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Parakeet-Ultra-GGUF/parakeet-ultra-f16.gguf"],
+      "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 1.4, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 1.4}, "cuda": {"memory_gb": 1.9, "memory_gb_source": "measured"}, "metal": {"memory_gb": 1.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.6, "memory_gb_source": "measured"}},
+      "server_config": {
+        "name": "parakeet-ultra",
+        "backend": "multimodal",
+        "plugin": "parakeet",
+        "pack": "$file:Parakeet-Ultra-GGUF/parakeet-ultra-f16.gguf",
+        "revision": "73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
+        "dtype": "fp16",
+        "quant": "none",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"max_inflight": 64, "options": {"decode_on_cpu": false}}}
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Parakeet-Ultra-GGUF/parakeet-ultra-q8_0.gguf"],
+      "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 0.9, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.9}, "cuda": {"memory_gb": 1.4, "memory_gb_source": "measured"}, "metal": {"memory_gb": 0.8, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.1, "memory_gb_source": "measured"}},
+      "server_config": {
+        "name": "parakeet-ultra",
+        "backend": "multimodal",
+        "plugin": "parakeet",
+        "pack": "$file:Parakeet-Ultra-GGUF/parakeet-ultra-q8_0.gguf",
+        "revision": "73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
+        "dtype": "mixed",
+        "quant": "q8_0",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"max_inflight": 64, "options": {"decode_on_cpu": false}}}
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Parakeet-Ultra-GGUF/parakeet-ultra-q4_k.gguf"],
+      "memory_gb": 0,
+      "memory_by_backend": {"cpu": {"memory_gb": 0.6, "memory_gb_source": "measured", "memory_gb_scope": "host RSS", "minimum_gb": 0.6}, "cuda": {"memory_gb": 1.1, "memory_gb_source": "measured"}, "metal": {"memory_gb": 0.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 0.8, "memory_gb_source": "measured"}},
+      "server_config": {
+        "name": "parakeet-ultra",
+        "backend": "multimodal",
+        "plugin": "parakeet",
+        "pack": "$file:Parakeet-Ultra-GGUF/parakeet-ultra-q4_k.gguf",
+        "revision": "73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
+        "dtype": "q4_k",
+        "quant": "q4_k",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"max_inflight": 64, "options": {"decode_on_cpu": false}}}
+      }
+    }
+  },
+  "features": {
+    "live_microphone": "now",
+    "transcription": "now",
+    "language_detection": "now",
+    "timestamps": "partial",
+    "stream": "partial",
+    "long_audio": "future"
+  }
+}

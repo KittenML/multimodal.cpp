@@ -55,6 +55,7 @@ Open a model for its chart and exact numbers on every device.
 | [Qwen3-ASR 0.6B](benchmarks/qwen3-asr-0-6b.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25 Ultra, iPhone 17 Pro, Galaxy S25 |
 | [Qwen3-ForcedAligner 0.6B](benchmarks/qwen3-forced-aligner-0-6b.md) | – | – | – | – | – |
 | [Parakeet TDT 0.6B v3](benchmarks/parakeet-tdt-0-6b-v3.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro, iPhone 17 Pro Max |
+| [Parakeet Ultra](benchmarks/parakeet-ultra.md) | RTX 5090 | RX 7900 XTX | x86-64, ARM64 | – | Galaxy S25 Ultra, iPhone 17 Pro |
 | [Nemotron 3.5 ASR](benchmarks/nemotron-3-5-asr.md) | RTX 4090 | RX 7900 XTX | EPYC 9V74, Ryzen 9 7950X3D, Ryzen 9 9950X | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 | [IndicConformer 600M](benchmarks/indicconformer-600m.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [Cohere Transcribe 2.0](benchmarks/cohere-transcribe-2-0.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X | M6 Mac GPU, M6 Mac CPU | Galaxy S25, iPhone 17 Pro |
