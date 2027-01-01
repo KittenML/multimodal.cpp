@@ -495,6 +495,13 @@ export async function record() {
   take.format = "wav";
   drawBox();
   const sound = wav(parts, meter.count * 2);
+  // Paragraph breaks are decided over the whole recording: the live words have none, and turns that `vad` cuts are
+  // each formatted alone. A `vad` that the person set stays.
+  const paragraphs = !take.cloud && take.set.paragraphs;
+  if (paragraphs && S.values[m.id]?.vad === undefined) {
+    const {vad, vad_threshold, ...set} = take.set;
+    take.set = set;
+  }
   if (!take.cloud && take.set.similarity) { // one of the recordings to compare
     at.job = null;
     drop(take);
@@ -512,7 +519,7 @@ export async function record() {
     }
     // Speakers are told apart best in the whole recording, so what was shown so far is a draft. The processor needs
     // too long to hear it all again for the turns alone.
-    else if (take.set.diarizer || saysMore(m) && onCard(m.id)) { session?.close(); job.queued = false; await post(take, sound, "sound.wav"); }
+    else if (paragraphs || take.set.diarizer || saysMore(m) && onCard(m.id)) { session?.close(); job.queued = false; await post(take, sound, "sound.wav"); }
     else if (!(await session?.finish(job.stop.signal))) { take.text = ""; await post(take, sound, "sound.wav"); }
     await end(take, sound);
   } catch (error) { await end(take, sound, error); } // a recording is never thrown away

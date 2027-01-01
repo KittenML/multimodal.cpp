@@ -626,6 +626,32 @@ for (const [params, values, vad, limit] of [[found, {}, true], [found, {asr: {va
   assert.equal(S.takes[0].set.vad, vad);
   assert.deepEqual([S.takes[0].text, S.takes[0].mic, S.takes[0].format], ["", true, "wav"]);
 }
+// With paragraph breaks the whole recording is sent after Stop, without the `vad` that only the page added.
+for (const [on, values, vad] of [[true, {}, undefined], [true, {asr: {vad: true}}, "true"], [false, {}, undefined]]) {
+  let opened;
+  S.manifests.asr.params = found;
+  S.values = values;
+  settings = on ? {paragraphs: true} : {};
+  posted = undefined;
+  reset();
+  globalThis.WebSocket = class {
+    constructor() { opened = this; this.readyState = 1; this.sent = []; setImmediate(() => this.onopen()); }
+    send(piece) {
+      this.sent.push(piece);
+      if (String(piece).includes("input_audio.done")) this.onmessage({data: JSON.stringify({type: "transcript.text.done", text: "live words"})});
+    }
+    close() {}
+  };
+  const live = record();
+  for (let i = 0; i < 5; i++) { await new Promise(resolve => setImmediate(resolve)); finishModule(); }
+  assert.equal(JSON.parse(opened.sent[0]).session.vad, true);
+  S.transcription.job.stop.abort();
+  await live;
+  assert.equal(S.takes[0].text, on ? "recorded" : "live words");
+  assert.equal(posted?.get("paragraphs"), on ? "true" : undefined);
+  assert.equal(posted?.get("vad") ?? undefined, vad);
+}
+settings = {};
 S.manifests.asr.params = {};
 S.values = {};
 

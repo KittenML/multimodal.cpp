@@ -87,8 +87,9 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 - A transcript shorter than 300 characters, such as the sample's, gets no breaks.
 - A break is a newline in the text. Word timestamps are the same with and without breaks.
 - In live audio the segments arrive without breaks, and the final `text` has them when the session ends. With `vad`,
-  as on the web page's microphone, each turn is formatted on its own, so short turns get no breaks.
-- The web page shows breaks for files, not for the microphone.
+  each turn is formatted on its own, so short turns get no breaks.
+- On the web page's microphone, the words show as you speak without breaks. After Stop the whole recording is
+  transcribed again, without `vad` unless you turned it on, and that transcript has the breaks.
 
 Paragraphs need a file of 0.9 MiB, which is not part of the model's download. `multimodal run` downloads it the first
 time. For `multimodal serve`, or before going offline, get it with `multimodal pull tinyasr --set paragraphs=true`; the web page
