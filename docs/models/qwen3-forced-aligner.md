@@ -80,6 +80,6 @@ Send requests at the same time: recordings that wait are aligned together, up to
 
 `f32` takes about 3.6 GB on a short recording and grows with its length, to 6.5 GB at 5 minutes. The other precisions change little.
 
-The publisher's weights are `bf16`. It runs on a CPU under Linux, macOS, Windows, Android and iOS, on the GPU of a Mac or an iPhone (Metal), and on an NVIDIA card (CUDA) or an AMD card (ROCm) under Linux x86-64. On an iPhone use the GPU: it is many times faster than the CPU there. The weights are [Apache-2.0](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B). [Licences](../licences.md)
+The publisher's weights are `bf16`. It runs on a CPU under Linux, macOS, Windows, Android and iOS, on the GPU of a Mac or an iPhone (Metal), on an NVIDIA card (CUDA) under Linux x86-64 or Windows, and on an AMD card (ROCm) under Linux x86-64. On an iPhone use the GPU: it is many times faster than the CPU there. The weights are [Apache-2.0](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B). [Licences](../licences.md)
 
 [Build from source](../build.md)
