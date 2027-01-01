@@ -1275,6 +1275,8 @@ class VcBackend final : public Backend {
             if (!asr_precision_selector_.empty() && r.asr.precision_selector == asr_precision_selector_)
               effective["model"] = asr_precision_selector_;
             effective["temperature"] = r.asr.temperature;
+            if (plugin_ == "tinyasr" && ev.id != MM_INVALID_ID && r.asr.beam_size > 0)
+              effective["beam_size"] = r.asr.beam_size;
             effective["language"] = r.asr.language.empty() ? r.language : r.asr.language;
             effective["cache"] = false;
             effective["audio_duration_s"] = r.asr_stream ? duration : r.asr.source_duration_s;
