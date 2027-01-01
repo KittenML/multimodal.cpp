@@ -235,9 +235,9 @@ GAPS = {
     # The iPhone 17 Pro test app ran with a 3,376 MiB limit. The entitled app still needs a run (#1269).
     ("ios-arm64", "moss-image-sft", "q4_k"),  # Metal refused the 2,863.47 MiB transformer buffer
     ("ios-arm64", "moss-image-sft", "q8_0"),  # NOT RUN (#1269)
-    ("ios-arm64", "moss-image-sft", "bf16"),  # NOT RUN (#1269)
-    ("ios-arm64", "moss-image-sft", "f16"),  # NOT RUN (#1269)
-    ("ios-arm64", "moss-image-sft", "f32"),  # NOT RUN (#1269)
+    ("ios-arm64", "moss-image-sft", "bf16"),  # NOT RUN: 15.90 GB text encoder is over IPHONE_MAP_LIMIT (#1269)
+    ("ios-arm64", "moss-image-sft", "f16"),  # NOT RUN: 15.90 GB text encoder is over IPHONE_MAP_LIMIT (#1269)
+    ("ios-arm64", "moss-image-sft", "f32"),  # NOT RUN: 20.33 GB transformer is over IPHONE_MAP_LIMIT (#1269)
 
     # Peaks at 512x512 on Linux ARM64: bf16 23.1, f16 23.1, f32 32.6 GiB resident. NOT RUN on a Mac.
     ("macos-arm64-metal", "moss-image-sft", "bf16"),  # not supported: weights don't fit on a 16 GB Mac (peak 23.1 GiB)
