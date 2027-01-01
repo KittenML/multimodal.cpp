@@ -51,4 +51,4 @@ The Windows L4 rows report requested settings and two images per precision after
 
 Radeon PyTorch `f32` was NOT RUN in both eager and compiled modes. The host ran out of RAM while loading the encoder and killed the server (exit `-9`).
 
-An earlier iPhone 17 Pro Max build returned no `q4_k` image at 1024x1024 and 50 steps within the 2,500 s InferenceKit limit. See [the iPhone follow-up](https://github.com/KittenML/multimodal.cpp/issues/1269).
+On iPhone 17 Pro Max, Multimodal.cpp `ed99ef33` rendered one `q4_k` image at 1024x1024 and 50 steps with automatic paging. The first request took 72.1 minutes, including 10.1 minutes to transfer the weights. App footprint peaked at 683 MiB. [Earlier iPhone timeout](https://github.com/KittenML/multimodal.cpp/issues/1269)
