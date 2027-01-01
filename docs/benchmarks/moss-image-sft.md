@@ -6,7 +6,7 @@
 
 ## All results
 
-Each image uses 50 steps. The latency is the median for one request.
+Desktop and server rows use 50 steps. The latency is the median for one request.
 
 | Device | Setup | Engine | Time to finish | Peak memory | Cold start |
 |---|---|---|---|---|---|
@@ -24,3 +24,4 @@ Each image uses 50 steps. The latency is the median for one request.
 | NVIDIA RTX 6000 Ada | 1024x1024, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 39.7 s | 10.7 GiB | – |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` | Multimodal.cpp | 105 s | 6.90 GiB | 107 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 107 s | 8.21 GiB | 163 s |
+| Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 272 s | 6.73 GiB | – |
