@@ -750,7 +750,7 @@ def sano_catalog(router):
     assert catalog.keys() == {voice["id"] for voice in manifest["voice_catalog"]} and catalog == voices("sano-amy")
     assert (catalog["amy"]["status"], catalog["amy"]["pulled"], catalog["amy"]["license"]) == ("available", True, "GPL-3.0")
     alternate_supported = sys.platform.startswith("linux") and platform.machine() == "x86_64"
-    for voice in ("hfc", "kristin"):
+    for voice in ("hfc", "kristin", "amy-1p8m"):
         row = catalog[voice]
         assert (row["status"], row["pulled"], row["license"]) == (
             "available" if alternate_supported else "pending", False, None), row
@@ -766,7 +766,7 @@ def sano_catalog(router):
             error = expect_error(router.request(route, body), 400)
             assert (error["code"], error["param"]) == (code, "voice"), (route, error)
     if not alternate_supported:
-        for voice in ("hfc", "kristin"):
+        for voice in ("hfc", "kristin", "amy-1p8m"):
             error = expect_error(router.request(pull, {"model": "sano", "voice": voice}), 400)
             assert error["code"] == "voice_device_unavailable" and not router.mirror.ranges
         return
@@ -821,6 +821,29 @@ def sano_catalog(router):
     for option in ("gguf", "config"):
         relative = kristin["server_config"]["options"][option].removeprefix("$file:")
         assert Path(entry["options"][option]) == router.files / relative, entry
+
+    raw_voice = "amy-1p8m"
+    raw_pack = base["voice_packs"][raw_voice]
+    selected = {"model": "sano-amy", "input": "Amy carries the morning message clearly.", "voice": raw_voice}
+    missing = expect_error(router.request(SPEECH, selected), 503)
+    assert missing["code"] == "model_not_pulled" and "--voice amy-1p8m" in missing["hint"], missing
+    install_sano_pack(router, raw_pack)
+    inventory = voices("sano-amy")
+    assert inventory[raw_voice]["pulled"] and inventory["amy"]["pulled"] and not inventory["amy-1p1m"]["pulled"]
+    spoken = expect_ok(router.request(SPEECH, selected))
+    made = expect_ok(router.request(generate, {"model": "sano", "prompt": selected["input"], "params": {"voice": raw_voice}}))
+    for response in (spoken, made):
+        assert (response["route"], response["runner"], response["request"]["voice"]) == (SPEECH, RUNNERS[VOICE], raw_voice), response
+    assert spoken["port"] == made["port"] and spoken["port"] != amy["port"]
+    config = next((router.home / "runners").glob("*sano-f32-voice-amy-1p8m*.json"))
+    entry = json.loads(config.read_text())["models"][0]
+    pack_dir = router.files / "SanoTTS-GGUF" / "voices" / raw_voice
+    options = entry["options"]
+    assert entry["default_voice"] == raw_voice and Path(entry["pack"]) == pack_dir, entry
+    assert options["raw_package"] == "amy-en-1p8m", options
+    for option, name in (("raw_weights", "weights.fp16.bin"), ("raw_manifest", "manifest.json"),
+                         ("raw_phonemes", "piper-phoneme-config.json")):
+        assert Path(options[option]) == pack_dir / name, options
 
 
 def routing(router):
