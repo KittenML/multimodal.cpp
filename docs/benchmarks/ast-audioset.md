@@ -24,10 +24,10 @@
 | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | 127 ms<br>171 ms<br>**89.9 ms** | **248 MiB**<br>255 MiB<br>3.30 GiB | **40**<br>29<br>– | **1.8 s**<br>2.0 s<br>– |
 | iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | **158 ms**<br>198 ms | **246 MiB**<br>255 MiB | **30**<br>20 | 2.4 s<br>2.4 s |
 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **129 ms**<br>174 ms | 171 MiB<br>173 MiB | **30**<br>24 | **2.4 s**<br>2.4 s |
-| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 178 ms<br>567 ms<br>**172 ms** | 491 MiB<br>**476 MiB**<br>772 MiB | – | **0.4 s**<br>0.8 s<br>2.2 s |
-| Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **487 ms**<br>584 ms<br>– | **319 MiB**<br>344 MiB<br>– | – | **0.6 s**<br>0.8 s<br>– |
-| Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **339 ms**<br>538 ms | **247 MiB**<br>260 MiB | – | **0.5 s**<br>0.7 s |
-| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **52.9 ms**<br>78.5 ms<br>76.0 ms | **395 MiB**<br>405 MiB<br>1.72 GiB | – | **2.3 s**<br>5.6 s<br>3.2 s |
-| Apple M6 Mac GPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 50.6 ms<br>75.8 ms<br>**34.9 ms** | **230 MiB**<br>268 MiB<br>728 MiB | – | **2.3 s**<br>5.6 s<br>3.2 s |
-| Apple M6 Mac GPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 50.1 ms<br>80.2 ms<br>**34.5 ms** | **226 MiB**<br>268 MiB<br>726 MiB | – | **2.4 s**<br>5.6 s<br>3.1 s |
-| Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **50.0 ms**<br>77.4 ms | **150 MiB**<br>192 MiB | – | **2.2 s**<br>5.6 s |
+| Apple M6 Mac CPU | 32-bit, footprint / resident | Multimodal.cpp<br>audio.cpp<br>PyTorch | 178 ms<br>567 ms<br>**172 ms** | **73 / 414 MiB**<br>482 / 724 MiB<br>387 / 789 MiB | – | **0.4 s**<br>0.8 s<br>2.2 s |
+| Apple M6 Mac CPU | 16-bit, F16, footprint / resident | Multimodal.cpp<br>audio.cpp<br>PyTorch | **487 ms**<br>584 ms<br>– | **64 / 242 MiB**<br>330 / 592 MiB<br>– | – | **0.6 s**<br>0.8 s<br>– |
+| Apple M6 Mac CPU | 8-bit, footprint / resident | Multimodal.cpp<br>audio.cpp | **339 ms**<br>538 ms | **68 / 169 MiB**<br>265 / 510 MiB | – | **0.5 s**<br>0.7 s |
+| Apple M6 Mac GPU | 32-bit, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>PyTorch | **52.9 ms**<br>78.5 ms<br>76.0 ms | **64 / 394 MiB**<br>424 / 424 MiB<br>1.76 / 1.76 GiB | – | **2.3 s**<br>5.6 s<br>3.2 s |
+| Apple M6 Mac GPU | 16-bit, F16, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>PyTorch | 50.6 ms<br>75.8 ms<br>**34.9 ms** | **62 / 229 MiB**<br>269 / 269 MiB<br>769 / 769 MiB | – | **2.3 s**<br>5.6 s<br>3.2 s |
+| Apple M6 Mac GPU | 16-bit, BF16, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>PyTorch | 50.1 ms<br>80.2 ms<br>**34.5 ms** | **60 / 228 MiB**<br>269 / 269 MiB<br>769 / 769 MiB | – | **2.4 s**<br>5.6 s<br>3.1 s |
+| Apple M6 Mac GPU | 8-bit, footprint / with model files | Multimodal.cpp<br>audio.cpp | **50.0 ms**<br>77.4 ms | **60 / 151 MiB**<br>205 / 205 MiB | – | **2.2 s**<br>5.6 s |

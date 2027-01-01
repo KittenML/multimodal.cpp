@@ -13,9 +13,9 @@ It is [ACE-Music/Ace-Step1.5](https://huggingface.co/ACE-Music/Ace-Step1.5) (MIT
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Text to music | NVIDIA GPUs with 24 GB, an AMD Radeon RX 7900 XT and an x86-64 CPU on Linux; an Apple M6 Mac with 16 GB, on its GPU and CPU; an x86-64 CPU on Windows with 32 GB |
+| Text to music | NVIDIA GPUs with 24 GB, an AMD Radeon RX 7900 XT and an x86-64 CPU on Linux; an Apple M6 Mac with 16 GB, on its GPU and CPU; an x86-64 CPU on Windows with 32 GB; an NVIDIA L4 on Windows |
 
-The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), x86-64 Windows (CPU) and Apple silicon Macs. The publisher's editing modes (cover, repaint,
+The release packages include it for x86-64 Linux (CPU, NVIDIA or AMD), x86-64 Windows (CPU or NVIDIA) and Apple silicon Macs. The publisher's editing modes (cover, repaint,
 extend, track extraction), reference audio and LoRA are not supported yet.
 
 ## Run it

@@ -239,7 +239,7 @@ class Instance final : public vc::ModelInstance {
         job->speaker.assign(e, e + kSpeakerDim);
       }
       job->format = p.format;
-      job->streaming = p.output != MM_OUTPUT_COMPLETE;
+      job->streaming = p.output == MM_OUTPUT_STREAM;  // a buffered file gets its true length in the header
       job->metrics = p.flags & MM_REQ_METRICS;
       job->seed = (p.flags & MM_REQ_SEED) ? p.seed : std::random_device{}();
       job->deadline_ns = p.deadline_ns;

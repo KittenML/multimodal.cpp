@@ -80,51 +80,51 @@
 | Galaxy S25 | 4-bit, streaming | Multimodal.cpp<br>Original Rust app | 9.61 s<br>**8.25 s** | 151 MiB<br>**122 MiB** | – |
 | Galaxy S25 | 4-bit, Q4_K | Multimodal.cpp | 3.28 s | 189 MiB | – |
 | Galaxy S25 | 4-bit, Q4_K, streaming | Multimodal.cpp | 11.8 s | 191 MiB | – |
-| iPhone 17 Pro | 32-bit | Multimodal.cpp | 342 ms | 560 MiB | – |
-| iPhone 17 Pro | 32-bit, streaming | Multimodal.cpp | 5.88 s | 563 MiB | – |
-| iPhone 17 Pro | 32-bit, CPU | Multimodal.cpp | 2.05 s | 550 MiB | – |
-| iPhone 17 Pro | 32-bit, CPU, streaming | Multimodal.cpp | 13.2 s | 549 MiB | – |
-| iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp | 424 ms | 371 MiB | – |
-| iPhone 17 Pro | 16-bit, BF16, streaming | Multimodal.cpp | 5.74 s | 372 MiB | – |
-| iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp | 426 ms | 371 MiB | – |
-| iPhone 17 Pro | 16-bit, F16, streaming | Multimodal.cpp | 5.54 s | 372 MiB | – |
-| iPhone 17 Pro | 16-bit, BF16, CPU | Multimodal.cpp | 2.07 s | 366 MiB | – |
-| iPhone 17 Pro | 16-bit, BF16, CPU, streaming | Multimodal.cpp | 13.1 s | 363 MiB | – |
-| iPhone 17 Pro | 16-bit, F16, CPU | Multimodal.cpp | 2.17 s | 366 MiB | – |
-| iPhone 17 Pro | 16-bit, F16, CPU, streaming | Multimodal.cpp | 13.3 s | 363 MiB | – |
-| iPhone 17 Pro | 8-bit | Multimodal.cpp | 345 ms | 270 MiB | – |
-| iPhone 17 Pro | 8-bit, streaming | Multimodal.cpp | 5.52 s | 272 MiB | – |
-| iPhone 17 Pro | 8-bit, CPU | Multimodal.cpp | 1.24 s | 267 MiB | – |
-| iPhone 17 Pro | 8-bit, CPU, streaming | Multimodal.cpp | 10.1 s | 264 MiB | – |
-| iPhone 17 Pro | 4-bit | Multimodal.cpp<br>Original Rust app | **550 ms**<br>726 ms | **197 MiB**<br>227 MiB | – |
-| iPhone 17 Pro | 4-bit, streaming | Multimodal.cpp<br>Original Rust app | **3.84 s**<br>6.26 s | **196 MiB**<br>241 MiB | – |
-| iPhone 17 Pro | 4-bit, Q4_K | Multimodal.cpp | 637 ms | 240 MiB | – |
-| iPhone 17 Pro | 4-bit, Q4_K, streaming | Multimodal.cpp | 5.50 s | 241 MiB | – |
-| iPhone 17 Pro | 4-bit, CPU | Multimodal.cpp<br>Original Rust app | 1.01 s<br>**726 ms** | **187 MiB**<br>227 MiB | – |
-| iPhone 17 Pro | 4-bit, CPU, streaming | Multimodal.cpp<br>Original Rust app | 7.68 s<br>**6.26 s** | **185 MiB**<br>241 MiB | – |
-| iPhone 17 Pro | 4-bit, Q4_K, CPU | Multimodal.cpp | 2.12 s | 236 MiB | – |
-| iPhone 17 Pro | 4-bit, Q4_K, CPU, streaming | Multimodal.cpp | 10.7 s | 233 MiB | – |
-| Apple M6 Mac CPU | 32-bit | Multimodal.cpp | 911 ms | 576 MiB | 150 |
-| Apple M6 Mac CPU | 32-bit, streaming | Multimodal.cpp | 8.99 s | 572 MiB | – |
-| Apple M6 Mac CPU | 16-bit, BF16 | Multimodal.cpp | 998 ms | 354 MiB | 150 |
-| Apple M6 Mac CPU | 16-bit, BF16, streaming | Multimodal.cpp | 9.44 s | 352 MiB | – |
-| Apple M6 Mac CPU | 16-bit, F16 | Multimodal.cpp | 984 ms | 354 MiB | 150 |
-| Apple M6 Mac CPU | 16-bit, F16, streaming | Multimodal.cpp | 9.22 s | 352 MiB | – |
-| Apple M6 Mac CPU | 8-bit | Multimodal.cpp | 682 ms | 252 MiB | 206 |
-| Apple M6 Mac CPU | 8-bit, streaming | Multimodal.cpp | 8.03 s | 252 MiB | – |
-| Apple M6 Mac CPU | 4-bit | Multimodal.cpp<br>Original Rust app | 849 ms<br>**660 ms** | **174 MiB**<br>209 MiB | 312<br>**375** |
-| Apple M6 Mac CPU | 4-bit, streaming | Multimodal.cpp<br>Original Rust app | 6.05 s<br>**4.83 s** | **175 MiB**<br>258 MiB | – |
-| Apple M6 Mac CPU | 4-bit, Q4_K | Multimodal.cpp | 1.42 s | 222 MiB | 168 |
-| Apple M6 Mac CPU | 4-bit, Q4_K, streaming | Multimodal.cpp | 8.49 s | 222 MiB | – |
-| Apple M6 Mac GPU | 32-bit | Multimodal.cpp | 210 ms | 585 MiB | 375 |
-| Apple M6 Mac GPU | 32-bit, streaming | Multimodal.cpp | 3.51 s | 590 MiB | – |
-| Apple M6 Mac GPU | 16-bit, BF16 | Multimodal.cpp | 294 ms | 376 MiB | 405 |
-| Apple M6 Mac GPU | 16-bit, BF16, streaming | Multimodal.cpp | 3.52 s | 380 MiB | – |
-| Apple M6 Mac GPU | 16-bit, F16 | Multimodal.cpp | 293 ms | 376 MiB | 405 |
-| Apple M6 Mac GPU | 16-bit, F16, streaming | Multimodal.cpp | 3.48 s | 380 MiB | – |
-| Apple M6 Mac GPU | 8-bit | Multimodal.cpp | 252 ms | 276 MiB | 405 |
-| Apple M6 Mac GPU | 8-bit, streaming | Multimodal.cpp | 3.46 s | 278 MiB | – |
-| Apple M6 Mac GPU | 4-bit | Multimodal.cpp | 350 ms | 206 MiB | 375 |
-| Apple M6 Mac GPU | 4-bit, streaming | Multimodal.cpp | 2.34 s | 203 MiB | – |
-| Apple M6 Mac GPU | 4-bit, Q4_K | Multimodal.cpp | 396 ms | 246 MiB | 390 |
-| Apple M6 Mac GPU | 4-bit, Q4_K, streaming | Multimodal.cpp | 3.57 s | 249 MiB | – |
+| iPhone 17 Pro | 32-bit, footprint / resident | Multimodal.cpp | 311 ms | 388 / 385 MiB | – |
+| iPhone 17 Pro | 32-bit, streaming, footprint / resident | Multimodal.cpp | 5.19 s | 392 / 394 MiB | – |
+| iPhone 17 Pro | 32-bit, CPU, footprint / resident | Multimodal.cpp | 428 ms | 359 / 361 MiB | – |
+| iPhone 17 Pro | 32-bit, CPU, streaming, footprint / resident | Multimodal.cpp | 7.09 s | 357 / 364 MiB | – |
+| iPhone 17 Pro | 16-bit, BF16, footprint / resident | Multimodal.cpp | 340 ms | 279 / 276 MiB | – |
+| iPhone 17 Pro | 16-bit, BF16, streaming, footprint / resident | Multimodal.cpp | 5.45 s | 280 / 277 MiB | – |
+| iPhone 17 Pro | 16-bit, F16, footprint / resident | Multimodal.cpp | 338 ms | 280 / 276 MiB | – |
+| iPhone 17 Pro | 16-bit, F16, streaming, footprint / resident | Multimodal.cpp | 4.83 s | 281 / 281 MiB | – |
+| iPhone 17 Pro | 16-bit, BF16, CPU, footprint / resident | Multimodal.cpp | 1.98 s | 236 / 243 MiB | – |
+| iPhone 17 Pro | 16-bit, BF16, CPU, streaming, footprint / resident | Multimodal.cpp | 13.2 s | 236 / 244 MiB | – |
+| iPhone 17 Pro | 16-bit, F16, CPU, footprint / resident | Multimodal.cpp | 2.08 s | 233 / 243 MiB | – |
+| iPhone 17 Pro | 16-bit, F16, CPU, streaming, footprint / resident | Multimodal.cpp | 13.3 s | 234 / 241 MiB | – |
+| iPhone 17 Pro | 8-bit, footprint / resident | Multimodal.cpp | 355 ms | 228 / 225 MiB | – |
+| iPhone 17 Pro | 8-bit, streaming, footprint / resident | Multimodal.cpp | 5.33 s | 229 / 226 MiB | – |
+| iPhone 17 Pro | 8-bit, CPU, footprint / resident | Multimodal.cpp | 1.12 s | 185 / 192 MiB | – |
+| iPhone 17 Pro | 8-bit, CPU, streaming, footprint / resident | Multimodal.cpp | 9.82 s | 184 / 198 MiB | – |
+| iPhone 17 Pro | 4-bit, footprint / resident | Multimodal.cpp<br>Original Rust app | **442 ms**<br>785 ms | **180 / 176 MiB**<br>193 / 215 MiB | – |
+| iPhone 17 Pro | 4-bit, streaming, footprint / resident | Multimodal.cpp<br>Original Rust app | **3.98 s**<br>6.38 s | **179 / 176 MiB**<br>189 / 243 MiB | – |
+| iPhone 17 Pro | 4-bit, Q4_K, footprint / resident | Multimodal.cpp | 471 ms | 214 / 211 MiB | – |
+| iPhone 17 Pro | 4-bit, Q4_K, streaming, footprint / resident | Multimodal.cpp | 5.38 s | 215 / 212 MiB | – |
+| iPhone 17 Pro | 4-bit, CPU, footprint / resident | Multimodal.cpp<br>Original Rust app | 863 ms<br>**785 ms** | **128 / 136 MiB**<br>193 / 215 MiB | – |
+| iPhone 17 Pro | 4-bit, CPU, streaming, footprint / resident | Multimodal.cpp<br>Original Rust app | 6.86 s<br>**6.38 s** | **127 / 135 MiB**<br>189 / 243 MiB | – |
+| iPhone 17 Pro | 4-bit, Q4_K, CPU, footprint / resident | Multimodal.cpp | 1.92 s | 170 / 180 MiB | – |
+| iPhone 17 Pro | 4-bit, Q4_K, CPU, streaming, footprint / resident | Multimodal.cpp | 10.7 s | 170 / 178 MiB | – |
+| Apple M6 Mac CPU | 32-bit, footprint / resident | Multimodal.cpp | 313 ms | 341 / 346 MiB | 150 |
+| Apple M6 Mac CPU | 32-bit, streaming, footprint / resident | Multimodal.cpp | 4.62 s | 342 / 347 MiB | – |
+| Apple M6 Mac CPU | 16-bit, BF16, footprint / resident | Multimodal.cpp | 948 ms | 219 / 224 MiB | 150 |
+| Apple M6 Mac CPU | 16-bit, BF16, streaming, footprint / resident | Multimodal.cpp | 9.07 s | 221 / 226 MiB | – |
+| Apple M6 Mac CPU | 16-bit, F16, footprint / resident | Multimodal.cpp | 933 ms | 221 / 226 MiB | 150 |
+| Apple M6 Mac CPU | 16-bit, F16, streaming, footprint / resident | Multimodal.cpp | 9.15 s | 220 / 225 MiB | – |
+| Apple M6 Mac CPU | 8-bit, footprint / resident | Multimodal.cpp | 626 ms | 172 / 177 MiB | 206 |
+| Apple M6 Mac CPU | 8-bit, streaming, footprint / resident | Multimodal.cpp | 7.67 s | 171 / 176 MiB | – |
+| Apple M6 Mac CPU | 4-bit, footprint / resident | Multimodal.cpp<br>Original Rust app | 700 ms<br>**679 ms** | **116 / 121 MiB**<br>211 / 212 MiB | 312<br>**375** |
+| Apple M6 Mac CPU | 4-bit, streaming, footprint / resident | Multimodal.cpp<br>Original Rust app | 5.09 s<br>**4.83 s** | **113 / 118 MiB**<br>257 / 258 MiB | – |
+| Apple M6 Mac CPU | 4-bit, Q4_K, footprint / resident | Multimodal.cpp | 1.31 s | 159 / 164 MiB | 168 |
+| Apple M6 Mac CPU | 4-bit, Q4_K, streaming, footprint / resident | Multimodal.cpp | 8.09 s | 157 / 162 MiB | – |
+| Apple M6 Mac GPU | 32-bit, footprint / resident | Multimodal.cpp | 215 ms | 401 / 386 MiB | 375 |
+| Apple M6 Mac GPU | 32-bit, streaming, footprint / resident | Multimodal.cpp | 3.56 s | 406 / 392 MiB | – |
+| Apple M6 Mac GPU | 16-bit, BF16, footprint / resident | Multimodal.cpp | 259 ms | 292 / 277 MiB | 405 |
+| Apple M6 Mac GPU | 16-bit, BF16, streaming, footprint / resident | Multimodal.cpp | 3.48 s | 296 / 281 MiB | – |
+| Apple M6 Mac GPU | 16-bit, F16, footprint / resident | Multimodal.cpp | 251 ms | 292 / 278 MiB | 405 |
+| Apple M6 Mac GPU | 16-bit, F16, streaming, footprint / resident | Multimodal.cpp | 3.47 s | 296 / 281 MiB | – |
+| Apple M6 Mac GPU | 8-bit, footprint / resident | Multimodal.cpp | 260 ms | 241 / 227 MiB | 405 |
+| Apple M6 Mac GPU | 8-bit, streaming, footprint / resident | Multimodal.cpp | 3.46 s | 245 / 230 MiB | – |
+| Apple M6 Mac GPU | 4-bit, footprint / resident | Multimodal.cpp | 292 ms | 208 / 194 MiB | 375 |
+| Apple M6 Mac GPU | 4-bit, streaming, footprint / resident | Multimodal.cpp | 2.35 s | 194 / 178 MiB | – |
+| Apple M6 Mac GPU | 4-bit, Q4_K, footprint / resident | Multimodal.cpp | 300 ms | 227 / 213 MiB | 390 |
+| Apple M6 Mac GPU | 4-bit, Q4_K, streaming, footprint / resident | Multimodal.cpp | 3.54 s | 231 / 216 MiB | – |

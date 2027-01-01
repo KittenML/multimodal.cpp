@@ -14,6 +14,7 @@ namespace mm {
 
 struct Model;
 struct Precision;
+struct Extra;
 
 struct DownloadError : std::runtime_error {
   DownloadError(std::string message, std::string hint, bool interrupted = false, bool offline = false);
@@ -68,6 +69,9 @@ bool recheck_changed(const std::filesystem::path& files_dir, const std::vector<s
 // Lets the engine of this runner entry check its files again, where the catalog turns that off.
 void keep_engine_check(nlohmann::json& entry);
 DownloadOptions download_options(const Model& model, const Precision& precision);
+// The same for one extra file of the model. It has a record of its own: a pull removes what its record named before
+// and it does not name now, and requests ask for one extra file at a time.
+DownloadOptions extra_options(const Model& model, const Extra& extra, DownloadOptions options);
 PullResult pull_files(const std::filesystem::path& files_dir, const std::vector<std::string>& files,
                       const DownloadOptions& options = {});
 // Downloads a file whose SHA-256 is pinned (helper tools); dest appears only once verified.
