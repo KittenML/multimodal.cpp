@@ -2,6 +2,7 @@
 // The tinyasr plugin: TinyASR recordings and live streams. `batch` workers each run one request at a time on their own
 // ggml backend; the weights are shared. A live stream keeps its recognizer until it ends.
 #include "engine.h"
+#include "extra.h"
 #include "lid.h"
 #include "paragraphs.h"
 
@@ -32,6 +33,7 @@
 
 namespace {
 
+using tinyasr::Extra;
 using vc::Status;
 
 constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN | MM_CAP_WORD_TIMESTAMPS | MM_CAP_SEGMENT_TIMESTAMPS;
@@ -115,36 +117,6 @@ struct Job {
   std::deque<std::vector<tinyasr::Word>> pieces;
   tinyasr::ParagraphState paragraph;
   int32_t segment = 0;
-};
-
-// A file that only some requests need. multimodal downloads it for the first of them, so it is read then, not with the
-// model. Any thread may ask.
-template <class T>
-class Extra {
- public:
-  explicit Extra(std::string path) : path_(std::move(path)) {}
-  bool named() const { return !path_.empty(); }
-  const T* loaded() const { return value_.get(); }
-  template <class Load>
-  Status load(const Load& read, const char* what, const char* param, const char* setting) {  // setting: param=value
-    if (!named()) return invalid(std::string(what) + " needs a TinyASR file that this server was not given", param);
-    const std::lock_guard lock(mutex_);
-    if (value_) return Status::Ok();
-    std::error_code error;
-    if (!std::filesystem::exists(std::filesystem::path(std::u8string(path_.begin(), path_.end())), error))
-      return invalid(std::string(what) + " needs a file that is not downloaded: multimodal pull tinyasr --set " + setting, param);
-    try {
-      value_ = read(path_);
-    } catch (const std::exception& failure) {
-      return Status::Error(MM_ERR_INTERNAL, failure.what(), param);
-    }
-    return Status::Ok();
-  }
-
- private:
-  const std::string path_;
-  std::mutex mutex_;
-  std::unique_ptr<const T> value_;
 };
 
 class Instance final : public vc::ModelInstance {
