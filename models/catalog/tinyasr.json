@@ -322,6 +322,13 @@
             "el"
           ]
         },
+        "TinyASR-GGUF/tinyasr-en-es-it-pt-int4.gguf": {
+          "language": [
+            "es",
+            "it",
+            "pt"
+          ]
+        },
         "TinyASR-GGUF/tinyasr-en-fa-int4.gguf": {
           "pack": "en-fa"
         },
@@ -476,6 +483,14 @@
           "language": [
             "tt",
             "ba"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-uz-int4.gguf": {
+          "language": [
+            "uz",
+            "uz-Cyrl",
+            "uz-Latin-Russian",
+            "uz-Latn"
           ]
         },
         "TinyASR-GGUF/tinyasr-vi-int4.gguf": {

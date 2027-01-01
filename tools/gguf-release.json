@@ -869,7 +869,9 @@
     "TinyASR-GGUF/tinyasr-zh-f16.gguf": "496b91fd131ce08364be721763a0ba7651371ee3534952222f001386228dbbc7",
     "TinyASR-GGUF/tinyasr-zh-bf16.gguf": "11abf6c620eb085dbb15457ad498ced5310b4ada12a588230d980ef94bbd179b",
     "TinyASR-GGUF/tinyasr-zh-q8_0.gguf": "327868b4404fe6e64ce5a7ce76acc8524d614ac08f3a232cc0808be85b6fb2de",
-    "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": "6105670aa348e078765c539796a2b7585843a5f678f8b8d3c8934d5e18fb7b98"
+    "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": "6105670aa348e078765c539796a2b7585843a5f678f8b8d3c8934d5e18fb7b98",
+    "TinyASR-GGUF/tinyasr-en-es-it-pt-int4.gguf": "2dbdc14cbb29f0a3fef1e768541e1a8844f25aef89e44b0c8cdd5d608633315b",
+    "TinyASR-GGUF/tinyasr-uz-int4.gguf": "8a7613fe8e0eb755fe0731f70449b2742d1153c380c64d6565fdb0b4c4865955"
   },
   "sizes": {
     "BiRefNet-Lite-GGUF/birefnet-lite-f16.gguf": 90506048,
@@ -1490,7 +1492,9 @@
     "TinyASR-GGUF/tinyasr-zh-f16.gguf": 152516000,
     "TinyASR-GGUF/tinyasr-zh-bf16.gguf": 152516000,
     "TinyASR-GGUF/tinyasr-zh-q8_0.gguf": 84766784,
-    "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": 74838080
+    "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": 74838080,
+    "TinyASR-GGUF/tinyasr-en-es-it-pt-int4.gguf": 46873248,
+    "TinyASR-GGUF/tinyasr-uz-int4.gguf": 48763776
   },
   "packed": {
     "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-files.gguf",

@@ -65,9 +65,9 @@ inline bool same_code(std::string_view a, std::string_view b) {
   return true;
 }
 
-// The files that are not published in a precision: some language of theirs made more word errors than with the
+// The files that are not published in a precision: a language served from them made more word errors than with the
 // publisher's own pack, by over 0.5 points in int4 (against its INT4 pack) or 1 point in q4_k (against float32).
-inline constexpr std::string_view kNoInt4 = "en-es-it-pt hi-mr-ur uz";
+inline constexpr std::string_view kNoInt4 = "hi-mr-ur";
 inline constexpr std::string_view kNoQ4K =
     "el gu-bn-pa-si-or-as he ja ka-hy kk-ky lt-lv nl-sv-no-da-is-af ro-sq ta-te-kn-ml vi yue";
 
