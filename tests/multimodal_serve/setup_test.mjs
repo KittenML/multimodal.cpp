@@ -6,7 +6,7 @@ import {runInNewContext} from "node:vm";
 import {t} from "./english_test.mjs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/app.js", import.meta.url), "utf8");
 const cut = (from, to) => { const start = source.indexOf(from), end = source.indexOf(to, start); assert.ok(start >= 0 && end > start, from); return source.slice(start, end); };
-const code = [cut("const size = bytes =>", "// Offer a known-fit alternative"), cut("// The first run: a new install", "// What the model's license allows"), cut("function verdict(", "// The download of a suggestion"), "({suggestions, setupModel, verdict})"].join("\n");
+const code = [cut("const size = bytes =>", "// Offer a known-fit alternative"), cut("// The first run: a new install", "const licenseLabel ="), cut("function verdict(", "// The download of a suggestion"), "({suggestions, setupModel, verdict})"].join("\n");
 
 const GB = 1.073741824; // the server says the catalog's GiB in GB
 const catalog = id => JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
