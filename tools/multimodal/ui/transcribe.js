@@ -348,7 +348,7 @@ export async function again(take) {
   if (made?.lines.length && !take.lines.length) forget(take);
   else if (!made && at.problem) select(take); // the error is about this one, so it stays
 }
-const forget = take => { drop(take); records("readwrite", (takes, sounds) => { takes.delete(take.id); sounds.delete(take.id); sounds.delete(-take.id); sounds.delete(`inputs:${take.id}`); }).catch(() => {}); drawBox(); };
+const forget = take => { drop(take); records("readwrite", (takes, sounds) => { takes.delete(take.id); sounds.delete(take.id); sounds.delete(-take.id); }).catch(() => {}); drawBox(); };
 
 // Words while the microphone is on. Where that does not work, the connection closes and the recording is sent after Stop.
 function listen(take, m) {

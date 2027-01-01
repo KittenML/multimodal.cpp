@@ -11,9 +11,10 @@ const fileOf = blob => ({type: blob.type, gone: false, async arrayBuffer() {
   if (this.gone || blob.gone) throw new DOMException("Missing picture", "NotFoundError");
   return blob.arrayBuffer();
 }});
-const pictures = record => [record?.thumb, ...Object.values(record?.refs ?? {}).flat().map(ref => ref.blob)].filter(Boolean);
+const pictures = record => [record?.thumb, ...Object.values(record?.refs ?? {}).flat().map(ref => ref.blob), ...record?.comparisonInputs ?? []].filter(Boolean);
 const stored = (record, change) => ({...record, ...record.thumb && {thumb: change(record.thumb)},
-  ...record.refs && {refs: Object.fromEntries(Object.entries(record.refs).map(([role, list]) => [role, list.map(ref => ({...ref, blob: change(ref.blob)}))]))}});
+  ...record.refs && {refs: Object.fromEntries(Object.entries(record.refs).map(([role, list]) => [role, list.map(ref => ({...ref, blob: change(ref.blob)}))]))},
+  ...record.comparisonInputs && {comparisonInputs: record.comparisonInputs.map(change)}});
 const db = new Map(), notes = [];
 const takes = {
   get(id) {
@@ -48,6 +49,10 @@ assert.equal(db.get(1).star, true);
 for (const record of [take, other, db.get(1)]) assert.deepEqual(await Promise.all(pictures(record).map(bytes)), [5, 9]);
 for (const held of [form[0], again.refs.image[0]]) assert.equal(await bytes(held.blob), 9);
 assert.equal(take.thumb.type, "image/webp");
+
+db.set(6, stored({id: 6, comparisonInputs: [new Blob(["original"])]}, fileOf));
+await amend({id: 6}, {star: true});
+assert.equal(await bytes(db.get(6).comparisonInputs[0]), 8);
 
 // A picture that is already lost does not stop the change, or the other pictures from being kept.
 db.set(4, stored({id: 4, thumb: new Blob(["thumb"]), refs: {image: [{name: "a.png", blob: new Blob(["reference"])}]}}, fileOf));
@@ -84,7 +89,7 @@ console.log("PASS a changed result keeps its pictures, in the store and on scree
 
 // Private WebKit refuses Blob writes. If another request went first, the next transaction can hang.
 {
-  const S = {takes: []}, unsaved = new Map(), first = [], warnings = [];
+  const S = {takes: [], speech: {}}, unsaved = new Map(), first = [], warnings = [];
   const unavailable = async (mode, work) => {
     const requests = [];
     work({put: () => requests.push("take"), get: () => { requests.push("read"); return {}; }},
@@ -92,19 +97,63 @@ console.log("PASS a changed result keeps its pictures, in the store and on scree
     first.push(requests[0]);
     throw new DOMException("Cannot store Blob", "UnknownError");
   };
-  const keep = new Function("records", "S", "unsaved", "note", "row", "KEEP",
+  const forgetUnsaved = new Function("unsaved", app.slice(app.indexOf("function forgetUnsaved("), app.indexOf("async function records(")) + "return forgetUnsaved;")(unsaved);
+  const keep = new Function("records", "S", "unsaved", "note", "row", "KEEP", "forgetUnsaved",
     app.slice(app.indexOf("async function erase("), app.indexOf("const soundOf =")) + "return keep;")(
-    unavailable, S, unsaved, text => warnings.push(text), () => null, 1);
+    unavailable, S, unsaved, text => warnings.push(text), () => null, 1, forgetUnsaved);
   for (const id of [1, 2]) {
     const result = {id, done: true}, sound = new Blob([String(id)]);
     S.takes.push(result);
-    await keep(result, sound);
+    await keep(result, sound, new Blob(["reply"]), [new Blob(["original"])]);
     assert.equal(unsaved.get(id), sound);
   }
+  assert.equal(unsaved.has(1), false);
+  assert.equal(unsaved.has(-1), false);
+  assert.equal(unsaved.has("inputs:1"), false); // retention removes all failed-save data
+  const takeAway = new Function("S", "unsaved", "forgetUnsaved", "now", "live", "row", "current", "drawEmpty", "drawVoices",
+    app.slice(app.indexOf("function takeAway("), app.indexOf('document.addEventListener("click", async event => {', app.indexOf("function takeAway("))) + "return takeAway;")(
+    S, unsaved, forgetUnsaved, {}, {}, () => null, () => null, () => {}, () => {});
+  takeAway([S.takes[0]]); // both Delete and Clear history use this path
+  assert.equal(unsaved.size, 0); // no spurious language-change warning remains
   assert.deepEqual(first, ["sound", "sound"]); // including when the oldest take needs to be removed
   assert.equal(warnings.length, 2);
 }
 console.log("PASS a refused recording stays usable without blocking the next save");
+
+// The original files live in the take, so an older tab's existing delete removes them with the result. The original
+// model reply remains under its own key and the preview remains an ordinary downloadable Blob.
+{
+  const rows = new Map(), sounds = new Map(), S = {takes: []}, unsaved = new Map();
+  const takeStore = {put: value => rows.set(value.id, structuredClone(value)), get: id => {
+    const request = {}; queueMicrotask(() => request.onsuccess?.({target: {result: rows.get(id)}})); return request;
+  }, delete: id => rows.delete(id)};
+  const soundStore = {put: (value, id) => sounds.set(id, value), delete: id => sounds.delete(id)};
+  const records = async (_, work) => { work(takeStore, soundStore); await new Promise(setImmediate); };
+  const forgetUnsaved = new Function("unsaved", app.slice(app.indexOf("function forgetUnsaved("), app.indexOf("async function records(")) + "return forgetUnsaved;")(unsaved);
+  const keep = new Function("records", "S", "unsaved", "note", "row", "KEEP", "forgetUnsaved", "tabs",
+    app.slice(app.indexOf("async function erase("), app.indexOf("const soundOf =")) + "return keep;")(
+    records, S, unsaved, () => {}, () => null, 10, forgetUnsaved, null);
+  const take = {id: 42, done: true}, preview = new Blob(["preview"]), reply = new Blob(["original reply"]), input = new Blob(["recording"]);
+  S.takes.push(take);
+  await keep(take, preview, reply, [input]);
+  assert.equal(await rows.get(42).comparisonInputs[0].text(), "recording");
+  assert.equal(await sounds.get(42).text(), "preview");
+  assert.equal(await sounds.get(-42).text(), "original reply");
+  assert.deepEqual([...sounds.keys()], [42, -42]);
+  takeStore.delete(42); soundStore.delete(42); soundStore.delete(-42); // baseline tab's deletion
+  assert.equal(rows.has(42), false);
+  assert.equal(sounds.size, 0);
+}
+console.log("PASS older-tab deletion removes the originals with their take");
+
+// Restoring a legacy take leaves its visible fields intact; a comparison's private inputs do not enter history state.
+{
+  const visible = new Function(app.slice(app.indexOf("const withoutInputs ="), app.indexOf("const restored =")) + "return withoutInputs;")();
+  const old = {id: 7, done: true, text: "old result", star: true};
+  assert.deepEqual(visible(old), old);
+  assert.deepEqual(visible({...old, comparisonInputs: [new Blob(["original"])]}), old);
+}
+console.log("PASS history restores legacy takes without exposing comparison inputs");
 
 // A synchronous clone error on the second put must roll back the first put.
 {

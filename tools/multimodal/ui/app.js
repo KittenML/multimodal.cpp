@@ -852,6 +852,11 @@ const disk = new Promise(done => {
   } catch { done(null); }
 });
 const unsaved = new Map(); // sounds the browser would not keep
+function forgetUnsaved(take) {
+  unsaved.delete(take.id);
+  unsaved.delete(-take.id);
+  unsaved.delete(`inputs:${take.id}`);
+}
 async function records(mode, work, signal) {
   const db = await disk;
   signal?.throwIfAborted();
@@ -880,7 +885,7 @@ async function erase(gone, more) {
     // In private WebKit a refused Blob write can stall the next transaction unless it comes first.
     more?.(takes, sounds);
     for (const t of gone) takes.get(t.id).onsuccess = ({target: {result}}) => {
-      if (result?.star && !t.star) stay.push(t); else { takes.delete(t.id); sounds.delete(t.id); sounds.delete(-t.id); sounds.delete(`inputs:${t.id}`); }
+      if (result?.star && !t.star) stay.push(t); else { takes.delete(t.id); sounds.delete(t.id); sounds.delete(-t.id); }
     };
   });
   if (!stay.length) return;
@@ -900,6 +905,10 @@ async function pictures(take) {
     throw error; // A failed read need not mean the picture is gone.
   });
   if (stored?.thumb) kept.thumb = await read(stored.thumb);
+  if (stored?.comparisonInputs) {
+    const inputs = await Promise.all(stored.comparisonInputs.map(read));
+    kept.comparisonInputs = inputs.every(Boolean) ? inputs : undefined;
+  }
   if (stored?.refs) kept.refs = {};
   for (const [role, list] of Object.entries(stored?.refs ?? {})) {
     const held = [];
@@ -911,7 +920,8 @@ async function pictures(take) {
     }
     if (held.length) kept.refs[role] = held;
   }
-  Object.assign(take, kept);
+  const {comparisonInputs, ...visible} = kept;
+  Object.assign(take, visible);
   return kept;
 }
 // One at a time, in the order asked for.
@@ -930,12 +940,13 @@ async function keep(take, sound, reply, inputs) { // `reply`: what a speaker mod
   S.takes = S.takes.filter(t => !old.includes(t));
   for (const t of old) row(t)?.remove();
   try {
-    await erase(old, (takes, sounds) => { sounds.put(sound, take.id); if (reply) sounds.put(reply, -take.id); if (inputs) sounds.put(inputs, `inputs:${take.id}`); takes.put(take); });
+    await erase(old, (takes, sounds) => { sounds.put(sound, take.id); if (reply) sounds.put(reply, -take.id); takes.put(inputs ? {...take, comparisonInputs: inputs} : take); });
     tabs?.postMessage("results");
   } catch { unsaved.set(take.id, sound); if (reply) unsaved.set(-take.id, reply); if (inputs) unsaved.set(`inputs:${take.id}`, inputs); note(t("The browser could not keep this result. Save it if you need it.")); }
+  finally { for (const t of old) if (!S.takes.includes(t)) forgetUnsaved(t); }
 }
 const soundOf = async take => take.lineEdit ? editableSound(take) : unsaved.get(take.id) ?? await records("readonly", (_, sounds) => sounds.get(take.id));
-export const inputsOf = async take => unsaved.get(`inputs:${take.id}`) ?? await records("readonly", (_, sounds) => sounds.get(`inputs:${take.id}`));
+export const inputsOf = async take => unsaved.get(`inputs:${take.id}`) ?? (await records("readonly", takes => takes.get(take.id)))?.comparisonInputs;
 export const replyOf = async take => unsaved.get(-take.id) ?? await records("readonly", (_, sounds) => sounds.get(-take.id));
 
 // Sound. A stream is scheduled piece by piece as it arrives. Afterwards one player reads the stored file.
@@ -1593,6 +1604,7 @@ function giveBack(kind, text, sent = []) {
   else { box.value = text; grow(); }
 }
 function drop(take) {
+  forgetUnsaved(take);
   S.takes = S.takes.filter(t => t !== take);
   row(take)?.remove();
   dayNames();
@@ -3091,7 +3103,7 @@ async function useTool(take, tool) {
 const tabs = "BroadcastChannel" in window ? new BroadcastChannel("deleted-results") : null;
 // Another tab made a result: it is listed here too, and what is chosen here stays.
 async function takeIn() {
-  const kept = await records("readonly", takes => takes.getAll()).catch(() => []);
+  const kept = (await records("readonly", takes => takes.getAll()).catch(() => [])).map(withoutInputs);
   const fresh = kept.filter(take => take.done && !S.takes.some(t => t.id === take.id));
   if (!fresh.length) return;
   S.takes = [...S.takes, ...fresh].sort((a, b) => a.id - b.id);
@@ -3115,8 +3127,7 @@ function takeAway(gone) {
     if (now.take === take) setSound(null, null);
     if (live.take === take) endLive();
     if (S.speech.job?.take === take) S.speech.job.stop.abort();
-    unsaved.delete(take.id);
-    unsaved.delete(-take.id);
+    forgetUnsaved(take);
     row(take)?.remove();
   }
   const open = gone.includes(current());
@@ -3604,7 +3615,9 @@ try {
   const texts = JSON.parse(sessionStorage.getItem("drafts"));
   for (const kind in ASK) if (typeof texts?.[kind] === "string") S[kind].text = texts[kind];
 } catch { /* nothing to bring back */ }
-const restored = records("readonly", takes => takes.getAll()).catch(() => []).then(kept => {
+const withoutInputs = ({comparisonInputs, ...take}) => take;
+const restored = records("readonly", takes => takes.getAll()).catch(() => []).then(rows => {
+  const kept = rows.map(withoutInputs);
   S.takes = kept;
   for (const kind in FIRST_MODEL) S[kind].on = kept.findLast(t => screenOf(t) === kind)?.id;
   if (!kept.some(t => t.kind === "speech")) S.speech.text ??= "The kettle is on. Come sit down, and tell me about your trip.";
