@@ -902,7 +902,7 @@ struct Graph {
   // ConvNeXt over rows [128, 19, t + 6] (3 frames of context each side) -> [d_out, t]. On the CPU in pieces of
   // kPiece frames, so that its 384-wide intermediates hold a piece, not the whole segment.
   ggml_tensor* convnext(ggml_tensor* rows, const Swoosh& act) {
-    constexpr int64_t kPiece = 128;
+    constexpr int64_t kPiece = 64;  // at 128 they no longer fit below the segment's rows and topped the graph buffer
     const int64_t t = rows->ne[2] - 6;
     if (!cpu || t <= kPiece) return convnext_piece(rows, act);
     ggml_tensor* out_ = nullptr;
