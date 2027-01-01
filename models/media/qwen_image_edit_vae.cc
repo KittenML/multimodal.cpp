@@ -152,7 +152,7 @@ std::vector<float> Vae::encode(Device& device, const std::vector<float>& picture
   auto* input = g.input(GGML_TYPE_F32, width, height, 3);
   const Builder builder{*this, g, g.c()};
   auto* output = g.output(ggml_cont(g.c(), builder.encode(input)));
-  if (!device.allocate(g.graph)) throw std::runtime_error("Qwen Image VAE encoder does not fit on the device");
+  if (!device.allocate(g)) throw std::runtime_error("Qwen Image VAE encoder does not fit on the device");
   set(input, picture.data());
   device.compute(g.graph);
   return get(output);
@@ -163,7 +163,7 @@ std::vector<float> Vae::decode(Device& device, const std::vector<float>& latent,
   auto* input = g.input(GGML_TYPE_F32, width / 8, height / 8, kLatent);
   const Builder builder{*this, g, g.c()};
   auto* output = g.output(builder.decode(input));
-  if (!device.allocate(g.graph)) throw std::runtime_error("Qwen Image VAE decoder does not fit on the device");
+  if (!device.allocate(g)) throw std::runtime_error("Qwen Image VAE decoder does not fit on the device");
   set(input, latent.data());
   device.compute(g.graph);
   return get(output);

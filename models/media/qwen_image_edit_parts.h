@@ -27,6 +27,7 @@ constexpr size_t kGraphNodes = 16384;
 struct Graph {
   Context context = dit::context(kGraphNodes);
   ggml_cgraph* graph = ggml_new_graph_custom(context.get(), kGraphNodes, false);
+  std::vector<ggml_tensor*> computed;  // the tensors that live in graph memory, noted at the first allocation
   ggml_context* c() const { return context.get(); }
 
   ggml_tensor* input(ggml_type type, int64_t a, int64_t b = 1, int64_t d = 1) {
@@ -61,9 +62,25 @@ struct Device {
     ggml_backend_dev_memory(ggml_backend_get_device(backend), &free, &total);
     return free;
   }
-  // False when the device has no room for the graph's tensors and scratch.
-  bool allocate(ggml_cgraph* graph) {
-    return ggml_gallocr_alloc_graph(memory.get(), graph) && scratch.fits(graph);
+  // False when the device has no room for the graph's tensors and scratch. A graph that runs again is given its memory
+  // anew: what it had may be gone, grown for another graph or given back for weights.
+  bool allocate(Graph& g) {
+    if (g.computed.empty()) {
+      const auto note = [&g](ggml_tensor* tensor) {
+        if (tensor && !tensor->data) g.computed.push_back(tensor);
+      };
+      for (int i = 0; i < ggml_graph_n_nodes(g.graph); ++i) {
+        auto* node = ggml_graph_node(g.graph, i);
+        note(node);
+        for (auto* source : node->src) note(source);
+      }
+    }
+    for (auto* tensor : g.computed) tensor->data = nullptr, tensor->buffer = nullptr;
+    if (!ggml_gallocr_alloc_graph(memory.get(), g.graph)) {
+      release_memory();  // after a failed reservation the allocator takes it that it has the room
+      return false;
+    }
+    return scratch.fits(g.graph);
   }
   void compute(ggml_cgraph* graph) {
     if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS)

@@ -262,7 +262,7 @@ void Transformer::schedule(Device& device, std::span<const float> sigmas) {
     auto* embedding = apply(c, m.time_out, ggml_silu(c, apply(c, m.time_in, input)));
     auto* activated = g.output(ggml_silu(c, embedding));
     auto* last = g.output(apply(c, m.norm_out, activated));
-    if (!device.allocate(g.graph)) throw std::runtime_error("Qwen Image Edit timestep graph does not fit on the device");
+    if (!device.allocate(g)) throw std::runtime_error("Qwen Image Edit timestep graph does not fit on the device");
     set(input, features.data());
     device.compute(g.graph);
     silu = get(activated);
@@ -280,7 +280,7 @@ void Transformer::schedule(Device& device, std::span<const float> sigmas) {
   auto* c = g.c();
   auto* input = g.input(GGML_TYPE_F32, kWidth, times);
   auto* result = g.output(ggml_add(c, weighted(c, weight, input, expands(device.backend, first.type)), bias));
-  if (!device.allocate(g.graph)) throw std::runtime_error("Qwen Image Edit modulation graph does not fit on the device");
+  if (!device.allocate(g)) throw std::runtime_error("Qwen Image Edit modulation graph does not fit on the device");
   m.image_mods.assign(kBlocks, {});
   m.text_mods.assign(kBlocks, {});
   for (int i = 0; i < kBlocks; ++i) {
@@ -448,7 +448,7 @@ std::vector<float> Transformer::run(Device& device, Pass& p, int step, const std
   const auto times = int64_t(m.sigmas.size()) + 1;
   // Graph memory and the lent blocks' places; when the card is full, more blocks leave it.
   for (;;) {
-    if (device.allocate(p.g.graph) && (!m.lender || m.lender->reserve_places())) break;
+    if (device.allocate(p.g) && (!m.lender || m.lender->reserve_places())) break;
     if (!m.lender) {
       if (device.cpu() || !LentBlocks::supported(device.backend))
         throw std::runtime_error("the Qwen Image Edit request does not fit on the device");

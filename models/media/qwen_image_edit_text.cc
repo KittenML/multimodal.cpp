@@ -149,7 +149,7 @@ std::vector<float> Conditioner::see(Device& device, const std::vector<float>& pa
   auto* normed = ggml_mul(c, ggml_rms_norm(c, h, kEpsilon), m.merger_norm);
   auto* merged = ggml_reshape_2d(c, ggml_cont(c, normed), 4 * kVisionWidth, count / 4);
   auto* output = g.output(apply(c, m.merger_out, ggml_gelu_erf(c, apply(c, m.merger_in, merged))));
-  if (!device.allocate(g.graph)) throw std::runtime_error("Qwen2.5-VL vision graph does not fit on the device");
+  if (!device.allocate(g)) throw std::runtime_error("Qwen2.5-VL vision graph does not fit on the device");
 
   // Patches come in blocks of 2 x 2 (one merged position), the blocks row by row. Rotary angles over rows then columns.
   const int64_t half = kVisionHead / 2, quarter = half / 2;
@@ -189,7 +189,7 @@ std::vector<float> Conditioner::read(Device& device, std::span<const int32_t> id
     Graph g;
     auto* input = g.input(GGML_TYPE_I32, count);
     auto* rows = g.output(ggml_get_rows(g.c(), m.embeddings, input));
-    if (!device.allocate(g.graph)) throw std::runtime_error("Qwen2.5-VL embedding graph does not fit on the device");
+    if (!device.allocate(g)) throw std::runtime_error("Qwen2.5-VL embedding graph does not fit on the device");
     set(input, ids.data());
     device.compute(g.graph);
     embedded = get(rows);
@@ -251,7 +251,7 @@ std::vector<float> Conditioner::read(Device& device, std::span<const int32_t> id
     h = ggml_add(c, h, apply(c, layer.down, gated));
   }
   auto* output = g.output(ggml_mul(c, ggml_rms_norm(c, h, kEpsilon), m.norm));
-  if (!device.allocate(g.graph)) throw std::runtime_error("Qwen2.5-VL text graph does not fit on the device");
+  if (!device.allocate(g)) throw std::runtime_error("Qwen2.5-VL text graph does not fit on the device");
 
   // The rotary dimensions are split between the three axes (16, 24 and 24 of the 64).
   const int64_t half = kHead / 2;
