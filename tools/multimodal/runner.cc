@@ -165,16 +165,19 @@ RunOptions runner_launch_options(const fs::path& binary, const std::string& runn
 #if defined(_WIN32)
     use_bundled_dlls(binary, result);
 #endif
-    // CPU speech runners get a short OpenMP wait unless the user chose a wait setting. Image and video keep the
-    // default: their threads meet at every step of a long graph, and sleeping there slows generation.
+    // CPU speech runners get a short OpenMP wait unless the user chose a wait setting. Elsewhere only Linux x86-64
+    // sets one, for the image runner; video and the other platforms were not measured with it and keep the default.
     [[maybe_unused]] const bool cpu_speech = options.backend == "cpu" && runner != "image" && runner != "video";
 #if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
     // Kitten ASR's GPU runner links the shared ggml, whose CPU backends use OpenMP. Decoding runs a small CPU graph per
     // token, and with the default wait the idle threads spin between them: a server on a 14-core Skylake answered 4 to
     // 10 % later, and CPU time rose by 60 % or more.
     const bool kitten_gpu = runner == "kitten-asr" && options.backend != "cpu";
-    if ((cpu_speech || kitten_gpu) && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
-        result.environment.emplace("GOMP_SPINCOUNT", cpu_speech ? "1000" : "30000");
+    // The CPU image runner too: with the default wait, one other busy core made a picture 3 to 15 times slower
+    // (Z-Image Turbo, BiRefNet, Real-ESRGAN on 16 threads). PASSIVE made BiRefNet 40 % slower when idle.
+    const bool cpu_image = options.backend == "cpu" && runner == "image";
+    if ((cpu_speech || cpu_image || kitten_gpu) && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
+        result.environment.emplace("GOMP_SPINCOUNT", kitten_gpu ? "30000" : "1000");
     }
 #elif defined(_WIN32)
     // Only where it was measured to end stalls on a busy CPU without slowing an idle request by much. Others, such
