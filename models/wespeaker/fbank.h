@@ -23,8 +23,8 @@ inline int64_t frame_count(size_t samples) {
 }
 
 // pcm is 16 kHz mono in [-1, 1]. Returns frames x kMels values, row major. A pool computes batches of frames side by
-// side; the values do not depend on it.
+// side; the values do not depend on it. `povey` uses Kaldi's own default window instead of Hamming (CAMPPlus).
 std::vector<float> fbank(const std::vector<float>& pcm, vc::platform::ThreadPool* pool = nullptr,
-                         bool subtract_mean = true);
+                         bool subtract_mean = true, bool povey = false);
 
 }  // namespace mm_wespeaker

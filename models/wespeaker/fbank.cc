@@ -26,10 +26,11 @@ struct Tables {
   float split_cos[kBins], split_sin[kBins];
   struct Band { int first = 0; std::vector<float> weights; } bands[kMels];
 
-  Tables() {
+  explicit Tables(bool povey) {
     const double pi = std::numbers::pi;
     for (int i = 0; i < kWindow; ++i) {
-      window[i] = static_cast<float>(0.54 - 0.46 * std::cos(2 * pi * i / (kWindow - 1)));
+      const double turn = std::cos(2 * pi * i / (kWindow - 1));
+      window[i] = static_cast<float>(povey ? std::pow(0.5 - 0.5 * turn, 0.85) : 0.54 - 0.46 * turn);
     }
     for (int i = 0, j = 0; i < kBins; ++i) {
       order[i] = j;
@@ -121,8 +122,9 @@ void power_spectra(const Lanes* x, const Tables& t, Lanes* power) {
 
 }  // namespace
 
-std::vector<float> fbank(const std::vector<float>& pcm, vc::platform::ThreadPool* pool, bool subtract_mean) {
-  static const Tables tables;
+std::vector<float> fbank(const std::vector<float>& pcm, vc::platform::ThreadPool* pool, bool subtract_mean, bool povey) {
+  static const Tables hamming(false), kaldi(true);
+  const Tables& tables = povey ? kaldi : hamming;
   const int64_t frames = frame_count(pcm.size());
   std::vector<float> out(static_cast<size_t>(frames) * kMels);
   const auto batch = [&](int64_t index, int) {  // frames [first, first + kLanes), independent of every other batch
