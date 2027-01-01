@@ -5703,14 +5703,37 @@ def page_reload(router):
         write("One.\nTwo.", "speak")
         write("Three.", "speak")
         write("Not sent yet.")
+
+        def enter(held=False):
+            until(f"""(document.querySelector('#text').dispatchEvent(new KeyboardEvent('keydown',
+                      {{key: 'Enter', repeat: {json.dumps(held)}, bubbles: true}})), true)""")
+
+        # A held Enter asks for nothing more.
+        enter(held=True)
+        assert until("String(document.querySelectorAll('#speech-queue li').length)") == "1"
         until("location.hash = 'images'")
         until("!!document.querySelector('#go[data-act=create]')")
         write("A red kite", "create")
         write("A blue tent", "create")
+        enter()  # the same again, while it runs
+        time.sleep(0.5)
+        assert until("String(document.querySelectorAll('#tiles > *').length)") == "2"
         until("(location.reload(), true)")
         until("performance.navigation.type === 1 && document.querySelector('#text')?.value === 'A red kite\\n\\nA blue tent'")
         until("location.hash = 'create'")
         until("document.querySelector('#text').value === 'One.\\nTwo.\\n\\nThree.\\n\\nNot sent yet.'")
+
+        # Words that fail after others were typed stay on the page, with what went wrong.
+        until("location.hash = 'images'")
+        until("!!document.querySelector('#go[data-act=create]')")
+        until("""(ask => (window.fail = [], window.fetch = (url, options) => options?.method === "POST" && /generat/.test(url)
+                   ? new Promise((_, no) => fail.push(no)) : ask(url, options), true))(window.fetch)""")
+        write("A green boat", "create")
+        until("fail.length === 1")
+        until("""(box => (box.value = "Next words", box.dispatchEvent(new Event("input", {bubbles: true})), true))(document.querySelector("#text"))""")
+        until("(fail[0](Error('it broke')), true)")
+        until("document.querySelector('#stage [data-tool=retry]') && document.querySelector('#stage').innerText.includes('A green boat')")
+        assert until("document.querySelector('#text').value") == "Next words"
 
 
 def page_quiet(router):
@@ -6424,6 +6447,21 @@ def page_speech(router):
                      takes.put({...take, id: take.id + 1}).onsuccess = () => new BroadcastChannel('deleted-results').postMessage('results'); };
                  }, true))(indexedDB.open('multimodal', 1))""")
         until("document.querySelectorAll('#takes li').length === 3")
+        until("document.querySelector('#voice-sheet').hidePopover() ?? true")
+        until("""(ask => (window.fail = [], window.fetch = (url, options) => String(url).endsWith('/v1/generate')
+                   ? new Promise((_, no) => fail.push(no)) : ask(url, options), true))(window.fetch)""")
+        say = lambda text: until(f"""(box => (box.value = {json.dumps(text)}, box.dispatchEvent(new Event("input", {{bubbles: true}})), true))(document.querySelector("#text"))""")
+        say("Lost words.")
+        click("#go")
+        until("fail.length === 1")
+        say("Typed since.")
+        until("(fail[0](Error('it broke')), true)")
+        until("(row => row.includes('Lost words.') && row.includes('Failed'))(document.querySelector('#speech-queue li')?.innerText ?? '')")
+        assert until("document.querySelector('#text').value") == "Typed since."
+        say("Hello.\nGood morning.")
+        click("#line-mode")
+        time.sleep(1)
+        assert until("document.activeElement.id") != "text"
 
 
 def defaults(router):

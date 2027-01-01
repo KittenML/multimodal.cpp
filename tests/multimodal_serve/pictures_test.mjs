@@ -16,7 +16,7 @@ const notes = [], listeners = {}, element = {value: "a kite", textContent: "", p
 Object.assign(globalThis, {
   $: query => query === "img" || query === "#stage canvas" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
-  grow() {}, keepText() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, isLoading: () => false, onDevice: (m, p) => p, problem: error => error.message, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
+  grow() {}, keepText() {}, holds: () => element.value, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, isLoading: () => false, onDevice: (m, p) => p, problem: error => error.message, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
 const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, needs, paintPreview, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));
@@ -682,7 +682,7 @@ Object.assign(globalThis, {
   requestAnimationFrame: draw => draw(), current: () => S.takes.find(t => t.id === S.on), select: take => { S[S.kind].on = take?.id; page.drawStage(); },
   manifest: async () => zimage, base64: bytes => Buffer.from(bytes).toString("base64"), keep: async () => {}, soundOf: async () => new Blob(["x"]), clock: () => "0 s",
   params: () => ({width: 512, height: 512}), api: async (_, {body}) => { bodies.push(JSON.stringify(body)); return answers.shift()(); },
-  eventsOf: async function* (events) { yield* events; },
+  eventsOf: async function* (events) { yield* events; }, holds: () => prompt.value,
 });
 Object.defineProperty(S, "on", {get: () => S[S.kind].on});
 Object.assign(S, {kind: "image", takes: [], runOn: {}, values: {}, before: {}, image: {model: zimage.id, refs: {image: [{name: "a.png", blob: new Blob(["x"])}]}}});

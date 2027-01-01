@@ -629,7 +629,7 @@ async function work() {
     const words = !take.cutout && !made;
     if (words) giveBack(take.kind, take.text);
     // If the box has other words by now, the failed one keeps its tile, with its words and what went wrong.
-    const kept = offer || bad || words && !cancelled && holds(take.kind) !== take.text;
+    const kept = offer || bad || words && !replay && !cancelled && holds(take.kind) !== take.text; // a Retry is offered once
     if (kept) failed.set(take, {snapshot: offer || bad ? snapshot : undefined, message: offer ? terminal.message || (take.kind === "video" ? t("Video generation failed.") : t("Picture generation failed.")) : error.message || String(error)});
     else {
       if (replay && !cancelled && document.getElementById("t-" + take.id)?.contains(document.activeElement)) $("#text").focus();
