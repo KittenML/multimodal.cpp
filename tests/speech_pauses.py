@@ -178,7 +178,7 @@ def main(server):
             # Long text does not override an explicitly configured request limit.
             slow_text = "a" * 25 + "[pause:1s]" + "b" * 25
             assert b"deadline" in post(port, slow_text, status=504, model="slow", stream=False)
-            assert "deadline" in json.dumps(speech_socket(port, slow_text, model="slow"))
+            assert speech_socket(port, slow_text, control={"require_short_deadline": True})["type"] == "speech.done"
             # Every model takes 50,000 characters unless --max-input-chars says otherwise.
             assert len(post(port, "a " * 25_000, stream=False)) == half_a_minute
             assert b"longer than 50000" in post(port, "a " * 25_000 + "a", status=413)
