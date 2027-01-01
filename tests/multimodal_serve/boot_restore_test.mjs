@@ -134,6 +134,33 @@ console.log("PASS only the page of a model run stays awake");
 }
 console.log("PASS a finished download says so on another task");
 
+// Finishing a download refreshes preview availability for the selected speech model only.
+{
+  const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>"));
+  for (const [kind, model, state, expected] of [["speech", "kokoro", "done", 1], ["speech", "other", "done", 0], ["image", "kokoro", "done", 0], ["speech", "kokoro", "downloading", 0]]) {
+    let draws = 0; const stream = {}, S = {pulls: {}, kind, page: kind === "speech" ? "create" : "images", model};
+    new Function("EventSource", "S", "active", "refresh", "refreshing", "drawPulls", "syncVoicePreviews", "progress", `${code}\nfollow();`)(
+      function () { return stream; }, S, p => p?.state === "downloading", async () => {}, null, () => {}, () => { draws++; }, () => {});
+    await stream.onmessage({data: JSON.stringify({type: "pull", model: "kokoro:f32", state})});
+    assert.equal(draws, expected);
+  }
+}
+console.log("PASS voice previews refresh after the selected model downloads");
+
+// Preview buttons change without replacing the voice cards or disturbing the sheet search.
+{
+  const code = source.slice(source.indexOf("function syncVoicePreviews()"), source.indexOf("// A voice is heard as it is made here"));
+  let ready = false, existing = null, search = "Alloy";
+  const card = {dataset: {voice: "af_alloy"}, querySelector: () => null, parentElement: {querySelector: () => existing}, insertAdjacentHTML(where, html) {
+    assert.equal(where, "afterend"); assert.match(html, /data-hear="af_alloy"/); existing = {remove() { existing = null; }};
+  }};
+  const sync = new Function("S", "$$", "canHear", "voiceName", "esc", "t", "icon", code + "\nreturn syncVoicePreviews;")(
+    {model: "kokoro", manifests: {kokoro: {}}}, () => [card], () => ready, () => ["Alloy"], x => x, (x, name) => x.replace("{0}", name), () => "play");
+  sync(); assert.equal(existing, null); ready = true; sync(); assert.ok(existing); sync(); assert.ok(existing);
+  ready = false; sync(); assert.equal(existing, null); assert.equal(search, "Alloy");
+}
+console.log("PASS preview refresh keeps the open voice sheet");
+
 // Files that waited for a download which ended on another screen start when Transcribe opens, once.
 {
   const code = source.slice(source.indexOf("function show(kind)"), source.indexOf("function route()"));

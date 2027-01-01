@@ -401,7 +401,10 @@ function follow() {
     if (before?.state === event.state) return progress(event);
     const asked = !active(event) && event.model === S.after?.key ? S.after : null; // read before the wait: a press during it is for the next try
     if (asked) S.after = null;
-    if (!active(event)) { await refreshing; await refresh(); } // what is on disk changed, however it ended
+    if (!active(event)) {
+      await refreshing; await refresh(); // what is on disk changed, however it ended
+      if (S.page === "create" && S.kind === "speech" && event.model.split(":")[0] === S.model) syncVoicePreviews();
+    }
     drawPulls();
     if (event.state !== "done" || !asked && S.after?.key !== event.model) return;
     const request = asked || S.after;
@@ -2004,6 +2007,20 @@ function drawVoices() {
   $("#voice-find").value = "";
   swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<h2 id="voice-count" aria-live="polite">${t("{0} voices", all.length)}</h2>${blends(m) ? `<label class="check"><input type="checkbox" id="blend-on" aria-describedby="blend" ${blending(m) ? "checked" : ""}> ${t("Blend voices")}</label><p class="dim" id="blend" aria-live="polite" ${blending(m) ? "" : "hidden"}>${blendLine(m)}</p>` : ""}<div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x), hear = canHear(m) ? `<button type="button" class="hear" data-hear="${esc(x)}" aria-label="${esc(t("Hear {0}", name))}" title="${esc(t("Hear {0}", name))}">${icon("play")}</button>` : ""; return `<span class="voice"><button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${!(S.ref && refRole(m)) && partsOf(value(m, "voice")).includes(x)}"><span><b${vietnamese(name)}>${esc(name).replace(/(\p{Ll})(?=\p{Lu})/gu, "$1<wbr>")}</b> <small>${region}</small></span>${hear ? "" : glyph(x)}</button>${hear}</span>`; }).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>` : "") + (all.some(voice => speaks(m, voice)) ? `<p class="dim">${t("Japanese voices need the {0} precision and the MeCab library.", JAPANESE)}</p>` : ""));
   drawCast();
+}
+// Update only the preview buttons, keeping an open voice sheet and its search untouched.
+function syncVoicePreviews() {
+  const m = S.manifests[S.model];
+  if (!m) return;
+  for (const card of $$("#voices [data-voice]")) {
+    const voice = card.dataset.voice, existing = card.parentElement.querySelector("[data-hear]"), mark = card.querySelector(".glyph");
+    const available = canHear(m);
+    if (mark) mark.style.display = available ? "none" : "";
+    if (!available) { existing?.remove(); continue; }
+    if (existing) continue;
+    const [name] = voiceName(voice);
+    card.insertAdjacentHTML("afterend", `<button type="button" class="hear" data-hear="${esc(voice)}" aria-label="${esc(t("Hear {0}", name))}" title="${esc(t("Hear {0}", name))}">${icon("play")}</button>`);
+  }
 }
 // A voice is heard as it is made here, so its model has to be downloaded. One short sentence in the voice's language.
 const canHear = m => !inCloud(m.id) && ready(m.id, false);
