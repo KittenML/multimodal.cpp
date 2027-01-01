@@ -58,7 +58,7 @@ multimodal pull tinyasr --extras
 ```
 
 The publisher has one more file, for Persian with English in the same recording: `--set pack=en-fa` (HTTP
-`-F 'control={"pack":"en-fa"}'`).
+`-F 'control={"pack":"en-fa"}'`), with `--language fa` or `en`.
 
 | Languages | Codes |
 | --- | --- |
@@ -217,6 +217,8 @@ multimodal run tinyasr:q8_0 speech.wav
 | `q4_k` | 52 MiB | 210 MiB | 660 MiB | 5.6% |
 
 - Memory is for one request at a time; it grows with the number of requests served at once.
+- A server keeps the four language files used last, each about 50 MB in `int4` and 260 MB in `f32` (on the graphics card
+  with CUDA and ROCm).
 - The publisher's own runtime made 5.1% word errors on the same sentences with its INT4 pack.
 - On a CPU each request uses one thread unless the server's `threads` option says otherwise.
 - On NVIDIA GPUs `f32` matrix maths uses the card's TF32 mode.

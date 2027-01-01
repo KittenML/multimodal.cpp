@@ -21,7 +21,7 @@
 #include <filesystem>
 #include <functional>
 #include <list>
-#include <map>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
@@ -82,7 +82,9 @@ using Backend = std::unique_ptr<ggml_backend, void (*)(ggml_backend_t)>;
 
 // One recognizer: a backend and the encoder's graph memory on it.
 struct Runner {
-  Runner(const tinyasr::Model& model, Backend b) : backend(std::move(b)), engine(model, backend.get()) {}
+  Runner(const tinyasr::Model& model, std::shared_ptr<const tinyasr::Model> held, Backend b)
+      : file(std::move(held)), backend(std::move(b)), engine(model, backend.get()) {}
+  std::shared_ptr<const tinyasr::Model> file;  // keeps a language's weights while the engine uses them; freed last
   Backend backend;  // freed after the engine that uses it
   tinyasr::Engine engine;
   bool reserved = false;  // engine.reserve() ran
@@ -99,6 +101,7 @@ struct Job {
   tinyasr::ContextText context_text;
   std::optional<tinyasr::ContextGraph> context;  // built by the worker from context_text
   const tinyasr::Model* model = nullptr;  // the file that has `lang`
+  std::shared_ptr<const tinyasr::Model> file;  // it, when it is not the loaded file: before the members that use it
   int32_t format = MM_AUDIO_IN_PCM_F32;
   std::vector<float> pcm;  // 16 kHz mono not yet taken by a worker
   size_t samples = 0;      // received
@@ -111,8 +114,8 @@ struct Job {
   int32_t segment = 0;
 };
 
-// The publisher's other model files, beside the one that was loaded: tinyasr-<pack>-<precision>.gguf. Each is read for
-// the first request that names one of its languages, and kept. Any thread may ask.
+// The publisher's other model files, beside the one that was loaded: tinyasr-<pack>-<precision>.gguf. One is read for a
+// request that names one of its languages; the kFiles used last stay loaded. Any thread may ask.
 class Packs {
  public:
   Packs(const std::string& own, const std::string& precision) {
@@ -126,17 +129,21 @@ class Packs {
     precision_ = precision;
   }
 
-  // `out` stays null when `pack` is the loaded file.
-  Status get(std::string_view pack, std::string_view code, ggml_backend_t backend, const tinyasr::Model** out) {
-    *out = nullptr;
+  // About 50 MB each in int4 and 260 MB in f32, on the card with CUDA: without a bound a server that hears many languages
+  // would come to hold every file.
+  static constexpr size_t kFiles = 4;
+
+  // `out` stays null when `pack` is the loaded file. A file dropped for this one is freed once no request uses it.
+  Status get(std::string_view pack, std::string_view code, ggml_backend_t backend, std::shared_ptr<const tinyasr::Model>* out) {
+    out->reset();
     if (pack == own_) return Status::Ok();
     if (own_.empty()) {
       return Status::Error(MM_ERR_INVALID_LANGUAGE, "this TinyASR file does not have the language " + std::string(code),
                            "language");
     }
     const std::lock_guard lock(mutex_);
-    auto& model = loaded_[std::string(pack)];
-    if (!model) {
+    auto at = std::find_if(loaded_.begin(), loaded_.end(), [&](const auto& held) { return held.first == pack; });
+    if (at == loaded_.end()) {
       const std::filesystem::path file = folder_ / ("tinyasr-" + std::string(pack) + tail_);
       std::error_code error;
       if (!std::filesystem::exists(file, error)) {
@@ -152,15 +159,25 @@ class Packs {
                        "language");
       }
       try {
-        model = std::make_unique<const tinyasr::Model>(utf8(file), backend);
+        loaded_.emplace_back(pack, std::make_shared<const tinyasr::Model>(utf8(file), backend));
       } catch (const std::bad_alloc&) {
         return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for the TinyASR weights", "language");
       } catch (const std::exception& failure) {
         return Status::Error(MM_ERR_INTEGRITY, failure.what(), "language");
       }
     }
-    *out = model.get();
+      if (loaded_.size() > kFiles) loaded_.erase(loaded_.begin());
+    } else {
+      std::rotate(at, at + 1, loaded_.end());  // the last used at the back
+    }
+    *out = loaded_.back().second;
     return Status::Ok();
+  }
+
+  // Whether a language's file is still among the loaded ones.
+  bool holds(const tinyasr::Model* model) {
+    const std::lock_guard lock(mutex_);
+    return std::any_of(loaded_.begin(), loaded_.end(), [&](const auto& held) { return held.second.get() == model; });
   }
 
  private:
@@ -171,7 +188,7 @@ class Packs {
   std::string own_, tail_, precision_;  // own_ empty: the file is not named as a publisher pack, so it has no neighbours
   std::filesystem::path folder_;
   std::mutex mutex_;
-  std::map<std::string, std::unique_ptr<const tinyasr::Model>> loaded_;
+  std::vector<std::pair<std::string, std::shared_ptr<const tinyasr::Model>>> loaded_;
 };
 
 class Instance final : public vc::ModelInstance {
@@ -391,9 +408,8 @@ class Instance final : public vc::ModelInstance {
                                                           "; this file has " + model_.languages(), "language");
       }
     }
-    const tinyasr::Model* model = nullptr;
-    if (Status s = packs_.get(pack, code, first_.get(), &model); !s.ok()) return s;
-    if (model) job.model = model;
+    if (Status s = packs_.get(pack, code, first_.get(), &job.file); !s.ok()) return s;
+    if (job.file) job.model = job.file.get();
     job.lang = job.model->language(own);
     if (job.lang < 0) {
       return Status::Error(MM_ERR_INVALID_LANGUAGE, "the TinyASR file " + std::string(pack) + " has the languages " +
@@ -473,7 +489,7 @@ class Instance final : public vc::ModelInstance {
   // True when the stream has ended.
   bool stream(Job& job, const std::vector<float>& pcm, bool closed) {
     if (!job.session) {
-      job.runner = std::make_unique<Runner>(*job.model, make_());
+      job.runner = std::make_unique<Runner>(*job.model, job.file, make_());
       job.session = std::make_unique<tinyasr::Session>(job.runner->engine, job.lang,
                                                    tinyasr::SessionOptions{job.beam, job.low_cpu, context(job)});
     }
@@ -496,7 +512,7 @@ class Instance final : public vc::ModelInstance {
 
   // Recordings: the recognizer of this file used last, else a new one. Requests that follow each other then use one
   // graph memory, not one for every worker that happens to take them.
-  std::unique_ptr<Runner> take(const tinyasr::Model& model) {
+  std::unique_ptr<Runner> take(const tinyasr::Model& model, const std::shared_ptr<const tinyasr::Model>& file) {
     {
       std::lock_guard lock(mutex_);
       for (auto it = idle_.rbegin(); it != idle_.rend(); ++it) {
@@ -506,16 +522,25 @@ class Instance final : public vc::ModelInstance {
         return runner;
       }
     }
-    return std::make_unique<Runner>(model, make_());
+    return std::make_unique<Runner>(model, file, make_());
   }
 
-  // No more are kept than there are workers: with several files the one idle longest goes.
+  // No more are kept than there are workers: with several files the one idle longest goes. Nor is one whose file is no
+  // longer among the loaded ones, which would keep it loaded.
   void give(std::unique_ptr<Runner> runner) {
-    std::unique_ptr<Runner> dropped;  // freed outside the lock
+    std::vector<std::unique_ptr<Runner>> dropped;  // freed outside the lock
     std::lock_guard lock(mutex_);
     idle_.push_back(std::move(runner));
+    for (auto it = idle_.begin(); it != idle_.end();) {
+      if ((*it)->file && !packs_.holds((*it)->file.get())) {
+        dropped.push_back(std::move(*it));
+        it = idle_.erase(it);
+      } else {
+        ++it;
+      }
+    }
     if (idle_.size() > seats_) {
-      dropped = std::move(idle_.front());
+      dropped.push_back(std::move(idle_.front()));
       idle_.erase(idle_.begin());
     }
   }
@@ -555,7 +580,7 @@ class Instance final : public vc::ModelInstance {
         } else if (job->stream) {
           over = stream(*job, pcm, closed);
         } else {
-          std::unique_ptr<Runner> runner = take(*job->model);  // not given back if the recording throws
+          std::unique_ptr<Runner> runner = take(*job->model, job->file);  // not given back if the recording throws
           if (!runner->reserved) {
             runner->engine.reserve();
             runner->reserved = true;
@@ -588,7 +613,7 @@ class Instance final : public vc::ModelInstance {
   const std::function<Backend()> make_;
   const Backend first_;  // holds the weights
   const tinyasr::Model model_;
-  Packs packs_;  // the other files; its models outlive the recognizers below
+  Packs packs_;  // the other files
   const size_t seats_;
   std::vector<std::unique_ptr<Runner>> idle_;  // under mutex_, the last used at the back
   std::mutex mutex_;
