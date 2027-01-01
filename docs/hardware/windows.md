@@ -37,7 +37,7 @@ These models run on an NVIDIA GPU.
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning model, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo |
+| Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning model, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice, Pokka Mini, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo |
 | Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, TinyASR, Whisper base, small, large-v3 and large-v3-turbo |
 | Speaker analysis | Nemotron 3 Diarization, pyannote Community-1, WeSpeaker |
 | Audio classification | AST |

@@ -754,11 +754,12 @@ void panel_mm(const W* w, size_t np, size_t k, const float* const* x, int m, flo
 // weights to f32, within about 1e-4 of that product.
 //   ARM with i8mm (the publisher's `gemm_wide`, src/kernels.rs): a row of x becomes two int8 rows, x ~ (255 hi + lo)
 //     max / 32385, and SMMLA multiplies hi and lo against two weight rows at once.
-//   x86-64 with AVX-512 VNNI: int16 rows and VPDPWSSD against weights widened to int16; a sum is moved to f32 every
-//     512 columns, before 127 * 32767 per column can overflow it.
+//   x86-64 with AVX-512 VNNI: int16 rows and VPDPWSSD against weights widened to int16 as they are read; a sum is
+//     moved to f32 every 512 columns, before 127 * 32767 per column can overflow it.
 struct Wide8 {
-  std::vector<int8_t> w;     // rows in groups of 8; per group and 8 columns: 4 x (row 2p's 8 weights, row 2p+1's)
-  std::vector<int16_t> w16;  // x86: rows in groups of 16; per group and 2 columns: the 16 rows' 2 weights
+  // ARM: rows in groups of 8; per group and 8 columns: 4 x (row 2p's 8 weights, row 2p+1's)
+  // x86: rows in groups of 16; per group and 2 columns: the 16 rows' 2 weights
+  std::vector<int8_t> w;
   std::vector<float> scale;  // one per row, padded to whole groups
   size_t rows = 0, cols = 0;
   static bool usable(size_t cols) {
@@ -788,17 +789,13 @@ struct Wide8 {
 #endif
     const size_t pad = (n + group - 1) / group * group;
     m.scale.assign(pad, 0.f);
-#ifdef TA_X86
-    m.w16.assign(pad * cols, 0);
-#else
     m.w.assign(pad * cols, 0);
-#endif
     for (size_t i = 0; i < n; ++i) {
       const size_t r = ids ? ids[i] : i;
       m.scale[i] = sc[r];
       for (size_t c = 0; c < cols; ++c) {
 #ifdef TA_X86
-        m.w16[i / 16 * 16 * cols + c / 2 * 32 + i % 16 * 2 + c % 2] = q[r * cols + c];
+        m.w[i / 16 * 16 * cols + c / 2 * 32 + i % 16 * 2 + c % 2] = q[r * cols + c];
 #else
         m.w[((i / 8) * (cols / 8) + c / 8) * 64 + (i % 8) / 2 * 16 + (i % 2) * 8 + c % 8] = q[r * cols + c];
 #endif
@@ -1299,7 +1296,7 @@ TA_VNNI void vnni_run(const Wide8& w, size_t g, const int16_t* const* a, const f
   for (auto& r : sum)
     #pragma GCC unroll 4
     for (__m512& v : r) v = _mm512_setzero_ps();
-  const int16_t* b = w.w16.data() + g * 16 * w.cols;
+  const int8_t* b = w.w.data() + g * 16 * w.cols;
   for (size_t from = 0; from < w.cols; from += kExact) {
     __m512i acc[P][M];
     #pragma GCC unroll 4
@@ -1309,7 +1306,9 @@ TA_VNNI void vnni_run(const Wide8& w, size_t g, const int16_t* const* a, const f
     for (size_t c = from; c < std::min(w.cols, from + kExact); c += 2) {
       __m512i bv[P];
       #pragma GCC unroll 4
-      for (int i = 0; i < P; ++i) bv[i] = _mm512_loadu_si512(b + static_cast<size_t>(i) * 16 * w.cols + c * 16);
+      for (int i = 0; i < P; ++i) {
+        bv[i] = _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + static_cast<size_t>(i) * 16 * w.cols + c * 16)));
+      }
       #pragma GCC unroll 4
       for (int j = 0; j < M; ++j) {
         int32_t two;
