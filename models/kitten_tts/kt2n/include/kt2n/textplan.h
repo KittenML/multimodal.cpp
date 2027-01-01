@@ -33,6 +33,7 @@ using U32 = std::u32string;
 // JSON strings, so this does not happen in normal use).
 U32 from_utf8(std::string_view utf8);
 std::string to_utf8(std::u32string_view text);
+U32 normalize_nfc(std::u32string_view text);
 
 // CPython 3.11 str predicates (Unicode 14.0.0, the reference interpreter).
 bool py_isspace(char32_t c);
@@ -158,12 +159,14 @@ class Tokenizer {
  public:
   static Tokenizer load(const std::string& tokenizer_json_path);
   static Tokenizer from_json(std::string_view tokenizer_json);
+  static Tokenizer from_gpt2_literals(std::string_view tokenizer_json);
   // tokenizer.encode(text, add_special_tokens=False)
   std::vector<int32_t> encode(std::string_view utf8) const;
   std::vector<int32_t> encode(std::u32string_view text) const;
   std::size_t size() const;  // base vocab + added tokens (158237 for the released checkpoint)
 
  private:
+  static Tokenizer parse_json(std::string_view tokenizer_json, bool gpt2_literals);
   struct Impl;
   std::shared_ptr<const Impl> impl_;
 };

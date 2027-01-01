@@ -16,9 +16,9 @@
 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **299 ms**<br>912 ms<br>618 ms<br>535 ms | 4.33 GiB<br>**4.19 GiB**<br>4.77 GiB<br>5.47 GiB | 8+<br>4<br>8+<br>8+ |
 | Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | **7.16 s**<br>9.98 s | 1.72 GiB<br>1.72 GiB | 0<br>0 |
 | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>audio.cpp | **1.07 s**<br>1.13 s | – | 5<br>5 |
-| Apple M6 Mac CPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.18 s<br>5.06 s<br>**1.74 s** | **3.38 GiB**<br>3.75 GiB<br>4.72 GiB | – |
-| Apple M6 Mac GPU | 32-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | **556 ms**<br>720 ms<br>889 ms | **3.43 GiB**<br>3.69 GiB<br>5.59 GiB | **22**<br>16<br>9 |
-| Apple M6 Mac GPU | 16-bit, greedy | Multimodal.cpp<br>audio.cpp<br>PyTorch | 346 ms<br>561 ms<br>**320 ms** | 1.79 GiB<br>**1.74 GiB**<br>2.63 GiB | 33<br>19<br>**35** |
+| Apple M6 Mac CPU | 32-bit, greedy, footprint / resident | Multimodal.cpp<br>audio.cpp<br>PyTorch | 2.18 s<br>5.06 s<br>**1.74 s** | **3.38 / 3.39 GiB**<br>3.76 / 5.29 GiB<br>4.72 / 4.77 GiB | – |
+| Apple M6 Mac GPU | 32-bit, greedy, footprint / resident | Multimodal.cpp<br>audio.cpp<br>PyTorch | **556 ms**<br>720 ms<br>889 ms | **3.43 / 3.43 GiB**<br>3.68 / 5.19 GiB<br>5.60 / 4.90 GiB | **22**<br>16<br>9 |
+| Apple M6 Mac GPU | 16-bit, greedy, footprint / resident | Multimodal.cpp<br>audio.cpp<br>PyTorch | 346 ms<br>561 ms<br>**320 ms** | 1.80 / 1.79 GiB<br>1.74 / 3.25 GiB<br>2.63 / 0.76 GiB | 33<br>19<br>**35** |
 
 ## Word timestamps
 
