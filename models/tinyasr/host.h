@@ -25,6 +25,10 @@
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define TA_NEON 1
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#define TA_SME 1
+#endif
 #endif
 
 namespace tinyasr {
@@ -805,6 +809,10 @@ struct Wide8 {
   }
   // y[j][0 .. rows) = W x[j] (no bias) for j < m <= 4 rows of x.
   void mm(const float* const* x, int m_, float* const* y) const;
+#ifdef TA_SME
+  // as QMat::sme_mm: many rows at once on SME; returns how many of the n rows it did
+  size_t sme_mm(const float* x, size_t xstride, size_t n, float* y, size_t ystride) const;
+#endif
 };
 
 #ifdef TA_NEON
@@ -951,6 +959,11 @@ struct QMat {
   }
   // y[j][0 .. rows) = W x[j] for j < n <= 8 rows of x (cols values each).
   void mm(const float* const* x, int n, float* const* y) const;
+#ifdef TA_SME
+  // The same product on SME's int8 outer product (int4, groups of 64, whole blocks of 32 outputs), for rows `xstride` and
+  // `ystride` floats apart. Returns how many of the n rows it did: 0 where it does not apply, and short tails are mm's.
+  size_t sme_mm(const float* x, size_t xstride, size_t n, float* y, size_t ystride) const;
+#endif
 };
 
 // For matrices made at run time: m = the int8 matrix of the n float rows x (cols values, `stride` floats apart), each
@@ -1266,6 +1279,370 @@ inline void QMat::mm(const float* const* x, int n, float* const* y) const {
     if (out[j] != y[j]) std::memcpy(y[j], out[j], rows * sizeof(float));
   }
 }
+#ifdef TA_SME
+// ------------------------------------------------------------------- int4 weights on SME (Apple M4, A18 and later)
+// SMOPA adds a 16 x 16 tile of int32 in one instruction: element (r, o) gets the dot product of row r's 4 codes and
+// output o's 4 codes. QMat's layout already holds each output's weights 8 in a run, so a lane of 4 bytes is 4 columns of
+// one output, and UZP of two panels' vectors lines up 16 outputs for one column quad. Four tiles take 32 rows x 32
+// outputs; a group's sums then go to float and are scaled as in qmat_panel (same operations, same values).
+
+// Streaming SVE vectors of 64 bytes, which is what the kernel is written for.
+inline bool sme_usable() {
+  static const bool yes = [] {
+    int has = 0;
+    size_t len = sizeof(has);
+    if (sysctlbyname("hw.optional.arm.FEAT_SME", &has, &len, nullptr, 0) != 0 || !has) return false;
+    uint64_t bytes = 0;
+    __asm__(".arch_extension sme\n rdsvl %0, #1" : "=r"(bytes));
+    return bytes == 64;
+  }();
+  return yes;
+}
+
+// n <= 32 k rows of x as int8, max / 127 per group (as pack_act_pair), in SMOPA's order: per 16 rows, per 4 columns,
+// the 16 rows' 4 codes. step[r * groups + g] = row r's step. Rows from n up to the next 32 are zero.
+inline void pack_act_rows(const float* x, size_t stride, size_t n, size_t cols, size_t group, int8_t* a, float* step) {
+  const size_t ng = cols / group, all = (n + 31) / 32 * 32;
+  for (size_t r = 0; r < all; ++r) {
+    int8_t* block = a + r / 16 * 16 * cols + r % 16 * 4;
+    for (size_t g = 0; g < ng; ++g) {
+      const float* v = r < n ? x + r * stride + g * group : nullptr;
+      const float max = v ? absmax_of(v, group) : 0.f, inv = max > 0 ? 127.f / max : 0.f;
+      step[r * ng + g] = max / 127.f;
+      for (size_t c = 0; c < group; c += 8) {
+        int8x8_t codes = vdup_n_s8(0);
+        if (r < n) {
+          const int32x4_t l = vcvtaq_s32_f32(vmulq_n_f32(vld1q_f32(v + c), inv));
+          const int32x4_t h = vcvtaq_s32_f32(vmulq_n_f32(vld1q_f32(v + c + 4), inv));
+          codes = vqmovn_s16(vcombine_s16(vqmovn_s32(l), vqmovn_s32(h)));
+        }
+        int8_t* at = block + (g * group + c) / 4 * 64;
+        vst1_lane_u32(reinterpret_cast<uint32_t*>(at), vreinterpret_u32_s8(codes), 0);
+        vst1_lane_u32(reinterpret_cast<uint32_t*>(at + 64), vreinterpret_u32_s8(codes), 1);
+      }
+    }
+  }
+}
+
+struct SmeJob {
+  const uint8_t* w;   // QMat::w: panels of 8 outputs
+  const float* ws;    // QMat::s
+  const int8_t* a;    // pack_act_rows
+  const float* step;  // of the rows
+  float* y;           // zeroed
+  uint64_t panel_bytes, groups, act_bytes, ystride, output_blocks, row_blocks;  // 16 rows' codes; bytes; blocks of 32
+};
+
+// y += W x for row_blocks x output_blocks blocks of 32 x 32. Streaming mode starts and ends inside.
+__attribute__((noinline)) inline void smopa_int4(const SmeJob* job) {
+  __asm__ volatile(
+      ".arch_extension sme\n"
+      "smstart\n"
+      "ptrue p0.b\n"
+      "ptrue p2.s, vl8\n"
+      "not p3.b, p0/z, p2.b\n"
+      "ldr x13, [%[j], #40]\n"   // pb
+      "ldr x14, [%[j], #48]\n"   // ng
+      "mov x1, #0\n"             // output block
+      "10:\n"
+      "mov x2, #0\n"             // row block
+      "11:\n"
+      "ldr x3, [%[j], #0]\n"     // w
+      "lsl x4, x1, #2\n"         // first panel
+      "madd x3, x4, x13, x3\n"
+      "add x4, x3, x13\n"
+      "add x5, x4, x13\n"
+      "add x6, x5, x13\n"
+      "ldr x7, [%[j], #16]\n"    // a
+      "ldr x8, [%[j], #56]\n"    // ab
+      "lsl x9, x2, #1\n"
+      "madd x7, x9, x8, x7\n"    // rows 0-15
+      "add x8, x7, x8\n"         // rows 16-31
+      "ldr x9, [%[j], #8]\n"     // ws + (4 ob ng) * 32 bytes
+      "lsl x10, x1, #2\n"
+      "mul x10, x10, x14\n"
+      "add x9, x9, x10, lsl #5\n"
+      "mov x15, #0\n"            // group
+      "12:\n"
+      "zero {za}\n"
+      "mov x10, #4\n"
+      "13:\n"
+      "ld1b {z0.b}, p0/z, [x3]\n"
+      "ld1b {z1.b}, p0/z, [x4]\n"
+      "ld1b {z2.b}, p0/z, [x5]\n"
+      "ld1b {z3.b}, p0/z, [x6]\n"
+      "add x3, x3, #64\n add x4, x4, #64\n add x5, x5, #64\n add x6, x6, #64\n"
+      "lsl z4.b, z0.b, #4\n lsl z5.b, z1.b, #4\n lsl z6.b, z2.b, #4\n lsl z7.b, z3.b, #4\n"
+      "and z0.b, z0.b, #0xf0\n and z1.b, z1.b, #0xf0\n and z2.b, z2.b, #0xf0\n and z3.b, z3.b, #0xf0\n"
+      "uzp1 z8.s, z4.s, z5.s\n uzp2 z9.s, z4.s, z5.s\n uzp1 z10.s, z0.s, z1.s\n uzp2 z11.s, z0.s, z1.s\n"
+      "uzp1 z12.s, z6.s, z7.s\n uzp2 z13.s, z6.s, z7.s\n uzp1 z14.s, z2.s, z3.s\n uzp2 z15.s, z2.s, z3.s\n"
+      "ld1b {z16.b}, p0/z, [x7]\n ld1b {z17.b}, p0/z, [x7, #1, mul vl]\n"
+      "ld1b {z18.b}, p0/z, [x7, #2, mul vl]\n ld1b {z19.b}, p0/z, [x7, #3, mul vl]\n"
+      "ld1b {z20.b}, p0/z, [x8]\n ld1b {z21.b}, p0/z, [x8, #1, mul vl]\n"
+      "ld1b {z22.b}, p0/z, [x8, #2, mul vl]\n ld1b {z23.b}, p0/z, [x8, #3, mul vl]\n"
+      "add x7, x7, #256\n add x8, x8, #256\n"
+      "smopa za0.s, p0/m, p0/m, z16.b, z8.b\n smopa za1.s, p0/m, p0/m, z16.b, z12.b\n"
+      "smopa za2.s, p0/m, p0/m, z20.b, z8.b\n smopa za3.s, p0/m, p0/m, z20.b, z12.b\n"
+      "smopa za0.s, p0/m, p0/m, z17.b, z9.b\n smopa za1.s, p0/m, p0/m, z17.b, z13.b\n"
+      "smopa za2.s, p0/m, p0/m, z21.b, z9.b\n smopa za3.s, p0/m, p0/m, z21.b, z13.b\n"
+      "smopa za0.s, p0/m, p0/m, z18.b, z10.b\n smopa za1.s, p0/m, p0/m, z18.b, z14.b\n"
+      "smopa za2.s, p0/m, p0/m, z22.b, z10.b\n smopa za3.s, p0/m, p0/m, z22.b, z14.b\n"
+      "smopa za0.s, p0/m, p0/m, z19.b, z11.b\n smopa za1.s, p0/m, p0/m, z19.b, z15.b\n"
+      "smopa za2.s, p0/m, p0/m, z23.b, z11.b\n smopa za3.s, p0/m, p0/m, z23.b, z15.b\n"
+      "subs x10, x10, #1\n"
+      "b.ne 13b\n"
+      // the weight steps of the 16 outputs of each half: 8 of one panel, 8 of the next
+      "lsl x10, x14, #5\n"       // bytes of a panel's steps
+      "ld1w {z24.s}, p2/z, [x9]\n"
+      "add x11, x9, x10\n sub x11, x11, #32\n"
+      "ld1w {z25.s}, p3/z, [x11]\n"
+      "orr z24.d, z24.d, z25.d\n"
+      "add x11, x9, x10, lsl #1\n"
+      "ld1w {z26.s}, p2/z, [x11]\n"
+      "add x11, x11, x10\n sub x11, x11, #32\n"
+      "ld1w {z25.s}, p3/z, [x11]\n"
+      "orr z26.d, z26.d, z25.d\n"
+      "add x9, x9, #32\n"
+      // rows: ZA row i of each tile -> float, times row step x weight step, added to y
+      "ldr x10, [%[j], #32]\n"   // y
+      "ldr x11, [%[j], #64]\n"   // ystride
+      "lsl x16, x2, #5\n"
+      "madd x10, x16, x11, x10\n"
+      "add x10, x10, x1, lsl #7\n"  // 32 floats per output block
+      "add x17, x10, x11, lsl #4\n"  // rows 16-31
+      "ldr x3, [%[j], #24]\n"    // sa + (32 rb + i) ng + g
+      "mul x4, x16, x14\n"
+      "add x4, x4, x15\n"
+      "add x3, x3, x4, lsl #2\n"
+      "lsl x4, x14, #2\n"
+      "add x5, x3, x4, lsl #4\n"
+      "mov w12, #0\n"
+      "14:\n"
+      "mov z0.s, p0/m, za0h.s[w12, 0]\n mov z1.s, p0/m, za1h.s[w12, 0]\n"
+      "mov z2.s, p0/m, za2h.s[w12, 0]\n mov z3.s, p0/m, za3h.s[w12, 0]\n"
+      "ld1rw {z4.s}, p0/z, [x3]\n ld1rw {z5.s}, p0/z, [x5]\n"
+      "scvtf z0.s, p0/m, z0.s\n scvtf z1.s, p0/m, z1.s\n scvtf z2.s, p0/m, z2.s\n scvtf z3.s, p0/m, z3.s\n"
+      "fmul z6.s, z4.s, z24.s\n fmul z7.s, z4.s, z26.s\n fmul z27.s, z5.s, z24.s\n fmul z28.s, z5.s, z26.s\n"
+      "ld1w {z29.s}, p0/z, [x10]\n ld1w {z30.s}, p0/z, [x10, #1, mul vl]\n"
+      "fmla z29.s, p0/m, z0.s, z6.s\n fmla z30.s, p0/m, z1.s, z7.s\n"
+      "st1w {z29.s}, p0, [x10]\n st1w {z30.s}, p0, [x10, #1, mul vl]\n"
+      "ld1w {z29.s}, p0/z, [x17]\n ld1w {z30.s}, p0/z, [x17, #1, mul vl]\n"
+      "fmla z29.s, p0/m, z2.s, z27.s\n fmla z30.s, p0/m, z3.s, z28.s\n"
+      "st1w {z29.s}, p0, [x17]\n st1w {z30.s}, p0, [x17, #1, mul vl]\n"
+      "add x10, x10, x11\n add x17, x17, x11\n"
+      "add x3, x3, x4\n add x5, x5, x4\n"
+      "add w12, w12, #1\n"
+      "cmp w12, #16\n"
+      "b.ne 14b\n"
+      // the weight pointers ran over this group's 4 chunks; so did the activations'
+      "ldr x3, [%[j], #0]\n"
+      "lsl x4, x1, #2\n"
+      "madd x3, x4, x13, x3\n"
+      "add x15, x15, #1\n"
+      "lsl x4, x15, #8\n"        // 256 bytes of a panel per group
+      "add x3, x3, x4\n"
+      "add x4, x3, x13\n"
+      "add x5, x4, x13\n"
+      "add x6, x5, x13\n"
+      "cmp x15, x14\n"
+      "b.ne 12b\n"
+      "add x2, x2, #1\n"
+      "ldr x3, [%[j], #80]\n"
+      "cmp x2, x3\n"
+      "b.ne 11b\n"
+      "add x1, x1, #1\n"
+      "ldr x3, [%[j], #72]\n"
+      "cmp x1, x3\n"
+      "b.ne 10b\n"
+      "smstop\n"
+      :
+      : [j] "r"(job)
+      : "memory", "cc", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16",
+        "x17", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16",
+        "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+}
+
+inline size_t QMat::sme_mm(const float* x, size_t xstride, size_t n, float* y, size_t ystride) const {
+  // whole blocks of 32 outputs and rows only; from 12 rows a last block is padded, fewer are left to mm
+  if (!int4 || group != 64 || panels() % 4 != 0 || rows != panels() * 8 || !sme_usable()) return 0;
+  const size_t done = n / 32 * 32 + (n % 32 >= 12 ? n % 32 : 0);
+  if (done == 0) return 0;
+  constexpr size_t kRows = 128;  // packed at a time: at most 128 x cols bytes of codes per thread
+  thread_local std::vector<int8_t> codes;
+  thread_local std::vector<float> steps, spill;
+  const size_t ng = cols / group;
+  for (size_t at = 0; at < done; at += kRows) {
+    const size_t m = std::min(kRows, done - at), blocks = (m + 31) / 32;
+    codes.resize(blocks * 32 * cols);
+    steps.resize(blocks * 32 * ng);
+    pack_act_rows(x + at * xstride, xstride, m, cols, group, codes.data(), steps.data());
+    const size_t full = m / 32 * 32;
+    for (int part = 0; part < 2; ++part) {  // the whole blocks in place, then a padded one through spill
+      const size_t first = part ? full : 0, count = part ? m - full : full;
+      if (count == 0) continue;
+      float* out = y + (at + first) * ystride;
+      size_t stride = ystride;
+      if (part) spill.assign(32 * rows, 0.f), out = spill.data(), stride = rows;
+      for (size_t r = 0; !part && r < count; ++r) std::memset(out + r * stride, 0, rows * sizeof(float));
+      const SmeJob job{w.data(), s.data(), codes.data() + first * cols, steps.data() + first * ng, out,
+                       panel_bytes(), ng, 16 * cols, stride * sizeof(float), panels() / 4, (count + 31) / 32};
+      smopa_int4(&job);
+      for (size_t r = 0; part && r < count; ++r) std::memcpy(y + (at + first + r) * ystride, out + r * stride, rows * sizeof(float));
+    }
+  }
+  return done;
+}
+// ------------------------------------------------------------------- int8 weights, 16-bit activations (Wide8) on SME
+// The same layout of the weights; the activations' hi and lo codes go to two tiles each for 16 rows x 32 outputs, which
+// are made one float sum per output (lo + 255 hi, as in wide_groups) after all columns.
+
+// split16 for a block of 16 rows (zero rows from n on), each code set in SMOPA's order; step[r] = row r's step
+inline void pack_act_rows16(const float* x, size_t stride, size_t n, size_t cols, int8_t* hi, int8_t* lo, float* step) {
+  const float32x4_t i255 = vdupq_n_f32(1.f / 255.f), lim = vdupq_n_f32(127.f), neg = vdupq_n_f32(-127.f);
+  for (size_t r = 0; r < (n + 15) / 16 * 16; ++r) {
+    const size_t at = r / 16 * 16 * cols + r % 16 * 4;
+    const float* row = r < n ? x + r * stride : nullptr;
+    const float max = row ? absmax_of(row, cols) : 0.f, inv = max > 0 ? 32385.f / max : 0.f;
+    step[r] = max / 32385.f;
+    for (size_t c = 0; c < cols; c += 8) {
+      int32x4_t h[2] = {vdupq_n_s32(0), vdupq_n_s32(0)}, l[2] = {vdupq_n_s32(0), vdupq_n_s32(0)};
+      for (int i = 0; row && i < 2; ++i) {
+        const float32x4_t v = vmulq_n_f32(vld1q_f32(row + c + 4 * i), inv);
+        const float32x4_t top = vrndaq_f32(vmulq_f32(v, i255));
+        h[i] = vcvtq_s32_f32(top);
+        l[i] = vcvtaq_s32_f32(vmaxq_f32(neg, vminq_f32(lim, vfmsq_n_f32(v, top, 255.f))));
+      }
+      const uint32x2_t a = vreinterpret_u32_s8(vmovn_s16(vcombine_s16(vmovn_s32(h[0]), vmovn_s32(h[1]))));
+      const uint32x2_t b = vreinterpret_u32_s8(vmovn_s16(vcombine_s16(vmovn_s32(l[0]), vmovn_s32(l[1]))));
+      vst1_lane_u32(reinterpret_cast<uint32_t*>(hi + at + c * 16), a, 0);
+      vst1_lane_u32(reinterpret_cast<uint32_t*>(hi + at + c * 16 + 64), a, 1);
+      vst1_lane_u32(reinterpret_cast<uint32_t*>(lo + at + c * 16), b, 0);
+      vst1_lane_u32(reinterpret_cast<uint32_t*>(lo + at + c * 16 + 64), b, 1);
+    }
+  }
+}
+
+struct SmeWideJob {
+  const int8_t* w;      // Wide8::w: groups of 8 outputs
+  const float* scales;  // Wide8::scale
+  const int8_t* hi;     // pack_act_rows16
+  const int8_t* lo;
+  const float* step;    // of the rows
+  float* y;
+  uint64_t panel_bytes, chunks, act_bytes, ystride, output_blocks, row_blocks;  // cols / 8; 16 rows' codes; bytes
+};
+
+// y = W x for row_blocks blocks of 16 rows x output_blocks blocks of 32 outputs.
+__attribute__((noinline)) inline void smopa_wide(const SmeWideJob* job) {
+  __asm__ volatile(
+      ".arch_extension sme\n"
+      "smstart\n"
+      "ptrue p0.b\n"
+      "mov w4, #0x437f0000\n"  // 255.f
+      "dup z30.s, w4\n"
+      "ldr x13, [%[j], #48]\n"  // panel_bytes
+      "mov x1, #0\n"            // output block
+      "20:\n"
+      "mov x2, #0\n"            // row block
+      "21:\n"
+      "ldr x3, [%[j], #0]\n"
+      "lsl x4, x1, #2\n"
+      "madd x3, x4, x13, x3\n"
+      "add x4, x3, x13\n"
+      "add x5, x4, x13\n"
+      "add x6, x5, x13\n"
+      "ldr x9, [%[j], #64]\n"   // act_bytes
+      "mul x9, x9, x2\n"
+      "ldr x7, [%[j], #16]\n"
+      "add x7, x7, x9\n"        // hi
+      "ldr x8, [%[j], #24]\n"
+      "add x8, x8, x9\n"        // lo
+      "zero {za}\n"
+      "ldr x10, [%[j], #56]\n"  // chunks of 8 columns
+      "22:\n"
+      "ld1b {z0.b}, p0/z, [x3]\n ld1b {z1.b}, p0/z, [x4]\n ld1b {z2.b}, p0/z, [x5]\n ld1b {z3.b}, p0/z, [x6]\n"
+      "add x3, x3, #64\n add x4, x4, #64\n add x5, x5, #64\n add x6, x6, #64\n"
+      "uzp1 z8.s, z0.s, z1.s\n uzp2 z9.s, z0.s, z1.s\n uzp1 z10.s, z2.s, z3.s\n uzp2 z11.s, z2.s, z3.s\n"
+      "ld1b {z16.b}, p0/z, [x7]\n ld1b {z17.b}, p0/z, [x7, #1, mul vl]\n"
+      "ld1b {z18.b}, p0/z, [x8]\n ld1b {z19.b}, p0/z, [x8, #1, mul vl]\n"
+      "add x7, x7, #128\n add x8, x8, #128\n"
+      "smopa za0.s, p0/m, p0/m, z16.b, z8.b\n smopa za1.s, p0/m, p0/m, z16.b, z10.b\n"
+      "smopa za2.s, p0/m, p0/m, z18.b, z8.b\n smopa za3.s, p0/m, p0/m, z18.b, z10.b\n"
+      "smopa za0.s, p0/m, p0/m, z17.b, z9.b\n smopa za1.s, p0/m, p0/m, z17.b, z11.b\n"
+      "smopa za2.s, p0/m, p0/m, z19.b, z9.b\n smopa za3.s, p0/m, p0/m, z19.b, z11.b\n"
+      "subs x10, x10, #1\n"
+      "b.ne 22b\n"
+      "ldr x9, [%[j], #8]\n"    // scales of the 32 outputs
+      "add x9, x9, x1, lsl #7\n"
+      "ld1w {z24.s}, p0/z, [x9]\n ld1w {z25.s}, p0/z, [x9, #1, mul vl]\n"
+      "ldr x10, [%[j], #40]\n"  // y
+      "ldr x11, [%[j], #72]\n"  // ystride
+      "lsl x16, x2, #4\n"
+      "madd x10, x16, x11, x10\n"
+      "add x10, x10, x1, lsl #7\n"
+      "ldr x3, [%[j], #32]\n"   // steps
+      "add x3, x3, x16, lsl #2\n"
+      "mov w12, #0\n"
+      "23:\n"
+      "mov z0.s, p0/m, za0h.s[w12, 0]\n mov z1.s, p0/m, za1h.s[w12, 0]\n"
+      "mov z2.s, p0/m, za2h.s[w12, 0]\n mov z3.s, p0/m, za3h.s[w12, 0]\n"
+      "scvtf z0.s, p0/m, z0.s\n scvtf z1.s, p0/m, z1.s\n scvtf z2.s, p0/m, z2.s\n scvtf z3.s, p0/m, z3.s\n"
+      "fmla z2.s, p0/m, z0.s, z30.s\n fmla z3.s, p0/m, z1.s, z30.s\n"  // lo + 255 hi
+      "fmul z2.s, z2.s, z24.s\n fmul z3.s, z3.s, z25.s\n"
+      "ld1rw {z4.s}, p0/z, [x3]\n"
+      "fmul z2.s, z2.s, z4.s\n fmul z3.s, z3.s, z4.s\n"
+      "st1w {z2.s}, p0, [x10]\n st1w {z3.s}, p0, [x10, #1, mul vl]\n"
+      "add x10, x10, x11\n add x3, x3, #4\n"
+      "add w12, w12, #1\n"
+      "cmp w12, #16\n"
+      "b.ne 23b\n"
+      "add x2, x2, #1\n"
+      "ldr x3, [%[j], #88]\n"
+      "cmp x2, x3\n"
+      "b.ne 21b\n"
+      "add x1, x1, #1\n"
+      "ldr x3, [%[j], #80]\n"
+      "cmp x1, x3\n"
+      "b.ne 20b\n"
+      "smstop\n"
+      :
+      : [j] "r"(job)
+      : "memory", "cc", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x16",
+        "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16",
+        "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+}
+
+inline size_t Wide8::sme_mm(const float* x, size_t xstride, size_t n, float* y, size_t ystride) const {
+  // whole blocks of 32 outputs only; from 6 rows a last block of 16 is padded, fewer are left to mm
+  const size_t panels = scale.size() / 8;
+  if (panels % 4 != 0 || rows != panels * 8 || cols % 8 != 0 || !sme_usable()) return 0;
+  const size_t done = n / 16 * 16 + (n % 16 >= 6 ? n % 16 : 0);
+  if (done == 0) return 0;
+  constexpr size_t kRows = 64;  // packed at a time: at most 128 x cols bytes of codes per thread
+  thread_local std::vector<int8_t> hi, lo;
+  thread_local std::vector<float> steps, spill;
+  for (size_t at = 0; at < done; at += kRows) {
+    const size_t m = std::min(kRows, done - at), padded = (m + 15) / 16 * 16;
+    hi.resize(padded * cols);
+    lo.resize(padded * cols);
+    steps.resize(padded);
+    pack_act_rows16(x + at * xstride, xstride, m, cols, hi.data(), lo.data(), steps.data());
+    const size_t full = m / 16 * 16;
+    for (int part = 0; part < 2; ++part) {  // the whole blocks in place, then a padded one through spill
+      const size_t first = part ? full : 0, count = part ? m - full : full;
+      if (count == 0) continue;
+      float* out = y + (at + first) * ystride;
+      size_t stride = ystride;
+      if (part) spill.resize(16 * rows), out = spill.data(), stride = rows;
+      const SmeWideJob job{w.data(), scale.data(), hi.data() + first * cols, lo.data() + first * cols, steps.data() + first, out,
+                           cols * 8, cols / 8, 16 * cols, stride * sizeof(float), panels / 4, (count + 15) / 16};
+      smopa_wide(&job);
+      for (size_t r = 0; part && r < count; ++r) std::memcpy(y + (at + first + r) * ystride, out + r * stride, rows * sizeof(float));
+    }
+  }
+  return done;
+}
+#endif
 #elif defined(TA_X86)
 #if defined(__GNUC__) || defined(__clang__)
 #define TA_VNNI __attribute__((target("avx512f,avx512bw,avx512vnni")))

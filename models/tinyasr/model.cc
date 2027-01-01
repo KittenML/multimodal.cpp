@@ -411,7 +411,15 @@ void qmat_op(ggml_tensor* dst, int ith, int nth, void* weights) {
   thread_local std::vector<float> padded;  // rows of x with the zero columns of a padded matrix
   const size_t width = static_cast<size_t>(x->ne[0]);
   if (width < w.cols) padded.assign(8 * w.cols, 0.f);
-  for (int64_t r = n * ith / nth; r < end; r += 8) {
+  int64_t r = n * ith / nth;
+#ifdef TA_SME
+  if (width == w.cols && r < end) {  // many rows at once on SME; what it leaves goes below
+    const size_t done = w.sme_mm(row(x, r), x->nb[1] / sizeof(float), static_cast<size_t>(end - r), row(dst, r), dst->nb[1] / sizeof(float));
+    for (size_t j = 0; dst->src[1] && j < done; ++j) add_bias(row(dst, r + static_cast<int64_t>(j)), static_cast<const float*>(dst->src[1]->data), w.rows);
+    r += static_cast<int64_t>(done);
+  }
+#endif
+  for (; r < end; r += 8) {
     const int m = static_cast<int>(std::min<int64_t>(8, end - r));
     const float* in[8];
     float* out[8];
@@ -433,7 +441,15 @@ void wide_op(ggml_tensor* dst, int ith, int nth, void* weights) {
   const Wide8& w = *static_cast<const Wide8*>(weights);
   const ggml_tensor* x = dst->src[0];
   const int64_t n = ggml_nrows(dst), end = n * (ith + 1) / nth;
-  for (int64_t r = n * ith / nth; r < end; r += 4) {
+  int64_t r = n * ith / nth;
+#ifdef TA_SME
+  if (r < end) {  // many rows at once on SME; what it leaves goes below
+    const size_t done = w.sme_mm(row(x, r), x->nb[1] / sizeof(float), static_cast<size_t>(end - r), row(dst, r), dst->nb[1] / sizeof(float));
+    for (size_t j = 0; dst->src[1] && j < done; ++j) add_bias(row(dst, r + static_cast<int64_t>(j)), static_cast<const float*>(dst->src[1]->data), w.rows);
+    r += static_cast<int64_t>(done);
+  }
+#endif
+  for (; r < end; r += 4) {
     const int m = static_cast<int>(std::min<int64_t>(4, end - r));
     const float* in[4];
     float* out[4];
