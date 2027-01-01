@@ -944,7 +944,17 @@ struct Graph {
       y = ggml_reshape_2d(c, ggml_cont(c, ggml_permute(c, y, 1, 2, 0, 3)), kChannels, kBands * t);
     }
     y = ggml_add(c, y, weight("embed.dw.b"));
-    y = linear(swoosh(linear(y, "embed.pw1"), act), "embed.pw2");
+    y = linear(y, "embed.pw1");
+#if defined(__APPLE__) && TARGET_OS_OSX
+    if (cpu) {
+      // The first pointwise result has no other reader, so the activation can reuse its storage.
+      y = ggml_map_custom1_inplace(c, y, swoosh_op, GGML_N_TASKS_MAX, const_cast<Swoosh*>(&act));
+    } else
+#endif
+    {
+      y = swoosh(y, act);
+    }
+    y = linear(y, "embed.pw2");
     ggml_tensor* res = frames(ggml_reshape_2d(c, rows, kRow, n), 3, t);
     y = ggml_add(c, ggml_reshape_2d(c, y, kRow, t), res);
     return linear(y, "embed.out");
