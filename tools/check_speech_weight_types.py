@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FILE_TYPES = {"f32": 0, "f16": 1, "q8_0": 7, "q4_k": 14, "bf16": 32}  # general.file_type of each precision
 FAMILIES = {  # architecture, speech.layout, speech.language_use, other keys
     "parakeet": ("fastconformer", 4, "checked", {"fastconformer.decoder.kind": "tdt"}),
+    "parakeet-ultra": ("fastconformer", 4, "checked", {"fastconformer.decoder.kind": "tdt"}),
     "qwen3-asr": ("qwen3-asr", 1, "steers", {}),
 }
 
