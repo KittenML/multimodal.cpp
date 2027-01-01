@@ -16,6 +16,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -524,6 +525,13 @@ class Plugin final : public vc::ModelPlugin {
     const int threads = count ? static_cast<int>(count->num) : 1;
     const int cores = static_cast<int>(std::max(1u, vc::platform::usable_cpus()));  // a CPU set or quota counts
     const int batch = parallel ? static_cast<int>(parallel->num) : wanted ? 4 : std::max(1, cores / threads);
+
+#ifndef _WIN32
+    // On ROCm each update of a recorded HIP graph keeps host memory (#1310), and ggml records TinyASR's graphs again for
+    // nearly every recording: about 0.9 MiB each time. They bring it no speed, so they are off. ggml reads this at its
+    // first computation.
+    if (ctx.device_kind == MM_DEVICE_HIP) setenv("GGML_CUDA_DISABLE_GRAPHS", "1", 0);
+#endif
 
     mm_cohere_asr::load_backends();  // packaged builds ship each ggml backend as a module
     ggml_backend_dev_t device = nullptr;
