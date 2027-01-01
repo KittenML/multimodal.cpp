@@ -1,7 +1,7 @@
 // "Design a voice", for the models that make a voice from a description, and "Keep this voice", which saves the sound and
 // the words of a result as a voice to copy.
 import {t} from "./i18n.js";
-import {$, S, api, decode, drawBox, drawEmpty, drawSettings, esc, inCloud, note, onDevice, ready, soundOf, speak, value, wavHeader, where} from "./app.js";
+import {$, S, api, decode, drawBox, drawEmpty, drawSettings, esc, icon, inCloud, note, onDevice, ready, soundOf, speak, value, wavHeader, where} from "./app.js";
 import {pickModel} from "./pictures.js";
 import {addVoice, findVoices} from "./voices.js";
 
@@ -56,7 +56,7 @@ function build(m) {
   return `<div class="ph"><h2 id="design-title">${t("Design a voice")}</h2><button type="button" class="chip" data-design-close>${t("Close")}</button></div>
     ${all.length > 1 ? chips(all, "data-design-model", x => nonCommercial(x.license) ? t("{0}, non-commercial", x.name) : x.name, x => x.id) : ""}
     ${licence ? `<p${nonCommercial(licence) ? ' class="warn"' : ""}>${esc(nonCommercial(licence) ? t("Non-commercial use only: {0}", licence) : t("Licence: {0}", licence))}</p>` : ""}
-    <label>${t(traitsOnly(m) ? "Traits of the voice" : "Describe the voice")}<textarea id="design-text" data-param="instructions" rows="2" dir="${traitsOnly(m) ? "ltr" : "auto"}"></textarea></label>
+    <div class="dictated"><label>${t(traitsOnly(m) ? "Traits of the voice" : "Describe the voice")}<textarea id="design-text" data-param="instructions" rows="2" dir="${traitsOnly(m) ? "ltr" : "auto"}"></textarea></label>${traitsOnly(m) ? "" : `<button type="button" class="mic-type" data-dictate="design-text" aria-label="${t("Dictate")}" title="${t("Dictate")}" aria-pressed="false">${icon("record")}</button>`}</div>
     ${traitsOnly(m) ? `<p>${t("This model understands only the traits below.")}</p>` + TRAITS.map(([group, list]) =>
       `<fieldset><legend>${t(group)}</legend>${chips(list, "data-design-trait", x => SHOWN[x] ? t(SHOWN[x]) : x)}</fieldset>`).join("") : ""}
     <fieldset><legend>${t("Examples")}</legend>${chips(STARTERS, "data-design-starter", x => t(x[0]), x => STARTERS.indexOf(x))}</fieldset>

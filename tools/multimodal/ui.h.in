@@ -31,6 +31,8 @@ inline constexpr unsigned char mm_ui_microphone[] = {
 @MM_UI_MICROPHONE@};
 inline constexpr unsigned char mm_ui_textfile[] = {
 @MM_UI_TEXTFILE@};
+inline constexpr unsigned char mm_ui_dictate[] = {
+@MM_UI_DICTATE@};
 inline constexpr unsigned char mm_ui_mic[] = {
 @MM_UI_MIC@};
 inline constexpr unsigned char mm_ui_font[] = {

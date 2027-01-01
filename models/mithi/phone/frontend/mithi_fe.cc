@@ -11,6 +11,7 @@
 
 #include "maya_norm.h"
 #include "misaki_en.h"
+#include "pack_clauses.h"
 #include "nlohmann/json.hpp"
 #include "sentencepiece_processor.h"
 
@@ -496,15 +497,8 @@ bool MithiFrontEnd::split_text(const U32& text0, const std::string& lang, int li
   for (auto& s : parts) {
     if (!phonemes(s, lang, &n, &p, err)) return false;
     if (static_cast<int>(p.size()) <= limit) { out->push_back(s); continue; }
-    U32 cur;
-    for (auto& piece : split_after(s, U",;:")) {
-      if (!cur.empty()) {
-        if (!phonemes(cur + U" " + piece, lang, &n, &p, err)) return false;
-        if (static_cast<int>(p.size()) > limit) { out->push_back(cur); cur = piece; continue; }
-      }
-      cur = strip(cur + U" " + piece);
-    }
-    if (!cur.empty()) out->push_back(cur);
+    const auto size = [&](const U32& t) { return phonemes(t, lang, &n, &p, err) ? static_cast<int>(p.size()) : -1; };
+    if (!pack_clauses(split_after(s, U",;:"), limit, size, out)) return false;
   }
   return true;
 }

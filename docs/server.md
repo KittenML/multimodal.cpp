@@ -494,6 +494,7 @@ See the model guides for the settings of each model and their limits.
 
 - `seed:-1` picks a random seed.
 - The `effective` object of the response lists the settings that were used, with the seed.
+- Image replies and completed events report the runner's device in `device`.
 - With `n`, each image gets the next seed. `data` lists every image as `b64_json` with its `seed`, and `image_b64` is the first.
 - To make one of them again, send its `seed` without `n`.
 - A field that the route does not use gets a 400 that names it and lists the accepted ones.

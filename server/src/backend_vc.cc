@@ -942,12 +942,12 @@ class VcBackend final : public Backend {
     if (id && cancelled) mm_cancel(engine_->e, id, *cancelled);  // or it came between two pieces
   }
 
-  // Moves every start and end inside `value` to its place in the whole recording.
+  // Moves event and word timestamps inside `value` to their place in the whole recording.
   static void shift_times(json& value, double seconds) {
     if (value.is_structured())
       for (auto& [key, item] : value.items()) {
         if (item.is_structured()) shift_times(item, seconds);
-        else if ((key == "start" || key == "end") && item.is_number())
+        else if ((key == "start" || key == "end" || key == "end_of_turn_at") && item.is_number())
           item = std::round((item.get<double>() + seconds) * 1000) / 1000;
       }
   }

@@ -634,6 +634,13 @@ std::string Host::sole_media_model(std::string_view task) const {
   return name;
 }
 
+std::string Host::media_device(const std::string& model) const {
+  const auto it = models_.find(model);
+  if (it == models_.end()) return {};
+  const auto info = it->second->backend->info();
+  return info.value("device", std::string{});
+}
+
 bool Host::takes_prompt(const std::string& model) const {
   const auto it = models_.find(model);
   return it == models_.end() || it->second->backend->takes_prompt();
