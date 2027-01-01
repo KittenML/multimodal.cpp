@@ -2,7 +2,7 @@
   "schema": "multimodal.model.v1",
   "id": "tinyasr",
   "aliases": [],
-  "name": "TinyASR (English, Russian, Ukrainian)",
+  "name": "TinyASR (73 languages)",
   "kind": "transcription",
   "runner": "tinyasr",
   "server_model": "tinyasr",
@@ -37,11 +37,112 @@
       "values": [
         "en",
         "ru",
-        "uk"
+        "uk",
+        "af",
+        "am",
+        "ar",
+        "ar-DZ",
+        "ar-EG",
+        "ar-Gulf",
+        "ar-IQ",
+        "ar-Levantine",
+        "ar-LY",
+        "ar-MA",
+        "ar-MR",
+        "ar-SD",
+        "ar-TN",
+        "ar-YE",
+        "as",
+        "az",
+        "ba",
+        "be",
+        "bg",
+        "bn",
+        "bs",
+        "cs",
+        "da",
+        "de",
+        "el",
+        "es",
+        "et",
+        "fa",
+        "fi",
+        "fr",
+        "gu",
+        "he",
+        "hi",
+        "hi-Deva",
+        "hr",
+        "hu",
+        "hy",
+        "id",
+        "is",
+        "it",
+        "ja",
+        "ja-Hira",
+        "ja-Kana",
+        "ka",
+        "kk",
+        "km",
+        "kn",
+        "ko",
+        "ku",
+        "ku-Sorani",
+        "ky",
+        "lo",
+        "lt",
+        "lv",
+        "mk",
+        "ml",
+        "mn",
+        "mr",
+        "mr-Deva",
+        "ms",
+        "my",
+        "nb",
+        "nl",
+        "nn",
+        "no",
+        "or",
+        "pa",
+        "pl",
+        "pt",
+        "ro",
+        "si",
+        "sk",
+        "sl",
+        "sq",
+        "sr",
+        "sr-Latn",
+        "sv",
+        "ta",
+        "te",
+        "tg",
+        "th",
+        "tk",
+        "tr",
+        "tt",
+        "ur",
+        "uz",
+        "uz-Cyrl",
+        "uz-Latin-Russian",
+        "vi",
+        "yue",
+        "zh",
+        "zh-Hant"
       ],
       "default": "en",
       "flag": "--language",
       "server": "language"
+    },
+    "pack": {
+      "type": "enum",
+      "values": [
+        "auto",
+        "en-fa"
+      ],
+      "default": "auto",
+      "server": "control.pack"
     },
     "timestamps": {
       "type": "enum",
@@ -172,6 +273,243 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "int4"
+      },
+      "extra_files": {
+        "TinyASR-GGUF/tinyasr-am-int4.gguf": {
+          "language": [
+            "am"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ar-int4.gguf": {
+          "language": [
+            "ar",
+            "ar-EG",
+            "ar-Levantine",
+            "ar-Gulf",
+            "ar-IQ",
+            "ar-MA",
+            "ar-DZ",
+            "ar-TN",
+            "ar-LY",
+            "ar-SD",
+            "ar-YE",
+            "ar-MR"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-be-int4.gguf": {
+          "language": [
+            "be"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bg-sr-hr-bs-sl-mk-int4.gguf": {
+          "language": [
+            "bg",
+            "sr",
+            "sr-Latn",
+            "hr",
+            "bs",
+            "sl",
+            "mk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bn-int4.gguf": {
+          "language": [
+            "bn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-el-int4.gguf": {
+          "language": [
+            "el"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-es-it-pt-int4.gguf": {
+          "language": [
+            "es",
+            "it",
+            "pt"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-fa-int4.gguf": {
+          "pack": "en-fa"
+        },
+        "TinyASR-GGUF/tinyasr-en-km-int4.gguf": {
+          "language": [
+            "km"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fa-int4.gguf": {
+          "language": [
+            "fa"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fr-de-int4.gguf": {
+          "language": [
+            "fr",
+            "de"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-gu-bn-pa-si-or-as-int4.gguf": {
+          "language": [
+            "gu",
+            "pa",
+            "si",
+            "or",
+            "as"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-he-int4.gguf": {
+          "language": [
+            "he"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hu-fi-et-int4.gguf": {
+          "language": [
+            "hu",
+            "fi",
+            "et"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-id-ms-int4.gguf": {
+          "language": [
+            "id",
+            "ms"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ja-int4.gguf": {
+          "language": [
+            "ja",
+            "ja-Hira",
+            "ja-Kana"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ka-hy-int4.gguf": {
+          "language": [
+            "ka",
+            "hy"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-kk-ky-int4.gguf": {
+          "language": [
+            "kk",
+            "ky"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ko-int4.gguf": {
+          "language": [
+            "ko"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ku-int4.gguf": {
+          "language": [
+            "ku",
+            "ku-Sorani",
+            "ku-Kurmanji"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-lt-lv-int4.gguf": {
+          "language": [
+            "lt",
+            "lv"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-mn-int4.gguf": {
+          "language": [
+            "mn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-my-int4.gguf": {
+          "language": [
+            "my"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-nl-sv-no-da-is-af-int4.gguf": {
+          "language": [
+            "nl",
+            "sv",
+            "nb",
+            "nn",
+            "da",
+            "is",
+            "af",
+            "no",
+            "no-Bokmål",
+            "no-Nynorsk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-pl-cs-sk-int4.gguf": {
+          "language": [
+            "pl",
+            "cs",
+            "sk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ro-sq-int4.gguf": {
+          "language": [
+            "ro",
+            "sq"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ta-te-kn-ml-int4.gguf": {
+          "language": [
+            "ta",
+            "te",
+            "kn",
+            "ml"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tg-int4.gguf": {
+          "language": [
+            "tg"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-th-lo-int4.gguf": {
+          "language": [
+            "th",
+            "lo"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tk-int4.gguf": {
+          "language": [
+            "tk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tr-az-int4.gguf": {
+          "language": [
+            "tr",
+            "az"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tt-ba-int4.gguf": {
+          "language": [
+            "tt",
+            "ba"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-uz-int4.gguf": {
+          "language": [
+            "uz",
+            "uz-Cyrl",
+            "uz-Latin-Russian",
+            "uz-Latn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-vi-int4.gguf": {
+          "language": [
+            "vi"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-yue-int4.gguf": {
+          "language": [
+            "yue"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-zh-int4.gguf": {
+          "language": [
+            "zh",
+            "zh-Hant",
+            "zh-Hans"
+          ]
+        }
       }
     },
     "f32": {
@@ -230,6 +568,252 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "none"
+      },
+      "extra_files": {
+        "TinyASR-GGUF/tinyasr-am-f32.gguf": {
+          "language": [
+            "am"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ar-f32.gguf": {
+          "language": [
+            "ar",
+            "ar-EG",
+            "ar-Levantine",
+            "ar-Gulf",
+            "ar-IQ",
+            "ar-MA",
+            "ar-DZ",
+            "ar-TN",
+            "ar-LY",
+            "ar-SD",
+            "ar-YE",
+            "ar-MR"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-be-f32.gguf": {
+          "language": [
+            "be"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bg-sr-hr-bs-sl-mk-f32.gguf": {
+          "language": [
+            "bg",
+            "sr",
+            "sr-Latn",
+            "hr",
+            "bs",
+            "sl",
+            "mk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bn-f32.gguf": {
+          "language": [
+            "bn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-el-f32.gguf": {
+          "language": [
+            "el"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-es-it-pt-f32.gguf": {
+          "language": [
+            "es",
+            "it",
+            "pt"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-fa-f32.gguf": {
+          "pack": "en-fa"
+        },
+        "TinyASR-GGUF/tinyasr-en-km-f32.gguf": {
+          "language": [
+            "km"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fa-f32.gguf": {
+          "language": [
+            "fa"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fr-de-f32.gguf": {
+          "language": [
+            "fr",
+            "de"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-gu-bn-pa-si-or-as-f32.gguf": {
+          "language": [
+            "gu",
+            "pa",
+            "si",
+            "or",
+            "as"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-he-f32.gguf": {
+          "language": [
+            "he"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hi-mr-ur-f32.gguf": {
+          "language": [
+            "hi",
+            "hi-Deva",
+            "mr",
+            "mr-Deva",
+            "ur"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hu-fi-et-f32.gguf": {
+          "language": [
+            "hu",
+            "fi",
+            "et"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-id-ms-f32.gguf": {
+          "language": [
+            "id",
+            "ms"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ja-f32.gguf": {
+          "language": [
+            "ja",
+            "ja-Hira",
+            "ja-Kana"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ka-hy-f32.gguf": {
+          "language": [
+            "ka",
+            "hy"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-kk-ky-f32.gguf": {
+          "language": [
+            "kk",
+            "ky"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ko-f32.gguf": {
+          "language": [
+            "ko"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ku-f32.gguf": {
+          "language": [
+            "ku",
+            "ku-Sorani",
+            "ku-Kurmanji"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-lt-lv-f32.gguf": {
+          "language": [
+            "lt",
+            "lv"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-mn-f32.gguf": {
+          "language": [
+            "mn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-my-f32.gguf": {
+          "language": [
+            "my"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-nl-sv-no-da-is-af-f32.gguf": {
+          "language": [
+            "nl",
+            "sv",
+            "nb",
+            "nn",
+            "da",
+            "is",
+            "af",
+            "no",
+            "no-Bokmål",
+            "no-Nynorsk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-pl-cs-sk-f32.gguf": {
+          "language": [
+            "pl",
+            "cs",
+            "sk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ro-sq-f32.gguf": {
+          "language": [
+            "ro",
+            "sq"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ta-te-kn-ml-f32.gguf": {
+          "language": [
+            "ta",
+            "te",
+            "kn",
+            "ml"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tg-f32.gguf": {
+          "language": [
+            "tg"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-th-lo-f32.gguf": {
+          "language": [
+            "th",
+            "lo"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tk-f32.gguf": {
+          "language": [
+            "tk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tr-az-f32.gguf": {
+          "language": [
+            "tr",
+            "az"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tt-ba-f32.gguf": {
+          "language": [
+            "tt",
+            "ba"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-uz-f32.gguf": {
+          "language": [
+            "uz",
+            "uz-Cyrl",
+            "uz-Latin-Russian",
+            "uz-Latn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-vi-f32.gguf": {
+          "language": [
+            "vi"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-yue-f32.gguf": {
+          "language": [
+            "yue"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-zh-f32.gguf": {
+          "language": [
+            "zh",
+            "zh-Hant",
+            "zh-Hans"
+          ]
+        }
       }
     },
     "f16": {
@@ -288,6 +872,252 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp16",
         "quant": "none"
+      },
+      "extra_files": {
+        "TinyASR-GGUF/tinyasr-am-f16.gguf": {
+          "language": [
+            "am"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ar-f16.gguf": {
+          "language": [
+            "ar",
+            "ar-EG",
+            "ar-Levantine",
+            "ar-Gulf",
+            "ar-IQ",
+            "ar-MA",
+            "ar-DZ",
+            "ar-TN",
+            "ar-LY",
+            "ar-SD",
+            "ar-YE",
+            "ar-MR"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-be-f16.gguf": {
+          "language": [
+            "be"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bg-sr-hr-bs-sl-mk-f16.gguf": {
+          "language": [
+            "bg",
+            "sr",
+            "sr-Latn",
+            "hr",
+            "bs",
+            "sl",
+            "mk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bn-f16.gguf": {
+          "language": [
+            "bn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-el-f16.gguf": {
+          "language": [
+            "el"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-es-it-pt-f16.gguf": {
+          "language": [
+            "es",
+            "it",
+            "pt"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-fa-f16.gguf": {
+          "pack": "en-fa"
+        },
+        "TinyASR-GGUF/tinyasr-en-km-f16.gguf": {
+          "language": [
+            "km"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fa-f16.gguf": {
+          "language": [
+            "fa"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fr-de-f16.gguf": {
+          "language": [
+            "fr",
+            "de"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-gu-bn-pa-si-or-as-f16.gguf": {
+          "language": [
+            "gu",
+            "pa",
+            "si",
+            "or",
+            "as"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-he-f16.gguf": {
+          "language": [
+            "he"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hi-mr-ur-f16.gguf": {
+          "language": [
+            "hi",
+            "hi-Deva",
+            "mr",
+            "mr-Deva",
+            "ur"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hu-fi-et-f16.gguf": {
+          "language": [
+            "hu",
+            "fi",
+            "et"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-id-ms-f16.gguf": {
+          "language": [
+            "id",
+            "ms"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ja-f16.gguf": {
+          "language": [
+            "ja",
+            "ja-Hira",
+            "ja-Kana"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ka-hy-f16.gguf": {
+          "language": [
+            "ka",
+            "hy"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-kk-ky-f16.gguf": {
+          "language": [
+            "kk",
+            "ky"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ko-f16.gguf": {
+          "language": [
+            "ko"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ku-f16.gguf": {
+          "language": [
+            "ku",
+            "ku-Sorani",
+            "ku-Kurmanji"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-lt-lv-f16.gguf": {
+          "language": [
+            "lt",
+            "lv"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-mn-f16.gguf": {
+          "language": [
+            "mn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-my-f16.gguf": {
+          "language": [
+            "my"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-nl-sv-no-da-is-af-f16.gguf": {
+          "language": [
+            "nl",
+            "sv",
+            "nb",
+            "nn",
+            "da",
+            "is",
+            "af",
+            "no",
+            "no-Bokmål",
+            "no-Nynorsk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-pl-cs-sk-f16.gguf": {
+          "language": [
+            "pl",
+            "cs",
+            "sk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ro-sq-f16.gguf": {
+          "language": [
+            "ro",
+            "sq"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ta-te-kn-ml-f16.gguf": {
+          "language": [
+            "ta",
+            "te",
+            "kn",
+            "ml"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tg-f16.gguf": {
+          "language": [
+            "tg"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-th-lo-f16.gguf": {
+          "language": [
+            "th",
+            "lo"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tk-f16.gguf": {
+          "language": [
+            "tk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tr-az-f16.gguf": {
+          "language": [
+            "tr",
+            "az"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tt-ba-f16.gguf": {
+          "language": [
+            "tt",
+            "ba"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-uz-f16.gguf": {
+          "language": [
+            "uz",
+            "uz-Cyrl",
+            "uz-Latin-Russian",
+            "uz-Latn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-vi-f16.gguf": {
+          "language": [
+            "vi"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-yue-f16.gguf": {
+          "language": [
+            "yue"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-zh-f16.gguf": {
+          "language": [
+            "zh",
+            "zh-Hant",
+            "zh-Hans"
+          ]
+        }
       }
     },
     "bf16": {
@@ -346,6 +1176,252 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "bf16",
         "quant": "none"
+      },
+      "extra_files": {
+        "TinyASR-GGUF/tinyasr-am-bf16.gguf": {
+          "language": [
+            "am"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ar-bf16.gguf": {
+          "language": [
+            "ar",
+            "ar-EG",
+            "ar-Levantine",
+            "ar-Gulf",
+            "ar-IQ",
+            "ar-MA",
+            "ar-DZ",
+            "ar-TN",
+            "ar-LY",
+            "ar-SD",
+            "ar-YE",
+            "ar-MR"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-be-bf16.gguf": {
+          "language": [
+            "be"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bg-sr-hr-bs-sl-mk-bf16.gguf": {
+          "language": [
+            "bg",
+            "sr",
+            "sr-Latn",
+            "hr",
+            "bs",
+            "sl",
+            "mk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bn-bf16.gguf": {
+          "language": [
+            "bn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-el-bf16.gguf": {
+          "language": [
+            "el"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-es-it-pt-bf16.gguf": {
+          "language": [
+            "es",
+            "it",
+            "pt"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-fa-bf16.gguf": {
+          "pack": "en-fa"
+        },
+        "TinyASR-GGUF/tinyasr-en-km-bf16.gguf": {
+          "language": [
+            "km"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fa-bf16.gguf": {
+          "language": [
+            "fa"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fr-de-bf16.gguf": {
+          "language": [
+            "fr",
+            "de"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-gu-bn-pa-si-or-as-bf16.gguf": {
+          "language": [
+            "gu",
+            "pa",
+            "si",
+            "or",
+            "as"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-he-bf16.gguf": {
+          "language": [
+            "he"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hi-mr-ur-bf16.gguf": {
+          "language": [
+            "hi",
+            "hi-Deva",
+            "mr",
+            "mr-Deva",
+            "ur"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hu-fi-et-bf16.gguf": {
+          "language": [
+            "hu",
+            "fi",
+            "et"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-id-ms-bf16.gguf": {
+          "language": [
+            "id",
+            "ms"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ja-bf16.gguf": {
+          "language": [
+            "ja",
+            "ja-Hira",
+            "ja-Kana"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ka-hy-bf16.gguf": {
+          "language": [
+            "ka",
+            "hy"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-kk-ky-bf16.gguf": {
+          "language": [
+            "kk",
+            "ky"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ko-bf16.gguf": {
+          "language": [
+            "ko"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ku-bf16.gguf": {
+          "language": [
+            "ku",
+            "ku-Sorani",
+            "ku-Kurmanji"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-lt-lv-bf16.gguf": {
+          "language": [
+            "lt",
+            "lv"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-mn-bf16.gguf": {
+          "language": [
+            "mn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-my-bf16.gguf": {
+          "language": [
+            "my"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-nl-sv-no-da-is-af-bf16.gguf": {
+          "language": [
+            "nl",
+            "sv",
+            "nb",
+            "nn",
+            "da",
+            "is",
+            "af",
+            "no",
+            "no-Bokmål",
+            "no-Nynorsk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-pl-cs-sk-bf16.gguf": {
+          "language": [
+            "pl",
+            "cs",
+            "sk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ro-sq-bf16.gguf": {
+          "language": [
+            "ro",
+            "sq"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ta-te-kn-ml-bf16.gguf": {
+          "language": [
+            "ta",
+            "te",
+            "kn",
+            "ml"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tg-bf16.gguf": {
+          "language": [
+            "tg"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-th-lo-bf16.gguf": {
+          "language": [
+            "th",
+            "lo"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tk-bf16.gguf": {
+          "language": [
+            "tk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tr-az-bf16.gguf": {
+          "language": [
+            "tr",
+            "az"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tt-ba-bf16.gguf": {
+          "language": [
+            "tt",
+            "ba"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-uz-bf16.gguf": {
+          "language": [
+            "uz",
+            "uz-Cyrl",
+            "uz-Latin-Russian",
+            "uz-Latn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-vi-bf16.gguf": {
+          "language": [
+            "vi"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-yue-bf16.gguf": {
+          "language": [
+            "yue"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-zh-bf16.gguf": {
+          "language": [
+            "zh",
+            "zh-Hant",
+            "zh-Hans"
+          ]
+        }
       }
     },
     "q8_0": {
@@ -404,6 +1480,252 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "q8_0"
+      },
+      "extra_files": {
+        "TinyASR-GGUF/tinyasr-am-q8_0.gguf": {
+          "language": [
+            "am"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ar-q8_0.gguf": {
+          "language": [
+            "ar",
+            "ar-EG",
+            "ar-Levantine",
+            "ar-Gulf",
+            "ar-IQ",
+            "ar-MA",
+            "ar-DZ",
+            "ar-TN",
+            "ar-LY",
+            "ar-SD",
+            "ar-YE",
+            "ar-MR"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-be-q8_0.gguf": {
+          "language": [
+            "be"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bg-sr-hr-bs-sl-mk-q8_0.gguf": {
+          "language": [
+            "bg",
+            "sr",
+            "sr-Latn",
+            "hr",
+            "bs",
+            "sl",
+            "mk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bn-q8_0.gguf": {
+          "language": [
+            "bn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-el-q8_0.gguf": {
+          "language": [
+            "el"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-es-it-pt-q8_0.gguf": {
+          "language": [
+            "es",
+            "it",
+            "pt"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-fa-q8_0.gguf": {
+          "pack": "en-fa"
+        },
+        "TinyASR-GGUF/tinyasr-en-km-q8_0.gguf": {
+          "language": [
+            "km"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fa-q8_0.gguf": {
+          "language": [
+            "fa"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fr-de-q8_0.gguf": {
+          "language": [
+            "fr",
+            "de"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-gu-bn-pa-si-or-as-q8_0.gguf": {
+          "language": [
+            "gu",
+            "pa",
+            "si",
+            "or",
+            "as"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-he-q8_0.gguf": {
+          "language": [
+            "he"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hi-mr-ur-q8_0.gguf": {
+          "language": [
+            "hi",
+            "hi-Deva",
+            "mr",
+            "mr-Deva",
+            "ur"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hu-fi-et-q8_0.gguf": {
+          "language": [
+            "hu",
+            "fi",
+            "et"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-id-ms-q8_0.gguf": {
+          "language": [
+            "id",
+            "ms"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ja-q8_0.gguf": {
+          "language": [
+            "ja",
+            "ja-Hira",
+            "ja-Kana"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ka-hy-q8_0.gguf": {
+          "language": [
+            "ka",
+            "hy"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-kk-ky-q8_0.gguf": {
+          "language": [
+            "kk",
+            "ky"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ko-q8_0.gguf": {
+          "language": [
+            "ko"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ku-q8_0.gguf": {
+          "language": [
+            "ku",
+            "ku-Sorani",
+            "ku-Kurmanji"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-lt-lv-q8_0.gguf": {
+          "language": [
+            "lt",
+            "lv"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-mn-q8_0.gguf": {
+          "language": [
+            "mn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-my-q8_0.gguf": {
+          "language": [
+            "my"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-nl-sv-no-da-is-af-q8_0.gguf": {
+          "language": [
+            "nl",
+            "sv",
+            "nb",
+            "nn",
+            "da",
+            "is",
+            "af",
+            "no",
+            "no-Bokmål",
+            "no-Nynorsk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-pl-cs-sk-q8_0.gguf": {
+          "language": [
+            "pl",
+            "cs",
+            "sk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ro-sq-q8_0.gguf": {
+          "language": [
+            "ro",
+            "sq"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ta-te-kn-ml-q8_0.gguf": {
+          "language": [
+            "ta",
+            "te",
+            "kn",
+            "ml"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tg-q8_0.gguf": {
+          "language": [
+            "tg"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-th-lo-q8_0.gguf": {
+          "language": [
+            "th",
+            "lo"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tk-q8_0.gguf": {
+          "language": [
+            "tk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tr-az-q8_0.gguf": {
+          "language": [
+            "tr",
+            "az"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tt-ba-q8_0.gguf": {
+          "language": [
+            "tt",
+            "ba"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-uz-q8_0.gguf": {
+          "language": [
+            "uz",
+            "uz-Cyrl",
+            "uz-Latin-Russian",
+            "uz-Latn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-vi-q8_0.gguf": {
+          "language": [
+            "vi"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-yue-q8_0.gguf": {
+          "language": [
+            "yue"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-zh-q8_0.gguf": {
+          "language": [
+            "zh",
+            "zh-Hant",
+            "zh-Hans"
+          ]
+        }
       }
     },
     "q4_k": {
@@ -462,6 +1784,170 @@
         "revision": "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
         "dtype": "fp32",
         "quant": "q4_k"
+      },
+      "extra_files": {
+        "TinyASR-GGUF/tinyasr-am-q4_k.gguf": {
+          "language": [
+            "am"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ar-q4_k.gguf": {
+          "language": [
+            "ar",
+            "ar-EG",
+            "ar-Levantine",
+            "ar-Gulf",
+            "ar-IQ",
+            "ar-MA",
+            "ar-DZ",
+            "ar-TN",
+            "ar-LY",
+            "ar-SD",
+            "ar-YE",
+            "ar-MR"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-be-q4_k.gguf": {
+          "language": [
+            "be"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bg-sr-hr-bs-sl-mk-q4_k.gguf": {
+          "language": [
+            "bg",
+            "sr",
+            "sr-Latn",
+            "hr",
+            "bs",
+            "sl",
+            "mk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-bn-q4_k.gguf": {
+          "language": [
+            "bn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-es-it-pt-q4_k.gguf": {
+          "language": [
+            "es",
+            "it",
+            "pt"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-en-fa-q4_k.gguf": {
+          "pack": "en-fa"
+        },
+        "TinyASR-GGUF/tinyasr-en-km-q4_k.gguf": {
+          "language": [
+            "km"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fa-q4_k.gguf": {
+          "language": [
+            "fa"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-fr-de-q4_k.gguf": {
+          "language": [
+            "fr",
+            "de"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hi-mr-ur-q4_k.gguf": {
+          "language": [
+            "hi",
+            "hi-Deva",
+            "mr",
+            "mr-Deva",
+            "ur"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-hu-fi-et-q4_k.gguf": {
+          "language": [
+            "hu",
+            "fi",
+            "et"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-id-ms-q4_k.gguf": {
+          "language": [
+            "id",
+            "ms"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ko-q4_k.gguf": {
+          "language": [
+            "ko"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-ku-q4_k.gguf": {
+          "language": [
+            "ku",
+            "ku-Sorani",
+            "ku-Kurmanji"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-mn-q4_k.gguf": {
+          "language": [
+            "mn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-my-q4_k.gguf": {
+          "language": [
+            "my"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-pl-cs-sk-q4_k.gguf": {
+          "language": [
+            "pl",
+            "cs",
+            "sk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tg-q4_k.gguf": {
+          "language": [
+            "tg"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-th-lo-q4_k.gguf": {
+          "language": [
+            "th",
+            "lo"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tk-q4_k.gguf": {
+          "language": [
+            "tk"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tr-az-q4_k.gguf": {
+          "language": [
+            "tr",
+            "az"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-tt-ba-q4_k.gguf": {
+          "language": [
+            "tt",
+            "ba"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-uz-q4_k.gguf": {
+          "language": [
+            "uz",
+            "uz-Cyrl",
+            "uz-Latin-Russian",
+            "uz-Latn"
+          ]
+        },
+        "TinyASR-GGUF/tinyasr-zh-q4_k.gguf": {
+          "language": [
+            "zh",
+            "zh-Hant",
+            "zh-Hans"
+          ]
+        }
       }
     }
   },
