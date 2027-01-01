@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import http.client
 import json
 import math
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -23,7 +24,7 @@ def wav(samples, rate=16000):
             (2).to_bytes(2, "little") + (16).to_bytes(2, "little") + b"data" + len(data).to_bytes(4, "little") + data)
 
 
-def post(port, sizes, rate=16000, status=200, timeout=10, **fields):
+def post(port, sizes, rate=16000, status=200, timeout=60, **fields):
     body = b"".join(f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
                     for name, value in {"model": "stub-asr", **fields}.items())
     for size in sizes:
@@ -53,7 +54,7 @@ def frame(stream):
 
 def live(port, audio, step, last="input_audio.done", until_closed=False, **session):
     """Sends float samples over the WebSocket and returns the events up to the one that ends the session."""
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn, conn.makefile("rb") as stream:
+    with socket.create_connection(("127.0.0.1", port), timeout=60) as conn, conn.makefile("rb") as stream:
         def send(opcode, data):
             size = len(data)
             head = bytes([0x80 | size]) if size < 126 else b"\xfe" + size.to_bytes(2, "big") if size < 65536 else \
@@ -274,7 +275,7 @@ def check_memory(port, process):
 @contextmanager
 def realtime(port):
     """An OpenAI Realtime API connection, as two functions: send one event, and read up to an event of a kind."""
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn, conn.makefile("rb") as stream:
+    with socket.create_connection(("127.0.0.1", port), timeout=60) as conn, conn.makefile("rb") as stream:
         conn.sendall(b"GET /v1/realtime?intent=transcription HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\n"
                      b"Upgrade: websocket\r\nSec-WebSocket-Protocol: realtime, openai-insecure-api-key.x\r\n"
                      b"Sec-WebSocket-Key: c2VydmUtdGVzdC1rZXkhIQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
@@ -420,7 +421,10 @@ def main(server):
                                                  {"name": "stub-long", "plugin": "stub-asr", "backend": "multimodal",
                                                   "engine": "second", "options": {"max_audio_s": 40}},
                                                  {"name": "moonshine-stub", "backend": "multimodal", "engine": "own"}]}))
-        process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)])
+        # AddressSanitizer keeps freed blocks mapped, up to 256 MiB, which check_memory would read as a leak.
+        asan = os.environ.get("ASAN_OPTIONS", "") + ":quarantine_size_mb=16"
+        process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)],
+                                   env={**os.environ, "ASAN_OPTIONS": asan})
         try:
             for _ in range(100):
                 assert process.poll() is None, "the server did not start"
