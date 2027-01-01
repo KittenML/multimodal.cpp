@@ -270,10 +270,10 @@ class Instance final : public vc::ModelInstance {
     // VoiceDesign takes no recording from a client. The server sends a long text in parts, and each later part goes on
     // from the sound and the words of the first, so that it keeps the voice.
     const bool design = type_ == "voice_design";
-    const std::string_view wav_key = design ? "continue_audio_b64" : "reference_audio_b64";
-    const std::string_view text_key = design ? "continue_text" : "reference_text";
-    const auto* wav = controls.get(std::string(wav_key).c_str());
-    const auto* text = controls.get(std::string(text_key).c_str());
+    const char* wav_key = design ? "continue_audio_b64" : "reference_audio_b64";
+    const char* text_key = design ? "continue_text" : "reference_text";
+    const auto* wav = controls.get(wav_key);
+    const auto* text = controls.get(text_key);
     const auto* instruction = controls.get("instructions");
     const auto* embedding = controls.get("x_vector_only_mode");
     const auto* token_limit = controls.get("max_tokens");
@@ -297,16 +297,17 @@ class Instance final : public vc::ModelInstance {
         return invalid("style instructions require CustomVoice or VoiceDesign", "instructions");
       job.instructions = instruction->str;
     }
-    if (!wav && !text && !embedding) {
-      if (type_ == "voice_design" && job.instructions.empty()) return invalid("VoiceDesign requires instructions", "instructions");
-      return Status::Ok();
-    }
+    if (design && job.instructions.empty()) return invalid("VoiceDesign requires instructions", "instructions");
+    if (!wav && !text && !embedding) return Status::Ok();
     if ((type_ != "base" && !design) || !wav || !wav->is_string())
-      return invalid("a WAV reference is required for Base-model voice cloning", "reference_audio_b64");
+      return invalid(design ? "VoiceDesign continuation requires WAV audio" : "a WAV reference is required for Base-model voice cloning",
+                     wav_key);
+    if (design && embedding) return invalid("VoiceDesign continuation requires a transcript", "x_vector_only_mode");
     if (embedding && !embedding->is_bool()) return invalid("expected a boolean", "x_vector_only_mode");
     const bool embedding_only = embedding && embedding->b;
     if (!embedding_only && (!text || !text->is_string() || text->str.empty()))
-      return invalid("a reference transcript is required for in-context cloning", "reference_text");
+      return invalid(design ? "VoiceDesign continuation requires a transcript"
+                            : "a reference transcript is required for in-context cloning", text_key);
     std::string raw;
     std::string error;
     int rate = 0;
@@ -314,10 +315,11 @@ class Instance final : public vc::ModelInstance {
     const size_t seconds = design ? 180 : 60;  // a first part is this long at most
     if (!vc::decode_reference_base64(wav->str, raw) || !vc::decode_wav(raw, &pcm, &rate, &error) ||
         pcm.empty() || rate <= 0 || pcm.size() > static_cast<size_t>(rate) * seconds)
-      return invalid("reference must be a valid PCM WAV of at most 60 seconds", "reference_audio_b64");
+      return invalid(design ? "continuation must be a valid PCM WAV of at most 180 seconds"
+                            : "reference must be a valid PCM WAV of at most 60 seconds", wav_key);
     job.reference = vc::resample(pcm, rate, kSampleRate);
     // 1920 samples are one codec frame (80 ms); on much shorter clips the speaker encoder's padding aborts the process.
-    if (job.reference.size() < kSamplesPerToken) return invalid("reference must be at least 80 ms of audio", "reference_audio_b64");
+    if (job.reference.size() < kSamplesPerToken) return invalid("reference must be at least 80 ms of audio", wav_key);
     if (!embedding_only) job.transcript = text->str;
     return Status::Ok();
   }

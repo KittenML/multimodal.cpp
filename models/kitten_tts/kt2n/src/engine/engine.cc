@@ -5179,8 +5179,8 @@ KT2N_API int32_t kt2n_submit(kt2n_engine* e, const kt2n_request_params* p, kt2n_
     set_err(err, KT2N_ERR_INVALID_INPUT, "input must not be blank", "input");
     return KT2N_ERR_INVALID_INPUT;
   }
-  if (u32.size() > 40000) {
-    set_err(err, KT2N_ERR_REQUEST_TOO_LARGE, "input must be at most 40000 characters", "input");
+  if (u32.size() > 50000) {
+    set_err(err, KT2N_ERR_REQUEST_TOO_LARGE, "input must be at most 50000 characters", "input");
     return KT2N_ERR_REQUEST_TOO_LARGE;
   }
   Voice* v = voice_of(e, p->voice);

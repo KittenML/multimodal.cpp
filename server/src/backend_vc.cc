@@ -399,7 +399,7 @@ class VcBackend final : public Backend {
     // Without a seed Qwen3-TTS and VoxCPM2 draw one for each call; the parts of one text are spoken with the same one.
     if (!p.seed && (plugin_ == "voxcpm2" || (plugin_.starts_with("qwen3-tts-") && plugin_.ends_with("-native"))))
       req->speech.seed = std::random_device{}();
-    if (parts_go_on_) req->going_on = true;
+    req->going_on = parts_go_on_ && req->pieces.size() > 1;
     return submit_piece(req, handle);
   }
 

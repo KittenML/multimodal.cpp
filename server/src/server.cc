@@ -151,8 +151,7 @@ struct Metrics {
   std::atomic<int64_t> connections{0}, ws_sessions{0}, active_http_audio{0};
 };
 
-// When speech for `input` must be done. A long text takes longer to speak than a short one, so it gets at least a
-// second for every ten characters, which is more than its speech lasts.
+// A long request gets at least a second for every ten characters. Slower models can use a higher server timeout.
 int64_t speech_deadline(int64_t from_ns, int timeout_s, const std::string& input) {
   return from_ns + std::max<int64_t>(timeout_s, int64_t(vc::utf8_chars(input) / 10)) * 1000000000LL;
 }

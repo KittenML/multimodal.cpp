@@ -28,10 +28,7 @@ diff --git a/src/qwen.cpp b/src/qwen.cpp
 index 0974624..9b5dc78 100644
 --- a/src/qwen.cpp
 +++ b/src/qwen.cpp
-@@ -684,7 +684,7 @@ enum qt_status qt_synthesize(struct qt_context * q, const struct qt_tts_params *
-     const bool has_lat_spk   = params->ref_spk_emb && params->ref_spk_dim > 0;
-     const bool has_lat_codes = params->ref_codes && params->ref_T > 0;
- 
+@@ -687,4 +687,4 @@ enum qt_status qt_synthesize(struct qt_context * q, const struct qt_tts_params *
 -    if ((params->ref_audio_24k || has_lat_spk) && mt != "base") {
 +    if ((has_lat_spk || (params->ref_audio_24k && mt != "voice_design")) && mt != "base") {
          qt_set_error("--ref-wav / --ref-spk is only valid for base models (loaded: %s)", mt.c_str());
