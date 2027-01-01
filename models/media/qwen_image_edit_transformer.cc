@@ -18,8 +18,10 @@ constexpr int64_t kWidth = 3072, kHeadWidth = 128, kHeads = 24, kChannels = 64, 
 constexpr int kTime = 256;
 constexpr float kEpsilon = 1e-6f, kTheta = 10000.0f;
 constexpr std::array<int, 3> kAxes{16, 56, 56};
-// The values are scaled into the F16 range for the attention kernel and back.
-constexpr float kValueScale = 1.0f / 32.0f;
+// The values are scaled down for the attention kernel and back. The kernel reads them in F16, and on NVIDIA it adds them
+// up in F16 too: with many pictures those sums overflow (at 1/32, ten pictures gave a black picture). At 2^-14 they stay
+// far inside the F16 range.
+constexpr float kValueScale = 1.0f / 16384.0f;
 
 // A weight the graph makes BF16 before it multiplies: a quantised one by the backend's kernel or by gathering its rows,
 // an F16 one by converting it.
