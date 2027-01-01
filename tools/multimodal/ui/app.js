@@ -3776,15 +3776,18 @@ sheet.addEventListener("keydown", event => {
   if (event.isComposing) return;
   const search = $("#voice-find"), cards = $$("[data-voice]").filter(card => !card.hidden), at = cards.indexOf(event.target);
   if (event.target === search) {
-    if (event.key === "Enter") { event.preventDefault(); if (search.value.trim()) cards[0]?.click(); }
-    else if (event.key === "ArrowDown") { event.preventDefault(); cards[0]?.focus(); }
+    const first = cards.find(card => !card.disabled);
+    if (event.key === "Enter") { event.preventDefault(); if (search.value.trim()) first?.click(); }
+    else if (event.key === "ArrowDown") { event.preventDefault(); first?.focus(); }
     return;
   }
   if (at < 0 || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
   event.preventDefault();
   const columns = cards.filter(card => card.offsetTop === cards[0].offsetTop).length, rtl = document.dir === "rtl" ? -1 : 1;
   const step = {ArrowUp: -columns, ArrowDown: columns, ArrowLeft: -rtl, ArrowRight: rtl}[event.key];
-  (cards[at + step] ?? (event.key === "ArrowUp" && !search.hidden ? search : null))?.focus();
+  let next = at + step;
+  while (cards[next]?.disabled) next += step;
+  (cards[next] ?? (event.key === "ArrowUp" && !search.hidden ? search : null))?.focus();
 });
 addEventListener("hashchange", () => { closeSetup(); route(); });
 $("#setup").addEventListener("change", event => {
