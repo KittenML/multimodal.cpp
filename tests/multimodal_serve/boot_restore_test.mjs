@@ -214,3 +214,55 @@ console.log("PASS waiting files start when their screen opens");
   assert.match((await open()).show("speech"), /^The kettle/);
 }
 console.log("PASS typed text survives a reload");
+
+// Sano uses voice-specific readiness and ignores stale device inventories.
+{
+const start = source.indexOf("const sanoVoiceId ="), end = source.indexOf("let sanoInventory =", start);
+assert.ok(start >= 0 && end > start);
+const {sanoVoiceId, sanoVoiceReady, sanoVoiceKey, sanoVoicePull} = new Function(source.slice(start, end) + "\nreturn {sanoVoiceId, sanoVoiceReady, sanoVoiceKey, sanoVoicePull};")();
+const rows = [{id: "amy", status: "available", pulled: true, devices: ["cpu"]},
+  {id: "other", status: "available", pulled: false, devices: ["cpu"]},
+  {id: "pending", status: "pending", pulled: false, devices: ["cpu"], blocker: "Awaiting pack"}];
+assert.equal(sanoVoiceId("default"), "amy");
+assert.equal(sanoVoiceReady(rows, "default", "cpu"), true);
+assert.equal(sanoVoiceReady(rows, "default", "cuda"), false);
+assert.equal(sanoVoiceReady(rows, "other"), false);
+assert.equal(sanoVoiceReady(rows, "pending"), false);
+assert.equal(sanoVoiceKey("sano:f32", "amy"), "sano:f32");
+assert.equal(sanoVoiceKey("sano:f32", "other"), "sano:f32 --voice other");
+assert.deepEqual(sanoVoicePull("sano:f32", "cpu", "other", rows), {model: "sano:f32", device: "cpu", voice: "other"});
+assert.deepEqual(sanoVoicePull("sano:f32", "cpu", "default", rows), {model: "sano:f32", device: "cpu"});
+assert.equal(sanoVoicePull("sano:f32", "cpu", "pending", rows), null);
+assert.equal(sanoVoicePull("sano:f32", "cuda", "other", rows), null);
+console.log("PASS Sano voice identity, readiness and selected-device pulls");
+
+// A slower response for the old device must not replace the new device's inventory.
+{
+  const endFetch = source.indexOf("const sanoChosen =", end);
+  const pending = [], S = {runOn: {sano: "cpu"}};
+  const api = url => new Promise(resolve => pending.push({url, resolve}));
+  const state = new Function("S", "api", "URLSearchParams", source.slice(end, endFetch) + "\nreturn {refreshSano, inventory: () => sanoInventory};")(S, api, URLSearchParams);
+  const first = state.refreshSano(); S.runOn.sano = "cuda"; const second = state.refreshSano();
+  pending[1].resolve({json: async () => ({voices: [{id: "new"}]})}); await second;
+  pending[0].resolve({json: async () => ({voices: [{id: "old"}]})}); await first;
+  assert.equal(state.inventory()[0].id, "new");
+  assert.match(pending[0].url, /device=cpu/); assert.match(pending[1].url, /device=cuda/);
+}
+console.log("PASS Sano inventory discards stale device responses");
+
+}
+
+// Sano cards expose pending reasons and allow only a supported voice to be selected or pulled.
+{
+  const code = source.slice(source.indexOf("function sanoVoiceCard("), source.indexOf("// Preserve the open sheet", source.indexOf("function sanoVoiceCard(")));
+  const S = {runOn: {sano: "cpu"}, sanoPullDevices: {}, pulls: {}};
+  const render = new Function("S", "sanoDevice", "sanoVoiceKey", "tagOf", "sanoChosen", "voicePreviewButton", "pulling", "active", "problem", "pullProblem", "glyph", "esc", "t", "TONES", code + "\nreturn sanoVoiceCard;")(
+    S, () => "cpu", (key, voice) => voice === "amy" ? key : `${key} --voice ${voice}`, () => "f32", () => "amy", () => "PLAY", () => "PROGRESS", j => j?.state === "downloading", e => e.message, j => j.error, () => "GLYPH", String, (text, name) => text.replace("{0}", name), 5);
+  const pending = render({id: "later", name: "Later", status: "pending", blocker: "Approval pending", devices: ["cpu"]}, 0);
+  assert.match(pending, / disabled/); assert.match(pending, /Approval pending/); assert.doesNotMatch(pending, /data-sano-pull/);
+  const available = render({id: "new", name: "New", status: "available", pulled: false, devices: ["cpu"], language: "en", license: "MIT"}, 1);
+  assert.match(available, /data-sano-pull="new"/); assert.match(available, /en/); assert.match(available, /MIT/);
+  const wrong = render({id: "gpu", name: "GPU", status: "available", pulled: false, devices: ["cuda"]}, 2);
+  assert.match(wrong, / disabled/); assert.doesNotMatch(wrong, /data-sano-pull/);
+}
+console.log("PASS Sano voice cards gate pending and unsupported voices");

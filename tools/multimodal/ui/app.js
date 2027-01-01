@@ -39,6 +39,7 @@ const S = {
   takes: [], shown: 50, after: null, asking: null, editing: null, find: "", filter: "all", view: "Command", menu: null,
   runOn: {}, // the models that have a device of their own
   media: "image", // the screen that upscaling was opened from
+  sanoPullDevices: {},
   before: {}, // by model, the size from before a picture set another
 };
 // Every kind has a chosen model, a running job, an open result and a problem. S.model is the one on screen.
@@ -112,6 +113,33 @@ export const where = (id, remote) => {
   S[S.models.get(id).kind].cloud = remote;
 };
 
+// Sano voice inventory is scoped to the device used for the request.
+const sanoVoiceId = voice => !voice || voice === "default" ? "amy" : voice;
+const sanoVoice = (voices, id) => voices.find(voice => voice.id === sanoVoiceId(id));
+const sanoVoiceReady = (voices, id, device = "") => {
+  const voice = sanoVoice(voices, id);
+  return !!voice && voice.status === "available" && voice.pulled === true && (!device || voice.devices?.includes(device));
+};
+const sanoVoiceKey = (model, voice) => {
+  const id = sanoVoiceId(voice);
+  return id === "amy" ? model : `${model} --voice ${id}`;
+};
+function sanoVoicePull(model, device, voice, voices) {
+  const id = sanoVoiceId(voice), row = sanoVoice(voices, id);
+  if (!row || row.status !== "available" || (device && !row.devices?.includes(device))) return null;
+  return {model, ...device && {device}, ...id !== "amy" && {voice: id}};
+}
+let sanoInventory = null, sanoInventoryVersion = 0;
+async function refreshSano() {
+  const version = ++sanoInventoryVersion, device = S.runOn.sano ?? "";
+  try {
+    const query = new URLSearchParams({model: "sano", ...device && {device}});
+    const reply = await (await api("/v1/audio/voices?" + query)).json();
+    if (version === sanoInventoryVersion && device === (S.runOn.sano ?? "")) sanoInventory = Array.isArray(reply.voices) ? reply.voices : null;
+  } catch { if (version === sanoInventoryVersion) sanoInventory = null; }
+}
+const sanoChosen = () => sanoVoiceId(S.values.sano?.voice);
+const sanoDevice = () => S.runOn.sano ?? S.models.get("sano")?.device ?? "";
 // Models and precisions
 const list = kind => [...S.models.values()].filter(m => m.kind === kind);
 const precisionAt = (id, tag) => S.models.get(id).precisions.find(p => p.id === tag);
@@ -175,13 +203,13 @@ function deviceName(id) {
   return !d ? id : same.length > 1 ? `${name} (${same.indexOf(d) + 1})` : name;
 }
 const blocked = p => p?.available === false || p?.prepared === false;
-const ready = (id, there = inCloud(id)) => there ? cloudReady() : has(id, tagOf(id)) && !blocked(precisionOf(id));
+const ready = (id, there = inCloud(id)) => there ? cloudReady() : id === "sano" ? !!sanoInventory && sanoVoiceReady(sanoInventory, sanoChosen(), sanoDevice()) && !blocked(precisionOf(id)) : has(id, tagOf(id)) && !blocked(precisionOf(id));
 const setupLabel = p => p.missing_runner ? t("Engine not installed") : !p.available ? t("Not for this device") : t("Setup needed");
 const prepareCommand = (m, p) => `multimodal pull ${keyOf(m.id)} --device ${placeOf(m, p)}`;
 const keyOf = id => `${id}:${tagOf(id)}`;
 const precisionOf = id => withEncoder(id, precisionAt(id, tagOf(id)));
 // The name that the server gives a download
-const jobOf = (id, p = precisionOf(id)) => `${id}:${p.id}${p.encoder ? "+" + p.encoder : ""}`;
+const jobOf = (id, p = precisionOf(id)) => { const key = `${id}:${p.id}${p.encoder ? "+" + p.encoder : ""}`; return id === "sano" ? sanoVoiceKey(key, sanoChosen()) : key; };
 const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes && Math.max(1, Math.round(bytes / 1e6))) + " MB";
 // One figure for a memory size in GB, the same wherever it is shown: one decimal below 10 GB, else whole.
 const gbFigure = n => n.toFixed(n < 10 ? 1 : 0);
@@ -279,6 +307,7 @@ const refresh = () => refreshing ??= (async () => {
       if (S[kind].model) await manifest(S[kind].model);
     }
     await findVoices(S.manifests[S.speech.model]);
+    if (S.speech.model === "sano") await refreshSano();
     $("#offline").hidden = true;
     api("/v1/system").then(reply => reply.json()).then(found => { S.computer = found; drawComputer(); drawRows(); drawDock(); const other = $("#other-server"); other.hidden = !found.other_server; other.textContent = found.other_server ? t("Another multimodal server runs on port {0}. Your history is there.", found.other_server) : ""; if (found.cloud) { cloud.url = found.cloud; if (S.menu === "model") openMenu("model", true); } }, () => {});
   } catch { $("#offline").hidden = false; }
@@ -308,6 +337,7 @@ async function useDevice(id, device, wanted = () => true) {
     S.modelListings.set(device || "", listing);
     S.models.set(id, m);
     if (device) S.runOn[id] = device; else delete S.runOn[id];
+    if (id === "sano") { sanoInventory = null; await refreshSano(); if (!current()) return false; }
     const said = t("Run on is now {0} for {1}.", device ? deviceName(device) : t("Automatic"), m.name);
     note(said);
     return said;
@@ -342,6 +372,7 @@ async function choose(id, wanted = () => true) {
   const wordless = kind === "image" && WORDLESS.includes(id);
   if (wordless && !WORDLESS.includes(at.model)) at.words = at.model;
   at.model = id;
+  if (id === "sano") { await refreshSano(); if (!wanted() || at.model !== id) return false; }
   at.chosen = true;
   if (!wordless) store.set(kind + "-model", id);
   if (kind === "speech" && !refRole(S.manifests[id])) stopMic();
@@ -408,12 +439,13 @@ function follow() {
       if (S.page === "create" && S.kind === "speech" && event.model.split(":")[0] === S.model) syncVoicePreviews();
     }
     drawPulls();
+    if (S.model === "sano" && S.page === "create" && event.model.startsWith("sano:")) syncSanoCards();
     if (event.state !== "done" || !asked && S.after?.key !== event.model) return;
     const request = asked || S.after;
     if (S.after?.key === event.model) S.after = null;
     // Another task is open now than the one it was asked for on: nothing starts there, and it is said.
     if (request.kind && S.kind !== request.kind) return note(request.kind === "transcription" ? t("Download complete. Open Transcribe to continue.") : request.kind === "upscale" ? t("Download complete. Review your changes and press Upscale.") : t("Download complete. Review your changes and press Generate."));
-    if (S.job || !S.model || changingDevice(S.model) || jobOf(S.model) !== event.model) return;
+    if (S.job || !S.model || changingDevice(S.model) || jobOf(S.model) !== event.model || S.model === "sano" && !ready(S.model) || request.device !== undefined && request.device !== (S.runOn.sano ?? "")) return;
     // What was asked for with the download was asked of this computer: it never starts in Cloud.
     if (S.kind === "transcription") { if (S.files.length && !S.files.cloud) useFiles(S.files); }
     else if (!S[S.kind].cloud) {
@@ -471,15 +503,22 @@ async function agreed(id) {
 }
 async function pull(key, cancel) {
   S.refused = null;
-  const [name, settings] = key.split(" --extras"), extras = settings === undefined ? undefined : settings ? JSON.parse(settings) : true;
+  const [baseKey, voice] = key.split(" --voice ");
+  const [name, settings] = baseKey.split(" --extras"), extras = settings === undefined ? undefined : settings ? JSON.parse(settings) : true;
   const [model, text_encoder] = name.split("+"), [id] = model.split(":");
   if (!cancel && changingDevice(id)) return;
   if (!cancel && !await agreed(id)) { // nothing is downloaded, and nothing is made after it
     if (S.after?.key === key) { S.after = null; endLive(); }
     return;
   }
+  const device = id === "sano" && cancel ? S.sanoPullDevices[key] : S.runOn[id];
+  if (id === "sano" && !cancel) {
+    if (!sanoVoicePull(model, device || sanoDevice(), voice, sanoInventory ?? [])) return;
+    if (active(S.pulls[key]) && (S.sanoPullDevices[key] ?? "") !== (device ?? "")) { note(t("Wait for the current task or download to finish before switching hardware.")); return; }
+    S.sanoPullDevices[key] = device ?? "";
+  }
   try {
-    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...extras && {extras}, ...deviceField(id)}})).json(), now = S.pulls[key];
+    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...extras && {extras}, ...voice && {voice}, ...device && {device}}})).json(), now = S.pulls[key];
     // The event stream may already have reported something newer than this reply.
     if (cancel ? active(now) : !(now?.attempt >= reply.attempt)) S.pulls[key] = reply;
   } catch (error) {
@@ -518,6 +557,7 @@ try { [S.values, S.format, S.picked = {}, S.runOn = {}, S.before = {}] = JSON.pa
 function tidy(m) {
   for (const [name, set] of Object.entries(S.values[m.id] ?? {})) {
     const p = m.params[name];
+    if (m.id === "sano" && name === "voice") continue; // its values arrive from the device-scoped voice endpoint
     if (p?.values && !(name === "voice" && refRole(m)) && !(name === "voice" ? hasVoice(m, set) : p.values.some(v => String(v) === String(set))) || set > p?.max || set < p?.min) delete S.values[m.id][name];
   }
   const set = S.values[m.id];
@@ -638,8 +678,8 @@ function copyProblem(m, lines) {
 }
 // Only one precision of Kokoro has the dictionary that its Japanese voices need.
 const JAPANESE = "f32-multilingual";
-const presetVoices = m => (m.precisions?.[tagOf(m.id)]?.voices ?? m.params.voice?.values ?? []).filter(voice => speaks(m, voice) !== "ja" || tagOf(m.id) === JAPANESE);
-const voices = m => presetVoices(m).length > 1 ? presetVoices(m) : [];
+const presetVoices = m => (m.id === "sano" && sanoInventory ? sanoInventory.map(v => v.id) : m.precisions?.[tagOf(m.id)]?.voices ?? m.params.voice?.values ?? []).filter(voice => speaks(m, voice) !== "ja" || tagOf(m.id) === JAPANESE);
+const voices = m => m.id === "sano" ? presetVoices(m) : presetVoices(m).length > 1 ? presetVoices(m) : [];
 // "partial": the model often answers in the language it heard, so the page does not offer it.
 export const translates = m => m.tasks.includes("translate") && m.features.translation === "now";
 function diarizers(m, device = S.runOn[m.id] ?? "") {
@@ -1889,13 +1929,15 @@ function drawDock() {
   showRecording();
   drawTarget();
   drawChosen();
-  const m = S.manifests[S.model], bar = $("#bar"), key = m && jobOf(m.id), job = S.pulls[key];
+  const m = S.manifests[S.model], bar = $("#bar"), key = m && jobOf(m.id), job = m?.id === "sano" && (S.sanoPullDevices[key] ?? "") !== (S.runOn.sano ?? "") ? null : S.pulls[key];
   drawLineMode(m);
   drawDesign(m);
   const invite = !S.computer || S.computer.cloud || cloud.url || S.speech.job || S.transcription.job || picturesBusy() || active(job) ? "" :
     `<button type="button" class="chip" id="cloud-invite" aria-haspopup="dialog" aria-label="${t("Request Cloud access")}" title="${t("Request Cloud access")}">${icon("cloud")}<span>${t("Cloud access")}</span></button>`;
   if (!m) { swap(bar, invite); $("#alert").innerHTML = S.problem ? problem(S.problem) : ""; return; }
   const p = precisionOf(m.id), remote = inCloud(m.id), focus = document.activeElement;
+  const sanoRow = m.id === "sano" && !remote ? sanoVoice(sanoInventory ?? [], sanoChosen()) : null;
+  const sanoBlocked = m.id === "sano" && !remote && (!sanoRow || sanoRow.status !== "available" || sanoDevice() && !sanoRow.devices?.includes(sanoDevice()));
   const media = S.kind in PICTURES;
   $("#upscale-add").hidden = !(S.kind === "image" || S.kind === "video") || !list("upscale").length;
   $("#cutout-add").hidden = S.kind !== "image" || !remover() || bare();
@@ -1925,7 +1967,7 @@ function drawDock() {
       : !remote && active(job) ? `<div class="load end">${pulling(key, job)}<button type="button" class="chip" id="go" data-cancel="${esc(key)}">${t("Cancel")}</button></div>`
       : setup ? `<button type="button" class="get end" id="go" data-how-model="${esc(m.id)}" aria-haspopup="dialog" aria-controls="how-model" aria-describedby="media-setup" title="${esc(t("How to run {0}", m.name))}">${icon("info")}${verb}</button>`
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="get end" id="go" data-act="${{speech: "speak", music: "compose"}[S.kind] ?? "create"}">${icon("send")}${verb}${matchMedia("(pointer:fine)").matches ? ` <kbd aria-hidden="true">${t("Enter")}</kbd>` : ""}</button>` : ""
-      : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}<span>${esc(load(p, m.name))}${media ? `<span id="after-download"${asked() ? "" : " hidden"}> ${S.kind === "upscale" ? t("and upscale") : t("and generate")}</span>` : ""}</span></button>` : "")
+      : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go"${sanoBlocked ? " disabled" : ""}>${icon("save")}<span>${esc(m.id === "sano" ? t("Download {0}", sanoVoice(sanoInventory ?? [], sanoChosen())?.name ?? sanoChosen()) : load(p, m.name))}${media ? `<span id="after-download"${asked() ? "" : " hidden"}> ${S.kind === "upscale" ? t("and upscale") : t("and generate")}</span>` : ""}</span></button>` : "")
     + (!remote && model.license_terms !== "open" && model.license_use && !has(m.id, p.id) ? `<span id="license-line">${esc(t(model.license_use))}</span>` : "")
     + (setup ? `<span id="media-setup">${esc(m.name)} · ${esc(reason)} ${S.kind === "upscale" ? t("Upscale opens setup.") : t("Generate opens setup.")}</span>` : ""));
   if (S.kind === "transcription") drawRecorder(m, active(job));
@@ -1937,7 +1979,7 @@ function drawDock() {
     target?.focus({preventScroll: true});
     if (focus.id === "queue-speech") target?.scrollIntoView({block: "nearest", inline: "nearest"});
   }
-  const failed = S.problem ?? (remote ? null : job?.state === "failed" ? pullProblem(job)
+  const failed = S.problem ?? (sanoBlocked ? {message: sanoRow?.blocker || t("Not for this device"), hint: ""} : remote ? null : job?.state === "failed" ? pullProblem(job)
     : p.missing_runner ? {message: setupLabel(p), hint: elsewhere ? hint : t("Install a package that includes the engine for this model.")}
     : p.available && p.needs_conversion && !has(m.id, p.id) ? {message: t("Model conversion required."), hint: t("For instructions, run {0}", prepareCommand(model, p))}
     : needsSetup(m.id, p) ? {message: t("This model cannot be downloaded here."), hint}
@@ -2020,6 +2062,27 @@ const voicePreviewButton = voice => {
   const [name] = voiceName(voice);
   return `<button type="button" class="hear" data-hear="${esc(voice)}" aria-label="${esc(t("Hear {0}", name))}" title="${esc(t("Hear {0}", name))}">${icon("play")}</button>`;
 };
+function sanoVoiceCard(row, i) {
+  const device = S.runOn.sano ?? "", supported = row.status === "available" && (!sanoDevice() || row.devices?.includes(sanoDevice()));
+  const key = sanoVoiceKey(`sano:${tagOf("sano")}`, row.id), sameDevice = (S.sanoPullDevices[key] ?? "") === device, job = sameDevice && S.pulls[key];
+  const label = row.name || row.id, license = /^https:\/\//.test(row.license_url ?? "") ? `<a href="${esc(row.license_url)}" target="_blank" rel="noopener noreferrer">${esc(row.license ?? "")}</a>` : esc(row.license ?? "");
+  const detail = [row.language, ...(row.devices ?? [])].filter(Boolean).map(esc).join(" · ");
+  const state = row.status === "pending" ? esc(row.blocker || t("Not for this device")) : !supported ? esc(row.blocker || t("Not for this device")) : "";
+  const hear = supported && row.pulled ? voicePreviewButton(row.id) : "";
+  return `<span class="voice"><button type="button" data-voice="${esc(row.id)}" data-tone="${i % TONES}" aria-pressed="${sanoChosen() === row.id}"${supported ? "" : " disabled"}><span><b>${esc(label)}</b> <small>${detail}</small></span>${hear ? "" : glyph(row.id)}</button>${hear}${license ? `<small>${license}</small>` : ""}${state ? `<small>${state}</small>` : ""}${supported && !row.pulled ? active(job) ? `${pulling(key, job)}<button type="button" data-cancel="${esc(key)}">${t("Cancel")}</button>` : `${job?.state === "failed" ? problem(pullProblem(job)) : ""}<button type="button" data-sano-pull="${esc(row.id)}">${esc(t("Download {0}", label))}</button>` : ""}</span>`;
+}
+// Preserve the open sheet and search while the selected device's pull state changes.
+function syncSanoCards() {
+  if (!sanoInventory || S.model !== "sano") return;
+  for (const card of $$("#voices [data-voice]")) {
+    const row = sanoVoice(sanoInventory, card.dataset.voice);
+    if (!row) continue;
+    const parent = card.parentElement, hidden = parent.hidden, focused = parent.contains(document.activeElement);
+    parent.outerHTML = sanoVoiceCard(row, sanoInventory.indexOf(row));
+    const replacement = $$("#voices [data-voice]").find(one => one.dataset.voice === row.id);
+    if (replacement) { replacement.parentElement.hidden = hidden; if (focused) replacement.focus({preventScroll: true}); }
+  }
+}
 function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); swap($("#voices"), ""); swap($("#transcripts"), history()); return showTools(); }
   const m = S.manifests[S.model], all = m ? voices(m) : [];
@@ -2027,6 +2090,12 @@ function drawVoices() {
     if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); drawWords(); }
     const ask = m && source(m) ? t("For example: {0}", t("A red sailboat drifts on a calm lake in front of green mountains. Suddenly a dense wall of thick white fog pours across the water from the left. It swallows the mountains, the shore and the sky, until the whole picture is white and the sailboat has disappeared in the fog.")) : ASK[S.kind];
     if (ask && box.placeholder !== ask) { box.placeholder = ask; grow(); }  // room for the whole example
+    return;
+  }
+  if (m?.id === "sano" && !sanoInventory) { swap($("#voices"), `<p>${t("The server is not answering.")}</p>`); return; }
+  if (m?.id === "sano" && sanoInventory) {
+    $("#voice-find").hidden = sanoInventory.length <= 12;
+    swap($("#voices"), `<h2 id="voice-count">${t("{0} voices", sanoInventory.length)}</h2><div class="cards">${sanoInventory.map(sanoVoiceCard).join("")}</div><p class="dim" id="voice-none" hidden>${t("No voice matches.")}</p>`);
     return;
   }
   $("#voice-find").hidden = all.length <= 12;
@@ -2040,7 +2109,7 @@ function syncVoicePreviews() {
   if (!m) return;
   for (const card of $$("#voices [data-voice]")) {
     const voice = card.dataset.voice, existing = card.parentElement.querySelector("[data-hear]"), mark = card.querySelector(".glyph");
-    const available = canHear(m);
+    const available = m.id === "sano" ? !inCloud(m.id) && sanoVoiceReady(sanoInventory ?? [], voice, sanoDevice()) : canHear(m);
     if (mark) mark.style.display = available ? "none" : "";
     if (!available) {
       existing?.remove();
@@ -3264,9 +3333,11 @@ document.addEventListener("click", async event => {
   else if (d.save) { closeMenu("save"); save(current(), d.save); }
   else if (d.view) { S.view = d.view; openMenu("code"); }
   else if (d.menu) { if (S.menu === d.menu) closeMenu(d.menu); else if (d.menu !== "memory" || S.loaded) openMenu(d.menu); }
+  else if (d.sanoPull) { const key = sanoVoiceKey(`sano:${tagOf("sano")}`, d.sanoPull); await pull(key); syncSanoCards(); }
   else if (d.hear) hearVoice(S.manifests[S.model], button);
   else if (d.voice && blending(S.manifests[S.model])) { blendVoice(S.manifests[S.model], d.voice); drawDock(); drawCast(); drawSettings(); }
   else if (d.voice) {
+    if (S.model === "sano" && !sanoVoicePull(`sano:${tagOf("sano")}`, sanoDevice(), d.voice, sanoInventory ?? [])) return;
     const copied = dropCopy(S.manifests[S.model]);
     (S.values[S.model] ??= {}).voice = d.voice;
     if (copied) drawBox(); else { only("[data-voice]", button); drawDock(); drawCast(); }
@@ -3326,7 +3397,7 @@ document.addEventListener("click", async event => {
   else if (d.act === "pull-go") {
     S.problem = null;
     const key = jobOf(S.model);
-    S.after = {key, kind: S.kind};
+    S.after = {key, kind: S.kind, ...S.model === "sano" && {device: S.runOn.sano ?? ""}};
     if (S.kind in PICTURES) S.after = asked() && $("#after-download:not([hidden])") ? {key, kind: S.kind, sameDraft: sameDraftAfterDownload()} : null;
     if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate);
     pull(key);
