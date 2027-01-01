@@ -705,6 +705,31 @@ def install_sano_default(router):
     install_sano_pack(router, manifest["precisions"]["f32"])
 
 
+def sano_first_setup(router):
+    manifest = json.loads((router.catalog / "sano.json").read_text(encoding="utf-8"))
+    base = manifest["precisions"]["f32"]
+    shared = set(base["files"])
+
+    def listed():
+        rows = expect_ok(router.request("/v1/models"))["data"]
+        return next(row for row in rows if row["id"] == "sano")
+
+    empty = listed()
+    assert not empty["pulled"] and not empty.get("voice_packs_pulled", False), empty
+    for name in ("hfc", "id", "vi", "kristin"):
+        pack = base["voice_packs"][name]
+        install_sano_pack(router, pack)
+        row = listed()
+        assert not row["pulled"] and not row["pulled_precisions"] and row["voice_packs_pulled"], (name, row)
+        for file in set(pack["files"]) - shared:
+            (router.files / file).unlink()
+        assert not listed().get("voice_packs_pulled", False), name
+    install_sano_pack(router, base)
+    row = listed()
+    assert row["pulled"] and "f32" in row["pulled_precisions"] and not row.get("voice_packs_pulled", False), row
+    assert not router.starts(VOICE), "listing must not start a runner"
+
+
 def sano_catalog(router):
     pull, cancel = "/v1/models/pull", "/v1/models/pull/cancel"
     generate = "/v1/generate"
@@ -7520,6 +7545,7 @@ def main():
         "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "sano_catalog": (sano_catalog, ["--models", "sano", "--device", "cpu"], {"real": ("sano",), "mirror": True}),
+        "sano_first_setup": (sano_first_setup, ["--models", "sano", "--device", "cpu"], {"real": ("sano",)}),
         "threads": (lambda router: threads(router, None), [], {"gpus": True, "streams": True}),
         "threads_served": (lambda router: threads(router, 1), ["--threads", "1"], {"gpus": True, "streams": True}),
         "threads_fixed": (threads_fixed, [], {"gpus": True, "turbo": True}),

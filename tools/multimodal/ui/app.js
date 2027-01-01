@@ -2881,7 +2881,7 @@ const licenseUse = (m, look = "dim") => {
 };
 const nonCommercialTag = m => m.license_terms === "noncommercial" ? ` <em class="tag">${t("Non-commercial")}</em>` : "";
 let setup = ""; // "first" while the screen of a new install is up, "asked" when it was opened from the hardware menu
-const anyHere = () => [...S.models.values()].some(m => m.pulled);
+const anyHere = () => [...S.models.values()].some(m => m.pulled || m.voice_packs_pulled);
 // Without a press it opens only on a new install: no model downloaded, and the screen not skipped before.
 async function openSetup(asked) {
   if (!S.computer || !asked && (anyHere() || store.get("setup") || S.page !== "create")) return;

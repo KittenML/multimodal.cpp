@@ -4275,11 +4275,17 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         if (!precision.extras.empty()) entry["extras"] = listed_extras(precision.extras, seen);
         precisions.push_back(std::move(entry));
       }
+      const bool voice_packs_pulled = pulled.empty() && std::ranges::any_of(model->precisions, [&](const auto& item) {
+        return std::ranges::any_of(item.second.voice_packs, [&](const auto& voice) {
+          return is_pulled(*model, *voice.second, seen);
+        });
+      });
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
                     {"name", model->name}, {"tasks", model->tasks}, {"pulled", !pulled.empty()},
                     {"pulled_precisions", std::move(pulled)}, {"precisions", std::move(precisions)},
                     {"device", device.name}, {"devices", std::move(devices)},
                     {"license", model->license}, {"gated", model->gated}};
+      if (voice_packs_pulled) entry["voice_packs_pulled"] = true;
       if (const auto* use = license_use(model->license))
         entry.update({{"license_terms", use->terms}, {"license_use", use->use}});
       if (model->kind == "video") entry["generates_audio"] = model->params.contains("audio");
