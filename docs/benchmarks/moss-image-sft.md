@@ -30,9 +30,9 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | AMD RX 7900 XTX | 1024x1024, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 94.3 s | 10.7 GiB | – |
 | AMD RX 7900 XTX | 512x512, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 23.6 s<br>19.9 s | 13.2 GiB<br>14.0 GiB | 26.9 s<br>25.9 s |
 | AMD RX 7900 XTX | 1024x1024, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 99.6 s<br>91.7 s | 15.2 GiB<br>16.3 GiB | – |
-| AMD RX 7900 XTX | 512x512, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload)<br>PyTorch (CPU offload) | 26.3 s<br>22.6 s<br>46.1 s | 11.0 GiB<br>15.5 GiB<br>16.2 GiB | 30.7 s<br>55.1 s<br>109 s |
+| AMD RX 7900 XTX | 512x512, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload)<br>PyTorch (CPU offload)<br>PyTorch (compiled blocks, CPU offload) | 26.3 s<br>22.6 s<br>46.1 s<br>41.8 s | 11.0 GiB<br>15.5 GiB<br>16.2 GiB<br>16.2 GiB | 30.7 s<br>55.1 s<br>109 s<br>86.1 s |
 | AMD RX 7900 XTX | 1024x1024, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload)<br>PyTorch (CPU offload) | 93.0 s<br>99.9 s<br>189 s | 13.1 GiB<br>15.9 GiB<br>16.2 GiB | – |
-| AMD RX 7900 XTX | 512x512, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload)<br>PyTorch (CPU offload) | 31.3 s<br>26.3 s<br>55.7 s | 11.1 GiB<br>15.3 GiB<br>16.2 GiB | 37.2 s<br>54.2 s<br>71.5 s |
+| AMD RX 7900 XTX | 512x512, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload)<br>PyTorch (CPU offload)<br>PyTorch (compiled blocks, CPU offload) | 31.3 s<br>26.3 s<br>55.7 s<br>52.8 s | 11.1 GiB<br>15.3 GiB<br>16.2 GiB<br>16.2 GiB | 37.2 s<br>54.2 s<br>71.5 s<br>79.0 s |
 | AMD RX 7900 XTX | 1024x1024, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 112 s<br>101 s | 13.2 GiB<br>15.9 GiB | – |
 | AMD RX 7900 XTX | 512x512, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 57.1 s<br>58.7 s | 20.5 GiB<br>19.3 GiB | 64.4 s<br>135 s |
 | AMD RX 7900 XTX | 1024x1024, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp (CPU offload) | 196 s<br>210 s | 22.5 GiB<br>20.3 GiB | – |
@@ -41,12 +41,15 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 183 s<br>335 s | 12.4 GiB<br>13.8 GiB | 181 s<br>409 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `bf16` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 131 s<br>278 s<br>113 s | 23.0 GiB<br>24.9 GiB<br>23.2 GiB | 145 s<br>502 s<br>300 s |
 | AMD EPYC 9R14, 16 vCPUs | 256x256, `f16` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 194 s<br>396 s<br>725 s | 23.0 GiB<br>24.9 GiB<br>26.0 GiB | 324 s<br>465 s<br>741 s |
-| AMD EPYC 9R14, 16 vCPUs | 256x256, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 219 s<br>568 s | 32.3 GiB<br>33.9 GiB | 366 s<br>706 s |
+| AMD EPYC 9R14, 16 vCPUs | 256x256, `f32` | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 219 s<br>568 s<br>303 s | 32.3 GiB<br>33.9 GiB<br>55.9 GiB | 366 s<br>706 s<br>331 s |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 272 s | 6.73 GiB | – |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 287 s | 8.07 GiB | – |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 534 s<br>336 s | 7.91 GiB RSS, 6.94 GiB swap<br>9.48 GiB | – |
 | iPhone 17 Pro Max, Metal | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 27.1 s warm | 686 MiB footprint | 819 s with weight transfer |
+| iPhone 16 Plus, Metal | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 85.8 s warm | 698 MiB footprint | 818 s with weight transfer |
 
 The Windows L4 rows report requested settings and two images per precision after one warmup. The Radeon Q4 runs overlapped staging other precision files. The Pixel timings each cover one first request. Multimodal.cpp loads the model during the request. stable-diffusion.cpp loads it before the request. Pixel memory is peak RSS. Swap is the highest sampled value.
 
-Radeon PyTorch `f32` was NOT RUN. The host ran out of RAM while loading the encoder and killed the server (exit `-9`).
+Radeon PyTorch `f32` was NOT RUN in both eager and compiled modes. The host ran out of RAM while loading the encoder and killed the server (exit `-9`).
+
+The iPhone 17 Pro Max `q4_k` run at 1024x1024 and 50 steps was NOT RUN. InferenceKit returned no image within 2,500 s. The run peaked at 705 MiB, and the first request included a 715 s weight transfer.

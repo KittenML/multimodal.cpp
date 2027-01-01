@@ -14,7 +14,7 @@ It is [OpenMOSS-Team/MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-I
 
 | Feature | Verified or checked on |
 | --- | --- |
-| Text to image | NVIDIA GPUs with 48 GB, an NVIDIA GPU with 24 GB on Windows (`q4_k` and `q8_0`), an AMD GPU with 24 GB, x86-64 and ARM64 CPUs on Linux, x86-64 CPUs on Windows, an Apple M6 Mac with 16 GB (`q4_k` and `q8_0`, with Metal or on its CPU), a Pixel 10 Pro Android phone with 16 GB (`q4_k` and `q8_0`), and an iPhone 17 Pro Max with Metal (`q4_k`) |
+| Text to image | NVIDIA GPUs with 48 GB, an NVIDIA GPU with 24 GB on Windows (`q4_k` and `q8_0`), an AMD GPU with 24 GB, x86-64 and ARM64 CPUs on Linux, x86-64 CPUs on Windows, an Apple M6 Mac with 16 GB (`q4_k` and `q8_0`, with Metal or on its CPU), a Pixel 10 Pro Android phone with 16 GB (`q4_k` and `q8_0`), and iPhone 17 Pro Max and iPhone 16 Plus with Metal (`q4_k`) |
 
 ## Run it
 
