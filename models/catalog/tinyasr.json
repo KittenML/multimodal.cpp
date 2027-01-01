@@ -151,7 +151,7 @@
         "quant": "int4",
         "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "f32": {
       "backends": [
@@ -211,7 +211,7 @@
         "quant": "none",
         "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "f16": {
       "backends": [
@@ -271,7 +271,7 @@
         "quant": "none",
         "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "bf16": {
       "backends": [
@@ -331,7 +331,7 @@
         "quant": "none",
         "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "q8_0": {
       "backends": [
@@ -391,7 +391,7 @@
         "quant": "q8_0",
         "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     },
     "q4_k": {
       "backends": [
@@ -451,7 +451,7 @@
         "quant": "q4_k",
         "$cpu_platform": {"linux-x86_64": {"cpu_max_inflight": 16}, "linux-arm64": {"cpu_max_inflight": "$cpu_limit:cores:16"}}
       },
-      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
+      "runner_env": {"$backend": {"cpu": {"MALLOC_ARENA_MAX": "4"}, "cpu-linux-arm64": {"MALLOC_ARENA_MAX": "4", "MALLOC_MMAP_THRESHOLD_": "16777216"}}}
     }
   },
   "features": {
