@@ -705,6 +705,67 @@ class WholeRuns(unittest.TestCase):
         self.binary.unlink()
         self.assert_resume_refused(models)
 
+    def test_resume_binds_media_settings_and_preserves_files_on_refusal(self):
+        for kind, flag, first, changed in (
+                ("image", "--image-args", "--size 512x512", "--size 1024x1024"),
+                ("video", "--video-args", "--set frames=9", "--set frames=17")):
+            with self.subTest(kind=kind):
+                shutil.rmtree(self.work / "fixtures", ignore_errors=True)
+                models = {"mine": listed_model(q8=[])}
+                models["mine"]["kind"] = kind
+                code, rows = self.run_check(models, "--cases", "request", f"{flag}={first}")
+                self.assertEqual(code, 0)
+                self.assertEqual(self.run_check(models, "--cases", "request", f"{flag}={first}", "--resume"),
+                                 (0, rows))
+                before = {p.relative_to(self.work): p.read_bytes() for p in self.work.rglob("*") if p.is_file()}
+                with self.assertRaisesRegex(SystemExit, "different .*_args.*fresh --work"):
+                    self.run_check(models, "--cases", "request", f"{flag}={changed}", "--resume")
+                self.assertEqual(before, {p.relative_to(self.work): p.read_bytes()
+                                          for p in self.work.rglob("*") if p.is_file()})
+
+    def test_resume_binds_speech_judge_and_allows_model_expansion(self):
+        models = {name: listed_model(q8=[]) for name in ("speech", "extra")}
+        models["speech"]["kind"] = "speech"
+        models["speech"]["manifest"]["tasks"] = ["tts"]
+        self.run_check(models, "--models", "speech", "--cases", "request", "--judge", "first")
+        code, rows = self.run_check(models, "--models", "speech,extra", "--cases", "request",
+                                    "--judge", "first", "--resume")
+        self.assertEqual(code, 0)
+        self.assertEqual({r["model"] for r in rows}, {"speech", "extra"})
+        with self.assertRaisesRegex(SystemExit, "different judge.*fresh --work"):
+            self.run_check(models, "--cases", "request", "--judge", "second", "--resume")
+
+    def test_resume_expands_cases_and_devices_with_unchanged_options(self):
+        options = check.parse([str(self.binary), "--models", "mine", "--cases", "request,long-text",
+                               "--device", "cpu", "--device", "metal"])
+        saved = {"case": "request", "model": "mine", "precision": "q8", "device": "cpu",
+                 "resume_options": {"judge": "whisper-turbo"}}
+        self.assertTrue(check.selected_history(saved, options))
+        check.check_resume_options({check.key_of(saved): saved}, options)
+        other = dict(saved, device="metal", case="long-text")
+        self.assertTrue(check.selected_history(other, options))
+        check.check_resume_options({check.key_of(other): other}, options)
+        busy = check.parse([str(self.binary), "--cases", "busy-cpu"])
+        self.assertTrue(check.selected_history(saved, busy))
+
+    def test_resume_legacy_media_uses_receipt_and_speech_requires_judge(self):
+        models = {"mine": listed_model(q8=[])}
+        models["mine"]["kind"] = "image"
+        _, rows = self.run_check(models, "--cases", "request", "--image-args=--size 512x512")
+        row = rows[0]
+        row.pop("resume_options")
+        row.update(command="multimodal run mine --size 512x512 -o out.png --json", settings="--size 512x512")
+        results = self.work / "results.jsonl"
+        results.write_text(json.dumps(row) + "\n")
+        self.assertEqual(self.run_check(models, "--cases", "request", "--image-args=--size 512x512", "--resume")[0], 0)
+        with self.assertRaisesRegex(SystemExit, "different image_args"):
+            self.run_check(models, "--cases", "request", "--image-args=--size 1024x1024", "--resume")
+        row.update(command="multimodal run mine -o out.wav --json")
+        row.pop("settings")
+        results.write_text(json.dumps(row) + "\n")
+        with self.assertRaisesRegex(SystemExit, "lacks request or judge provenance"):
+            self.run_check(models, "--cases", "request", "--resume")
+
     def test_resume_can_start_a_run_and_keep_failed_rows(self):
         models = {"mine": listed_model(q8=[])}
         code, rows = self.run_check(models, "--cases", "request", "--resume", pull_code=3)

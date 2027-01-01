@@ -811,7 +811,66 @@ def build_sha256(binary):
     return build.hexdigest()
 
 
-def run_history(binary, results, resume):
+def media_args(kind, model, device, options):
+    value = options.image_args if kind == "image" else options.video_args
+    return shlex.split(value) if value is not None else \
+        ([] if device != "cpu" else ["--size", "512x512"] if kind == "image" else
+         [*([] if model.startswith("wan") else ["--size", "512x320"]), "--set", "frames=9"])
+
+
+def resume_options(kind, model, device, options):
+    if kind in ("image", "video"):
+        return {kind + "_args": media_args(kind, model, device, options)}
+    if kind == "speech":
+        return {"judge": options.judge}
+    return {}
+
+
+def selected_history(row, options):
+    names = {s.strip() for s in options.models.split(",") if s.strip()} if options.models else None
+    cases = set(options.cases.split(",")) if options.cases else None
+    return ((names is None or row["model"] in names or row["case"] == "two-models")
+            and (cases is None or row["case"] in cases or (row["case"] == "request" and "busy-cpu" in cases))
+            and (not options.device or row["device"] in options.device))
+
+
+def saved_options(row):
+    if "resume_options" in row:
+        value = row["resume_options"]
+        if not isinstance(value, dict):
+            raise ValueError("invalid saved request-option identity")
+        return value
+    # Older successful media rows retain the actual request settings and output path.
+    if row["case"] == "live":
+        return {}
+    command, settings = row.get("command"), row.get("settings")
+    if command:
+        parts = shlex.split(command)
+        if "-o" in parts and parts.index("-o") + 1 < len(parts):
+            suffix = Path(parts[parts.index("-o") + 1]).suffix.lower()
+            if suffix in (".png", ".mp4") and settings and "--offload" not in settings:
+                kind = "image" if suffix == ".png" else "video"
+                return {kind + "_args": [] if settings == "model defaults" else shlex.split(settings)}
+            if suffix in (".txt", ".json", ".verbose_json"):
+                return {}
+    raise ValueError(f"saved {row['case']} {row['model']} lacks request or judge provenance")
+
+
+def check_resume_options(done, options):
+    for row in done.values():
+        if not selected_history(row, options):
+            continue
+        saved = saved_options(row)
+        if not set(saved) <= {"image_args", "video_args", "judge"}:
+            raise ValueError("invalid saved request-option identity")
+        for field, old in saved.items():
+            kind = field.removesuffix("_args")
+            current = options.judge if field == "judge" else media_args(kind, row["model"], row["device"], options)
+            if old != current:
+                raise ValueError(f"saved {row['case']} {row['model']} has different {field}")
+
+
+def run_history(binary, results, resume, options=None):
     """Check every saved row before even --version can overwrite the work folder's logs."""
     done = {}
     try:
@@ -840,6 +899,8 @@ def run_history(binary, results, resume):
                     done[key_of(row)] = row
             if not done:
                 raise ValueError("the saved results are empty")
+            if options is not None:
+                check_resume_options(done, options)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         if resume:
             raise SystemExit(f"Cannot verify --resume for {results}: {error}. Use a fresh --work directory.") from error
@@ -863,7 +924,10 @@ class Checker:
 
     def record(self, case, model, precision, device, result, detail="", **measured):
         row = {"case": case, "model": model, "precision": precision, "device": device, "result": result,
-               "detail": detail, "build_sha256": self.build, **measured}
+               "detail": detail, "build_sha256": self.build,
+               "resume_options": resume_options("speech" if case == "two-models" else
+                                                self.models.get(model, {}).get("kind"), model, device, self.options),
+               **measured}
         self.done[key_of(row)] = row
         with self.results_path.open("a", encoding="utf-8") as results:
             results.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -1077,11 +1141,7 @@ class Checker:
                 detail = check_picture(width, height, rows)
                 check((width, height) == (160 * scale, 120 * scale), f"{width}x{height} from 160x120")
                 return detail, measured
-        options = self.options.image_args if kind == "image" else self.options.video_args
-        extra = shlex.split(options) if options is not None else \
-            ([] if device != "cpu" else ["--size", "512x512"] if kind == "image" else
-             # LTX asks for multiples of 64. Wan draws badly below its default size, so it keeps that.
-             [*([] if model.startswith("wan") else ["--size", "512x320"]), "--set", "frames=9"])
+        extra = media_args(kind, model, device, self.options)
         features = self.models[model]["manifest"].get("features", {}) if kind == "video" else {}
         sound = features.get("audio_output") == "now" and "audio=false" not in extra
         prompt = IMAGE_PROMPT if kind == "image" else VIDEO_PROMPT + (SOUND_PROMPT if sound else "")
@@ -1396,7 +1456,7 @@ def main():
     options = parse()
     work = options.work.resolve()
     if not options.plan:
-        build, done = run_history(options.binary, work / "results.jsonl", options.resume)
+        build, done = run_history(options.binary, work / "results.jsonl", options.resume, options)
     (work / "out").mkdir(parents=True, exist_ok=True)
     home = (options.home or work / "home").resolve()
     package = Package(options.binary, home, work)
