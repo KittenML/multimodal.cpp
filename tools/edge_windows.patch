@@ -125,7 +125,7 @@ new file mode 100644
 index 0000000..7f2d706
 --- /dev/null
 +++ b/src/utils/windows_files.cpp
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,139 @@
 +#include "utils/windows_files.h"
 +
 +#include <algorithm>
@@ -192,7 +192,9 @@ index 0000000..7f2d706
 +        return -1;
 +    }
 +    *size = static_cast<size_t>(bytes.QuadPart);
-+    return _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
++    const int file = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
++    if (file < 0) CloseHandle(h);
++    return file;
 +}
 +
 +int open_scratch(size_t size) {
@@ -337,18 +339,22 @@ diff --git a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.
  #include "ggml.h"
  #include "json.hpp"
  #include "vocab/vocab.h"
-@@ -357,11 +358,14 @@ Gemma2Tokenizer::Gemma2Tokenizer(const std::string& merges_utf8_str, const std::
+@@ -357,11 +358,17 @@ Gemma2Tokenizer::Gemma2Tokenizer(const std::string& merges_utf8_str, const std::
  }
  
  Gemma4Tokenizer::Gemma4Tokenizer(const std::string& tokenizer_path) {
 -    std::ifstream input(tokenizer_path, std::ios::binary);
 -    if (!input) {
 +    // One read of the whole file: Microsoft's std::ifstream reads it 4 KB at a time.
-+    ed_win::InputFile input;
-+    input.open(tokenizer_path);
-+    std::string text(input ? input.size() : 0, '\0');
-+    if (!input || !input.read(text.data(), static_cast<int64_t>(text.size()))) {
-         throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
++    std::string text;
++    {
++        ed_win::InputFile input;
++        input.open(tokenizer_path);
++        text.resize(input ? input.size() : 0);
++        if (!input || !input.read(text.data(), static_cast<int64_t>(text.size()))) {
+-        throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
++            throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
++        }
      }
 -    const auto document = nlohmann::json::parse(input);
 +    const auto document = nlohmann::json::parse(text);
