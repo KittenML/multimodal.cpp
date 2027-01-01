@@ -45,11 +45,10 @@ Desktop and server rows use 50 steps. The latency is the median for one request.
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 272 s | 6.73 GiB | – |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q4_k` transformer, `q4_k_m` text encoder | stable-⁠diffusion.cpp | 287 s | 8.07 GiB | – |
 | Pixel 10 Pro, CPU | 256x256, 10 steps, `q8_0` | Multimodal.cpp<br>stable-⁠diffusion.cpp | 534 s<br>336 s | 7.91 GiB RSS, 6.94 GiB swap<br>9.48 GiB | – |
-| iPhone 17 Pro Max, Metal | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 27.1 s warm | 686 MiB footprint | 819 s with weight transfer |
 | iPhone 16 Plus, Metal | 256x256, 10 steps, `q4_k` | Multimodal.cpp | 85.8 s warm | 698 MiB footprint | 818 s with weight transfer |
 
 The Windows L4 rows report requested settings and two images per precision after one warmup. The Radeon Q4 runs overlapped staging other precision files. The Pixel timings each cover one first request. Multimodal.cpp loads the model during the request. stable-diffusion.cpp loads it before the request. Pixel memory is peak RSS. Swap is the highest sampled value.
 
 Radeon PyTorch `f32` was NOT RUN in both eager and compiled modes. The host ran out of RAM while loading the encoder and killed the server (exit `-9`).
 
-The iPhone 17 Pro Max `q4_k` run at 1024x1024 and 50 steps was NOT RUN. InferenceKit returned no image within 2,500 s. The run peaked at 705 MiB, and the first request included a 715 s weight transfer.
+An earlier iPhone 17 Pro Max build returned no `q4_k` image at 1024x1024 and 50 steps within the 2,500 s InferenceKit limit. See [the iPhone follow-up](https://github.com/KittenML/multimodal.cpp/issues/1269).
