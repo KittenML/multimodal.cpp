@@ -936,10 +936,28 @@ class CatalogChecks(unittest.TestCase):
     def test_every_catalog_model_gets_a_check(self):
         catalog = Path(__file__).parents[1] / "models" / "catalog"
         kinds = {path.stem: check.kind_of(json.loads(path.read_text("utf-8"))) for path in catalog.glob("*.json")}
-        self.assertLessEqual(set(kinds.values()), {"asr", "classify", "embed", "diarize", "speech", "image", "upscale", "video", "music"})
-        others = {name: kind for name, kind in kinds.items() if kind in ("classify", "embed", "diarize")}
-        self.assertEqual(others, {"ast-audioset": "classify", "wespeaker-resnet34-lm": "embed",
+        self.assertLessEqual(set(kinds.values()), {"asr", "classify", "turn", "embed", "diarize", "speech",
+                                                 "image", "upscale", "video", "music"})
+        others = {name: kind for name, kind in kinds.items() if kind in ("classify", "turn", "embed", "diarize")}
+        self.assertEqual(others, {"ast-audioset": "classify", "smart-turn": "turn", "wespeaker-resnet34-lm": "embed",
                                   "nemotron-3-diarization": "diarize", "pyannote-community-1": "diarize"})
+
+    def test_turn_check_preserves_timing_for_a_bad_decision(self):
+        checker = check.Checker.__new__(check.Checker)
+        checker.models = {"smart-turn": {"kind": "turn"}}
+        checker.fixtures = Path("fixtures")
+        measured = {"wall_s": 0.1}
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "turn.verbose_json"
+            checker.output_name = mock.Mock(return_value=output)
+            checker.request = mock.Mock(return_value=(output, measured))
+            output.write_text('{"segments":[{"probability":0.5,"complete":false}]}', encoding="utf-8")
+            self.assertEqual(checker.other_case("request", "smart-turn", "f32", "cpu")[1], measured)
+            checker.output_name.assert_called_with("verbose_json")
+            output.write_text('{"segments":[{"probability":0.5,"complete":true}]}', encoding="utf-8")
+            with self.assertRaises(check.RequestFailed) as caught:
+                checker.other_case("request", "smart-turn", "f32", "cpu")
+            self.assertEqual(caught.exception.measured, measured)
 
     def test_list_output_is_read(self):
         text = ("MODEL          KIND           PRECISIONS   STATUS\n"

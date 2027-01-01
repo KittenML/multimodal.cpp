@@ -646,6 +646,8 @@ def kind_of(manifest):
     features = manifest.get("features", {})
     if manifest["kind"] != "transcription":
         return manifest["kind"]
+    if features.get("turn_detection") == "now":
+        return "turn"
     if features.get("audio_classification") == "now":
         return "classify"
     if features.get("speaker_embedding") == "now":
@@ -1113,6 +1115,18 @@ class Checker:
 
     def other_case(self, case, model, precision, device):
         kind, fixtures = self.models[model]["kind"], self.fixtures
+        if kind == "turn":
+            output, measured = self.request(model, precision, device, [str(fixtures / "short.wav")],
+                                            self.output_name("verbose_json"))
+            with keeping(measured):
+                segments = json.loads(output.read_text("utf-8"))["segments"]
+                check(isinstance(segments, list) and len(segments) == 1, "expected one turn decision")
+                probability = segments[0]["probability"]
+                complete = segments[0]["complete"]
+                check(type(probability) in (int, float) and 0 <= probability <= 1, "invalid turn probability")
+                check(type(complete) is bool and complete == (probability > 0.5),
+                      "turn decision disagrees with its probability")
+            return f"turn complete {complete}, probability {probability:.3f}", measured
         if kind == "classify":
             output, measured = self.request(model, precision, device, [str(fixtures / "short.wav")], self.output_name("txt"))
             top = output.read_text("utf-8").split(";")[0].strip()

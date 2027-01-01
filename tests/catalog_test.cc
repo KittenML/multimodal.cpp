@@ -173,9 +173,10 @@ int main(int argc, char** argv) {
                 mm::render_show(find(catalog, "kokoro")).find("FILE.sha256") != std::string::npos &&
                 mm::render_show(omni).find("--set weights=FILE") == std::string::npos,
             "show should list the local weights option for Whisper Turbo and Kokoro");
-    for (const auto* model : catalog.all())  // a sound classifier and a diarizer have no words to keep clean
+    for (const auto* model : catalog.all())  // classifiers and diarizers do not transcribe words
       require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization" &&
                model->id != "qwen3-forced-aligner" &&
+               model->features.value("turn_detection", "") != "now" &&
                model->id != "pyannote-community-1") ==
                   model->params.contains("vad"),
               model->id + " has the wrong answer to vad");

@@ -1380,6 +1380,7 @@ const LicenseUse* license_use(std::string_view license) {
   static constexpr LicenseUse licenses[] = {
       {"Apache-2.0", "open", open},
       {"MIT", "open", open},
+      {"BSD-2-Clause", "open", open},
       {"BSD-3-Clause", "open", open},
       {"OpenMDW-1.1", "open", open},
       {"Apache-2.0 (voices CC0 or CC BY 4.0)", "conditions", "Free to use, also for business. Some voices need you to credit their author."},

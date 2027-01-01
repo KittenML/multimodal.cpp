@@ -78,6 +78,7 @@
     }
   },
   "features": {
-    "audio_classification": "now"
+    "audio_classification": "now",
+    "turn_detection": "now"
   }
 }
