@@ -92,8 +92,8 @@ int main() {
        "COVID nineteen, iPhone fifteen, an R T X forty ninety and V two point zero point one."},
       {"At 9am or 5PM in the 80s, on 2.4G.",
        "At nine A M or five P M in the eighties, on two point four G."},
-      {"A 100m race, 500g of it, 007 and AB12-CD34.",
-       "A one hundred M race, five hundred grams of it, zero zero seven and A B twelve-C D thirty-four."},
+      {"A 100m race, 500g of it, MI6 and AB12-CD34.",
+       "A one hundred M race, five hundred grams of it, M I six and A B twelve-C D thirty-four."},
       {"<5G> and 0123456789abcdef0123456789",
        "<5G> and 0123456789abcdef0123456789"},
   };

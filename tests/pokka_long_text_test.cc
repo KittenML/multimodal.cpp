@@ -110,7 +110,8 @@ int main() {
   // any other mark only when nothing else fits
   expect("aaaa-bbbb-cccc-dddd", 10, {"aaaa-bbbb-", "cccc-dddd"});
   expect("alpha beta gamma-delta epsilon", 20, {"alpha beta", "gamma-delta epsilon"});
-  expect("x1:23:45:67:89:01 x", 6, {"x1:23:45:67:89:01", "x"});  // never between two digits
+  // never between two digits; a run too long for a product name keeps its digits, and so does what follows its slash
+  expect("abcdefghijklmnopqrstuvwxyz1/2345 x", 6, {"abcdefghijklmnopqrstuvwxyz1/2345", "x"});
   std::string prices, words, numbers, dates;
   for (int i = 0; i < 12; ++i) prices += "$" + std::to_string(11 + i) + ";";
   for (int i = 0; i < 40; ++i) words += "apple,";

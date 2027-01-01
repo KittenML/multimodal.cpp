@@ -577,6 +577,8 @@ std::optional<Rewrite> mixed_word_at(std::string_view text, std::size_t i, bool 
     const auto start = end;
     while (end < text.size() && end - i <= kLongest && letter(text[end])) ++end;
     const auto run = text.substr(start, end - start);
+    // "2h15" is a duration, read by its own rule or left as the publisher leaves it.
+    if (after_number && (run.front() == 'h' || run.front() == 'H')) return std::nullopt;
     const auto folded_am = run.size() == 2 && lower(run[1]) == 'm' && (lower(run[0]) == 'a' || lower(run[0]) == 'p');
     if (after_number && run == "s" && (end == text.size() || !digit(text[end]))) {  // "80s", "MP3s"
       if (words.ends_with('y')) words.replace(words.size() - 1, 1, "ies");
