@@ -181,8 +181,8 @@ RunOptions runner_launch_options(const fs::path& binary, const std::string& runn
     }
 #elif defined(__linux__) && defined(__aarch64__) && !defined(__ANDROID__)
     // Parakeet computes with one OpenMP team, as many threads as CPUs (see openmp_team.h), so libgomp spins its waiting
-    // threads. With the default count a request beside one busy program took 1.6 to 2 times as long (16 Graviton
-    // cores); with 20000 it stays within a few percent of what it took while they slept, and still gains when idle.
+    // threads. With the default count a request beside one busy program took 1.6 to 2 times as long (16 Arm cores);
+    // with 20000 it stays within a few percent of what it took while they slept, and still gains when idle.
     if (cpu_speech && runner == "gguf-asr" && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
         result.environment.emplace("GOMP_SPINCOUNT", "20000");
     }
