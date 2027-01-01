@@ -18,6 +18,7 @@
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include "ggml_cpu_backend.h"
+#include "vc/portable_random.h"
 
 #include <algorithm>
 #include <array>
@@ -1275,7 +1276,7 @@ class MiniMaxH3ImageRuntime::Impl {
     };
 
     std::mt19937_64 rng(seed);
-    std::normal_distribution<float> standard_normal;
+    vc::NormalDistribution standard_normal;
     // Exact cache of everything computed from the prompt and references (text states, vision grid, VAE moments):
     // the key is the full input bytes, so a hit returns the same floats a recomputation would.
     std::string key;

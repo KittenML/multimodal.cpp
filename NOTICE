@@ -5,6 +5,9 @@ KittenML's original code is licensed under the Apache License, Version 2.0.
 See LICENSE. Third-party code carries its own copyright and license notices.
 
 - The shared CPU executor comes from Kitten TTS 0.8.
+- Seeded noise uses a logarithm adapted from Arm Optimized Routines
+  (https://github.com/ARM-software/optimized-routines), Copyright (c) 2017-2026
+  Arm Limited, MIT. See packaging/licenses/arm-optimized-routines.txt.
 - The KittenTTS and KittenASR engines (models/kitten_tts, models/kitten_asr) are
   KittenML code. KittenASR builds llama.cpp and ggml (MIT) from a pinned upstream
   commit with KittenML's patch (models/kitten_asr/kasr/llama.cpp.patch).

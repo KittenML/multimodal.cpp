@@ -131,6 +131,9 @@ git -C "$source" checkout -q --detach FETCH_HEAD
 git -C "$source" submodule update --init --recursive --depth=1
 if [[ $variant != stock ]]; then
   for patch in "${patches[@]}"; do git -C "$source" apply "$patch"; done
+  # sdk-omnivoice-thread-order.patch includes it: a seed's random numbers are the same on every platform.
+  mkdir -p "$source/include/vc"
+  cp "$tool_dir/../core/include/vc/portable_random.h" "$source/include/vc/"
   if [[ $backend == cpu || $backend == android || $backend == metal ]]; then
     # BF16 matmuls on 64-bit Arm; no effect on other CPUs. --ignore-whitespace: this ggml copy has CRLF line endings.
     git -C "$source" apply --ignore-whitespace --whitespace=nowarn --directory=external/ggml \

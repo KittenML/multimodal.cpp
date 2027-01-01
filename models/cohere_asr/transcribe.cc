@@ -8,6 +8,7 @@
 #include "pack_file.h"
 #include "vc/ggml_finish.h"
 #include "vc/platform/usable_cpus.h"
+#include "vc/portable_random.h"
 #include "word_timing.h"
 #include <ggml-alloc.h>
 #include <gguf.h>
@@ -232,9 +233,9 @@ std::vector<float> log_mel(std::span<const float> pcm, std::span<const float> fi
   for (int i = 0; i < window_size; ++i) {
     hann[i] = 0.5f - 0.5f * std::cos(2.f * std::numbers::pi_v<float> * i / (window_size - 1));
   }
-  // Match the publisher's noise magnitude and length-based seed with the standard library RNG.
+  // Match the publisher's noise magnitude and length-based seed, with the same values on every platform.
   std::mt19937 rng(static_cast<uint32_t>(pcm.size()));
-  std::normal_distribution<float> gaussian;
+  vc::NormalDistribution gaussian;
   std::vector<float> samples(pcm.size());
   float previous = 0;
   for (size_t i = 0; i < pcm.size(); ++i) {

@@ -9,6 +9,7 @@
 #include "wan_parts.h"
 
 #include "../../tools/edge_wan_unipc.hpp"
+#include "vc/portable_random.h"
 
 #include <algorithm>
 #include <cmath>
@@ -390,7 +391,7 @@ WanOutput Wan::generate(const WanRequest& request, const std::function<void()>& 
   if (latent.empty()) {
     std::seed_seq sequence{uint32_t(request.seed), uint32_t(request.seed >> 32)};
     std::mt19937 random(sequence);
-    std::normal_distribution<float> gaussian;
+    vc::NormalDistribution gaussian;
     latent.resize(samples);
     for (auto& value : latent) value = gaussian(random);
   }

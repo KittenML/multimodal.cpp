@@ -3,6 +3,7 @@
 #include <random>
 
 #include "qwen_image_21_pipeline.h"
+#include "vc/portable_random.h"
 
 namespace vc::media {
 
@@ -20,7 +21,7 @@ inline std::vector<float> qwen_image_21_noise(uint64_t seed, std::span<const Qwe
   }
   std::seed_seq sequence(words.begin(), words.end());
   std::mt19937 random(sequence);
-  std::normal_distribution<float> gaussian;
+  vc::NormalDistribution gaussian;
   std::vector<float> noise(samples);
   for (auto& sample : noise) sample = gaussian(random);
   return noise;

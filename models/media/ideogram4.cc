@@ -13,6 +13,7 @@
 #include "minimax_h3_weights.h"
 #include "qwen_image_21_preprocess.h"
 #include "single_stream_dit.h"
+#include "vc/portable_random.h"
 
 #include <ggml-alloc.h>
 #include <ggml.h>
@@ -547,7 +548,7 @@ struct Ideogram4::Impl {
     if (latent.empty()) {
       latent.resize(size_t(image_tokens * kToken));
       std::mt19937_64 random(r.seed);
-      std::normal_distribution<float> normal;
+      vc::NormalDistribution normal;
       for (auto& value : latent) value = normal(random);
     }
     if (latent.size() != size_t(image_tokens * kToken)) throw std::invalid_argument("Ideogram noise has the wrong size");

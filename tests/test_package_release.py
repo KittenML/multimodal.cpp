@@ -497,6 +497,7 @@ def windows_archives(root, backend, only, build=package):
         "packaging/licenses/umap-learn.txt", "packaging/licenses/hdbscan.txt", "packaging/licenses/nlohmann-json.txt",
         "packaging/licenses/pytorch.txt", "packaging/licenses/mlx.txt", "packaging/licenses/pyannote.txt",
         "packaging/licenses/birefnet.txt", "packaging/licenses/eigen.txt",
+        "packaging/licenses/arm-optimized-routines.txt",
         "models/kitten_tts/lite/licenses/spaCy.txt",  # copied for Mithi's native text front end
         "ffmpeg/bin/ffmpeg.exe", "ffmpeg/share/licenses/ffmpeg/COPYING",
         "espeak/libespeak-ng.dll", "espeak/espeak-ng-data/phontab", "espeak/share/licenses/espeak-ng/COPYING",

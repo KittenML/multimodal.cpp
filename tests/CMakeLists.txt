@@ -100,6 +100,14 @@ target_include_directories(mm_wan_prompt_clean_test PRIVATE "${PROJECT_SOURCE_DI
 mm_add_test(mm_wan_tiles_test SOURCES wan_tiles_test.cc LABELS cpu)
 target_include_directories(mm_wan_tiles_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_sha256_test SOURCES sha256_test.cc LABELS cpu)
+# A seed's random numbers are the same on every platform; the second copy is built with GCC's default of fusing
+# multiply-adds, which the header turns off for itself.
+mm_add_test(mm_portable_random_test SOURCES portable_random_test.cc LIBS mm_core_iface LABELS cpu)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  mm_add_test(mm_portable_random_fused_test SOURCES portable_random_test.cc LIBS mm_core_iface LABELS cpu)
+  target_compile_options(mm_portable_random_fused_test PRIVATE -ffp-contract=fast)
+  target_compile_definitions(mm_portable_random_fused_test PRIVATE MM_TEST_FUSED)
+endif()
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
   ../models/nemotron_diar/turns.cc LABELS cpu)
 # The Lite engine's int8 GEMM with channel counts that leave a partial vector block, on both copies of the engine and
@@ -468,7 +476,7 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(mm_cpu_limit_asked_test PROPERTIES LABELS cpu)
   endif()
 endif()
-mm_add_test(mm_qwen_image_noise_test SOURCES qwen_image_21_noise_test.cc LABELS cpu)
+mm_add_test(mm_qwen_image_noise_test SOURCES qwen_image_21_noise_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_sano_split_test SOURCES sano_split_test.cc "${PROJECT_SOURCE_DIR}/models/sano/src/frontend.cpp" LIBS ${CMAKE_DL_LIBS} LABELS cpu)
 mm_add_test(mm_diar_gemm_bf16_test SOURCES diar_gemm_bf16_test.cc LABELS cpu)
 set_tests_properties(mm_diar_gemm_bf16_test PROPERTIES SKIP_RETURN_CODE 77)  # no AVX-512 BF16 on this machine

@@ -16,6 +16,7 @@
 #include "registered_memory.h"
 #include "shared_layers.h"
 #include "single_stream_dit.h"
+#include "vc/portable_random.h"
 
 #if defined(__APPLE__)
 #include <sys/mman.h>
@@ -1000,7 +1001,7 @@ struct ZImage::Impl {
     if (latent.empty()) {
       latent.resize(size_t(lw * lh * kLatent));
       std::mt19937_64 random(r.seed);
-      std::normal_distribution<float> normal;
+      vc::NormalDistribution normal;
       for (auto& value : latent) value = normal(random);
     }
     if (latent.size() != size_t(lw * lh * kLatent)) throw std::invalid_argument("Z-Image noise has the wrong size");
