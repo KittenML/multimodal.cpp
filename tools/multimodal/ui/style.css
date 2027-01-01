@@ -191,6 +191,8 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .shot:has(input:focus-visible){outline:2px solid var(--ink);outline-offset:2px}
 .shot button{position:absolute;top:0;inset-inline-end:0;display:grid;place-items:center;width:32px;height:32px;min-height:0;border-start-end-radius:9px;border-end-start-radius:9px;background:#000a;color:#fff}
 .shot button .i{width:16px;height:16px}
+.upscaling{position:relative;align-self:flex-start;min-height:36px;overflow:hidden;cursor:pointer}.upscaling[hidden]{display:none}
+.upscaling input{position:absolute;inset:0;opacity:0;cursor:pointer}.upscaling:has(input:focus-visible){outline:2px solid var(--ink);outline-offset:2px}
 .shot.off>:not(button){opacity:.35}
 #left.over .shot{background:var(--press)}
 .made{display:flex;gap:8px;align-items:start}

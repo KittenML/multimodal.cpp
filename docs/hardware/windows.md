@@ -38,10 +38,11 @@ These models run on an NVIDIA GPU.
 | Kind | Models |
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo and its voice cloning model, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice, Qwen3-TTS Base and CustomVoice, VieNeu V3 Turbo |
-| Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, TinyASR, Whisper large-v3-turbo |
+| Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, TinyASR, Whisper base, small, large-v3 and large-v3-turbo |
 | Speaker analysis | Nemotron 3 Diarization, WeSpeaker |
 | Audio classification | AST |
 | Image | FLUX.2 Klein 4B, FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo, Z-Image Turbo |
+| Upscaling | Real-ESRGAN |
 | Video | [LTX-2.5](../models/ltx.md) and its fast version, [Wan2.1 T2V 1.3B](../models/wan21.md), [Wan2.2 TI2V-5B](../models/wan.md) |
 
 † Requires [local model setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
