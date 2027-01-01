@@ -28,6 +28,7 @@ on:
       - '!models/moonshine_asr/**'
       - '!models/nemotron_asr/**'
       - '!models/nemotron_diar/**'
+      - '!models/pyannote/**'
       - '!models/qwen_native/**'
       - '!models/sherpa/**'
       - '!models/wespeaker/**'

@@ -13,6 +13,7 @@
 namespace mm_wespeaker {
 
 constexpr int kEmbedding = 256;
+constexpr int kChannels = 256 * 10;  // of a frame before pooling
 constexpr int kMaxSeconds = 600;  // the activations of one recording this long take about 2.2 GB on the CPU
 constexpr int kMinFrames = 9;  // below this one frame is left after striding, and its deviation is undefined
 
@@ -25,7 +26,9 @@ class Model {
   // Takes ownership of backend, which is null on a CPU the project's own kernels run on (x86-64 with AVX2). A backend
   // without supports() is freed and those kernels run instead. threads is the number of callers expected at once; a lone
   // caller's kernels use one thread fewer (see the pool).
-  Model(const std::filesystem::path& pack, ggml_backend_t backend, int threads);
+  // architecture is the pack's general.architecture: another model that carries this network names its own.
+  Model(const std::filesystem::path& pack, ggml_backend_t backend, int threads,
+        const char* architecture = "wespeaker_resnet");
   ~Model();
   Model(const Model&) = delete;
   Model& operator=(const Model&) = delete;
@@ -38,6 +41,13 @@ class Model {
   // result then holds their embeddings in order.
   std::vector<float> embed(const std::vector<float>& feats, int count = 1);
   bool batches() const;
+
+  // The two halves of embed() for a caller that pools the frames itself, as pyannote does with a mask per speaker.
+  // frames() takes what embed() takes and returns count x kChannels x *length values: for each recording the 2560
+  // channels (256 channels x 10 mel rows, the order the embedding layer reads) each over *length frames. project()
+  // applies the embedding layer to count rows of 2 x kChannels statistics. Threading is embed()'s.
+  std::vector<float> frames(const std::vector<float>& feats, int count, int* length);
+  std::vector<float> project(const std::vector<float>& statistics, int count);
 
  private:
   struct Net;
