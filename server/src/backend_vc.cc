@@ -221,6 +221,7 @@ class VcBackend final : public Backend {
     rate_ = info_.sample_rate > 0 ? info_.sample_rate : 24000;
     max_input_chars_ = cfg.value("max_input_chars", size_t(40000));
     max_chunk_chars_ = cfg.value("max_chunk_chars", size_t(0));
+    upload_part_s_ = cfg.value("upload_part_s", 0);
     expression_tags_ = cfg.value("expression_tags", plugin_ == "kitten2" || plugin_ == "kitten-tts-2-gguf");
     default_voice_ = str("default_voice");
     effective_ = {{"model", name_}, {"model_revision", info_.revision}, {"engine_version", MM_GIT_SHA}};
@@ -480,7 +481,10 @@ class VcBackend final : public Backend {
     req->input_samples = p.pcm.size();
     if (p.detector) req->finder.emplace(*p.detector, p.pause, p.vad_threshold);
     // KittenASR cuts a recording itself when max_chunk_sec says how.
-    const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(at_once(p.partial_text)) * 16000;
+    // Live talks get the model between the parts of an upload, so serve asks for short parts where they share it.
+    const int32_t most = at_once(p.partial_text);
+    const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0
+                         : size_t(upload_part_s_ ? std::min(most, upload_part_s_) : most) * 16000;
     const bool too_long = limit && p.sample_rate == 16000 && p.pcm.size() > limit;
     if ((too_long || speech_only) && p.control.contains("align_text"))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
@@ -1278,6 +1282,7 @@ class VcBackend final : public Backend {
   size_t max_input_chars_ = 40000;
   bool expression_tags_ = false;  // KittenTTS 2: [sad], <sigh> and (((word))) in the text
   size_t max_chunk_chars_ = 0;  // longer text for speech is read sentence by sentence; 0 = never
+  int32_t upload_part_s_ = 0;   // longer recordings go to the model in parts of this; 0 = as much as it takes at once
   double load_ms_ = 0;
   json voices_ = json::array();
   std::mutex mu_;
