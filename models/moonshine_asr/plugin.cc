@@ -150,20 +150,22 @@ size_t ready_part(Job& job) {
   job.scanned = n;
   const size_t limit = job.closed ? longest : std::min<size_t>(20u * kSampleRate, longest), heard = std::min(n, limit);
   const vc::Pauses pauses({job.pcm.data(), heard});
+  const size_t silence = pauses.before_sound();
   size_t at = 0;
-  if (!job.closed) {
-    // After a long silence the model can miss the words, so a second or more of it is a part of its own.
-    const size_t silence = pauses.before_sound();
-    const double pause = 0.4 - 0.34 * static_cast<double>(heard) / static_cast<double>(limit);
-    at = silence >= kSampleRate ? silence - kSampleRate / 2
-                                : pauses.longest(0, heard, static_cast<size_t>(pause * kSampleRate));
-    if (!at && n < limit) return 0;
-  } else if (n <= limit) {
+  if (job.closed && n <= limit) {
     at = n;
+  } else if (silence >= kSampleRate) {
+    // After a long silence the model can miss the words, so a second or more of it is a part of its own.
+    at = silence - kSampleRate / 2;
+  } else if (!job.closed) {
+    const double pause = 0.4 - 0.34 * static_cast<double>(heard) / static_cast<double>(limit);
+    at = pauses.longest(0, heard, static_cast<size_t>(pause * kSampleRate));
+    if (!at && n < limit) return 0;
   }
-  // It has to end now: in the longest pause of its second half, else where that is quietest.
+  // It has to end now: in the longest pause of its second half, else where that is quietest. In a recording a pause has
+  // to last 0.1 s here: a shorter gap can be inside a word.
   float ratio;
-  if (!at) at = pauses.longest(limit / 2, limit, 0);
+  if (!at) at = pauses.longest(limit / 2, limit, job.closed ? kSampleRate / 10 : 0);
   if (!at) at = quietest(job.pcm, limit / 2, limit, &ratio);
   job.quiet = pauses.quiet();
   return at;

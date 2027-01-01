@@ -460,6 +460,38 @@ int main() {
   const auto waited = cuts(62, {{2, 0.1f}, {4, quiet}, {3, 0.1f}});
   expect(inside(waited, 5.4, 6), "the words after a long silence begin with it");
 
+  // A recording split with max_chunk_sec: where each part ends.
+  const auto splits = [&](uint64_t id, const std::vector<std::pair<double, float>>& sounds) {
+    std::vector<float> pcm;
+    for (const auto& [seconds, level] : sounds) {
+      const auto sound = tone(seconds, level);
+      pcm.insert(pcm.end(), sound.begin(), sound.end());
+    }
+    {
+      const std::lock_guard lock(encoded_mutex);
+      encoded.clear();
+    }
+    auto request = params();
+    request.audio = pcm.data();
+    request.audio_len = pcm.size() * sizeof(float);
+    request.control_json = R"({"max_chunk_sec":4})";
+    const int ended = sink.done;
+    expect(model->asr_submit({id, 0}, request).ok(), "submit a split recording");
+    expect(sink.wait(sink.done, ended + 1), "the split recording did not end");
+    std::vector<double> at;
+    const std::lock_guard lock(encoded_mutex);
+    double total = 0;
+    for (const int64_t part : encoded) at.push_back(total += double(part) / 16000);
+    expect(std::abs(total - double(pcm.size()) / 16000) < 1e-6, "split audio lost or repeated");
+    return at;
+  };
+  // A silence that runs past the end of a part: what is left of it is not put in front of the next words.
+  const auto silent = splits(63, {{2, 0.1f}, {2.9, quiet}, {3, 0.1f}});
+  expect(inside(silent, 4.39, 4.41), "a part begins with a long silence");
+  // A gap of 40 ms is no pause: the cut goes to the softest stretch.
+  const auto stop = splits(64, {{3, 0.1f}, {0.04, quiet}, {0.3, 0.1f}, {0.2, 0.05f}, {2, 0.1f}});
+  expect(!inside(stop, 3, 3.04) && inside(stop, 3.34, 3.54), "a cut in a gap of 40 ms");
+
   // The server gives a live stream over whole, however long: each sample goes to the model once, 30 s at most at a time.
   {
     const std::lock_guard lock(encoded_mutex);
