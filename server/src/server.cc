@@ -211,6 +211,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   bool asr_ = false, asr_stream_ = false, asr_partial_ = false, counted_ = false;
   bool media_ = false;
   std::string media_event_;  // the name of a streamed media request's events, as in OpenAI's image API
+  std::string image_device_;
   json picture_;             // the model and prompt to keep inside this request's picture; null for none
   int benchmark_rate_ = 0;
   std::string asr_format_;
@@ -948,6 +949,7 @@ void HttpSession::upscale(bool video) {
 }
 
 void HttpSession::submit_media(vc::MediaParams&& p, std::string_view task) {
+  image_device_ = media_event_.starts_with("image_") ? srv_.host->media_device(p.model) : std::string{};
   model_ = p.model;
   chars_ = static_cast<int64_t>(p.prompt.size());
   const int64_t deadline = t0_ + int64_t(srv_.opt.request_timeout_s) * p.count * 1000000000LL;  // each image has a request's time
@@ -1774,6 +1776,7 @@ void HttpSession::deliver_done(int status, json info) {
   deadline_.cancel();
   if (status == MM_OK) {
 #ifdef MM_GGML_MEDIA
+    if (media_ && !image_device_.empty()) info["device"] = image_device_;
     if (const auto image = info.find("image_b64"); image != info.end() && !picture_.is_null()) {
       picture_["settings"] = info.value("effective", json::object());
       const auto keep = [&](json& png) { vc::add_png_text(png.get_ref<std::string&>(), "multimodal", vc::dump_text(picture_)); };

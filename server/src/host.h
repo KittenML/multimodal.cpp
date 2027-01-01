@@ -222,6 +222,7 @@ class Host {
 #ifdef MM_GGML_MEDIA
   Error submit_media(MediaParams&& p, std::string_view task, std::shared_ptr<Sink> sink, uint64_t* id);
   std::string sole_media_model(std::string_view task) const;
+  std::string media_device(const std::string& model) const;
   bool takes_prompt(const std::string& model) const;
   bool keeps_picture(const std::string& model) const;
 #endif
