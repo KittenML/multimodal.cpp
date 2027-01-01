@@ -1237,7 +1237,7 @@ async function runSpeech(item, foreground = false) {
     if (foreground && !item.borrowed) giveBack("speech", text);
     if (!stop.signal.aborted && error.name !== "AbortError") {
       const failure = error.message ? error : {message: String(error), hint: ""};
-      if (foreground) at.problem = failure;
+      if (foreground && (item.borrowed || holds("speech") === text)) at.problem = failure;
       else { item.error = failure; speechQueue.push(item); drawSpeechQueue(); }
     }
   } finally {
@@ -1295,7 +1295,6 @@ async function speakEditable(text = box.value.trim(), previous = null) {
   S.takes.push(take);
   if (take.ref) reference.takes.push(take);
   hush();
-  if (!previous) keepText();
   addTake(take);
   drawDock();
   isCold(at.job);
@@ -1317,7 +1316,12 @@ async function speakEditable(text = box.value.trim(), previous = null) {
   } catch (error) {
     drop(take);
     giveBack("speech", text);
-    if (error.name !== "AbortError") at.problem = {message: error.message || String(error), hint: error.hint || ""};
+    if (error.name !== "AbortError") {
+      const failure = {message: error.message || String(error), hint: error.hint || ""};
+      // Lines cannot be run again from the queue, so that row only keeps the words and what went wrong.
+      if (holds("speech") === text) at.problem = failure;
+      else { speechQueue.push({id: ++speechQueueId, take, error: failure, once: true}); drawSpeechQueue(); }
+    }
   } finally {
     finishSpeech();
   }
@@ -1578,9 +1582,13 @@ function drawEmpty() {
   $("#empty h2").textContent = bare() ? t("Add a picture and see it without its background") : PICTURES[S.kind] ?? (S.kind === "speech" ? t("Type something and hear it") : t("Drop a recording and read it"));
   $("#empty p").textContent = inCloud(S.model) ? t("It runs in KittenML Cloud.") : t("Everything runs on this computer.");
 }
-function giveBack(kind, text) { // the words of something that failed or was cancelled, if nothing new was typed
-  if (S.typing !== kind) S[kind].text ||= text;
-  else if (!box.value) { box.value = text; grow(); }
+const holds = kind => ((S.typing === kind ? box.value : S[kind].text) ?? "").trim(); // what is in a screen's box
+// The words of something that failed or was cancelled go back, if nothing new was typed: the box is empty, or holds
+// only words that were sent.
+function giveBack(kind, text, sent = []) {
+  if (holds(kind) && !sent.includes(holds(kind))) return;
+  if (S.typing !== kind) S[kind].text = text;
+  else { box.value = text; grow(); }
 }
 function drop(take) {
   S.takes = S.takes.filter(t => t !== take);
@@ -1769,11 +1777,11 @@ function drawSpeechQueue() {
   const row = list.contains(focus) && focus.closest("li");
   const nearby = row && (row.nextElementSibling ?? row.previousElementSibling)?.id;
   panel.hidden = speechQueue.length === 0;
-  list.innerHTML = speechQueue.map(({id, take, error}) => {
+  list.innerHTML = speechQueue.map(({id, take, error, once}) => {
     const button = (action, label) => `<button type="button" class="chip" id="speech-queue-${id}-${action}" data-queue-action="${action}" data-queue-id="${id}" aria-describedby="speech-queue-${id}-prompt">${label}</button>`;
     return `<li id="speech-queue-${id}"><p class="dim">${error ? t("Failed") : t("Waiting")} · ${esc(take.name)}${take.voice ? " · " + esc(readerLabel(take, take.voice)) : ""}</p>
       <p id="speech-queue-${id}-prompt"${vietnamese(take.text)}>${esc(take.text)}</p>${error ? problem(error) : ""}
-      <div class="chips">${error ? button("retry", t("Retry")) + button("dismiss", t("Dismiss")) : button("cancel", t("Cancel"))}</div></li>`;
+      <div class="chips">${error ? (once ? "" : button("retry", t("Retry"))) + button("dismiss", t("Dismiss")) : button("cancel", t("Cancel"))}</div></li>`;
   }).join("");
   if (row) {
     const neighbor = nearby && document.getElementById(nearby)?.querySelector("button");
@@ -1787,7 +1795,8 @@ function drawSpeechQueue() {
 function stopCloud(kind) {
   if (!kind || kind === "speech") {
     const held = [S.speech.job, ...speechQueue].filter(item => item?.take.cloud);
-    if (held.length) giveBack("speech", held.map(item => item.take.text).join("\n\n"));
+    const words = held.map(item => item.take.text);
+    if (held.length) giveBack("speech", words.join("\n\n"), words);
     speechQueue.splice(0, speechQueue.length, ...speechQueue.filter(item => !item.take.cloud)); // before the abort, which starts the next
     if (S.speech.job?.take.cloud) S.speech.job.stop.abort();
     drawSpeechQueue();
@@ -1824,6 +1833,12 @@ function showRecording() {
   $("#recording").hidden = S.page === "transcribe" || S.transcription.job?.doing !== "Listening";
 }
 
+// Everything that a press of Generate would ask for, to tell a second Enter from a new request.
+const numbers = new WeakMap();
+const numberOf = thing => thing && (numbers.get(thing) ?? numbers.set(thing, Math.random()).get(thing));
+const draft = () => JSON.stringify([S.kind, S.model, box.value.trim(), S.values[S.model], S.picked[S.model], S.runOn[S.model], S[S.kind]?.cloud,
+  S.format, numberOf(S.ref), S.refText, Object.values(S[S.kind]?.refs ?? {}).flat().map(numberOf)]);
+let sent = "";
 // Whether there is something to work on: a prompt, or the files of an upscaler or of a model that takes no words.
 const asked = () => S.kind === "upscale" || bare() ? !!S[S.kind].refs.image?.length : !!box.value.trim();
 function drawDock() {
@@ -3202,9 +3217,9 @@ document.addEventListener("click", async event => {
   else if (d.act === "cloud-forget") { asking = false; forgetKey(); stopCloud(); for (const kind in FIRST_MODEL) S[kind].cloud = false; cloud.changed(); }
   else if (d.act === "cloud-later") { asking = false; drawCloud(); $("#c-model")?.focus(); }
   else if (d.act === "cloud-here") { asking = false; stopCloud(S.kind); S[S.kind].cloud = false; cloud.changed(); }
-  else if (d.act === "speak") speak();
+  else if (d.act === "speak") { sent = draft(); speak(); }
   else if (d.act === "speak-lines") speakEditable();
-  else if (d.act === "create") create();
+  else if (d.act === "create") { sent = draft(); create(); }
   else if (d.act === "cancel-all") { cancelAll(); if (matchMedia("(pointer:fine)").matches) box.focus(); }
   else if (d.shape) pickSize(S.manifests[S.model], d);
   else if (d.unref) { const [role, i] = d.unref.split(" "); unref(S.kind, role, Number(i)); drawBox(); $("#refs input")?.focus(); }
@@ -3478,8 +3493,10 @@ document.addEventListener("keydown", event => {
   // Enter can also open setup instructions. Downloads still require the button itself.
   else if (event.target === box && event.key === "Enter" && !event.shiftKey && !event.isComposing && matchMedia("(pointer:fine)").matches) {
     event.preventDefault();
-    if (changingDevice(S.model)) return;
+    if (event.repeat || changingDevice(S.model)) return;
     const go = $("#queue-speech") ?? $("#go");
+    const running = S.kind === "speech" ? S.speech.job || speechQueue.some(item => !item.error) : picturesBusy();
+    if (running && draft() === sent) return;
     if (["speak", "create"].includes(go?.dataset.act) || go?.dataset.howModel) go.click();
   }
 });
@@ -3597,7 +3614,7 @@ await openSetup();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawSettings, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hashOf, hush, icon, imagesWith, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, meterOf, missing, needsWords, note, onCard, onDevice, openHash, params, path, play, precisionOf, problem, quote, ready, records, refRequired, refRole, renameVoice, said, screenOf, select, sentDevice, soundOf, speak, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, copyTags, curl, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawSettings, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hashOf, holds, hush, icon, imagesWith, isCold, isLoading, isRefText, jsonText, keep, keyOf, labelsLive, labelsWhen, letters, list, loadPictures, manifest, measure, meterOf, missing, needsWords, note, onCard, onDevice, openHash, params, path, play, precisionOf, problem, quote, ready, records, refRequired, refRole, renameVoice, said, screenOf, select, sentDevice, soundOf, speak, squeeze, tagOf, tick, tool, useDevice, value, voices, wavHeader, who};
 
 // Never include a prompt, recording, model choice or API key in an invite request.
 {
