@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source = readFileSync(new URL('../../tools/multimodal/ui/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n'); // Git on Windows
 const refresh = source.slice(source.indexOf('let refreshing = null;'), source.indexOf('async function useDevice('));
-const boot = source.slice(source.indexOf('const restored = records('), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
+const boot = source.slice(source.indexOf('const withoutInputs ='), source.indexOf('drawTakes();', source.indexOf('const restored = records(')));
 assert.ok(refresh.indexOf('api("/v1/models")') < refresh.indexOf('await restored;') && refresh.indexOf('await restored;') < refresh.indexOf('S.models ='));
 assert.ok(boot.includes('await Promise.all([refresh(), restored])'));
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
@@ -11,7 +11,7 @@ globalThis.screenOf = take => take.kind;
 const run = new AsyncFunction('records', 'api', 'S', 'FIRST_MODEL', '$', 'list', 'manifest', 'findVoices', 'drawComputer', 'drawRows', 'drawDock', `${refresh}\n${boot}`);
 for (const failed of [false, true]) {
   let release, fetches = 0, controls = 0;
-  const disk = new Promise((resolve, reject) => { release = failed ? () => reject(Error('storage unavailable')) : () => resolve([{id: 17, kind: 'speech'}]); });
+  const disk = new Promise((resolve, reject) => { release = failed ? () => reject(Error('storage unavailable')) : () => resolve([{id: 17, kind: 'speech', comparisonInputs: ['private recording']}]); });
   const S = {takes: [], models: new Map(), runOn: {}, speech: {model: undefined}, manifests: {}};
   const api = async path => { if (path === '/v1/models') { fetches++; return {json: async () => ({data: [{id: 'kokoro', kind: 'speech', pulled: true}]})}; } return {json: async () => ({})}; };
   const manifest = async id => { S.manifests[id] = {id}; };
@@ -23,6 +23,7 @@ for (const failed of [false, true]) {
   release(); await work; await Promise.resolve();
   assert.equal(S.models.has('kokoro'), true);
   assert.equal(S.speech.on, failed ? undefined : 17);
+  if (!failed) assert.deepEqual(S.takes, [{id: 17, kind: 'speech'}], 'restored history must not expose comparison inputs');
   assert.equal(S.speech.text, failed ? 'The kettle is on. Come sit down, and tell me about your trip.' : undefined);
 }
 console.log('PASS model fetch runs during restore without publishing controls early');

@@ -606,6 +606,7 @@ const translations = {
   "That recording is too long.": ["Esa grabación es demasiado larga.", "这段录音过长。", "هذا التسجيل طويل جدًا."],
   "That recording was not saved. Edit the text to use another voice.": ["Esa grabación no se guardó. Edita el texto para usar otra voz.", "这段录音未保存。请编辑文本以使用其他声音。", "لم يُحفظ هذا التسجيل. عدّل النص لاستخدام صوت آخر."],
   "That was too short.": ["La grabación fue demasiado corta.", "录音时间过短。", "كان التسجيل قصيرًا جدًا."],
+  "The audio preview does not include every recording.": ["La vista previa de audio no incluye todas las grabaciones.", "音频预览不包含所有录音。", "لا تتضمن المعاينة الصوتية جميع التسجيلات."],
   "The browser could not keep this change.": ["El navegador no pudo guardar este cambio.", "浏览器无法保存此更改。", "تعذّر على المتصفح حفظ هذا التغيير."],
   "The browser could not keep this result. Save it if you need it.": ["El navegador no pudo guardar este resultado. Guárdalo si lo necesitas.", "浏览器无法保存此结果。如有需要，请自行保存。", "تعذّر على المتصفح حفظ هذه النتيجة. احفظها إذا كنت بحاجة إليها."],
   "The browser did not allow copying.": ["El navegador no permitió copiar.", "浏览器不允许复制。", "لم يسمح المتصفح بالنسخ."],
