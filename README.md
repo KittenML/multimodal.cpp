@@ -37,7 +37,7 @@ Multimodal.cpp is an open-source C++ engine by KittenML that runs text-to-speech
 
 ### Text-to-speech
 
-- **Voice cloning** from a short clip (Qwen3-TTS Base, OmniVoice, BreezeTTS 2, Chatterbox Turbo). Save a voice and use it by name.
+- **Voice cloning** from a short clip (Qwen3-TTS Base, OmniVoice, BreezeTTS 2, Chatterbox Turbo, VoxCPM2). Save a voice and use it by name.
 - **Preset voices and speed control.** Several voices in one text with `[voice:NAME]`, pauses with `[pause:1s]`.
 - **Streaming** as PCM, server-sent events or WebSocket.
 - **WAV, MP3, Opus, AAC, FLAC or PCM** output.
@@ -156,9 +156,11 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Speech | [`qwen3-tts-base`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-base-1.7b`](docs/models/qwen3-tts.md#17b-base) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-custom`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Speech | [`qwen3-tts-custom-1.7b`](docs/models/qwen3-tts.md#17b-customvoice) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`qwen3-tts-design-1.7b`](docs/models/qwen3-tts.md#17b-voicedesign) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`sano`](docs/models/sano.md) | f32 | CPU, CUDA, ROCm |
 | Speech | [`vieneu-v3-turbo`](docs/models/vieneu.md) | int8, bf16 | CPU, CUDA, ROCm |
+| Speech | [`voxcpm2`](docs/models/voxcpm2.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm, Metal |
 | Speech | [`zonos3-mini`](docs/models/zonos3.md) | f32, bf16, f16, q8_0, q4_0 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`cohere-transcribe-2.0`](docs/models/cohere-transcribe.md) | bf16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`cohere-transcribe-2.0-nano`](docs/models/cohere-transcribe.md) | bf16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |

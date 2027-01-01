@@ -314,9 +314,10 @@ uv pip install -p qwentts.cpp/.venv gguf==0.19.0 safetensors numpy==1.26.4 huggi
 # The converter drops the merge rules that begin with "#", so text with "#" is tokenized unlike the publisher.
 sed -i.bak 's/if ln and not ln.startswith("#")\]/if ln and not ln.startswith("#version")]/' qwentts.cpp/convert.py
 qwentts.cpp/.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-Base --revision fd4b254389122332181a7c3db7f27e918eec64e3 --local-dir qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-Base
+qwentts.cpp/.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice --revision 0c0e3051f131929182e2c023b9537f8b1c68adfe --local-dir qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-CustomVoice
 qwentts.cpp/.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign --revision 5ecdb67327fd37bb2e042aab12ff7391903235d3 --local-dir qwentts.cpp/checkpoints/Qwen3-TTS-12Hz-1.7B-VoiceDesign
 (cd qwentts.cpp && .venv/bin/python convert.py)
-for model in base voicedesign; do
+for model in base customvoice voicedesign; do
   f32=qwentts.cpp/models/qwen-talker-1.7b-$model-F32.gguf
   name=qwen3-tts-12hz-1.7b-$model-talker
   cp $f32 $name-f32.gguf

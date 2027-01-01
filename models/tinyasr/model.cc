@@ -1356,6 +1356,14 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
     return scales;
   };
   std::vector<std::pair<std::string, ggml_tensor*>> uploads;  // backend tensors, filled once their buffers exist
+#ifdef TA_X86
+  // For an f32 model ggml's matrix product gives the same words 3-7% sooner than ours (AVX-512, per file). A quantised
+  // model keeps ours for its float output layers: ggml's sums in another order, which changes words.
+  const bool our_outputs = std::ranges::any_of(
+      names, [&](const std::string& n) { return ggml_is_quantized(ggml_get_tensor(f.meta, n.c_str())->type); });
+#else
+  constexpr bool our_outputs = true;
+#endif
 #ifdef TA_NEON
   for (const std::string& name : names) int4_model_ = int4_model_ || ggml_get_tensor(f.meta, name.c_str())->type == GGML_TYPE_Q4_0;
 #endif
@@ -1426,7 +1434,7 @@ Weights::Weights(const std::string& path, ggml_backend_t backend) {
       continue;
     }
     // the encoder's float output layers are only ever linear layers: ours to multiply
-    if (t->type == GGML_TYPE_F32 && on_cpu && ggml_n_dims(t) == 2 && name.ends_with(".out.w")) {
+    if (our_outputs && t->type == GGML_TYPE_F32 && on_cpu && ggml_n_dims(t) == 2 && name.ends_with(".out.w")) {
       const std::vector<float> scales;
       const std::vector<float> f = to_f32(t, read(name), &scales);
       const size_t in = static_cast<size_t>(t->ne[0]), out = static_cast<size_t>(t->ne[1]);
