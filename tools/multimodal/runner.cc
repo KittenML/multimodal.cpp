@@ -176,8 +176,7 @@ RunOptions runner_launch_options(const fs::path& binary, const std::string& runn
     if ((cpu_speech || kitten_gpu) && !std::getenv("GOMP_SPINCOUNT") && !std::getenv("OMP_WAIT_POLICY")) {
         // Mithi's waiting teams used to count against the CPUs, so libgomp waited 100 iterations whatever it was told.
         // Now that they end (see openmp_team.h), 1000 made concurrent requests 5 to 12 % slower (8 cores, 16 threads).
-        const char* speech_spin = runner == "mithi" ? "100" : "1000";
-        result.environment.emplace("GOMP_SPINCOUNT", cpu_speech ? speech_spin : "30000");
+        result.environment.emplace("GOMP_SPINCOUNT", kitten_gpu ? "30000" : runner == "mithi" ? "100" : "1000");
     }
 #elif defined(__linux__) && defined(__aarch64__) && !defined(__ANDROID__)
     // Parakeet computes with one OpenMP team, as many threads as CPUs (see openmp_team.h), so libgomp spins its waiting
