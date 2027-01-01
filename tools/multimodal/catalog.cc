@@ -1374,6 +1374,32 @@ std::string render_loaded(const json& models) {
   return out.str();
 }
 
+const LicenseUse* license_use(std::string_view license) {
+  static constexpr std::string_view open = "Free to use, also for business.";
+  static constexpr std::string_view credit = "Free to use, also for business, if you credit the publisher.";
+  static constexpr LicenseUse licenses[] = {
+      {"Apache-2.0", "open", open},
+      {"MIT", "open", open},
+      {"BSD-3-Clause", "open", open},
+      {"OpenMDW-1.1", "open", open},
+      {"CC-BY-4.0", "conditions", credit},
+      {"CC BY 4.0 (voice 0a67 CC0 1.0)", "conditions", credit},
+      {"GPL-3.0", "conditions", "Free to use, also for business. If you pass the model on, it must stay under this license."},
+      {"FLUX Kommunity License", "conditions", "Free for personal use and research. Business use of what it makes is free below US$5 million in yearly revenue, with conditions."},
+      {"Stellon Labs Community License", "conditions", "Free for personal use and research. Business use is free below US$1 million in yearly revenue and total funding, and you must register with the publisher."},
+      {"LTX-2.x Community License", "conditions", "Free for personal use and research. Business use is free below US$10 million in yearly revenue, with conditions."},
+      {"Fish Audio Community License", "conditions", "Free for personal use and research. Business use is free below US$500,000 in yearly revenue. Offering it to others as a speech service needs the publisher's permission."},
+      {"MiniMax-H3-Image Community License", "conditions", "Not licensed in the US, EU, UK or South Korea. Elsewhere, business use is free below US$1 million in yearly revenue. Offering it to others as a service needs the publisher's permission."},
+      {"No listed weight licence", "conditions", "The publisher names no license for this model. Ask them before you use it for business."},
+      {"CC BY-NC", "noncommercial", "For non-commercial use only. Not for business."},
+      {"BreezeBlue Research and Non-Commercial License", "noncommercial", "Free for personal use and research. Business use needs a separate license from the publisher."},
+      {"Ideogram Non-Commercial Model Agreement", "noncommercial", "For non-commercial use only. Business use needs a separate license from the publisher."},
+      {"Qwen Research License", "noncommercial", "For research and evaluation only. Business use needs a separate license from the publisher."},
+  };
+  const auto found = std::ranges::find(licenses, license, &LicenseUse::license);
+  return found == std::end(licenses) ? nullptr : found;
+}
+
 std::string render_show(const Model& model) {
   std::ostringstream out;
   out << model.name << " (" << model.id << ")\n\n";
@@ -1381,6 +1407,7 @@ std::string render_show(const Model& model) {
       {"Kind", model.kind}, {"License", model.license + (model.gated ? " (gated)" : "")},
       {"Runner", join(runners(model))}, {"Tasks", join(model.tasks)}};
   if (!model.aliases.empty()) details.push_back({"Aliases", join(model.aliases)});
+  if (const auto* use = license_use(model.license)) details.push_back({"License use", std::string(use->use)});
   if (!model.license_url.empty()) details.push_back({"License URL", model.license_url});
   if (!model.text_encoders.empty()) details.push_back({"Text encoders", join(model.text_encoders) + " (--text-encoder)"});
   if (model.accepts_local_weights())

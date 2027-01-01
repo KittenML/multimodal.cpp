@@ -990,6 +990,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
   }
 
+  // Before a download: what the license allows. No question is asked, so scripts keep working.
+  if (const auto* use = show_stages ? license_use(model->license) : nullptr)
+    std::cerr << "license  " << model->license << ": " << use->use << '\n';
   const auto pulling = Clock::now();
   auto download = download_options(*model, precision);
   download.progress = progress;

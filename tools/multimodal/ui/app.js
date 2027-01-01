@@ -440,11 +440,37 @@ function progress(pull) {
     if (el.tagName === "PROGRESS") el.value = share(pull); else el.textContent = el.dataset.percent === undefined ? got(pull) : percent(pull);
   }
 }
+// A model that is not for business use asks once, before its first download from this page.
+async function agreed(id) {
+  const m = S.models.get(id), ok = (store.get("noncommercial-ok") || "").split(" ");
+  if (m?.license_terms !== "noncommercial" || m.pulled || ok.includes(id)) return true;
+  const url = (await manifest(id).catch(() => {}))?.license_url, dialog = $("#license-ask");
+  if (dialog.open) return false;
+  $("#license-ask-model").textContent = m.name;
+  $("#license-ask-use").textContent = t(m.license_use);
+  $("#license-ask-link").innerHTML = /^https:\/\//.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(m.license)}</a>` : esc(m.license);
+  dialog.showModal();
+  // Its buttons and Escape answer. Not its "close" event: a browser may send that one late, into the next question.
+  return new Promise(resolve => {
+    const answer = yes => {
+      dialog.onclick = dialog.oncancel = null;
+      dialog.close();
+      if (yes) store.set("noncommercial-ok", [...ok, id].join(" ").trim());
+      resolve(yes);
+    };
+    dialog.onclick = event => { const button = event.target.closest("button"); if (button) answer(button.value === "download"); };
+    dialog.oncancel = () => answer(false);
+  });
+}
 async function pull(key, cancel) {
   S.refused = null;
   const [name, settings] = key.split(" --extras"), extras = settings === undefined ? undefined : settings ? JSON.parse(settings) : true;
   const [model, text_encoder] = name.split("+"), [id] = model.split(":");
   if (!cancel && changingDevice(id)) return;
+  if (!cancel && !await agreed(id)) { // nothing is downloaded, and nothing is made after it
+    if (S.after?.key === key) { S.after = null; endLive(); }
+    return;
+  }
   try {
     const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...extras && {extras}, ...deviceField(id)}})).json(), now = S.pulls[key];
     // The event stream may already have reported something newer than this reply.
@@ -2070,7 +2096,7 @@ function modelChoices(query) {
   function row(m, detail, action, cloud = false) {
     const id = esc(m.id), name = esc(m.name), selected = m.id === S.model && inCloud(m.id) === cloud;
     const how = esc(t("How to run {0}", m.name));
-    const info = [detail, t(videoSoundKey(m))].filter(Boolean).join(" · ");
+    const info = [detail, m.license_terms === "noncommercial" && t("Non-commercial"), t(videoSoundKey(m))].filter(Boolean).join(" · ");
     return `<div class="model-choice"><button type="button" data-${action}="${id}"${cloud ? ' data-cloud="on"' : ""} aria-pressed="${selected}"><b>${name}</b><small>${esc(info)}</small></button>
       <button type="button" data-how-model="${id}"${cloud ? ' data-how-cloud="on"' : ""} aria-haspopup="dialog" aria-label="${how}" title="${how}">${icon("info")}</button></div>`;
   }
@@ -2369,7 +2395,7 @@ async function showHow(id, remote) {
         <li>${t("Install a package for your device that includes this engine. Restart the server and reopen the app.")}</li>
         <li>${prepare ? t("Run the pull command below for conversion instructions.") : esc(t("Choose {0} in Models. If the files are missing, choose {1}.", m.name, load(p)))}</li>
         </ol></details>` : "")
-    + `<p>${remote || installed ? "" : `<strong>${t("Once it’s ready")}</strong> · `}${esc(tip)}</p><small>${t("License")} · ${license}</small>`
+    + `<p>${remote || installed ? "" : `<strong>${t("Once it’s ready")}</strong> · `}${esc(tip)}</p><small>${t("License")} · ${license}</small>` + licenseUse(entry)
     + `<h3>${t("Local commands")}</h3><small>${esc(facts.join(" · "))}</small>`
     + (remote || installed ? `<p>${esc(state)}</p>` : "")
     + ((p.available || other || p.missing_runner) && fileHint ? `<p>${esc(fileHint)}</p>` : "")
@@ -2416,7 +2442,8 @@ function modelRow(m) {
   const warn = usable(m).length ? advice(m) : "", elsewhere = !blocked(p) && placeOf(m, p) === "cpu" && S.computer && S.computer.device.id !== "cpu";
   const loaded = placesOf(m), there = cloud.models.has(m.id), tags = !cloud.opened ? "" : (ready(m.id, false) ? ` <em class="tag">${t("Runs here")}</em>` : "") + (there ? ` <em class="tag">${t("Cloud")}</em>` : "");
   const remote = there && m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}" data-cloud="on">${t("Use in cloud")}</button>` : "";
-  return `<li id="model-row-${esc(m.id)}" tabindex="-1"><i>${icon(m.kind)}</i><div><b>${esc(m.name)}${tags}</b><span>${esc(elsewhere ? t("{0}, runs on the processor", about) : about)}</span>${part ? `<span>${t("Downloaded in part: {0}", size(part))}</span>` : ""}${loaded ? `<span>${esc(t("Loaded: {0}", loaded))}</span>` : ""}${others}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, true)}</div><div class="acts">${acts}${remote}<button type="button" class="quiet" data-how-model="${esc(m.id)}" aria-haspopup="dialog">${t("How to run")}</button></div>${failed ? problem(failed) : ""}</li>`;
+  const terms = m.license_terms !== "open" && m.license_use ? `<span>${esc(t(m.license_use))}</span>` : "";
+  return `<li id="model-row-${esc(m.id)}" tabindex="-1"><i>${icon(m.kind)}</i><div><b>${esc(m.name)}${nonCommercialTag(m)}${tags}</b><span>${esc(elsewhere ? t("{0}, runs on the processor", about) : about)}</span>${terms}${part ? `<span>${t("Downloaded in part: {0}", size(part))}</span>` : ""}${loaded ? `<span>${esc(t("Loaded: {0}", loaded))}</span>` : ""}${others}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, true)}</div><div class="acts">${acts}${remote}<button type="button" class="quiet" data-how-model="${esc(m.id)}" aria-haspopup="dialog">${t("How to run")}</button></div>${failed ? problem(failed) : ""}</li>`;
 }
 function browseModels(kind, id = "", query = id) {
   S.find = query;
@@ -2571,13 +2598,9 @@ function setupModel() {
   const one = suggestion("speech");
   return one && one.fit !== "no" ? one.m : undefined;
 }
-const LICENSES = {
-  "Apache-2.0": t("Free to use, also for business."),
-  MIT: t("Free to use, also for business."),
-  "CC-BY-4.0": t("Free to use, also for business, if you credit the publisher."),
-  "FLUX Kommunity License": t("Free for personal use and research. Business use of what it makes is free below US$5 million in yearly revenue, with conditions."),
-  "Stellon Labs Community License": t("Free for personal use and research. Business use is free below US$1 million in yearly revenue and total funding, and you must register with the publisher."),
-};
+// What the model's license allows, as the server says it, and the mark of one that is not for business use.
+const licenseUse = (m, look = "dim") => m.license_use ? `<p class="${look}">${esc(t(m.license_use))}</p>` : "";
+const nonCommercialTag = m => m.license_terms === "noncommercial" ? ` <em class="tag">${t("Non-commercial")}</em>` : "";
 let setup = ""; // "first" while the screen of a new install is up, "asked" when it was opened from the hardware menu
 const anyHere = () => [...S.models.values()].some(m => m.pulled);
 // Without a press it opens only on a new install: no model downloaded, and the screen not skipped before.
@@ -2644,7 +2667,7 @@ function setupChoice(one) {
     : `${job?.state === "failed" ? problem(pullProblem(job)) : ""}${short(m, p) ? `<p class="warn">${esc(short(m, p))}</p>` : ""}<div class="chips">${setupButton("download", esc(load(p)), "get", kind)}</div>`;
   return `<div class="card" data-kind="${kind}">${task}<h2>${esc(m.name)}</h2>
     <p class="dim">${[`${t("Precision")}: ${esc(p.id)}`, p.download_bytes && t("Download size: {0}", size(p.download_bytes))].filter(Boolean).join(" · ")}</p>
-    <p>${t("License")}: ${license}</p>${LICENSES[m.license] ? `<p class="dim">${LICENSES[m.license]}</p>` : ""}<p class="${fit === "fits" ? "fit" : "warn"}">${esc(verdict(one))}</p>${action}</div>`;
+    <p>${t("License")}: ${license}</p>${licenseUse(m)}<p class="${fit === "fits" ? "fit" : "warn"}">${esc(verdict(one))}</p>${action}</div>`;
 }
 // One button for every suggestion that fits and is not too slow, against the free disk space.
 function setupAll(picks) {

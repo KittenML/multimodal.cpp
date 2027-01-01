@@ -417,7 +417,7 @@ class Router:
                 path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
-            for model in (VOICE, "whisper", *(name for name in real if name in SETUP_MODELS)):
+            for model in (VOICE, "whisper", *(name for name in real if name in (*SETUP_MODELS, "omnivoice"))):
                 path = self.catalog / f"{model}.json"
                 manifest = json.loads(path.read_text(encoding="utf-8"))
                 for precision in manifest["precisions"].values():
@@ -6979,6 +6979,40 @@ def page_no_gpu(router):
         until("""location.hash = "create", !!document.querySelector('#go[data-act="pull-go"]')""")
 
 
+def page_license(router):
+    """What a license allows is said before a download, in the page and on the command line. A model that is not for
+    business use is marked, and the page asks once before its first download. The command line does not ask."""
+    listed = {m["id"]: m for m in expect_ok(router.request("/v1/models"))["data"]}
+    assert listed["omnivoice"]["license_terms"] == "noncommercial" and listed[VOICE]["license_terms"] == "open", listed
+    use = listed["omnivoice"]["license_use"]
+    assert use == "For non-commercial use only. Not for business.", use
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if browser:
+        with in_browser(browser, f"http://127.0.0.1:{router.port}/#models") as until:
+            row = "document.querySelector('#model-row-omnivoice')"
+            pulls = "performance.getEntriesByType('resource').filter(e => e.name.endsWith('/v1/models/pull')).length"
+            asked = "document.querySelector('#license-ask').open"
+            until(f"{row}?.querySelector('.tag')?.textContent === 'Non-commercial'")
+            assert use in until(f"{row}.textContent")
+            assert until(f"!document.querySelector('#model-row-{VOICE} .tag')")
+            for answer in ("", "download"):
+                until(f"(el => el && (el.click(), true))({row}.querySelector('[data-pull]'))")
+                until(asked)
+                assert use in until("document.querySelector('#license-ask').textContent")
+                assert until(f"String({pulls})") == "0"
+                until(f"""(document.querySelector('#license-ask button[value="{answer}"]').click(), true)""")
+                until("!" + asked)
+            until(f"{pulls} === 1")
+            until(f"!!{row}.querySelector('[data-open]')")  # it is here
+    else:
+        print("no browser here: the page was not opened")
+    for quiet in ([], ["--json"]):
+        result = subprocess.run([str(router.cli), "pull", "omnivoice", *quiet], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=30, env=router.start["env"])
+        assert result.returncode == 0, result
+        assert (f"license  CC BY-NC: {use}\n" in result.stderr) != bool(quiet), result
+
+
 SETUP_MODELS = ("kitten-tts-2-gguf", "kitten-tts-mini-0.8", "parakeet", "z-image-turbo", "wan2.1-t2v-1.3b")
 
 
@@ -7278,6 +7312,7 @@ def main():
                                     ("page_setup_small", lambda router: page_setup(router, small=True),
                                      {"gpus": True, "card_mib": 2048, "no_invites": True}))},
         "page_phone": (page_phone, [], {"copy_only": True, "sized": True}),
+        "page_license": (page_license, [], {"real": ("omnivoice",), "missing": {"omnivoice"}, "mirror": True}),
         "page_rename_voice": (page_rename_voice, [], {"copy_only": True}),
         "page_find_across": (page_find_across, [], {}),
         "page_textfile": (page_textfile, [], {"real": ("kokoro",)}),

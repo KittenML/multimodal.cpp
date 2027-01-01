@@ -296,9 +296,9 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 @media(max-width:860px),(pointer:coarse){#design .chip{min-height:44px}}
 #speech-queue .chip,.speech-line .chip{min-height:44px}
 .speech-line .chip[aria-disabled=true]{opacity:.45;cursor:default}
-#speech-line-editor,#change-language,#keep-voice{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:8px;border:1px solid var(--edge);border-radius:14px;background:var(--menu);color:var(--ink)}
-#speech-line-editor::backdrop,#change-language::backdrop,#keep-voice::backdrop{background:#0006}
-#speech-line-editor .chip,#change-language .chip,#keep-voice .chip{min-height:44px}
+#speech-line-editor,#change-language,#keep-voice,#license-ask{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:8px;border:1px solid var(--edge);border-radius:14px;background:var(--menu);color:var(--ink)}
+#speech-line-editor::backdrop,#change-language::backdrop,#keep-voice::backdrop,#license-ask::backdrop{background:#0006}
+#speech-line-editor .chip,#change-language .chip,#keep-voice .chip,#license-ask .chip{min-height:44px}
 #keep-voice input{width:100%;min-height:44px}
 .dim{color:var(--dim)}
 
@@ -570,7 +570,7 @@ body.setting-up :is(#create,#models,#player){display:none!important}
 #note:empty{display:none}
 
 /* Labels can grow in translation, especially in the voice sheet and the model list. */
-:root:not(:lang(en)) :is(.page,#menu,#voice-sheet,#speech-line-editor,#change-language,#note){overflow-wrap:anywhere}
+:root:not(:lang(en)) :is(.page,#menu,#voice-sheet,#speech-line-editor,#change-language,#license-ask,#note){overflow-wrap:anywhere}
 :root:not(:lang(en)) :is(.chip,#menu>button small,#places small){white-space:normal}
 :root:not(:lang(en)) :is(.name,#voice-sheet .ref,.cmd div,.tools,.load){flex-wrap:wrap}
 :root:not(:lang(en)) :is(.name>:first-child,#voice-sheet .ref>span){flex-basis:120px}
