@@ -1,6 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
 import {t} from "./i18n.js";
-import {$, WORDLESS, amend, S, TONES, api, base64, choose, clock, curl, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, fileName, giveBack, grow, has, hashOf, icon, imagesWith, inCloud, isCold, isLoading, jsonText, keep, keyOf, letters, list, loadPictures, manifest, moveToCloud, missing, note, onDevice, openHash, params, placed, precisionOf, problem, quote, said, screenOf, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
+import {$, WORDLESS, amend, S, TONES, api, base64, choose, clock, curl, curlJson, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, fileName, giveBack, grow, has, hashOf, icon, imagesWith, inCloud, isCold, isLoading, jsonText, keep, keepText, keyOf, letters, list, loadPictures, manifest, moveToCloud, missing, note, onDevice, openHash, params, placed, precisionOf, problem, quote, said, screenOf, select, sentDevice, soundOf, tool, useDevice, value, wavHeader, where} from "./app.js";
 import {cloud, cloudFetch, cloudRequest} from "./cloud.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
@@ -122,6 +122,7 @@ export function drawShapes(m) {
       ${[t("Change the picture"), t("Change the sound"), t("Keep the rest of your video")].map((name, i) => `<label class="check"><input type="checkbox" id="f-${CHOICES[i]}" data-param="${CHOICES[i]}" ${value(m, CHOICES[i]) === false ? "" : "checked"}> ${name}</label>`).join("")}
       <p class="dim">${t("Describe the scene and what happens in a few sentences. This works best when the part runs to the end of the video.")}</p>`;
   }
+  if (!m.params.height) return ""; // no size to choose
   if (value(m, "height") > tallest(m, value(m, "width"))) set(m, {width: value(m, "width"), height: tallest(m, value(m, "width"))});
   const {frames} = m.params, [width, height] = sidesOf(m), w = value(m, "width"), h = value(m, "height"), now = frames && Math.min(Math.max(value(m, "frames"), 1 + (frames.step ?? 1)), longest(m, w, h));
   if (frames && now !== Number(value(m, "frames"))) set(m, {frames: now});
@@ -484,6 +485,7 @@ async function upload(take) {
   form.append("image", picture, name);
   return form;
 }
+let preparing = false;
 export async function create() {
   if (S.kind === "upscale") return upscaleAll();
   const {kind} = S, at = S[kind], text = $("#text").value.trim(), m = S.manifests[at.model];
@@ -530,14 +532,16 @@ export async function create() {
   preview.enabled = false;
   if (!(all.seed >= 0)) all.seed = chance(); // none, or -1
   const count = kind === "image" ? howMany(m) : 1;
-  $("#text").value = ""; // before the pictures are ready, so that a second press does not ask twice
-  grow();
+  if (preparing) return; // a second press while the pictures are prepared does not ask twice
+  preparing = true;
+  keepText();
   try {
     // Freeze all roles before preparing the first file. The next run can already be edited.
     const selected = offered(m).map(([role, input]) => [role, input, at.refs[role]?.slice(0, input.max_items ?? 1)]);
     for (const [role, input, files] of selected) if (files?.length)
       refs[role] = await Promise.all(files.map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
+  finally { preparing = false; }
   for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
     add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, ...placed(m, {...all, seed: all.seed + i}, there), values: {...S.values[m.id]}, before: sizedBy(m), refs, format: m.outputs.default, width: film ? film.width : all.width, height: film ? film.height : all.height, preview: requestedPreview && requestedPreviewGeneration === preview.generation});
 }
@@ -883,6 +887,7 @@ const examples = {
   ]
 };
 const selectedExample = {image: 0, video: 0};
+let exampleOpen = false; // on a narrow window the example is folded until it is asked for
 // Keep the original draft while trying several prompts. An edit starts a new draft.
 const sampleDraft = {};
 function syncSampleDraft() {
@@ -899,7 +904,7 @@ function showExample(el, kind, position) {
   let restored = !position;
   const list = examples[kind], index = selectedExample[kind], [file, title, prompt] = list[index];
   const video = kind === "video";
-  el.innerHTML = (video ? `<video class="sample-media" playsinline controls loop preload="metadata" poster="/ui/examples/${file}.webp" aria-label="${esc(title)}"></video>`
+  el.innerHTML = `<button type="button" class="chip" data-fold aria-expanded="${exampleOpen}">${t("Show the example")}</button>` + (video ? `<video class="sample-media" playsinline controls loop preload="metadata" poster="/ui/examples/${file}.webp" aria-label="${esc(title)}"></video>`
     : `<img class="sample-media" alt="${esc(prompt)}" src="/ui/examples/${file}.webp">`) +
     `<div class="sample-line"><span><strong>${video ? t("Silent example") : t("Saved example")}</strong> ${esc(prompt)}</span>
       <button type="button" class="chip" data-undo-prompt hidden title="${t("Restore previous prompt")}">${t("Undo")}</button>
@@ -923,6 +928,7 @@ function showExample(el, kind, position) {
       film.src = shown = URL.createObjectURL(blob);
     }).catch(() => { if (film.isConnected) film.replaceWith(t("This clip is unavailable.")); });
   }
+  $("[data-fold]", el).onclick = ({currentTarget: button}) => button.setAttribute("aria-expanded", exampleOpen = !exampleOpen);
   const input = $("#text");
   input.addEventListener("input", syncSampleDraft);
   syncSampleDraft();

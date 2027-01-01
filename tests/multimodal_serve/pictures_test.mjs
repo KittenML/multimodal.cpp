@@ -16,7 +16,7 @@ const notes = [], listeners = {}, element = {value: "a kite", textContent: "", p
 Object.assign(globalThis, {
   $: query => query === "img" || query === "#stage canvas" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
-  grow() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, isLoading: () => false, onDevice: (m, p) => p, problem: error => error.message, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
+  grow() {}, keepText() {}, note: text => notes.push(text), drawEmpty() {}, select() {}, isCold() {}, isLoading: () => false, onDevice: (m, p) => p, problem: error => error.message, manifest: () => new Promise(() => {}), params: () => ({}), placed: (m, set) => ({name: m.name, set}), where() {}, moveToCloud() {}, inCloud: () => false, precisionOf: () => ({}), letters: () => 0, keyOf: id => id, sentDevice: () => ({}),
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
 const {addRefs, cancelAll, create, drawRefs, drawShapes, drawStage, fromVideo, needs, paintPreview, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, resetPreview, sameDraftAfterDownload, setPreview, unref, usePicture, useSettings} = await import("data:text/javascript," + encodeURIComponent(source));

@@ -4632,7 +4632,7 @@ def media_actions_below_prompt(until):
         const model = rect('#left #bar #c-model'), settings = rect('#media-jump'), stage = rect('#stage');
         const text = rect('#text'), go = rect('#left #bar #go'), cloud = rect('#left #bar #cloud-invite');
         const row = document.querySelector('#bar');
-        return stage.bottom <= text.top && rect('#stage .sample-line').height &&
+        return stage.bottom <= text.top && rect(innerWidth > 860 ? '#stage .sample-line' : '#stage [data-fold]').height &&
             model.top >= text.bottom && model.top <= text.bottom + 16 &&
             (innerWidth > 860 || settings.height && settings.top === model.top && settings.left >= model.right) &&
             (model.right <= cloud.left || model.bottom <= cloud.top) &&
@@ -4713,10 +4713,10 @@ def page_missing_runner(router):
                 until("(document.querySelector('[data-how-close]').click(), true)")
             until("(mediaFixture({download_bytes: 14e9, missing_bytes: 12e9}), true)")
             until("""(bar => bar.scrollWidth <= bar.clientWidth + 1 && bar.querySelectorAll('.get').length === 1 &&
-                     bar.querySelector('#go[data-act=pull-go]')?.innerText.trim() === 'Download 12.0 GB and generate')(document.querySelector('#bar'))""")
+                     bar.querySelector('#go[data-act=pull-go]')?.innerText.trim() === 'Download ltx, 12.0 GB and generate')(document.querySelector('#bar'))""")
             until("""(field => (field.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true})),
                      field.value = ' ', field.dispatchEvent(new Event('input', {bubbles:true})), true))(document.querySelector('#text'))""")
-            until("document.querySelector('#go')?.innerText.trim() === 'Download 12.0 GB'")
+            until("document.querySelector('#go')?.innerText.trim() === 'Download ltx, 12.0 GB'")
             until("(mediaFixture(), true)")
             until.send("Emulation.clearDeviceMetricsOverride", {})
             until("""(document.querySelector('#text').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true})), true)""")
@@ -4841,14 +4841,14 @@ def page_precision(router):
     with in_browser(browser, f"http://127.0.0.1:{router.port}/#speech") as until:
         until.send("Emulation.setDeviceMetricsOverride", {"width": 360, "height": 800, "deviceScaleFactor": 1, "mobile": True})
         for screen, model in (("speech", VOICE), ("transcribe", "whisper"), ("images", "flux"), ("video", "ltx")):
-            list_, download = "document.querySelector('#bar > #c-precision')", "document.querySelector('#go[data-act=pull-go]')?.textContent"
+            list_, download = f"document.querySelector('#p-{model}')", "document.querySelector('#go[data-act=pull-go]')?.textContent"
             until(f"(location.hash = '{screen}', {list_}?.dataset.precision === '{model}')")
             small, usual = sorted(until(f"[...{list_}.options].map(x => x.textContent)"))
             assert re.fullmatch(r"q8_0, [\d.]+ [GM]B, too large", usual) and re.fullmatch(r"q4_k, 1 MB, fits", small), (usual, small)
             assert "1 MB" not in until(download)
             assert until("document.querySelector('#use-precision')?.textContent") == "Use q4_k"
             until("(document.querySelector('#use-precision').click(), true)")
-            until(f"{list_}.value === 'q4_k' && document.activeElement === {list_} && !document.querySelector('#use-precision')")
+            until(f"{list_}.value === 'q4_k' && document.activeElement.id === 'c-model' && !document.querySelector('#use-precision')")
             assert "1 MB" in until(download)
             assert until(f"(box => box.left >= 0 && box.right <= 360)({list_}.getBoundingClientRect()) && document.documentElement.scrollWidth <= 360"), screen
             until(f"(list => (list.value = 'q8_0', list.dispatchEvent(new Event('change', {{bubbles: true}})), true))({list_})")
@@ -5694,7 +5694,8 @@ def page_reload(router):
             until(f"""(box => (box.value = {json.dumps(text)}, box.dispatchEvent(new Event("input", {{bubbles: true}})), true))(document.querySelector("#text"))""")
             if act:
                 until(f"(el => el && (el.click(), true))(document.querySelector('#go[data-act={act}], #queue-speech'))")
-                until("!document.querySelector('#text').value")
+                # The text stays in the box, and the next one replaces it.
+                until(f"document.querySelector('#text').value === {json.dumps(text)}")
 
         until("!!document.querySelector('#go[data-act=speak]')")
         # The answers never come.
@@ -5853,6 +5854,11 @@ def page_phone(router):
         until("""!!document.querySelector('#frames') && document.querySelectorAll('#bar .get').length === 1 &&
                  document.querySelector('#bar #go[data-act=create]')?.innerText.trim() === 'Generate'""")
         media_actions_below_prompt(until)
+        # The example is folded here, and opens when it is asked for.
+        until("!document.querySelector('#stage .sample-line').getBoundingClientRect().height")
+        tap("#stage [data-fold]")
+        until("document.querySelector('#stage .sample-line').getBoundingClientRect().height > 0")
+        tap("#stage [data-fold]")
         until.send("Emulation.setTouchEmulationEnabled", {"enabled": False})
         until.send("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
         for page, kind in (("images", "image"), ("video", "video")):
@@ -5860,9 +5866,8 @@ def page_phone(router):
             until(f"""innerWidth === 1440 && !!document.querySelector('.studio[data-kind={kind}] #go[data-act=create]')""")
             media_actions_below_prompt(until)
             until("(document.querySelector('#text').focus(), true)")
-            # A model with one precision shows it as text, which Tab does not stop at.
-            chosen = ("c-precision",) if until("String(document.querySelector('#c-precision')?.tagName)") == "SELECT" else ()
-            for target in ("c-model", *chosen, "cloud-invite", "go"):
+            assert until("!document.querySelector('#bar [data-precision]')")  # the precision is in Settings
+            for target in ("c-model", "cloud-invite", "go"):
                 for event in ("keyDown", "keyUp"):
                     until.send("Input.dispatchKeyEvent", {"type": event, "key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9})
                 until(f"document.activeElement.id === '{target}'")
@@ -6395,14 +6400,30 @@ def page_speech(router):
         # One voice alone is chosen again; the result still has its two.
         click('#blend-on')
         until("document.querySelector('#c-voice span:not([class])').innerText.startsWith('Heart') && !document.querySelector('#c-voice').innerText.includes('+')")
-        # The settings of a result come back with it. They are not the saved ones, so the button of those goes out.
+        # Say it again runs with what the result was made with, and leaves the voice and the settings as chosen.
         until("(name => (name.value = 'Mine', true))(document.querySelector('#preset'))")
         click('[data-act="preset-keep"]')
         until("document.querySelector('[data-preset=Mine]').ariaPressed === 'true'")
         click('#player [data-tool="again"]')
-        until("document.querySelector('[data-preset=Mine]').ariaPressed === 'false'")
         until("asked.length === 2 && document.querySelectorAll('#takes li').length === 2")
         assert until("asked.join()") == "af_heart+af_bella,af_heart+af_bella"
+        until("""document.querySelector('[data-preset=Mine]').ariaPressed === 'true' &&
+                 !document.querySelector('#c-voice').innerText.includes('+')""")
+        until("document.querySelector('#line-mode').textContent.trim() === 'Edit line by line'")
+        # A voice is heard from its card, and the chosen one stays.
+        until("""(ask => (window.heard = [], window.fetch = (url, options) => (String(url).endsWith('/v1/generate') &&
+                     heard.push(JSON.parse(options.body)), ask(url, options)), true))(window.fetch)""")
+        click("#c-voice")
+        click('#voices [data-hear="af_bella"]')
+        until("heard.length === 1 && heard[0].params.voice === 'af_bella'")
+        assert until("document.querySelector('#c-voice span:not([class])').innerText").startswith("Heart")
+        # A result that another tab made is listed here too.
+        until("""(open => (open.onsuccess = () => {
+                   const takes = open.result.transaction('takes', 'readwrite').objectStore('takes');
+                   takes.getAll().onsuccess = ({target}) => { const take = target.result.at(-1);
+                     takes.put({...take, id: take.id + 1}).onsuccess = () => new BroadcastChannel('deleted-results').postMessage('results'); };
+                 }, true))(indexedDB.open('multimodal', 1))""")
+        until("document.querySelectorAll('#takes li').length === 3")
 
 
 def defaults(router):
@@ -6447,6 +6468,11 @@ def page_files(router):
         choose("#file", letter, ("empty.wav", "audio/wav", []))
         until("document.querySelector('#alert .problem').innerText.endsWith('letter.txt: This is not an audio or video file.\\nempty.wav: This file is empty.')")
         assert until("document.querySelector('#drop-file').innerText").startswith("Drop audio or video here")
+        # A broken file waits for the download too, and that it cannot be opened is said now.
+        choose("#file", ("noise.wav", "audio/wav", words))
+        until("document.querySelector('#alert .problem')?.textContent.startsWith('This browser cannot open noise.wav.')")
+        until("(window.before = true, location.reload(), true)")
+        until("!window.before && document.querySelector('#mic-help')?.textContent === 'You can record when the model is downloaded.'")
 
         # A draft is followed at its end. The transcript that comes of it is read from its start.
         until("(sheet => (sheet.textContent = '#paper{max-height:90px!important}', document.head.append(sheet), true))(document.createElement('style'))")
@@ -6944,7 +6970,7 @@ def page_old_card(router):
         until("""(document.querySelector('#go').click(), finishSwitch(false), true)""")
         until("""document.querySelector('#note').textContent.includes('Could not switch hardware') &&
                  document.querySelector('#fields [data-run-on]')?.value === 'cpu' &&
-                 document.querySelector('#c-precision')?.textContent.startsWith('small') &&
+                 document.querySelector('#fields [id^=p-]')?.textContent.startsWith('small') &&
                  !!document.querySelector('#go[data-act="pull-go"]:enabled') && document.querySelector('#text').value === 'Draft'""")
         assert until("""JSON.stringify(performance.getEntriesByType('resource').map(e => new URL(e.name).pathname)
                      .filter(path => ['/v1/generate', '/v1/models/pull'].includes(path)))""") == "[]"
@@ -7087,7 +7113,7 @@ def page_setup(router, small=False):
         assert "Multimodal.cpp can use" in facts and "Free disk space" in facts and ("None is used" in facts) != card, facts
         for kind in fitting:
             said = until(of(kind))
-            assert "Precision: q8_0" in said and "Download size: " in said and "License: " in said and "fit: uses about" in said.lower(), said
+            assert "q8_0" not in said and "Download size: " in said and "License: " in said and "fit: uses about" in said.lower(), said
         for kind in ("image", "video"):
             said = until(of(kind))
             assert ("one picture can take several minutes" if kind == "image" else "a one-second clip can take more than half an hour") in said or card, said
