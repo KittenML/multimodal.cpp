@@ -443,15 +443,19 @@ class Instance final : public vc::ModelInstance {
   }
 
   // A live stream's text so far: the final words, then the open ones and the streaming pass's tail.
-  void snapshot(Job& job, const tinyasr::Event* end_of_turn = nullptr) {
+  void snapshot(Job& job, const tinyasr::Event& update) {
     std::string text = job.text;
     for (const tinyasr::Word& w : job.shown) tinyasr::append(text, w);
     std::string fields = "{\"partial_snapshot\":{\"text\":" + vc::json::quote(text);
-    if (job.words) fields += ",\"words\":[" + words_json(job.shown) + "]";
-    if (end_of_turn) {
+    if (job.words) {
+      fields += ",\"words\":[" + words_json(job.shown) + "]";
+      if (update.kind == tinyasr::Event::kPartial)
+        fields += ",\"open_word_count\":" + std::to_string(update.words.size());
+    }
+    if (update.kind == tinyasr::Event::kEou) {
       char turn[96];
       std::snprintf(turn, sizeof(turn), ",\"end_of_turn\":%.3f,\"end_of_turn_at\":%.3f",
-                    end_of_turn->p, end_of_turn->at);
+                    update.p, update.at);
       fields += turn;
     }
     vc::EventRecord event;
@@ -466,13 +470,13 @@ class Instance final : public vc::ModelInstance {
       if (e.kind == tinyasr::Event::kCommit) {
         segment(job, e.words);
         job.shown.clear();
-      } else if (e.kind == tinyasr::Event::kPartial) {
+        continue;
+      }
+      if (e.kind == tinyasr::Event::kPartial) {
         job.shown = e.words;
         job.shown.insert(job.shown.end(), e.tail.begin(), e.tail.end());
-        snapshot(job);
-      } else {
-        snapshot(job, &e);
       }
+      snapshot(job, e);
     }
   }
 

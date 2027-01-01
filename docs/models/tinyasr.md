@@ -151,6 +151,9 @@ When TinyASR scores an end of turn, the event's `snapshot` object includes `end_
 `end_of_turn_at` (seconds from the start of the audio). A padded final frame can put the timestamp up to 40 ms
 past the last sample.
 
+With word timestamps enabled, a partial snapshot gives `open_word_count`, the number of leading entries in
+`snapshot.words` from the second pass. The remaining entries come from the streaming pass.
+
 On a slow computer, `"control":{"low_cpu":true}` in that message saves work during live audio.
 
 ### Beam size
