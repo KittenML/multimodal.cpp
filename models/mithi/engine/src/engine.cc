@@ -20,6 +20,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <system_error>
 #include <thread>
 
 #include <nlohmann/json.hpp>
@@ -274,7 +275,21 @@ class EngineImpl final : public Engine {
                 queue_.pop_front();
                 ++active_;
             }
+#if defined(__linux__) && !defined(__ANDROID__)
+            // Scope the OpenMP team to the request worker so idle slots do not retain teams.
+            std::thread worker;
+            try {
+                worker = std::thread([this, slot, j] {
+                    omp_set_dynamic(0);
+                    run(slot, *j);
+                });
+            } catch (const std::system_error&) {
+                run(slot, *j);
+            }
+            if (worker.joinable()) worker.join();
+#else
             run(slot, *j);
+#endif
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 --active_;
