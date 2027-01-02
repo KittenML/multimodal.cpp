@@ -1567,7 +1567,11 @@ std::string render_show(const Model& model) {
         }
       }
       const auto& license = entry.at("license");
-      rows.push_back({id, entry.at("language").get<std::string>(), license.is_string() ? license.get<std::string>() : "unverified",
+      auto terms = license.is_string() ? license.get<std::string>() : "unverified";
+      const auto scope = entry.find("license_scope");
+      if (license.is_string() && scope != entry.end() && scope->is_string() && !scope->get_ref<const std::string&>().empty())
+        terms += " (" + scope->get_ref<const std::string&>() + ")";
+      rows.push_back({id, entry.at("language").get<std::string>(), std::move(terms),
                       devices.empty() ? "-" : join(devices), !devices.empty() ? "available"
                         : !cpu_platforms.empty() ? "CPU: " + join(cpu_platforms) + " only"
                         : entry.value("blocker", "no installed voice pack")});

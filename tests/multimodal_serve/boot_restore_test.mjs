@@ -308,6 +308,23 @@ console.log("PASS Sano script voice and rate planning");
   const scoped = {...ace, license_url: "javascript:unsafe()", license_scope: "Teacher & <distilled> attribution"};
   assert.equal(run("ace-nano", [scoped]).selectedSanoLicense(base), `${ace.license} · Teacher &#38; &#60;distilled&#62; attribution`);
 
+  const cardStart = source.indexOf("function sanoVoiceCard(");
+  const cardBody = source.slice(cardStart, source.indexOf("// Preserve the open sheet", cardStart));
+  const renderCard = new Function("esc", "t", "row", `
+    const S = {runOn: {}, sanoPullDevices: {}, pulls: {}};
+    const TONES = 1;
+    const sanoVoiceKey = () => "";
+    const tagOf = () => "f32";
+    const sanoChosen = () => "amy";
+    const glyph = () => "";
+    ${block}
+    ${cardBody}
+    return sanoVoiceCard({...row, status: "pending"}, 0);
+  `);
+  assert.match(renderCard(esc, x => x, voices.find(row => row.id === "amy")), /Installed Amy pack/);
+  assert.match(renderCard(esc, x => x, scoped), /Teacher &#38; &#60;distilled&#62; attribution/);
+  assert.match(renderCard(esc, x => x, voices.find(row => row.id === "hfc")), /License unverified/);
+
   const start = source.indexOf("  const voiceLicense = selectedSanoLicense(model, remote);");
   const dock = source.slice(start, source.indexOf("  const hint =", start));
   const notice = new Function("model", "m", "p", "remote", "has", "selectedSanoLicense", "esc", "t", `${dock}\nreturn license;`);

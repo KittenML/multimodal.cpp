@@ -2123,7 +2123,7 @@ const voicePreviewButton = voice => {
 function sanoVoiceCard(row, i) {
   const device = S.runOn.sano ?? "", supported = row.status === "available" && sanoSupports(row, sanoDevice());
   const key = sanoVoiceKey(`sano:${tagOf("sano")}`, row.id), sameDevice = (S.sanoPullDevices[key] ?? "") === device, job = sameDevice && S.pulls[key];
-  const label = row.name || row.id, license = row.license ? licenseLabel(row) : esc(t("License unverified"));
+  const label = row.name || row.id, license = sanoVoiceLicense(row);
   const detail = [row.language, ...(row.devices ?? [])].filter(Boolean).map(esc).join(" · ");
   const state = row.status === "pending" ? esc(row.blocker || t("Not for this device")) : !supported ? esc(row.blocker || t("Not for this device")) : "";
   const hear = supported && row.pulled ? voicePreviewButton(row.id) : "";
@@ -2876,13 +2876,14 @@ function setupModel() {
 const licenseLabel = row => /^https:\/\//.test(row.license_url ?? "")
   ? `<a href="${esc(row.license_url)}" target="_blank" rel="noopener noreferrer">${esc(row.license)}</a>`
   : esc(row.license);
+const sanoVoiceLicense = row => row?.license
+  ? licenseLabel(row) + (row.license_scope ? ` · ${esc(row.license_scope)}` : "")
+  : esc(t("License unverified"));
 const selectedSanoLicense = (m, remote = inCloud(m.id)) => {
   if (m.id !== "sano" || remote) return "";
   const voice = sanoChosen();
   if (voice === "amy") return "";
-  const row = sanoVoice(sanoInventory ?? [], voice);
-  if (!row?.license) return esc(t("License unverified"));
-  return licenseLabel(row) + (row.license_scope ? ` · ${esc(row.license_scope)}` : "");
+  return sanoVoiceLicense(sanoVoice(sanoInventory ?? [], voice));
 };
 const licenseUse = (m, look = "dim") => m.license_use ? `<p class="${look}">${esc(t(m.license_use))}</p>` : "";
 const nonCommercialTag = m => m.license_terms === "noncommercial" ? ` <em class="tag">${t("Non-commercial")}</em>` : "";

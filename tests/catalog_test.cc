@@ -120,6 +120,9 @@ static void test_voice_packs(const mm::Model& sano) {
   };
   const auto linux_show = mm::render_show(linux_sano);
   const auto windows_show = mm::render_show(find(windows_catalog, "sano"));
+  require(voice_row(linux_show, "amy").find("GPL-3.0 (Installed Amy pack)") != std::string::npos &&
+              voice_row(linux_show, "hfc").find("unverified") != std::string::npos,
+          "show must give the scope of a listed voice license and keep unknown terms unverified");
   for (const auto* id : {"hfc", "id", "vi"}) {
     require(voice_row(linux_show, id).find("available") != std::string::npos,
             "supported voice must remain available in show");
