@@ -1535,13 +1535,14 @@ async function remakeLine(take, line, signal) {
   const m = await manifest(take.model);
   if (!line.voice && take.ref && !sameSound(take)) throw Error(lostSound(take));
   const voice = line.voice || take.set.voice || take.lineEdit.params.voice;
-  if (m.id === "sano") await checkSanoSpeech(voice, [], take.device || sanoDevice(), null, signal);
+  const routing = sentDevice(take);
+  if (m.id === "sano") await checkSanoSpeech(voice, [], routing.device ?? "", null, signal);
   const copies = voice && refRole(m) && !builtIn(m, voice);
   if (copies) await checkSavedVoices(m, [voice], signal);
   let set = take.lineEdit.params;
   if (take.lineEdit.reference && !take.ref && take.set.voice) set = lineSet(m, set, take.set.voice);
   const inputs = !line.voice && take.ref ? await speechInputs(m, S.ref, S.refText) : undefined;
-  const body = {model: copies || inputs ? copyKey(m, take.key) : take.key, ...sentDevice(take), params: {...set, response_format: "wav"}, inputs};
+  const body = {model: copies || inputs ? copyKey(m, take.key) : take.key, ...routing, params: {...set, response_format: "wav"}, inputs};
   return makeLine(m, body, line, take.rate, signal, take);
 }
 

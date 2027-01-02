@@ -4361,11 +4361,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         return error_response(res, 400, "invalid model selector '" + wanted + "'", "use model[:precision]", "invalid_model");
       }
       if (const auto entries = only->manifest.find("voice_catalog"); entries != only->manifest.end()) {
-        const auto device = device_for(device_value(req.get_param_value("device")), only, tag);
+        const auto requested_device = device_value(req.get_param_value("device"));
+        const auto device = device_for(requested_device, only, tag);
         if (tag.empty()) tag = default_precision(*only, device.backend);
         const auto found = only->precisions.find(tag);
         const auto& precision = found == only->precisions.end() ? only->precisions.begin()->second : found->second;
-        const auto requested_device = device_value(req.get_param_value("device"));
         json voices = *entries;
         SeenFiles seen;
         std::optional<std::set<std::string>> on_phone;

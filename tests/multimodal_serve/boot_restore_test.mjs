@@ -89,6 +89,26 @@ console.log("PASS a saved device that is gone falls back to Automatic");
 }
 console.log("PASS a result from a device that is gone is made again without it");
 
+// Editing an automatic historic Sano line must validate and send the same automatic device routing after Run on changes.
+{
+  const helper = source.slice(source.indexOf("const sentDevice = "), source.indexOf("\n", source.indexOf("const sentDevice = ")));
+  const remake = source.slice(source.indexOf("async function remakeLine("), source.indexOf("function editedScript("));
+  const checks = [], sent = [];
+  const run = new AsyncFunction("S", "manifest", "refRole", "makeLine", "take", "checkSanoSpeech", `${helper}\n${remake}\nreturn remakeLine(take, {voice: ""}, null);`);
+  const base = {model: "sano", key: "sano:f32 --voice hfc", set: {voice: "hfc"}, lineEdit: {params: {voice: "hfc"}}};
+  const go = async take => run({models: new Map([["sano", {devices: ["cpu", "cuda:0"]}]]), runOn: {sano: "cuda:0"}},
+    async () => ({id: "sano"}), () => null,
+    async (_model, body) => { sent.push(body); return body; }, take,
+    async (_voice, _lines, device) => checks.push(device));
+  await go({...base});
+  assert.deepEqual(checks, [""]);
+  assert.equal("device" in sent[0], false, "automatic historic take remains automatic even with GPU currently selected");
+  await go({...base, device: "cpu"});
+  assert.deepEqual(checks, ["", "cpu"]);
+  assert.equal(sent[1].device, "cpu", "an explicit historical device remains explicit");
+}
+console.log("PASS Sano replay checks the exact device routing sent for the historical take");
+
 // A hidden tab gives its event stream back, but the server of a model run must not end while the page is open.
 {
   const code = source.slice(source.indexOf("setInterval(() => { if (document.hidden)"), source.indexOf("// What a change of the language"));
