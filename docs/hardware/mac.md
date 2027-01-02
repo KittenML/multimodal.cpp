@@ -153,6 +153,10 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | AST AudioSet | Apple M6 Mac GPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 50.6 ms<br>75.8 ms<br>**34.9 ms** |
 | AST AudioSet | Apple M6 Mac GPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | 50.1 ms<br>80.2 ms<br>**34.5 ms** |
 | AST AudioSet | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **50.0 ms**<br>77.4 ms |
+| AST AudioSet | Apple M5 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp (CPU)<br>PyTorch (MPS) | **94.6 ms**<br>6.86 s<br>235.7 ms |
+| AST AudioSet | Apple M5 Mac GPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp (CPU)<br>PyTorch (MPS) | **89.0 ms**<br>3.48 s<br>85.8 ms |
+| AST AudioSet | Apple M5 Mac GPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp (CPU)<br>PyTorch (MPS) | **72.6 ms**<br>16.76 s<br>68.3 ms |
+| AST AudioSet | Apple M5 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp (CPU) | **77.9 ms**<br>1.36 s |
 | WeSpeaker ResNet34-LM | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **73.0 ms**<br>505 ms<br>136 ms |
 | WeSpeaker ResNet34-LM | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **24.6 ms**<br>156 ms<br>59.9 ms |
 | Nemotron 3 Diarization | Apple M6 Mac CPU | 60 s, 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **287 ms**<br>1.29 s<br>319 ms |

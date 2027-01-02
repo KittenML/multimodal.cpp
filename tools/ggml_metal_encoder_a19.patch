@@ -1,4 +1,4 @@
-Metal encoder kernels (ggml_metal_fa_sg.patch, ggml_metal_mul_mat_tail.patch) on the iPhone 17 Pro's A19 Pro too. A
+Metal encoder kernels (ggml_metal_fa_sg.patch, ggml_metal_mul_mat_tail.patch) on Apple M5 and the iPhone 17 Pro's A19 Pro too. A
 caller that also sets GGML_TENSOR_FLAG_METAL_TAIL_WIDE gets the matmul-tail fusion for F32, BF16 and quantized weights
 (the tensor kernel reads them as it reads F16) and for the exact GELU (GELU_ERF, the same formula as its own kernel);
 without it, as for Whisper, the fusion is what ggml_metal_mul_mat_tail.patch made it: F16 weights and no erf. The
@@ -37,14 +37,15 @@ diff --git a/src/ggml-metal/ggml-metal-device.m b/src/ggml-metal/ggml-metal-devi
 index e90e4f8..8080142 100644
 --- a/src/ggml-metal/ggml-metal-device.m
 +++ b/src/ggml-metal/ggml-metal-device.m
-@@ -1534,8 +1534,9 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1534,8 +1534,10 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                  }
  
                  dev->props.has_tensor = ggml_metal_has_tensor(dev->mtl_device);
 -                // shortcut: the encoder kernels ran on the base M6 only; add a chip here once its tests and timing pass
 -                dev->props.is_m6 = [[dev->mtl_device name] isEqualToString:@"Apple M6"];
-+                // shortcut: the encoder kernels ran on the base M6 and the A19 Pro only; add a chip once its tests and timing pass
++                // The encoder kernels also run on Apple M5; keep this capability name for compatibility with the earlier patches.
 +                dev->props.is_m6 = [[dev->mtl_device name] isEqualToString:@"Apple M6"] ||
++                                   [[dev->mtl_device name] isEqualToString:@"Apple M5"] ||
 +                                   [[dev->mtl_device name] isEqualToString:@"Apple A19 Pro GPU"];  // iPhone 17 Pro
  
                  const int64_t t_probe = ggml_time_us();

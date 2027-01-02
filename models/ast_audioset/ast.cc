@@ -357,7 +357,7 @@ std::vector<float> Model::run(const std::vector<float>& patches, bool exact_atte
   bool enc = false;
   if (on_metal(ggml_backend_get_device(backend_)) && !exact_attention) {  // not Vulkan on the same chip (MoltenVK)
     const std::string chip = ggml_backend_dev_description(ggml_backend_get_device(backend_));
-    enc = chip == "Apple M6" || chip == "Apple A19 Pro GPU";
+    enc = chip == "Apple M5" || chip == "Apple M6" || chip == "Apple A19 Pro GPU";
   }
   const int64_t tokens = enc ? kPadded : kTokens;
   // The Metal encoder kernels add a residual as they store the matmul before it, so there the matmul's output is the

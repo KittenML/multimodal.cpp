@@ -80,7 +80,7 @@ Open a model for its chart and exact numbers on every device.
 
 | Model | NVIDIA | AMD | CPU | Mac | Phones |
 |---|---|---|---|---|---|
-| [AST AudioSet](benchmarks/ast-audioset.md) | RTX 4090 | RX 7900 XTX | EPYC 9V74, EPYC 9575F | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
+| [AST AudioSet](benchmarks/ast-audioset.md) | RTX 4090 | RX 7900 XTX | EPYC 9V74, EPYC 9575F | M5 Mac GPU, M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 
 ### Speaker embedding
 

@@ -122,13 +122,13 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "ggml_metal_q4_k_scale.patch")
         # Copies that keep the shape, or fill a packed destination, skip four 64-bit divisions per thread.
         patches.append(ROOT / "tools" / "ggml_metal_cpy.patch")
-        # Apple M6, Whisper's encoder only (it opts in): its flash attention keeps the scores in registers.
+        # Apple M5/M6, Whisper's encoder only (it opts in): its flash attention keeps the scores in registers.
         patches.append(ROOT / "tools" / "ggml_metal_fa_sg.patch")
         # Likewise: the adds, GELU and F16 copy after its matmuls happen in the matmul's own store.
         patches.append(ROOT / "tools" / "ggml_metal_mul_mat_tail.patch")
         # Likewise: the F16 copy after its layer norms is written by the norm kernel itself.
         patches.append(ROOT / "tools" / "ggml_metal_norm_f16.patch")
-        # The flash attention and matmul tail above on the iPhone 17 Pro's A19 Pro too, and the tail for any weight type
+        # The flash attention and matmul tail above on Apple M5/M6 and the iPhone 17 Pro's A19 Pro too, and the tail for any weight type
         # (AST AudioSet opts in).
         patches.append(ROOT / "tools" / "ggml_metal_encoder_a19.patch")
         # A norm with a second reader is not fused away from it (a diffusion transformer's modulation).

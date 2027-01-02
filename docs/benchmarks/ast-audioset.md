@@ -31,3 +31,16 @@
 | Apple M6 Mac GPU | 16-bit, F16, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>PyTorch | 50.6 ms<br>75.8 ms<br>**34.9 ms** | –<br>–<br>– | **62 / 229 MiB**<br>269 / 269 MiB<br>769 / 769 MiB | – | **2.3 s**<br>5.6 s<br>3.2 s |
 | Apple M6 Mac GPU | 16-bit, BF16, footprint / with model files | Multimodal.cpp<br>audio.cpp<br>PyTorch | 50.1 ms<br>80.2 ms<br>**34.5 ms** | –<br>–<br>– | **60 / 228 MiB**<br>269 / 269 MiB<br>769 / 769 MiB | – | **2.4 s**<br>5.6 s<br>3.1 s |
 | Apple M6 Mac GPU | 8-bit, footprint / with model files | Multimodal.cpp<br>audio.cpp | **50.0 ms**<br>77.4 ms | –<br>– | **60 / 151 MiB**<br>205 / 205 MiB | – | **2.2 s**<br>5.6 s |
+
+## M5 fused-path diagnostics
+
+The final M5 diagnostic run used the same 5.875-second input, fresh servers, warm-up requests, and the same request format. The graph-compute values exclude graph construction; full `Model::run()` includes graph construction and planning. Peak RSS was sampled during the warm workload.
+
+| Precision | Fused encoder | Graph compute | Full `Model::run()` | Peak RSS | Real-time users | PyTorch MPS |
+|---|---|---:|---:|---:|---:|---:|
+| F16 | off | 106 ms | 106 ms | 138 MiB | 32 | 58.6 ms |
+| F16 | on | 60 ms | 60 ms | 125 MiB | 64 | 58.6 ms |
+| BF16 | off | 112 ms | 112 ms | 139 MiB | 32 | 66.7 ms |
+| BF16 | on | 74 ms | 75 ms | 109 MiB | 64 | 66.7 ms |
+
+Per-stage timing for the fused path was approximately: audio decode 0.1 ms, resampling and AST feature extraction 1.4 ms, graph construction/allocation 0.2–0.4 ms, Metal graph compute 60 ms F16 or 74 ms BF16, and logits readback below 0.01 ms. PyTorch's corresponding CPU-side preprocessing was 2.7/3.0 ms decode, 21/27 ms resampling, and 313/620 ms feature extraction for F16/BF16; its synchronized MPS forwards were 58.6/66.7 ms. The fused path dispatches on M5 without an M5-specific kernel implementation.
