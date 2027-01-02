@@ -21,7 +21,7 @@ const params = (m, all) => Object.fromEntries(Object.keys(m.params).map(name => 
 Object.assign(globalThis, {
   S, TONES: 8, value, params, $: query => element[query], letters: () => 1, keyOf: id => id + ":bf16", placed: (m, set) => ({name: m.name, set}),
   addTake() {}, drawDock() {}, drawPlayer() {}, drawTake() {}, isCold() {}, select() {}, play() {}, note() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1),
-  sentDevice: () => ({}), keep: async (take, sound) => kept.push([take, sound]), meterOf: () => ({heights: []}), measure() {}, squeeze: () => [1],
+  sentDevice: take => take.threads ? {threads: take.threads} : {}, keep: async (take, sound) => kept.push([take, sound]), meterOf: () => ({heights: []}), measure() {}, squeeze: () => [1],
   OfflineAudioContext: class { async decodeAudioData() { return {duration: 12, sampleRate: 48000, getChannelData: () => []}; } },
   api: async (path, {body}) => { calls.push([path, body]); return {}; }, eventsOf: async function* () { yield* events; },
   quote: text => `'${text}'`, said: (text, options) => [`'${text}'`, ...options], jsonText: JSON.stringify, windows: () => win,
@@ -47,6 +47,8 @@ assert.equal(S.music.job, null);
 const [take, sound] = kept.pop();
 assert.deepEqual([take.done, take.seconds, take.lyrics, take.set.lyrics, take.made.bpm, sound.type], [true, 12, "[verse]\nrain", "[verse]\nrain", 72, "audio/wav"]);
 assert.equal(musicCommand(take, m, "Command"), "multimodal run ace-step-1.5:bf16 'a calm piano ballad' --lyrics '[verse]\nrain' -o song.wav");
+assert.match(musicCommand({...take, threads: 3}, m, "Command"), / --threads 3 -o song\.wav$/);
+assert.match(musicCommand({...take, threads: 3}, m, "API"), /"threads":3/);
 assert.ok(musicCommand(take, m, "API").startsWith("curl /v1/audio/music "));
 assert.ok(musicCommand(take, m, "API").endsWith(" | jq -er .audio_b64 | base64 -d > song.wav"));
 // A command line on Windows cannot hold two lines of lyrics: the request is shown, which keeps them.
