@@ -169,6 +169,9 @@ if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
           set(mm_check_timeout 300)
         elseif(mm_check STREQUAL "runner_errors")  # 23 s under AddressSanitizer, over 60 on a busy machine
           set(mm_check_timeout 180)
+        elseif(mm_check STREQUAL "routes" AND MM_SANITIZE STREQUAL "address")
+          # The playback fixture can wait 60 s by itself before the other route checks finish.
+          set(mm_check_timeout 120)
         else()
           set(mm_check_timeout 60)
         endif()
