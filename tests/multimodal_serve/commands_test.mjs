@@ -136,10 +136,13 @@ if (process.platform === "win32") {
 {
   const helperStart = app.indexOf('const catalogVoiceLanguage ='), helperEnd = app.indexOf('\n};', helperStart) + 3;
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
-  const inventory = [{id: "amy", language: "en_US"}, {id: "hfc", language: "en_US"}, {id: "id", language: "id_ID"}, {id: "vi", language: "vi_VN"}];
+  const inventory = [{id: "amy", language: "en_US"}, {id: "hfc", language: "en_US"}, {id: "id", language: "id_ID"}, {id: "vi", language: "vi_VN"},
+    {id: "de", language: "de_DE"}, {id: "ar", language: "ar_JO"}, {id: "cs", language: "cs_CZ"},
+    {id: "ro", language: "ro_RO"}, {id: "ru", language: "ru_RU"}, {id: "tr", language: "tr_TR"}];
   const voiceLanguage = new Function('sanoInventory', 'sanoVoice', 'inCloud', app.slice(helperStart, helperEnd) + '\nreturn catalogVoiceLanguage;')(
     inventory, (rows, id) => rows.find(row => row.id === id), () => false);
-  for (const [voice, language] of [["amy", ""], ["hfc", ""], ["id", "id"], ["vi", "vi"]]) assert.equal(voiceLanguage({id: "sano"}, voice), language);
+  for (const [voice, language] of [["amy", ""], ["hfc", ""], ["id", "id"], ["vi", "vi"], ["de", "de"],
+    ["ar", "ar"], ["cs", "cs"], ["ro", "ro"], ["ru", "ru"], ["tr", "tr"]]) assert.equal(voiceLanguage({id: "sano"}, voice), language);
   assert.equal(voiceLanguage({id: "other"}, "amy"), "");
   const fieldStart = app.indexOf('function fieldInput(m, name)'), fieldEnd = app.indexOf('// Some values of a setting', fieldStart);
   const fieldInput = new Function('usesSetting', 'micOnly', 'onDevice', 'value', 'catalogVoiceLanguage', 'speaks', 't', 'esc', 'label', app.slice(fieldStart, fieldEnd) + '\nreturn fieldInput;')(
@@ -167,6 +170,12 @@ if (process.platform === "win32") {
   const helloStart = app.indexOf('const HELLO ='), helloEnd = app.indexOf('};', helloStart) + 2;
   const hello = new Function(app.slice(helloStart, helloEnd) + '\nreturn HELLO;')();
   assert.match(hello.id, /Halo/); assert.equal(hello.de, "Guten Tag, so klingt meine Stimme."); assert.ok(hello.vi);
+  assert.equal(hello.ar, "الجو هادئ اليوم."); assert.equal(hello.cs, "Dnes je klidné ráno.");
+  assert.equal(hello.ro, "Astăzi este o dimineață liniștită."); assert.equal(hello.ru, "Сегодня тихое утро.");
+  assert.equal(hello.tr, "Bugün hava sakin.");
+  assert.match(hello.ar, /\p{Script=Arabic}/u); assert.match(hello.ru, /\p{Script=Cyrillic}/u);
+  for (const language of [hello.cs, hello.ro, hello.tr]) assert.match(language, /\p{Script=Latin}/u);
+  assert.equal(hello.es, "Hola, así suena mi voz."); assert.equal(hello.fr, "Bonjour, voici ma voix.");
   const start = app.indexOf('function params(m, all)'), end = app.indexOf('// The same settings under', start);
   const S = {models: new Map(), ref: null};
   const params = new Function('S', 'usesSetting', 'inCloud', 'cloudTakes', 'PICTURES', 'needs', 'speaks', 'value', 'catalogVoiceLanguage', 'isRefText', 'soundOnly', 'copied', 'refRole', 'builtIn', app.slice(start, end) + '\nreturn params;')(
