@@ -2147,6 +2147,7 @@ function syncSanoCards() {
     parent.insertAdjacentHTML("beforebegin", sanoVoiceCard(entry.row, entry.index));
     const replacement = parent.previousElementSibling;
     replacement.hidden = hidden;
+    replacement.querySelector("[data-voice]").hidden = hidden;
     parent.remove();
     if (focused) (replacement.querySelector(({voice: "[data-voice]", hear: "[data-hear]", sanoPull: "[data-sano-pull]", cancel: "[data-cancel]"})[focusTarget]) ?? replacement.querySelector("[data-voice]"))?.focus({preventScroll: true});
   }
