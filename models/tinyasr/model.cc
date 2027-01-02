@@ -730,6 +730,7 @@ struct Graph {
   std::deque<Edges> edges{};
   std::vector<float>* half_workspace = nullptr;
   bool channel_pad = false;
+  bool causal_pad = false;
 
   ggml_tensor* input(std::vector<float> v, int64_t a, int64_t b = 1, int64_t d = 1) {
     ggml_tensor* t = ggml_new_tensor_3d(c, GGML_TYPE_F32, a, b, d);
@@ -990,8 +991,13 @@ struct Graph {
     ggml_tensor* z = linear(x, name + ".in");
     ggml_tensor* gated = mul_sigmoid(channels(z, 0, d), channels(z, d, d));
     // causal part over the cache (zeros without one) and this input
-    std::vector<float> none(state ? 0 : static_cast<size_t>(d * lp), 0.f);
-    ggml_tensor* pad = ggml_concat(c, input(state ? *state : none, d, lp), gated, 1);
+    ggml_tensor* pad;
+    if (causal_pad && !state && gated->type == GGML_TYPE_F32) {
+      pad = ggml_pad_ext(c, gated, 0, 0, static_cast<int>(lp), 0, 0, 0, 0, 0);
+    } else {
+      std::vector<float> none(state ? 0 : static_cast<size_t>(d * lp), 0.f);
+      pad = ggml_concat(c, input(state ? *state : none, d, lp), gated, 1);
+    }
     if (state) output(frames(pad, t, lp), state);
     ggml_tensor* causal = ggml_add(c, depthwise(pad, weight(name + ".causal.w"), 0), weight(name + ".causal.b"));
     // chunkwise part: centred kernel inside this chunk, zero outside, edge scaled
@@ -1658,6 +1664,7 @@ Encoded Encoder::run(const float* feats, int t, int lang, EncoderState* st, bool
   // Not Metal: it shares memory with the CPU, and there these kernels cost more than building the factor.
   const std::string_view api = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_)));
   Graph g{ctx.get(), graph, w_, cpu, api == "CUDA" || api == "ROCm", {}, {}};
+  g.causal_pad = !cpu && api == "ROCm" && w_.precision == "int4" && !cfg.zap && !st;
 #if defined(__APPLE__) && TARGET_OS_OSX
   if (cpu) g.half_workspace = &half_workspace_;
 #if defined(__aarch64__)
