@@ -878,6 +878,29 @@ def sano_catalog(router):
             assert Path(configured["options"][option]) == pack_dir / name, configured
 
 
+def sano_auto_device(router):
+    def voices(query=""):
+        return {row["id"]: row for row in expect_ok(router.request("/v1/audio/voices?model=sano" + query))["voices"]}
+
+    automatic = voices()
+    assert (automatic["hfc"]["status"], automatic["hfc"]["devices"]) == ("available", ["cpu"]), automatic["hfc"]
+    assert automatic["amy"]["status"] == "available" and "cuda" in automatic["amy"]["devices"], automatic["amy"]
+    assert automatic["heart-nano"]["status"] == "pending", automatic["heart-nano"]
+
+    pinned_gpu = voices("&device=cuda:0")
+    assert (pinned_gpu["hfc"]["status"], pinned_gpu["hfc"]["devices"]) == ("pending", ["cpu"]), pinned_gpu["hfc"]
+    assert pinned_gpu["amy"]["status"] == "available", pinned_gpu["amy"]
+
+    pinned_cpu = voices("&device=cpu")
+    assert (pinned_cpu["hfc"]["status"], pinned_cpu["hfc"]["devices"]) == ("available", ["cpu"]), pinned_cpu["hfc"]
+
+
+def sano_server_pinned_device(router):
+    voices = {row["id"]: row for row in expect_ok(router.request("/v1/audio/voices?model=sano"))["voices"]}
+    assert voices["hfc"]["status"] == "pending" and voices["hfc"]["devices"] == ["cpu"], voices["hfc"]
+    assert voices["amy"]["status"] == "available", voices["amy"]
+
+
 def routing(router):
     listing = expect_ok(router.request("/v1/models"))["data"]
     assert {model["id"]: model["pulled"] for model in listing} == {
@@ -7674,6 +7697,9 @@ def main():
         "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "sano_catalog": (sano_catalog, ["--models", "sano", "--device", "cpu"], {"real": ("sano",), "mirror": True}),
+        "sano_auto_device": (sano_auto_device, ["--models", "sano"], {"real": ("sano",), "gpus": True, "nvidia_card": True}),
+        "sano_server_pinned_device": (sano_server_pinned_device, ["--models", "sano", "--device", "cuda:0"],
+                                       {"real": ("sano",), "gpus": True, "nvidia_card": True}),
         "sano_first_setup": (sano_first_setup, ["--models", "sano", "--device", "cpu"], {"real": ("sano",)}),
         "threads": (lambda router: threads(router, None), [], {"gpus": True, "streams": True}),
         "threads_served": (lambda router: threads(router, 1), ["--threads", "1"], {"gpus": True, "streams": True}),

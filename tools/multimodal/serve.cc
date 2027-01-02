@@ -4365,21 +4365,26 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
         if (tag.empty()) tag = default_precision(*only, device.backend);
         const auto found = only->precisions.find(tag);
         const auto& precision = found == only->precisions.end() ? only->precisions.begin()->second : found->second;
+        const auto requested_device = device_value(req.get_param_value("device"));
         json voices = *entries;
         SeenFiles seen;
         std::optional<std::set<std::string>> on_phone;
         for (auto& entry : voices) {
-          const auto* pack = with_voice(precision, entry.at("canonical_id").get<std::string>());
+          const auto voice = entry.at("canonical_id").get<std::string>();
+          const auto* pack = with_voice(precision, voice);
           entry["devices"] = pack ? json(pack->backends) : json::array();
-          const bool available = pack && runs_on(*pack, device);
+          auto voice_device = device;
+          if (pack && !runs_on(*pack, device))
+            voice_device = voice_device_for(requested_device, *only, tag, args.text_encoder, voice);
+          const bool available = pack && runs_on(*pack, voice_device);
           entry["status"] = available ? "available" : "pending";
-          if (available && !device.phone.empty() && !on_phone) {
-            const auto files = iphone::phone_files(device.phone, home);
+          if (available && !voice_device.phone.empty() && !on_phone) {
+            const auto files = iphone::phone_files(voice_device.phone, home);
             on_phone.emplace(files.begin(), files.end());
           }
           entry["pulled"] = available && (on_phone ? phone_precision_cached(*pack, *on_phone) : is_pulled(*only, *pack, seen));
           if (available) entry.erase("blocker");
-          else if (pack) entry["blocker"] = "This installation cannot run this voice on " + device.name;
+          else if (pack) entry["blocker"] = "This installation cannot run this voice on " + voice_device.name;
         }
         return json_response(res, 200, {{"voices", std::move(voices)}, {"default_voice", "amy"}});
       }

@@ -157,12 +157,15 @@ async function checkSanoSpeech(chosen, lines, device, expectedRate, signal) {
   return plan;
 }
 let sanoInventory = null, sanoInventoryVersion = 0;
+// Only pass an explicitly chosen device. Automatic voice routing belongs to the server, which can use a CPU-only pack
+// even when this model's general default device is a GPU.
+const sanoDevice = () => S.runOn.sano ?? "";
 async function refreshSano() {
-  const version = ++sanoInventoryVersion, device = S.runOn.sano ?? "";
+  const version = ++sanoInventoryVersion, device = sanoDevice();
   try {
     const query = new URLSearchParams({model: "sano", ...device && {device}});
     const reply = await (await api("/v1/audio/voices?" + query)).json();
-    if (version === sanoInventoryVersion && device === (S.runOn.sano ?? "")) sanoInventory = Array.isArray(reply.voices) ? reply.voices : null;
+    if (version === sanoInventoryVersion && device === sanoDevice()) sanoInventory = Array.isArray(reply.voices) ? reply.voices : null;
   } catch { if (version === sanoInventoryVersion) sanoInventory = null; }
 }
 const sanoChosen = () => sanoVoiceId(S.values.sano?.voice);
@@ -172,7 +175,6 @@ const catalogVoiceLanguage = (m, voice) => {
   const code = sanoVoice(sanoInventory ?? [], voice)?.language?.replaceAll("_", "-").toLowerCase() ?? "";
   return code.split("-")[0] === "en" ? "" : code.split("-")[0];
 };
-const sanoDevice = () => S.runOn.sano ?? S.models.get("sano")?.device ?? "";
 const sanoEnglishVoice = (m, voice) => m.id === "sano" && !inCloud(m.id) && /^en(?:[_-]|$)/i.test(sanoVoice(sanoInventory ?? [], voice)?.language ?? "");
 // Models and precisions
 const list = kind => [...S.models.values()].filter(m => m.kind === kind);
@@ -2657,13 +2659,14 @@ async function showHow(id, remote) {
   catch (error) { if (body.firstChild === loading) body.innerHTML = problem(error); return; }
   if (!howDialog.open || body.firstChild !== loading) return;
   const [tip, baseExample, fileHint] = howExample(m), p = precisionOf(id), other = otherDevice(entry);
-  const device = other ?? placeOf(entry, p), key = other ? id : keyOf(id), {text_encoder} = other ? {} : encoderField(id), encoder = text_encoder ? ` --text-encoder ${text_encoder}` : "";
+  const device = other ?? (id === "sano" ? sanoDevice() : placeOf(entry, p)), key = other ? id : keyOf(id), {text_encoder} = other ? {} : encoderField(id), encoder = text_encoder ? ` --text-encoder ${text_encoder}` : "";
+  const deviceArg = device ? ` --device ${quote(device)}` : "";
   const localSano = howLocalSano(entry, remote, device, key, baseExample), example = localSano.example;
   const installed = !other && ready(id, false), prepare = p.needs_conversion && !installed;
   const commands = [`multimodal show ${quote(id)}`];
   if ((p.available || other || p.missing_runner) && !localSano.blocked) {
-    if (!installed) commands.push(`multimodal pull ${quote(key)}${localSano.voiceArgs}${encoder} --device ${quote(device)}`);
-    commands.push(`multimodal run ${quote(key)} ${example}${localSano.voiceArgs}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}${threadCount() && p.threads !== false ? ` --threads ${threadCount()}` : ""}`);
+    if (!installed) commands.push(`multimodal pull ${quote(key)}${localSano.voiceArgs}${encoder}${deviceArg}`);
+    commands.push(`multimodal run ${quote(key)} ${example}${localSano.voiceArgs}${encoder}${deviceArg}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}${threadCount() && p.threads !== false ? ` --threads ${threadCount()}` : ""}`);
   }
   const missing = !other && p.missing_runner;
   const state = localSano.blocked || (other ? t("Choose {0} under Run on, in Settings.", deviceName(other))

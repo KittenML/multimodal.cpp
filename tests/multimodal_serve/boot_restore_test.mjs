@@ -301,7 +301,7 @@ console.log("PASS Sano voice cards preserve labels and disambiguate duplicate ID
 {
   const voiceStart = source.indexOf("const sanoFamily ="), voiceEnd = source.indexOf("// Plan before sending any speech", voiceStart);
   const voiceHelpers = new Function(source.slice(voiceStart, voiceEnd) + "\nreturn {sanoVoice, sanoVoicePull};")();
-  const languageStart = source.indexOf("const catalogVoiceLanguage ="), languageEnd = source.indexOf("const sanoDevice =", languageStart);
+  const languageStart = source.indexOf("const catalogVoiceLanguage ="), languageEnd = source.indexOf("const sanoEnglishVoice =", languageStart);
   const helloSource = source.match(/const HELLO = (\{[\s\S]*?\});\nconst samples/)[1];
   const HELLO = new Function(`return (${helloSource});`)();
   const helperStart = source.indexOf("function howLocalSano("), helperEnd = source.indexOf("async function showHow(", helperStart);
@@ -323,6 +323,9 @@ console.log("PASS Sano voice cards preserve labels and disambiguate duplicate ID
   assert.deepEqual(create(rows, "fr"), {
     voiceArgs: " --voice 'fr'", example: `'${HELLO.fr}' -o speech.wav`, blocked: ""
   });
+  assert.deepEqual(create(rows, "fr", "sano", false, ""), {
+    voiceArgs: " --voice 'fr'", example: `'${HELLO.fr}' -o speech.wav`, blocked: ""
+  }, "an automatic voice route stays automatic in How to run");
   assert.deepEqual(create(rows, "amy"), {voiceArgs: "", example: baseExample, blocked: ""});
   assert.deepEqual(create([], "default"), {voiceArgs: "", example: baseExample, blocked: ""});
   assert.equal(create([{...rows[0], status: "pending", blocker: "Amy validation pending"}], "amy").blocked, "Amy validation pending");
@@ -337,6 +340,42 @@ console.log("PASS Sano voice cards preserve labels and disambiguate duplicate ID
   assert.match(showHowSource, /\(p\.available \|\| other \|\| p\.missing_runner\) && !localSano\.blocked/);
 }
 console.log("PASS Sano How to run binds local voice, language, and device to commands");
+
+// Automatic Sano voice routing must stay automatic even when the model's ordinary default device is a GPU.
+{
+  const deviceSource = source.match(/^const sanoDevice = .*$/m)[0];
+  const device = state => new Function("S", `${deviceSource}\nreturn sanoDevice();`)(state);
+  assert.equal(device({runOn: {}, models: new Map([["sano", {device: "cuda:0"}]])}), "");
+  assert.equal(device({runOn: {sano: "cuda:0"}, models: new Map()}), "cuda:0");
+
+  const start = source.indexOf("const sanoFamily ="), end = source.indexOf("function sanoSpeechProblem(", start);
+  const {sanoVoicePull, sanoSpeechPlan} = new Function(source.slice(start, end) + "\nreturn {sanoVoicePull, sanoSpeechPlan};")();
+  const rows = [
+    {id: "amy", status: "available", pulled: false, devices: ["cpu", "cuda"], sample_rate: 22050},
+    {id: "hfc", status: "available", pulled: false, devices: ["cpu"], sample_rate: 22050},
+    {id: "pending", status: "pending", pulled: false, devices: ["cpu"], sample_rate: 22050},
+  ];
+  assert.deepEqual(sanoVoicePull("sano:f32", "", "hfc", rows), {model: "sano:f32", voice: "hfc"});
+  assert.equal(sanoVoicePull("sano:f32", "cuda:0", "hfc", rows), null);
+  assert.equal(sanoVoicePull("sano:f32", "", "pending", rows), null);
+  assert.equal(sanoVoicePull("sano:f32", "", "unknown", rows), null);
+  assert.deepEqual(sanoVoicePull("sano:f32", "", "amy", rows), {model: "sano:f32"});
+  const readyRows = rows.map(row => row.id === "amy" || row.id === "hfc" ? {...row, pulled: true} : row);
+  assert.deepEqual(sanoSpeechPlan(readyRows, "hfc", [], ""), {rate: 22050, mixed: false});
+  assert.deepEqual(sanoSpeechPlan(readyRows, "hfc", [], "cuda:0"), {error: "unavailable", voice: "hfc"});
+  assert.deepEqual(sanoSpeechPlan(readyRows, "amy", [], "cuda:0"), {rate: 22050, mixed: false});
+  assert.deepEqual(sanoSpeechPlan(readyRows, "unknown", [], ""), {error: "unavailable", voice: "unknown"});
+
+  const refreshStart = source.indexOf("let sanoInventory = null"), refreshEnd = source.indexOf("const sanoChosen =", refreshStart);
+  const calls = [];
+  const refresh = new Function("S", "api", refreshStart >= 0 ? source.slice(refreshStart, refreshEnd) + "\nreturn refreshSano;" : "")(
+    {runOn: {}, models: new Map([["sano", {device: "cuda:0"}]])}, async path => {
+      calls.push(path); return {json: async () => ({voices: rows})};
+    });
+  await refresh();
+  assert.equal(calls[0], "/v1/audio/voices?model=sano", "automatic inventory leaves device routing to the server");
+}
+console.log("PASS Sano implicit voice device routing, explicit-device and pending guards, Amy, and unknown voices");
 
 // Sano plans every script voice and keeps mixed sample rates out of raw streaming.
 {
