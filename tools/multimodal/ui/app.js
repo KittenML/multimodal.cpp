@@ -2184,7 +2184,7 @@ function syncVoicePreviews() {
 }
 // A voice is heard as it is made here, so its model has to be downloaded. One short sentence in the voice's language.
 const canHear = m => !inCloud(m.id) && ready(m.id, false);
-const HELLO = {id: "Halo, seperti inilah suara saya.", es: "Hola, así suena mi voz.", fr: "Bonjour, voici ma voix.", hi: "नमस्ते, यह मेरी आवाज़ है।", it: "Ciao, questa è la mia voce.",
+const HELLO = {id: "Halo, seperti inilah suara saya.", de: "Guten Tag, so klingt meine Stimme.", es: "Hola, así suena mi voz.", fr: "Bonjour, voici ma voix.", hi: "नमस्ते, यह मेरी आवाज़ है।", it: "Ciao, questa è la mia voce.",
   ja: "こんにちは、これが私の声です。", pt: "Olá, esta é a minha voz.", vi: "Xin chào, đây là giọng của tôi.", zh: "你好，这是我的声音。"};
 const samples = new Map(), sample = new Audio();
 let hearing; // the button of the voice that is being made or played

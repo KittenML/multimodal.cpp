@@ -166,7 +166,7 @@ if (process.platform === "win32") {
   assert.deepEqual(lineSet({id:'other'}, {}, 'amy', 'en'), {voice:'amy'});
   const helloStart = app.indexOf('const HELLO ='), helloEnd = app.indexOf('};', helloStart) + 2;
   const hello = new Function(app.slice(helloStart, helloEnd) + '\nreturn HELLO;')();
-  assert.match(hello.id, /Halo/); assert.ok(hello.vi);
+  assert.match(hello.id, /Halo/); assert.equal(hello.de, "Guten Tag, so klingt meine Stimme."); assert.ok(hello.vi);
   const start = app.indexOf('function params(m, all)'), end = app.indexOf('// The same settings under', start);
   const S = {models: new Map(), ref: null};
   const params = new Function('S', 'usesSetting', 'inCloud', 'cloudTakes', 'PICTURES', 'needs', 'speaks', 'value', 'catalogVoiceLanguage', 'isRefText', 'soundOnly', 'copied', 'refRole', 'builtIn', app.slice(start, end) + '\nreturn params;')(
