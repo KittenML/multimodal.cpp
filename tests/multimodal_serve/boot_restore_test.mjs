@@ -325,6 +325,8 @@ console.log("PASS Sano voice cards preserve labels and disambiguate duplicate ID
   });
   assert.deepEqual(create(rows, "amy"), {voiceArgs: "", example: baseExample, blocked: ""});
   assert.deepEqual(create([], "default"), {voiceArgs: "", example: baseExample, blocked: ""});
+  assert.equal(create([{...rows[0], status: "pending", blocker: "Amy validation pending"}], "amy").blocked, "Amy validation pending");
+  assert.equal(create([{...rows[0], devices: ["cuda"]}], "amy").blocked, "Not for this device");
   assert.equal(create(rows, "pending").blocked, "Validation pending");
   assert.equal(create(rows, "gpu-only").blocked, "Not for this device");
   assert.deepEqual(create(rows, "fr", "kokoro", false, "cpu", "kokoro"), {voiceArgs: "", example: baseExample, blocked: ""});
