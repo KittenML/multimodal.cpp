@@ -2124,10 +2124,13 @@ function sanoVoiceCard(row, i) {
   const device = S.runOn.sano ?? "", supported = row.status === "available" && sanoSupports(row, sanoDevice());
   const key = sanoVoiceKey(`sano:${tagOf("sano")}`, row.id), sameDevice = (S.sanoPullDevices[key] ?? "") === device, job = sameDevice && S.pulls[key];
   const label = row.name || row.id, license = sanoVoiceLicense(row);
-  const detail = [row.language, ...(row.devices ?? [])].filter(Boolean).map(esc).join(" · ");
+  const detailParts = [row.language, ...(row.devices ?? [])].filter(Boolean);
+  if (row.id && ![label, ...detailParts].some(value => String(value) === row.id)) detailParts.push(row.id);
+  const detail = detailParts.map(esc).join(" · ");
   const state = row.status === "pending" ? esc(row.blocker || t("Not for this device")) : !supported ? esc(row.blocker || t("Not for this device")) : "";
   const hear = supported && row.pulled ? voicePreviewButton(row.id) : "";
-  return `<span class="voice sano-voice"><button type="button" data-voice="${esc(row.id)}" data-tone="${i % TONES}" aria-pressed="${sanoChosen() === row.id}"${supported ? "" : " disabled"}><span><b>${esc(label)}</b> <small>${detail}</small></span>${hear ? "" : glyph(row.id)}</button>${hear}${license ? `<small>${license}</small>` : ""}${state ? `<small>${state}</small>` : ""}${supported && !row.pulled ? active(job) ? `${pulling(key, job)}<button type="button" data-cancel="${esc(key)}">${t("Cancel")}</button>` : `${job?.state === "failed" ? problem(pullProblem(job)) : ""}<button type="button" data-sano-pull="${esc(row.id)}">${esc(t("Download {0}", label))}</button>` : ""}</span>`;
+  const pullName = t("Download {0}", label), accessiblePullName = label !== row.id ? ` aria-label="${esc(t("Download {0}", row.id))}"` : "";
+  return `<span class="voice sano-voice"><button type="button" data-voice="${esc(row.id)}" data-tone="${i % TONES}" aria-pressed="${sanoChosen() === row.id}"${supported ? "" : " disabled"}><span><b>${esc(label)}</b> <small>${detail}</small></span>${hear ? "" : glyph(row.id)}</button>${hear}${license ? `<small>${license}</small>` : ""}${state ? `<small>${state}</small>` : ""}${supported && !row.pulled ? active(job) ? `${pulling(key, job)}<button type="button" data-cancel="${esc(key)}">${t("Cancel")}</button>` : `${job?.state === "failed" ? problem(pullProblem(job)) : ""}<button type="button" data-sano-pull="${esc(row.id)}"${accessiblePullName}>${esc(pullName)}</button>` : ""}</span>`;
 }
 // Preserve the open sheet and search while the selected device's pull state changes.
 function syncSanoCards() {

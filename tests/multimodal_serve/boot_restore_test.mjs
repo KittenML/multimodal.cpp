@@ -259,8 +259,10 @@ const licenseLabelSource = source.slice(source.indexOf("const licenseLabel ="), 
 {
   const code = source.slice(source.indexOf("function sanoVoiceCard("), source.indexOf("// Preserve the open sheet", source.indexOf("function sanoVoiceCard(")));
   const S = {runOn: {sano: "cpu"}, sanoPullDevices: {}, pulls: {}};
-  const render = new Function("S", "sanoDevice", "sanoSupports", "sanoVoiceKey", "tagOf", "sanoChosen", "voicePreviewButton", "pulling", "active", "problem", "pullProblem", "glyph", "esc", "t", "TONES", licenseLabelSource + code + "\nreturn sanoVoiceCard;")(
-    S, () => "cpu", (row, device) => !device || row.devices?.includes(device.split(":")[0]), (key, voice) => voice === "amy" ? key : `${key} --voice ${voice}`, () => "f32", () => "amy", () => "PLAY", () => "PROGRESS", j => j?.state === "downloading", e => e.message, j => j.error, () => "GLYPH", String, (text, name) => text.replace("{0}", name), 5);
+  const escapeHtml = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+  const makeRenderer = sanoInventory => new Function("sanoInventory", "S", "sanoDevice", "sanoSupports", "sanoVoiceKey", "tagOf", "sanoChosen", "voicePreviewButton", "pulling", "active", "problem", "pullProblem", "glyph", "esc", "t", "TONES", licenseLabelSource + code + "\nreturn sanoVoiceCard;")(
+    sanoInventory, S, () => "cpu", (row, device) => !device || row.devices?.includes(device.split(":")[0]), (key, voice) => voice === "amy" ? key : `${key} --voice ${voice}`, () => "f32", () => "amy", () => "PLAY", () => "PROGRESS", j => j?.state === "downloading", e => e.message, j => j.error, () => "GLYPH", escapeHtml, (text, name) => text.replace("{0}", name), 5);
+  const render = makeRenderer([]);
   const pending = render({id: "later", name: "Later", status: "pending", blocker: "Approval pending", devices: ["cpu"]}, 0);
   assert.match(pending, / disabled/); assert.match(pending, /Approval pending/); assert.doesNotMatch(pending, /data-sano-pull/);
   const available = render({id: "new", name: "New", status: "available", pulled: false, devices: ["cpu"], language: "en", license: "MIT"}, 1);
@@ -268,8 +270,30 @@ const licenseLabelSource = source.slice(source.indexOf("const licenseLabel ="), 
   assert.match(render({id:"unknown", name:"Unknown", status:"available", devices:["cpu"]}, 1), /License unverified/);
   const wrong = render({id: "gpu", name: "GPU", status: "available", pulled: false, devices: ["cuda"]}, 2);
   assert.match(wrong, / disabled/); assert.doesNotMatch(wrong, /data-sano-pull/);
+
+  const duplicateRows = [
+    {id: "en-hfc-26k", name: "en-hfc-26k", language: "en_US", status: "pending", blocker: "Tiny validation pending", devices: ["cpu"]},
+    {id: "hfc-26k", name: "en-hfc-26k", language: "en_US", status: "pending", blocker: "Tiny validation pending", devices: ["cpu"]},
+    {id: "heart-nano", name: "heartnano-f16", language: "en_US", status: "available", pulled: false, devices: ["cpu"]},
+    {id: "heart-nano-s", name: "heartnano-f16", language: "en_US", status: "available", pulled: false, devices: ["cpu"]}
+  ];
+  const duplicateRender = makeRenderer(duplicateRows);
+  const [tiny, tinyAlias, heart, heartAlias] = duplicateRows.map(duplicateRender);
+  assert.match(tiny, /<b>en-hfc-26k<\/b>/); assert.match(tiny, /<small>en_US · cpu<\/small>/);
+  assert.match(tinyAlias, /<b>en-hfc-26k<\/b>/); assert.match(tinyAlias, /<small>en_US · cpu · hfc-26k<\/small>/);
+  for (const card of [tiny, tinyAlias]) {
+    assert.match(card, /en_US/); assert.match(card, /Tiny validation pending/); assert.match(card, /License unverified/);
+    assert.match(card, / disabled/); assert.doesNotMatch(card, /data-sano-pull/);
+  }
+  assert.match(heart, /<b>heartnano-f16<\/b>/); assert.match(heart, /<small>en_US · cpu · heart-nano<\/small>/);
+  assert.match(heartAlias, /<b>heartnano-f16<\/b>/); assert.match(heartAlias, /<small>en_US · cpu · heart-nano-s<\/small>/);
+  assert.match(heart, /data-voice="heart-nano"/); assert.match(heartAlias, /data-voice="heart-nano-s"/);
+  assert.match(heart, /data-sano-pull="heart-nano" aria-label="Download heart-nano">Download heartnano-f16<\/button>/);
+  assert.match(heartAlias, /data-sano-pull="heart-nano-s" aria-label="Download heart-nano-s">Download heartnano-f16<\/button>/);
+  for (const card of [heart, heartAlias]) assert.match(card, /License unverified/);
+  assert.match(duplicateRender({id: "x<y", name: "Display", language: "en", devices: ["cpu"], status: "pending"}, 4), /x&lt;y/);
 }
-console.log("PASS Sano voice cards gate pending and unsupported voices");
+console.log("PASS Sano voice cards preserve labels and disambiguate duplicate IDs in details and accessible actions");
 
 // Sano plans every script voice and keeps mixed sample rates out of raw streaming.
 {
