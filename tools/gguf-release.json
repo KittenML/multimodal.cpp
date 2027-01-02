@@ -164,6 +164,7 @@
     }
   },
   "file_revisions": {
+    "Tiny-Voca-GGUF/tiny-voca-f32.gguf": "1e5ff8213785db5d8a35982f9d7992e10668f9de",
     "Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf": "4fbbcb5b665dcda7f8fb90b757c5cb61a9a78de3",
     "ACE-Step-1.5-GGUF/LICENSE-text-encoder.txt": "85bac6f379bc99f6070509416c22f6392eaa036a",
     "ACE-Step-1.5-GGUF/LICENSE.md": "85bac6f379bc99f6070509416c22f6392eaa036a",
@@ -691,6 +692,7 @@
     "Wan2.2-T2V-A14B-GGUF/wan2.2-t2v-a14b-low-noise-q8_0.gguf": "699e1d93418d974a91c56689eba568d02972bd41"
   },
   "sha256": {
+    "Tiny-Voca-GGUF/tiny-voca-f32.gguf": "270b4d922e7b803b2812c6915872d4af76af9b79598b0c58fdaa5db248dcb426",
     "SanoTTS-GGUF/voices/ar-kareem-1p57m/manifest.json": "4c48c871cf21e5aeebca45bb2322be50ba7e802fd53fc4cc1f2e5860206e4e58",
     "SanoTTS-GGUF/voices/ar-kareem-1p57m/piper-phoneme-config.json": "ea6d9b9d9076dbdb6bf5c98c6a141ef154959d2359709b37855727964e7d6c4d",
     "SanoTTS-GGUF/voices/ar-kareem-1p57m/weights.fp16.bin": "7239f6dd4a8247e79238257811b298ba6559546f429e4be5ca9805dea2089ae0",
@@ -1451,6 +1453,7 @@
     "Wan2.2-T2V-A14B-GGUF/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
   },
   "sizes": {
+    "Tiny-Voca-GGUF/tiny-voca-f32.gguf": 23597664,
     "SanoTTS-GGUF/voices/ar-kareem-1p57m/manifest.json": 43103,
     "SanoTTS-GGUF/voices/ar-kareem-1p57m/piper-phoneme-config.json": 5024,
     "SanoTTS-GGUF/voices/ar-kareem-1p57m/weights.fp16.bin": 3132248,

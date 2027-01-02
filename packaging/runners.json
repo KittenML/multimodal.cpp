@@ -18,6 +18,13 @@
   },
   "platforms": {
     "linux-x64-cpu": {
+      "tiny-voca": {
+        "models": ["tiny-voca"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;tiny_voca", "-DCMAKE_PREFIX_PATH=${ggml}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
+      },
       "kokoro": {
         "models": ["kokoro"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kokoro"],
@@ -548,6 +555,13 @@
       }
     },
     "linux-arm64-cpu": {
+      "tiny-voca": {
+        "models": ["tiny-voca"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;tiny_voca", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
+      },
       "kokoro": {
         "models": ["kokoro"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kokoro", "-DMM_CPU_ISA=NEON"],
@@ -1104,6 +1118,13 @@
       }
     },
     "windows-x64-cpu": {
+      "tiny-voca": {
+        "models": ["tiny-voca"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;tiny_voca", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
+      },
       "kokoro": {
         "models": ["kokoro"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;kokoro", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake"],
