@@ -144,6 +144,22 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     http::read(socket, buffer, parser);
     const auto req = parser.release();
     const std::string target(req.target());
+    if (target == "/v1/audio/transcriptions") {
+      const auto mode = req["X-Serve-Test-Upload"];
+      if (mode == "hold" || mode == "cancelled" || mode == "close" || mode == "sse") {
+        const auto path = state / ("upload-" + std::string(mode));
+        std::ofstream(path, std::ios::binary) << req.body();
+        std::ofstream(path.string() + ".headers") << json({
+          {"content_length", std::string(req[http::field::content_length])},
+          {"origin", std::string(req["Origin"])},
+          {"request_id", std::string(req["X-Request-ID"])},
+          {"te", std::string(req["TE"])},
+        }).dump();
+        if (mode == "hold") wait_for_release(state, 15s);
+        if (mode == "close") return;
+        if (mode == "sse") return stream(socket, "sse", state, port);
+      }
+    }
     if (websocket::is_upgrade(req)) {
       websocket::stream<tcp::socket> ws(std::move(socket));
       ws.accept(req);

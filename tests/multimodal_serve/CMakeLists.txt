@@ -30,6 +30,11 @@ foreach(case routing defaults preview_routing video_preview_routing video_size g
   set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 endforeach()
 set_tests_properties(mm_serve_queue PROPERTIES TIMEOUT 90)  # its held-stream failsafe is 60 seconds
+add_test(NAME mm_serve_buffered_upload_lifetime
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" buffered_upload_lifetime
+    "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
+    "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
+set_tests_properties(mm_serve_buffered_upload_lifetime PROPERTIES LABELS "cpu;serve" TIMEOUT 60)
 set_tests_properties(mm_serve_video_alone PROPERTIES TIMEOUT 300)  # it sends a 30 MB video: over 60 s under a sanitizer on a busy machine
 set_tests_properties(mm_serve_page mm_serve_page_phone mm_serve_page_prepared mm_serve_page_text_encoder mm_serve_page_media_settings mm_serve_page_boxes mm_serve_page_draw mm_serve_page_steps mm_serve_page_typing mm_serve_page_same_request mm_serve_page_missing_runner mm_serve_page_unavailable_pack mm_serve_page_offline mm_serve_page_errors mm_serve_page_reload mm_serve_page_two_downloads mm_serve_page_deleted mm_serve_page_player mm_serve_page_time mm_serve_page_quiet mm_serve_page_quiet_cloud mm_serve_page_cloud_stop mm_serve_page_destination mm_serve_page_rename_voice mm_serve_page_find_across mm_serve_page_dictate mm_serve_page_dictate_unpulled mm_serve_page_speech mm_serve_page_files mm_serve_page_choices mm_serve_page_setup mm_serve_limits mm_serve_page_design mm_serve_page_upscaling mm_serve_page_license PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
 if(MM_SANITIZE STREQUAL "thread")

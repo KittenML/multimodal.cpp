@@ -1,6 +1,8 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor, TimeoutError, wait
 from contextlib import ExitStack, closing, contextmanager, suppress
+from email.parser import BytesParser
+from email.policy import default as email_policy
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1450,6 +1452,77 @@ def queue(router):
         assert response.read() == b"last"
         assert expect_ok(waiting.result(timeout=15))["port"] == first["port"]
     print("Same-runner request waited for the stream while an independent runner replied")
+
+
+def buffered_upload_lifetime(router):
+    origin = "https://app.example.com:8443"
+
+    def start(connection, upload, mode="", stream=False):
+        form = (b'--serve-test\r\nContent-Disposition: form-data; name="model"\r\n\r\ntinyasr:q8_0\r\n'
+                b'--serve-test\r\nContent-Disposition: form-data; name="file"; filename="input.wav"\r\n'
+                b'Content-Type: audio/wav\r\n\r\n' + upload + b"\r\n")
+        if stream:
+            form += b'--serve-test\r\nContent-Disposition: form-data; name="stream"\r\n\r\ntrue\r\n'
+        connection.request("POST", ASR, form + b"--serve-test--\r\n", {
+            "Content-Type": "multipart/form-data; boundary=serve-test", "Origin": origin, "X-Serve-Test-Upload": mode,
+            "X-Request-ID": "segmented-fixture",
+        })
+
+    def send(upload, mode="", stream=False):
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=25)) as connection:
+            start(connection, upload, mode, stream)
+            response = connection.getresponse()
+            return response.status, response.headers, response.read()
+
+    def check_forwarded(raw, upload, stream=False):
+        boundary = raw.split(b"\r\n", 1)[0][2:]
+        form = BytesParser(policy=email_policy).parsebytes(
+            b"Content-Type: multipart/form-data; boundary=" + boundary + b"\r\n\r\n" + raw)
+        fields = {item.get_param("name", header="content-disposition"): item for item in form.iter_parts()}
+        recording = fields["file"]
+        assert recording.get_filename() == "input.wav" and recording.get_content_type() == "audio/wav"
+        assert hashlib.sha256(recording.get_payload(decode=True)).digest() == hashlib.sha256(upload).digest()
+        assert fields["model"].get_payload() == RUNNERS["whisper"]
+        assert fields["precision_selector"].get_payload() == "tinyasr:q8_0"
+        if stream:
+            assert fields["stream"].get_payload() == "true"
+
+    def check_capture(mode, upload, stream=False):
+        body = (router.state / f"upload-{mode}").read_bytes()
+        headers = json.loads((router.state / f"upload-{mode}.headers").read_bytes())
+        assert headers == {"content_length": str(len(body)), "origin": origin,
+                           "request_id": "segmented-fixture", "te": "x-stream-error"}, headers
+        check_forwarded(body, upload, stream)
+
+    upload = b"RIFF\0\x01\r\nretained audio bytes\0" * 1000  # the stand-in returns valid UTF-8 bytes in JSON
+    assert "256 MiB" in refused_size(router, ASR, 300_000_000)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        held = executor.submit(send, upload, "hold")
+        try:
+            eventually(lambda: (router.state / "upload-hold").exists(), "the first upload did not reach the runner")
+            with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=5)) as connection:
+                start(connection, upload, "cancelled")
+                eventually(lambda: "test: model request queued" in router.log.read_text(), "the upload was not queued")
+            eventually(lambda: "status=499" in router.log.read_text(), "the queued cancellation did not release its lease")
+            assert not (router.state / "upload-cancelled").exists(), "the cancelled upload reached the runner"
+        finally:
+            (router.state / "release").touch()
+        status, headers, raw = held.result(timeout=20)
+    assert status == 200 and headers.get_all("Access-Control-Allow-Origin") == [origin], (status, headers)
+    assert headers["Connection"] == "close"
+    check_forwarded(json.loads(raw)["contents"].encode(), upload)
+    check_capture("hold", upload)
+
+    status, headers, _ = send(upload, "close")
+    assert status == 503 and headers.get_all("Access-Control-Allow-Origin") == [origin], (status, headers)
+    check_capture("close", upload)
+    status, _, raw = send(upload)
+    assert status == 200
+    check_forwarded(json.loads(raw)["contents"].encode(), upload)
+
+    status, headers, raw = send(upload, "sse", stream=True)
+    assert status == 200 and headers["Content-Type"] == "text/event-stream" and raw == b"data: first\n\ndata: last\n\n"
+    check_capture("sse", upload, stream=True)
 
 
 def two_seats(router):
@@ -7553,6 +7626,9 @@ def main():
         "keep_shared": (lambda router: keep_loaded(router, "0"), ["--max-memory", "100GB"], {}),
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {"queue_limit": 24}),
+        "buffered_upload_lifetime": (buffered_upload_lifetime,
+                                     ["--device", "cpu", "--allow-origin", "https://app.example.com:8443"],
+                                     {"real": ("tinyasr",), "queue_limit": 24}),
         "two_seats": (two_seats, [], {"server_config": {"max_inflight": 2}}),
         "video_alone": (video_alone, [], {"upscaler": True}),
         "recording_seats": (recording_seats, [], {"server_config": {"max_inflight": 2}, "configured": "whisper"}),

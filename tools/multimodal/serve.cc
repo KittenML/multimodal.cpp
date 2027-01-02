@@ -1283,6 +1283,10 @@ struct ForwardRequest {
     int sample_rate = 0;
     fs::path encoder_log{};
     json load{};  // load_options()
+    struct Recording {
+        size_t offset, bytes;
+    };
+    std::optional<Recording> retained_recording{};  // file bytes in the saved request, inserted at body[offset]
 };
 
 
@@ -1525,9 +1529,9 @@ json text_load_options(const Model& model, const Get& get) {
     return fields;
 }
 
-// `recording` is a field of the request itself. It can be large, so it is copied once, into the finished body.
+// `recording` is a field of the request itself. Keep its position when the proxy will send the saved file separately.
 ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormDataItems& form,
-                               const httplib::MultipartFormData* recording = nullptr) {
+                               const httplib::MultipartFormData* recording = nullptr, bool retain_recording = false) {
     std::vector<const httplib::MultipartFormData*> fields;
     if (recording) fields.push_back(recording);
     for (const auto& field : form) fields.push_back(&field);
@@ -1547,18 +1551,29 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
         return field->content.find(boundary) != std::string::npos;
     }));
     std::string body;
-    if (recording) body.reserve(recording->content.size() + 4096);
+    std::optional<ForwardRequest::Recording> retained;
+    if (recording && !retain_recording) body.reserve(recording->content.size() + 4096);
     for (const auto* field : fields) {
         auto filename = field->filename;
         for (auto at = filename.find('"'); at != std::string::npos; at = filename.find('"', at + 3))
             filename.replace(at, 1, "%22");  // as browsers write it
         body += httplib::detail::serialize_multipart_formdata_item_begin(
             httplib::MultipartFormData{field->name, {}, std::move(filename), field->content_type}, boundary);
-        body += field->content;
+        if (retain_recording && field == recording) {
+            retained = ForwardRequest::Recording{body.size(), field->content.size()};
+        } else {
+            body += field->content;
+        }
         body += httplib::detail::serialize_multipart_formdata_item_end();
     }
     body += httplib::detail::serialize_multipart_formdata_finish(boundary);
-    return {std::move(target), std::move(body), httplib::detail::serialize_multipart_formdata_get_content_type(boundary)};
+    // The launched runner accepts one MiB beyond the input recording limit for rewritten multipart metadata.
+    constexpr size_t runner_body_limit = (max_recording_mb + 1) << 20;
+    if (retained && (body.size() > runner_body_limit || retained->bytes > runner_body_limit - body.size()))
+        throw ServeError{413, "forwarded recording exceeds the runner's size limit", "send a smaller recording", "request_too_large"};
+    ForwardRequest forward{std::move(target), std::move(body), httplib::detail::serialize_multipart_formdata_get_content_type(boundary)};
+    forward.retained_recording = retained;
+    return forward;
 }
 
 constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
@@ -2301,7 +2316,10 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                 form.push_back({field, value.is_string() ? value.get<std::string>() : value.dump(), "", ""});
             });
         if (phone) wav_upload_for_phone(form);
-        auto forward = multipart_proxy(std::move(target), form, recording);
+        const bool retain_recording = recording && model.id == "tinyasr" && backend == "cpu" && request.method == "POST" &&
+                                      request.target == "/v1/audio/transcriptions" && request.files.count("file") == 1 &&
+                                      !request.has_file("stream") && !request.has_file("diarizer");
+        auto forward = multipart_proxy(std::move(target), form, recording, retain_recording);
         forward.load = text_load_options(model, [&](const std::string& field) {
             return request.has_file(field) ? std::optional(request.get_file_value(field).content) : std::nullopt;
         });
@@ -2916,6 +2934,15 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 400, "Invalid request URL.", "Send a valid route and query string.", "invalid_request");
         return {};
     }
+    std::string_view recording;
+    if (forward.retained_recording) {
+        const auto file = request.files.find("file");
+        if (file == request.files.end() || file->second.content.size() != forward.retained_recording->bytes) {
+            error_response(response, 500, "The recording is unavailable for forwarding.", "Resend the recording.", "internal_error");
+            return {};
+        }
+        recording = file->second.content;
+    }
     const auto [socket, gone] = connect_runner(port, request_log.alive);
     if (socket == INVALID_SOCKET) {
         error_response(response, 503, "Could not connect to the model runner.",
@@ -2930,7 +2957,7 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
     if (websocket) {
         headers.emplace("Upgrade", "websocket");
     } else {
-        headers.emplace("Content-Length", std::to_string(forward.body.size()));
+        headers.emplace("Content-Length", std::to_string(forward.body.size() + recording.size()));
         headers.emplace("TE", vc::kStreamError);
         if (!forward.content_type.empty()) {
             headers.erase("Content-Type");
@@ -2942,8 +2969,14 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
     wire::write_request_line(head, request.method, forward.target);
     wire::write_headers(head, headers);
     const auto& bytes = head.get_buffer();
-    if (wire::write_data(upstream->stream, bytes.data(), bytes.size()) &&
-        wire::write_data(upstream->stream, forward.body.data(), forward.body.size())) {
+    const auto send = [&](std::string_view part) { return wire::write_data(upstream->stream, part.data(), part.size()); };
+    const auto send_body = [&] {
+        const std::string_view body = forward.body;
+        if (!forward.retained_recording) return send(body);
+        const size_t at = forward.retained_recording->offset;
+        return send(body.substr(0, at)) && send(recording) && send(body.substr(at));
+    };
+    if (wire::write_data(upstream->stream, bytes.data(), bytes.size()) && send_body()) {
         std::array<char, 2048> line{};
         wire::stream_line_reader reader(upstream->stream, line.data(), line.size());
         while (reader.getline() && reader.end_with_crlf()) {
