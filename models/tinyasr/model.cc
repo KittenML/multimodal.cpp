@@ -946,8 +946,14 @@ struct Graph {
     }
     y = ggml_add(c, y, weight("embed.dw.b"));
     y = linear(y, "embed.pw1");
+#if (defined(__APPLE__) && TARGET_OS_OSX) || \
+    (defined(__linux__) && defined(__aarch64__) && !defined(__ANDROID__))
 #if defined(__APPLE__) && TARGET_OS_OSX
-    if (cpu) {
+    const bool reuse_pw1 = cpu;
+#else
+    const bool reuse_pw1 = cpu && !w.cfg.zap && w.precision == "int4";
+#endif
+    if (reuse_pw1) {
       // The first pointwise result has no other reader, so the activation can reuse its storage.
       y = ggml_map_custom1_inplace(c, y, swoosh_op, GGML_N_TASKS_MAX, const_cast<Swoosh*>(&act));
     } else
