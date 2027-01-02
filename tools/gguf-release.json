@@ -32,6 +32,51 @@
       "repository": "ampixa/sanoTTS",
       "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
     },
+    "SanoTTS-GGUF/voices/de-thorsten-1p57m/manifest.json": {
+      "path": "de-thorsten-1p57m/manifest.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/de-thorsten-1p57m/piper-phoneme-config.json": {
+      "path": "de-thorsten-1p57m/piper-phoneme-config.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/de-thorsten-1p57m/weights.fp16.bin": {
+      "path": "de-thorsten-1p57m/weights.fp16.bin",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/es-davefx-1p56m/manifest.json": {
+      "path": "es-davefx-1p56m/manifest.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/es-davefx-1p56m/piper-phoneme-config.json": {
+      "path": "es-davefx-1p56m/piper-phoneme-config.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/es-davefx-1p56m/weights.fp16.bin": {
+      "path": "es-davefx-1p56m/weights.fp16.bin",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/fr-siwis-1p57m/manifest.json": {
+      "path": "fr-siwis-1p57m/manifest.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/fr-siwis-1p57m/piper-phoneme-config.json": {
+      "path": "fr-siwis-1p57m/piper-phoneme-config.json",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
+    "SanoTTS-GGUF/voices/fr-siwis-1p57m/weights.fp16.bin": {
+      "path": "fr-siwis-1p57m/weights.fp16.bin",
+      "repository": "ampixa/sanoTTS",
+      "revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+    },
     "SanoTTS-GGUF/voices/hfc/config.json": {
       "path": "gguf/hfc/config.json",
       "repository": "ampixa/sanoTTS",
@@ -927,6 +972,15 @@
     "SanoTTS-GGUF/voices/amy-1p8m/manifest.json": "6dc68af208e6ae021b3680940099520d6f4dd809aad6ae7e078ce45c285ffba9",
     "SanoTTS-GGUF/voices/amy-1p8m/piper-phoneme-config.json": "95a23eb4d42909d38df73bb9ac7f45f597dbfcde2d1bf9526fdeaf5466977d77",
     "SanoTTS-GGUF/voices/amy-1p8m/weights.fp16.bin": "bf2daa62fc65a1cb96ef0967fa4f28c45aae8528e62f957e8944370cabbe99b2",
+    "SanoTTS-GGUF/voices/de-thorsten-1p57m/manifest.json": "e8f24096a25d11f451771610641c6d6f791c29edb66749eb54ce45a667837fb8",
+    "SanoTTS-GGUF/voices/de-thorsten-1p57m/piper-phoneme-config.json": "974adee790533adb273a1ac88f49027d2a1b8f0f2cf4905954a4791e79264e85",
+    "SanoTTS-GGUF/voices/de-thorsten-1p57m/weights.fp16.bin": "ddecc2f8db2f15eaeac86582416d74b40a367a92d60f32dd6d005d08e224ea34",
+    "SanoTTS-GGUF/voices/es-davefx-1p56m/manifest.json": "69e7cb60ee4df1a835168177e508d7181831ede62c11e959c3d4b89b2ac77154",
+    "SanoTTS-GGUF/voices/es-davefx-1p56m/piper-phoneme-config.json": "0e0dda87c732f6f38771ff274a6380d9252f327dca77aa2963d5fbdf9ec54842",
+    "SanoTTS-GGUF/voices/es-davefx-1p56m/weights.fp16.bin": "063f3e7c69a8b61c8a6a0ec0e969d5bbacbeee60ed19f20edabe4db1e0703a39",
+    "SanoTTS-GGUF/voices/fr-siwis-1p57m/manifest.json": "3248a59b46ef31038af7385b8aaabbd47eed5d2f9d9fe4c78e8bbf08d648bfe4",
+    "SanoTTS-GGUF/voices/fr-siwis-1p57m/piper-phoneme-config.json": "39479916c2db192b5ac9764daddd0c744d83e023ad890c6976c0633ae4df8959",
+    "SanoTTS-GGUF/voices/fr-siwis-1p57m/weights.fp16.bin": "1adb251d94de69dfd15e12260122c7648b1af0b48a06cc9c69db8ea7b196aa9c",
     "SanoTTS-GGUF/voices/hfc/config.json": "efe89a538552742252b1a94e404d30bcebe907829669298b5783ca3b874a745f",
     "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": "0cfdf86140c83822bf5d5c1aecffa1081bb98c6b0b6c15ab3493426d50315629",
     "SanoTTS-GGUF/voices/id/config.json": "e93d194707cd96a810c455d18ac78398457cc6452c897dcdeb5f7592cb4e248b",
@@ -1633,6 +1687,15 @@
     "SanoTTS-GGUF/voices/amy-1p8m/manifest.json": 41677,
     "SanoTTS-GGUF/voices/amy-1p8m/piper-phoneme-config.json": 4882,
     "SanoTTS-GGUF/voices/amy-1p8m/weights.fp16.bin": 3668760,
+    "SanoTTS-GGUF/voices/de-thorsten-1p57m/manifest.json": 43104,
+    "SanoTTS-GGUF/voices/de-thorsten-1p57m/piper-phoneme-config.json": 4819,
+    "SanoTTS-GGUF/voices/de-thorsten-1p57m/weights.fp16.bin": 3130648,
+    "SanoTTS-GGUF/voices/es-davefx-1p56m/manifest.json": 43102,
+    "SanoTTS-GGUF/voices/es-davefx-1p56m/piper-phoneme-config.json": 4817,
+    "SanoTTS-GGUF/voices/es-davefx-1p56m/weights.fp16.bin": 3125848,
+    "SanoTTS-GGUF/voices/fr-siwis-1p57m/manifest.json": 43029,
+    "SanoTTS-GGUF/voices/fr-siwis-1p57m/piper-phoneme-config.json": 4875,
+    "SanoTTS-GGUF/voices/fr-siwis-1p57m/weights.fp16.bin": 3130648,
     "SanoTTS-GGUF/voices/hfc/config.json": 2722,
     "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf": 7358208,
     "SanoTTS-GGUF/voices/id/config.json": 2749,

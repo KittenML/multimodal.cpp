@@ -750,7 +750,7 @@ def sano_catalog(router):
     assert catalog.keys() == {voice["id"] for voice in manifest["voice_catalog"]} and catalog == voices("sano-amy")
     assert (catalog["amy"]["status"], catalog["amy"]["pulled"], catalog["amy"]["license"]) == ("available", True, "GPL-3.0")
     alternate_supported = sys.platform.startswith("linux") and platform.machine() == "x86_64"
-    for voice in ("hfc", "kristin", "amy-1p8m"):
+    for voice in ("hfc", "kristin", "amy-1p8m", "de", "es", "fr"):
         row = catalog[voice]
         assert (row["status"], row["pulled"], row["license"]) == (
             "available" if alternate_supported else "pending", False, None), row
@@ -766,7 +766,7 @@ def sano_catalog(router):
             error = expect_error(router.request(route, body), 400)
             assert (error["code"], error["param"]) == (code, "voice"), (route, error)
     if not alternate_supported:
-        for voice in ("hfc", "kristin", "amy-1p8m"):
+        for voice in ("hfc", "kristin", "amy-1p8m", "de", "es", "fr"):
             error = expect_error(router.request(pull, {"model": "sano", "voice": voice}), 400)
             assert error["code"] == "voice_device_unavailable" and not router.mirror.ranges
         return
@@ -844,6 +844,36 @@ def sano_catalog(router):
     for option, name in (("raw_weights", "weights.fp16.bin"), ("raw_manifest", "manifest.json"),
                          ("raw_phonemes", "piper-phoneme-config.json")):
         assert Path(options[option]) == pack_dir / name, options
+
+    for voice, folder, raw_package, language in (
+        ("de", "de-thorsten-1p57m", "de_DE-flores-20260908", "de"),
+        ("es", "es-davefx-1p56m", "es_ES-flores-20260908", "es"),
+        ("fr", "fr-siwis-1p57m", "fr_FR-flores-20260908", "fr"),
+    ):
+        pack = base["voice_packs"][voice]
+        prefix = f"SanoTTS-GGUF/voices/{folder}/"
+        options = pack["server_config"]["options"]
+        assert options["raw_package"] == raw_package and options["voice"] == voice and options["language"] == language
+        assert all(f"{prefix}{name}" in pack["files"] for name in (
+            "weights.fp16.bin", "manifest.json", "piper-phoneme-config.json")), pack
+        assert all("gguf" not in name.lower() for name in pack["files"]), pack["files"]
+        assert catalog[voice]["license"] is None, catalog[voice]
+        chosen = {"model": "sano", "input": f"{voice} route fixture", "voice": voice}
+        missing = expect_error(router.request(SPEECH, chosen), 503)
+        assert missing["code"] == "model_not_pulled" and f"--voice {voice}" in missing["hint"], missing
+        install_sano_pack(router, pack)
+        made = expect_ok(router.request(generate, {"model": "sano", "prompt": chosen["input"],
+                                                   "params": {"voice": voice}}))
+        spoken = expect_ok(router.request(SPEECH, chosen))
+        assert all((result["route"], result["runner"], result["request"]["voice"]) ==
+                   (SPEECH, RUNNERS[VOICE], voice) for result in (made, spoken)), (made, spoken)
+        config = next((router.home / "runners").glob(f"*sano-f32-voice-{voice}*.json"))
+        configured = json.loads(config.read_text())["models"][0]
+        pack_dir = router.files / "SanoTTS-GGUF" / "voices" / folder
+        assert configured["default_voice"] == voice and Path(configured["pack"]) == pack_dir, configured
+        for option, name in (("raw_weights", "weights.fp16.bin"), ("raw_manifest", "manifest.json"),
+                             ("raw_phonemes", "piper-phoneme-config.json")):
+            assert Path(configured["options"][option]) == pack_dir / name, configured
 
 
 def routing(router):

@@ -30,6 +30,22 @@ static void test_voice_packs(const mm::Model& sano) {
   require(mm::with_voice(amy, "") == &amy && mm::with_voice(amy, "Amy") == &amy &&
               mm::with_voice(amy, "default") == &amy,
           "Sano's default selections must keep the original precision");
+  for (const auto& [voice, folder, package, language] : {
+           std::tuple{"de", "de-thorsten-1p57m", "de_DE-flores-20260908", "de"},
+           std::tuple{"es", "es-davefx-1p56m", "es_ES-flores-20260908", "es"},
+           std::tuple{"fr", "fr-siwis-1p57m", "fr_FR-flores-20260908", "fr"}}) {
+    const auto* pack = mm::with_voice(amy, voice);
+    require(pack && pack->voice == voice && pack->cpu_platforms == std::vector<std::string>{"linux-x86_64"},
+            std::string("Sano raw pack is missing or has the wrong CPU scope: ") + voice);
+    const auto prefix = std::string("SanoTTS-GGUF/voices/") + folder + "/";
+    for (const auto* file : {"weights.fp16.bin", "manifest.json", "piper-phoneme-config.json"})
+      require(std::find(pack->files.begin(), pack->files.end(), prefix + file) != pack->files.end(),
+              std::string("Sano raw pack omits a pinned file: ") + voice + "/" + file);
+    const auto config = mm::runner_config(sano, *pack, "cpu", std::filesystem::temp_directory_path());
+    const auto& options = config.at("models").at(0).at("options");
+    require(options.at("raw_package") == package && options.at("voice") == voice && options.at("language") == language,
+            std::string("Sano raw pack identity does not match its manifest pin: ") + voice);
+  }
 
   struct Fixture {
     std::filesystem::path dir;

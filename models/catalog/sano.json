@@ -32,11 +32,11 @@
     {"id": "ar", "name": "ar-kareem-1p57m", "language": "ar_JO", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/ar-kareem-1p57m", "canonical_id": "ar", "blocker": "The pinned registry selects this raw FP16 source. Installed Linux x86-64 CPU validation is pending for CLI, HTTP and Playground."},
     {"id": "cs", "name": "cs-jirka-1p57m", "language": "cs_CZ", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/cs-jirka-1p57m", "canonical_id": "cs", "blocker": "The pinned registry selects this raw FP16 source. Installed Linux x86-64 CPU validation is pending for CLI, HTTP and Playground."},
     {"id": "cs-tiny", "name": "cs-jirka-0p51m", "language": "cs_CZ", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/cs-jirka-0p51m", "canonical_id": "cs-tiny", "blocker": "The pinned registry selects this raw FP16 source. Installed Linux x86-64 CPU validation is pending for CLI, HTTP and Playground."},
-    {"id": "de", "name": "de-thorsten-1p57m", "language": "de_DE", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/de-thorsten-1p57m", "canonical_id": "de", "blocker": "The official German GGUF contains Flores. The pinned registry lists Thorsten."},
+    {"id": "de", "name": "de-thorsten-1p57m", "language": "de_DE", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/de-thorsten-1p57m", "canonical_id": "de", "pack_format": "FP16 weights loaded as F32", "blocker": "The official German GGUF contains Flores. The pinned registry lists Thorsten."},
     {"id": "de-tiny", "name": "de-thorsten-0p51m", "language": "de_DE", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/de-thorsten-0p51m", "canonical_id": "de-tiny", "blocker": "The pinned registry selects this raw FP16 source. Installed Linux x86-64 CPU validation is pending for CLI, HTTP and Playground."},
-    {"id": "es", "name": "es-davefx-1p56m", "language": "es_ES", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/es-davefx-1p56m", "canonical_id": "es", "blocker": "The pinned GGUF identifies es_ES-flores-20260908. The pinned registry lists es-davefx-1p56m."},
+    {"id": "es", "name": "es-davefx-1p56m", "language": "es_ES", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/es-davefx-1p56m", "canonical_id": "es", "pack_format": "FP16 weights loaded as F32", "blocker": "The pinned GGUF identifies es_ES-flores-20260908. The pinned registry lists es-davefx-1p56m."},
     {"id": "es-tiny", "name": "es-davefx-0p51m", "language": "es_ES", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/es-davefx-0p51m", "canonical_id": "es-tiny", "blocker": "The pinned registry selects this raw FP16 source. Installed Linux x86-64 CPU validation is pending for CLI, HTTP and Playground."},
-    {"id": "fr", "name": "fr-siwis-1p57m", "language": "fr_FR", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/fr-siwis-1p57m", "canonical_id": "fr", "blocker": "The pinned GGUF identifies fr_FR-flores-20260908. The pinned registry lists fr-siwis-1p57m."},
+    {"id": "fr", "name": "fr-siwis-1p57m", "language": "fr_FR", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/fr-siwis-1p57m", "canonical_id": "fr", "pack_format": "FP16 weights loaded as F32", "blocker": "The pinned GGUF identifies fr_FR-flores-20260908. The pinned registry lists fr-siwis-1p57m."},
     {"id": "it", "name": "it-serena-1p57m", "language": "it_IT", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/it-serena-1p57m", "canonical_id": "it", "blocker": "The pinned registry selects this raw FP16 source. Installed Linux x86-64 CPU validation is pending for CLI, HTTP and Playground."},
     {"id": "it-tiny", "name": "it-serena-0p51m", "language": "it_IT", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/it-serena-0p51m", "canonical_id": "it-tiny", "blocker": "The pinned registry selects this raw FP16 source. Installed Linux x86-64 CPU validation is pending for CLI, HTTP and Playground."},
     {"id": "pt", "name": "pt-cadu-1p57m", "language": "pt_BR", "architecture": "piperlite", "format": "raw-fp16", "sample_rate": 22050, "license": null, "license_url": null, "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/pt-cadu-1p57m", "canonical_id": "pt", "blocker": "The pinned registry selects this raw FP16 source. Installed Linux x86-64 CPU validation is pending for CLI, HTTP and Playground."},
@@ -473,8 +473,8 @@
     {"id": "udm-nano", "name": "mms-udm-nano", "language": "udm", "architecture": "mms-nano-shared-dsp", "format": "q8-frontend-shared-f16-dsp", "sample_rate": 24000, "license": "CC-BY-NC-4.0 (teacher/distilled; card)", "license_url": "https://huggingface.co/ampixa/sanoTTS/blob/a72e8fba9d1e9bc84433d95403f8ab37463de577/README.md", "source": "https://huggingface.co/ampixa/sanoTTS/tree/a72e8fba9d1e9bc84433d95403f8ab37463de577/mms-udm-nano", "canonical_id": "udm-nano", "blocker": "The MMS frontend and shared DSP vocoder need installed validation."}
   ],
   "params": {
-    "voice": {"type": "enum", "values": ["amy", "default", "hfc", "id", "vi", "kristin", "amy-1p1m", "amy-1p8m"], "default": "amy", "flag": "--voice", "server": "voice"},
-    "language": {"type": "enum", "values": ["en", "en-us"], "default": "en-us", "flag": "--language", "server": "language"},
+    "voice": {"type": "enum", "values": ["amy", "default", "hfc", "id", "vi", "kristin", "amy-1p1m", "amy-1p8m", "de", "es", "fr"], "default": "amy", "flag": "--voice", "server": "voice"},
+    "language": {"type": "enum", "values": ["en", "en-us", "de", "es", "fr"], "default": "en-us", "flag": "--language", "server": "language"},
     "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "$backend": {"cuda": {"min": 1, "max": 1}}, "server": "speed"}
   },
   "outputs": {
@@ -548,6 +548,78 @@
               "raw_package": "amy-en-1p8m",
               "voice": "amy-1p8m",
               "language": "en-us",
+              "publisher_revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+            }
+          }
+        },
+        "de": {
+          "backends": ["cpu"],
+          "cpu_platforms": ["linux-x86_64"],
+          "files": [
+            "SanoTTS-GGUF/voices/de-thorsten-1p57m/weights.fp16.bin",
+            "SanoTTS-GGUF/voices/de-thorsten-1p57m/manifest.json",
+            "SanoTTS-GGUF/voices/de-thorsten-1p57m/piper-phoneme-config.json",
+            "SanoTTS-GGUF/espeak/NOTICE.md",
+            "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
+          ],
+          "server_config": {
+            "pack": "$dir:SanoTTS-GGUF/voices/de-thorsten-1p57m/weights.fp16.bin",
+            "revision": null,
+            "options": {
+              "raw_weights": "$file:SanoTTS-GGUF/voices/de-thorsten-1p57m/weights.fp16.bin",
+              "raw_manifest": "$file:SanoTTS-GGUF/voices/de-thorsten-1p57m/manifest.json",
+              "raw_phonemes": "$file:SanoTTS-GGUF/voices/de-thorsten-1p57m/piper-phoneme-config.json",
+              "raw_package": "de_DE-flores-20260908",
+              "voice": "de",
+              "language": "de",
+              "publisher_revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+            }
+          }
+        },
+        "es": {
+          "backends": ["cpu"],
+          "cpu_platforms": ["linux-x86_64"],
+          "files": [
+            "SanoTTS-GGUF/voices/es-davefx-1p56m/weights.fp16.bin",
+            "SanoTTS-GGUF/voices/es-davefx-1p56m/manifest.json",
+            "SanoTTS-GGUF/voices/es-davefx-1p56m/piper-phoneme-config.json",
+            "SanoTTS-GGUF/espeak/NOTICE.md",
+            "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
+          ],
+          "server_config": {
+            "pack": "$dir:SanoTTS-GGUF/voices/es-davefx-1p56m/weights.fp16.bin",
+            "revision": null,
+            "options": {
+              "raw_weights": "$file:SanoTTS-GGUF/voices/es-davefx-1p56m/weights.fp16.bin",
+              "raw_manifest": "$file:SanoTTS-GGUF/voices/es-davefx-1p56m/manifest.json",
+              "raw_phonemes": "$file:SanoTTS-GGUF/voices/es-davefx-1p56m/piper-phoneme-config.json",
+              "raw_package": "es_ES-flores-20260908",
+              "voice": "es",
+              "language": "es",
+              "publisher_revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
+            }
+          }
+        },
+        "fr": {
+          "backends": ["cpu"],
+          "cpu_platforms": ["linux-x86_64"],
+          "files": [
+            "SanoTTS-GGUF/voices/fr-siwis-1p57m/weights.fp16.bin",
+            "SanoTTS-GGUF/voices/fr-siwis-1p57m/manifest.json",
+            "SanoTTS-GGUF/voices/fr-siwis-1p57m/piper-phoneme-config.json",
+            "SanoTTS-GGUF/espeak/NOTICE.md",
+            "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
+          ],
+          "server_config": {
+            "pack": "$dir:SanoTTS-GGUF/voices/fr-siwis-1p57m/weights.fp16.bin",
+            "revision": null,
+            "options": {
+              "raw_weights": "$file:SanoTTS-GGUF/voices/fr-siwis-1p57m/weights.fp16.bin",
+              "raw_manifest": "$file:SanoTTS-GGUF/voices/fr-siwis-1p57m/manifest.json",
+              "raw_phonemes": "$file:SanoTTS-GGUF/voices/fr-siwis-1p57m/piper-phoneme-config.json",
+              "raw_package": "fr_FR-flores-20260908",
+              "voice": "fr",
+              "language": "fr",
               "publisher_revision": "a72e8fba9d1e9bc84433d95403f8ab37463de577"
             }
           }
