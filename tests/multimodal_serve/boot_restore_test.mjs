@@ -398,6 +398,25 @@ console.log("PASS Sano script voice and rate planning");
   assert.match(renderCard(esc, x => x, scoped), /Teacher &#38; &#60;distilled&#62; attribution/);
   assert.match(renderCard(esc, x => x, voices.find(row => row.id === "hfc")), /License unverified/);
 
+  // A partitioned active download must keep its exact cancel key alongside the per-voice terms.
+  const renderActive = new Function("esc", "t", "row", `
+    const key = "sano:f32 --file-set cpu-family";
+    const S = {runOn: {sano: "cpu"}, sanoPullDevices: {}, pulls: {[key]: {state: "downloading"}}};
+    const TONES = 1, tagOf = () => "f32", sanoVoiceKey = () => "legacy";
+    const sanoChosen = () => "amy", sanoDevice = () => "cpu", sanoSupports = () => true;
+    const glyph = () => "", active = job => job?.state === "downloading";
+    const pulling = (id, job) => "progress:" + esc(id);
+    ${block}
+    ${cardBody}
+    return sanoVoiceCard({...row, status: "available", pulled: false, download_id: key}, 0);
+  `);
+  const activeAmy = renderActive(esc, x => x, voices.find(row => row.id === "amy"));
+  assert.match(activeAmy, /Installed Amy pack/);
+  assert.match(activeAmy, /data-cancel="sano:f32 --file-set cpu-family"/);
+  const activeHfc = renderActive(esc, x => x, voices.find(row => row.id === "hfc"));
+  assert.match(activeHfc, /License unverified/);
+  assert.match(activeHfc, /data-cancel="sano:f32 --file-set cpu-family"/);
+
   const start = source.indexOf("  const voiceLicense = selectedSanoLicense(model, remote);");
   const dock = source.slice(start, source.indexOf("  const hint =", start));
   const notice = new Function("model", "m", "p", "remote", "has", "selectedSanoLicense", "esc", "t", `${dock}\nreturn license;`);
