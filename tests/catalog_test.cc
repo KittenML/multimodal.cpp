@@ -156,12 +156,14 @@ static void test_voice_packs(const mm::Model& sano) {
   require(voice_row(linux_show, "amy").find("GPL-3.0 (Installed Amy pack)") != std::string::npos &&
               voice_row(linux_show, "hfc").find("unverified") != std::string::npos,
           "show must give the scope of a listed voice license and keep unknown terms unverified");
-  for (const auto* id : {"hfc", "id", "vi"}) {
+  for (const auto* id : {"hfc", "id", "vi"})
     require(voice_row(linux_show, id).find("available") != std::string::npos,
             "supported voice must remain available in show");
+  require(voice_row(windows_show, "hfc").find("CPU: linux-x86_64, android-arm64 only") != std::string::npos,
+          "show must list both HFC CPU platforms");
+  for (const auto* id : {"id", "vi"})
     require(voice_row(windows_show, id).find("CPU: linux-x86_64 only") != std::string::npos,
             "show must explain the voice pack CPU platform restriction");
-  }
   require(voice_row(windows_show, "ar").find("fixture pending voice blocker") != std::string::npos,
           "an unimplemented voice must keep its catalog blocker");
 }
