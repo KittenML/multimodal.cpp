@@ -47,6 +47,10 @@ static void test_voice_packs(const mm::Model& sano) {
             std::string("Sano raw pack identity does not match its manifest pin: ") + voice);
   }
 
+  const auto* stock_hfc = mm::with_voice(amy, "hfc");
+  require(stock_hfc && stock_hfc->cpu_platforms == std::vector<std::string>{"linux-x86_64", "android-arm64"},
+          "HFC must admit Android ARM64 while retaining its Linux CPU scope");
+
   struct Fixture {
     std::filesystem::path dir;
     ~Fixture() {
@@ -78,7 +82,7 @@ static void test_voice_packs(const mm::Model& sano) {
   auto& hfc_pack = packs["hfc"];
   hfc_pack["files"] = {"voices/hfc.gguf", "voices/hfc.json", "shared/espeak.tar"};
   hfc_pack["backends"] = {"cpu"};
-  hfc_pack["cpu_platforms"] = {"linux-x86_64"};
+  hfc_pack["cpu_platforms"] = {"linux-x86_64", "android-arm64"};
   hfc_pack["server_config"]["options"] = {{"gguf", "$file:voices/hfc.gguf"},
                                           {"config", "$file:voices/hfc.json"},
                                           {"espeak_data", "$file:shared/espeak.tar"}};
@@ -93,6 +97,8 @@ static void test_voice_packs(const mm::Model& sano) {
   }
   mm::override_cpu_platform("linux-x86_64");
   const auto linux_catalog = mm::Catalog::load(dir);
+  mm::override_cpu_platform("android-arm64");
+  const auto android_catalog = mm::Catalog::load(dir);
   mm::override_cpu_platform("windows");
   const auto windows_catalog = mm::Catalog::load(dir);
   mm::override_cpu_platform("");
@@ -123,6 +129,17 @@ static void test_voice_packs(const mm::Model& sano) {
               std::filesystem::path(entry.at("options").at("espeak_data").get<std::string>()) == dir / "shared/espeak.tar",
           "a projected config must resolve its own files and preserve the public runner name");
   const auto& windows_base = find(windows_catalog, "sano").precisions.at("f32");
+  const auto& android_sano = find(android_catalog, "sano-amy");
+  const auto& android_base = android_sano.precisions.at("f32");
+  const auto* android_hfc = mm::with_voice(android_base, "hfc");
+  require(android_hfc && android_hfc->backends == std::vector<std::string>{"cpu"} &&
+              android_base.files == amy.files && android_base.server_config == amy.server_config,
+          "Android HFC must use CPU without changing Amy files or configuration");
+  const auto android_entry = mm::runner_config(android_sano, *android_hfc, "cpu", dir).at("models").at(0);
+  require(android_entry.at("default_voice") == "hfc" &&
+              std::filesystem::path(android_entry.at("options").at("gguf").get<std::string>()) == dir / "voices/hfc.gguf" &&
+              std::filesystem::path(android_entry.at("options").at("espeak_data").get<std::string>()) == dir / "shared/espeak.tar",
+          "Android HFC must retain the selected GGUF and shared eSpeak runner paths");
   const auto* windows_hfc = mm::with_voice(windows_base, "hfc");
   const auto* windows_cs = mm::with_voice(windows_base, "cs");
   require(windows_hfc && windows_hfc->backends.empty() && windows_hfc->cpu_elsewhere &&
@@ -139,12 +156,14 @@ static void test_voice_packs(const mm::Model& sano) {
   require(voice_row(linux_show, "amy").find("GPL-3.0 (Installed Amy pack)") != std::string::npos &&
               voice_row(linux_show, "hfc").find("unverified") != std::string::npos,
           "show must give the scope of a listed voice license and keep unknown terms unverified");
-  for (const auto* id : {"hfc", "id", "vi"}) {
+  for (const auto* id : {"hfc", "id", "vi"})
     require(voice_row(linux_show, id).find("available") != std::string::npos,
             "supported voice must remain available in show");
+  require(voice_row(windows_show, "hfc").find("CPU: linux-x86_64, android-arm64 only") != std::string::npos,
+          "show must list both HFC CPU platforms");
+  for (const auto* id : {"id", "vi"})
     require(voice_row(windows_show, id).find("CPU: linux-x86_64 only") != std::string::npos,
             "show must explain the voice pack CPU platform restriction");
-  }
   require(voice_row(windows_show, "ar").find("fixture pending voice blocker") != std::string::npos,
           "an unimplemented voice must keep its catalog blocker");
 }
