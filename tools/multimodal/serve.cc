@@ -4178,6 +4178,11 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
     throw ServeError{400, model.id + ":" + precision.tag + " is unavailable on " + device.name,
                      "choose a supported device", "precision_unavailable", "device"};
   };
+  const auto backend_files_pulled = [&](const Model& model, const Precision& precision, SeenFiles& seen) {
+    return std::ranges::any_of(precision.backend_file_variants, [&](const auto& variant) {
+      return is_pulled(model, *variant.second, seen);
+    });
+  };
   const auto pulled_precisions = [&](const Model& model, const std::string& asked, SeenFiles& seen) {
     std::vector<std::string> pulled;
     for (const auto& [tag, listed] : model.precisions) {
@@ -4310,12 +4315,16 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
           return is_pulled(*model, *voice.second, seen);
         });
       });
+      const bool cached_backend = pulled.empty() && std::ranges::any_of(model->precisions, [&](const auto& item) {
+        return backend_files_pulled(*model, item.second, seen);
+      });
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
                     {"name", model->name}, {"tasks", model->tasks}, {"pulled", !pulled.empty()},
                     {"pulled_precisions", std::move(pulled)}, {"precisions", std::move(precisions)},
                     {"device", device.name}, {"devices", std::move(devices)},
                     {"license", model->license}, {"gated", model->gated}};
       if (voice_packs_pulled) entry["voice_packs_pulled"] = true;
+      if (cached_backend) entry["backend_files_pulled"] = true;
       if (const auto* use = license_use(model->license))
         entry.update({{"license_terms", use->terms}, {"license_use", use->use}});
       if (model->kind == "video") entry["generates_audio"] = model->params.contains("audio");
@@ -4396,9 +4405,7 @@ int serve_main(CliOptions args, const Catalog& catalog, Playground playground) {
       if (!only && model->manifest.contains("voice_catalog")) {
         for (const auto& [tag, precision] : model->precisions) {
           if (precision.backend_file_variants.empty() ? is_pulled(*model, precision, seen)
-              : std::ranges::any_of(precision.backend_file_variants, [&](const auto& variant) {
-                  return is_pulled(*model, *variant.second, seen);
-                })) {
+              : backend_files_pulled(*model, precision, seen)) {
             names.insert("amy");
             names.insert("default");
           }

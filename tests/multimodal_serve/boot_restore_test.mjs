@@ -181,6 +181,12 @@ console.log("PASS only the page of a model run stays awake");
   await remove(selector);
   assert.deepEqual(Object.keys(S.pulls), [job]);
   assert.deepEqual(S.sanoPullDevices, {});
+
+  const anyHere = source.split("\n").find(line => line.startsWith("const anyHere ="));
+  const shouldSkipFirstSetup = new Function("S", `${anyHere}\nreturn anyHere();`);
+  assert.equal(shouldSkipFirstSetup(S), false);
+  S.models.set("sano", {id: "sano", pulled: false, backend_files_pulled: true});
+  assert.equal(shouldSkipFirstSetup(S), true);
 }
 console.log("PASS backend file sets keep independent progress, completion and cancellation");
 

@@ -2909,7 +2909,7 @@ const selectedSanoLicense = (m, remote = inCloud(m.id)) => {
 const licenseUse = (m, look = "dim") => m.license_use ? `<p class="${look}">${esc(t(m.license_use))}</p>` : "";
 const nonCommercialTag = m => m.license_terms === "noncommercial" ? ` <em class="tag">${t("Non-commercial")}</em>` : "";
 let setup = ""; // "first" while the screen of a new install is up, "asked" when it was opened from the hardware menu
-const anyHere = () => [...S.models.values()].some(m => m.pulled || m.voice_packs_pulled);
+const anyHere = () => [...S.models.values()].some(m => m.pulled || m.voice_packs_pulled || m.backend_files_pulled);
 // Without a press it opens only on a new install: no model downloaded, and the screen not skipped before.
 async function openSetup(asked) {
   if (!S.computer || !asked && (anyHere() || store.get("setup") || S.page !== "create")) return;

@@ -917,6 +917,9 @@ def sano_backend_file_sets(router):
         listing = expect_ok(router.request(f"/v1/audio/voices?model=sano&device={device}"))
         amy = next(entry for entry in listing["voices"] if entry["id"] == "amy")
         assert (amy["status"], amy["pulled"], amy["download_id"]) == ("available", pulled, job["download_id"]), amy
+        models = expect_ok(router.request(f"/v1/models?device={device}"))["data"]
+        sano = next(entry for entry in models if entry["id"] == "sano")
+        assert sano["pulled"] == pulled and sano.get("backend_files_pulled", False) == (not pulled), sano
     print("Sano CPU/CUDA file-set pulls, alias joining, exact-ID cancellation, and one terminal event per set passed")
 
 
