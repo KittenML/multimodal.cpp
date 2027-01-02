@@ -1049,7 +1049,8 @@
             "cpu"
           ],
           "cpu_platforms": [
-            "linux-x86_64"
+            "linux-x86_64",
+            "android-arm64"
           ],
           "files": [
             "SanoTTS-GGUF/voices/hfc/hfc-f32.gguf",
