@@ -539,6 +539,7 @@ class Router:
             path = self.catalog / "sano.json"
             manifest = json.loads(path.read_text(encoding="utf-8"))
             precision = manifest["precisions"]["f32"]
+            precision.pop("backend_platforms", None)
             cpu_file, cuda_file = Mirror.asset, "SanoTTS-GGUF/fixture/cuda.gguf"
             precision.update(
                 backends=["cpu", "cuda"], default_on=["cpu", "cuda"], files=[cpu_file, cuda_file],

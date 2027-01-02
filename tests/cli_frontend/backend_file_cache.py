@@ -39,7 +39,13 @@ def main(executable):
                'MULTIMODAL_RUNNER_DIR':str(root / 'no-runners'), 'MULTIMODAL_MCP_CALL':'1',
                'MULTIMODAL_SYSTEM_ROOT':str(root), 'HF_ENDPOINT':'http://127.0.0.1:9', 'HF_TOKEN':''}
         def call(*args, code=0):
-            result = subprocess.run([executable, *args], env=env, capture_output=True, text=True, timeout=20)
+            # The offline MCP child treats stdin EOF as a cancellation. Keep its caller pipe open until exit.
+            reader, writer = os.pipe()
+            try:
+                result = subprocess.run([executable, *args], stdin=reader, env=env, capture_output=True, text=True, timeout=20)
+            finally:
+                os.close(reader)
+                os.close(writer)
             assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
             return result
         call('pull', 'sano-amy-fixture:q8_0', '--device', 'cpu')
