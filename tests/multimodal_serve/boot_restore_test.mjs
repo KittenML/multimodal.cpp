@@ -297,6 +297,44 @@ const licenseLabelSource = source.slice(source.indexOf("const licenseLabel ="), 
 }
 console.log("PASS Sano voice cards preserve labels and disambiguate duplicate IDs in details and accessible actions");
 
+// How to run keeps the selected local Sano voice and its native prompt in both commands.
+{
+  const voiceStart = source.indexOf("const sanoFamily ="), voiceEnd = source.indexOf("// Plan before sending any speech", voiceStart);
+  const voiceHelpers = new Function(source.slice(voiceStart, voiceEnd) + "\nreturn {sanoVoice, sanoVoicePull};")();
+  const languageStart = source.indexOf("const catalogVoiceLanguage ="), languageEnd = source.indexOf("const sanoDevice =", languageStart);
+  const helloSource = source.match(/const HELLO = (\{[\s\S]*?\});\nconst samples/)[1];
+  const HELLO = new Function(`return (${helloSource});`)();
+  const helperStart = source.indexOf("function howLocalSano("), helperEnd = source.indexOf("async function showHow(", helperStart);
+  const baseExample = "'Good morning. The sun is out.' -o speech.wav";
+  const create = (rows, chosen, id = "sano", remote = false, device = "cpu", key = "sano:f32", example = baseExample) => {
+    const catalogVoiceLanguage = new Function("sanoVoice", "sanoInventory", "inCloud", source.slice(languageStart, languageEnd) + "\nreturn catalogVoiceLanguage;")(
+      voiceHelpers.sanoVoice, rows, () => false);
+    return new Function("entry", "remote", "device", "key", "example", "sanoChosen", "sanoVoice", "sanoVoicePull", "sanoInventory", "catalogVoiceLanguage", "HELLO", "quote", "t",
+      source.slice(helperStart, helperEnd) + "\nreturn howLocalSano(entry, remote, device, key, example);")(
+        {id}, remote, device, key, example, () => chosen, voiceHelpers.sanoVoice, voiceHelpers.sanoVoicePull,
+        rows, catalogVoiceLanguage, HELLO, value => `'${value}'`, text => text);
+  };
+  const rows = [
+    {id: "amy", name: "Amy", language: "en_US", status: "available", devices: ["cpu"]},
+    {id: "fr", name: "French", language: "fr_FR", status: "available", devices: ["cpu"]},
+    {id: "pending", name: "Pending", status: "pending", blocker: "Validation pending", devices: ["cpu"]},
+    {id: "gpu-only", name: "GPU only", status: "available", devices: ["cuda"]}
+  ];
+  assert.deepEqual(create(rows, "fr"), {
+    voiceArgs: " --voice 'fr'", example: `'${HELLO.fr}' -o speech.wav`, blocked: ""
+  });
+  assert.deepEqual(create(rows, "amy"), {voiceArgs: "", example: baseExample, blocked: ""});
+  assert.equal(create(rows, "pending").blocked, "Validation pending");
+  assert.equal(create(rows, "gpu-only").blocked, "Not for this device");
+  assert.deepEqual(create(rows, "fr", "kokoro", false, "cpu", "kokoro"), {voiceArgs: "", example: baseExample, blocked: ""});
+  assert.deepEqual(create(rows, "fr", "sano", true), {voiceArgs: "", example: baseExample, blocked: ""});
+  const showHowSource = source.slice(source.indexOf("async function showHow("), source.indexOf("// Models", source.indexOf("async function showHow(")));
+  assert.ok(showHowSource.includes("multimodal pull ${quote(key)}${localSano.voiceArgs}"));
+  assert.ok(showHowSource.includes("multimodal run ${quote(key)} ${example}${localSano.voiceArgs}"));
+  assert.match(showHowSource, /\(p\.available \|\| other \|\| p\.missing_runner\) && !localSano\.blocked/);
+}
+console.log("PASS Sano How to run binds local voice, language, and device to commands");
+
 // Sano plans every script voice and keeps mixed sample rates out of raw streaming.
 {
   const start = source.indexOf("const sanoFamily ="), end = source.indexOf("function sanoSpeechProblem(", start);

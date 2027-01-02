@@ -2634,6 +2634,14 @@ function howExample(m) {
 }
 
 const howDialog = $("#how-model");
+function howLocalSano(entry, remote, device, key, example) {
+  if (entry.id !== "sano" || remote) return {voiceArgs: "", example, blocked: ""};
+  const voice = sanoChosen(), request = sanoVoicePull(key, device, voice, sanoInventory ?? []);
+  if (!request) return {voiceArgs: "", example, blocked: sanoVoice(sanoInventory ?? [], voice)?.blocker || t("Not for this device")};
+  const language = catalogVoiceLanguage(entry, voice);
+  return {voiceArgs: request.voice ? ` --voice ${quote(request.voice)}` : "",
+    example: HELLO[language] ? `${quote(HELLO[language])} -o speech.wav` : example, blocked: ""};
+}
 async function showHow(id, remote) {
   closeMenu("model");
   const entry = S.models.get(id), body = $("#how-body");
@@ -2646,20 +2654,21 @@ async function showHow(id, remote) {
   try { m = await manifest(id); }
   catch (error) { if (body.firstChild === loading) body.innerHTML = problem(error); return; }
   if (!howDialog.open || body.firstChild !== loading) return;
-  const [tip, example, fileHint] = howExample(m), p = precisionOf(id), other = otherDevice(entry);
+  const [tip, baseExample, fileHint] = howExample(m), p = precisionOf(id), other = otherDevice(entry);
   const device = other ?? placeOf(entry, p), key = other ? id : keyOf(id), {text_encoder} = other ? {} : encoderField(id), encoder = text_encoder ? ` --text-encoder ${text_encoder}` : "";
+  const localSano = howLocalSano(entry, remote, device, key, baseExample), example = localSano.example;
   const installed = !other && ready(id, false), prepare = p.needs_conversion && !installed;
   const commands = [`multimodal show ${quote(id)}`];
-  if (p.available || other || p.missing_runner) {
-    if (!installed) commands.push(`multimodal pull ${quote(key)}${encoder} --device ${quote(device)}`);
-    commands.push(`multimodal run ${quote(key)} ${example}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}${threadCount() && p.threads !== false ? ` --threads ${threadCount()}` : ""}`);
+  if ((p.available || other || p.missing_runner) && !localSano.blocked) {
+    if (!installed) commands.push(`multimodal pull ${quote(key)}${localSano.voiceArgs}${encoder} --device ${quote(device)}`);
+    commands.push(`multimodal run ${quote(key)} ${example}${localSano.voiceArgs}${encoder} --device ${quote(device)}${!other && saves(id, p) ? ` --offload ${p.offload}` : ""}${threadCount() && p.threads !== false ? ` --threads ${threadCount()}` : ""}`);
   }
   const missing = !other && p.missing_runner;
-  const state = other ? t("Choose {0} under Run on, in Settings.", deviceName(other))
+  const state = localSano.blocked || (other ? t("Choose {0} under Run on, in Settings.", deviceName(other))
     : missing ? t("This installation is missing the engine that runs this model. Downloading the model files alone won’t enable it.")
     : !p.available ? setupLabel(p)
     : installed ? t("Ready") : prepare ? t("Follow the setup instructions from pull before running.")
-    : t("{0} before running.", load(p));
+    : t("{0} before running.", load(p)));
   const facts = [!other && p.id, deviceName(device), !other && p.memory_gb && t("about {0} GB of memory", gbFigure(p.memory_gb))].filter(Boolean);
   const voiceLicense = selectedSanoLicense(entry, remote), license = voiceLicense || licenseLabel(m);
   const canUse = m.kind in FIRST_MODEL && (remote ? cloud.opened && cloud.models.has(id) : installed)
