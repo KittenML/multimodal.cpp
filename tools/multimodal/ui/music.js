@@ -81,14 +81,14 @@ export async function compose(again) {
 
 // The request of a song, for a terminal or a program.
 export function musicCommand(take, m, view) {
-  const {device, offload} = sentDevice(take);
+  const {device, offload, threads} = sentDevice(take);
   // A command line on Windows cannot hold the lines of lyrics, and the song depends on them: the request is shown.
   if (view === "Command" && !(windows() && /\n/.test(take.set.lyrics ?? ""))) {
     const options = Object.entries(take.set).map(([name, v]) => {
       const text = quote(Array.isArray(v) ? jsonText(v) : String(v));
       return m.params[name]?.flag ? `${m.params[name].flag} ${text}` : `--set ${name}=${text}`;
     });
-    return ["multimodal run", take.key, ...said(take.text, [...options, ...device ? [`--device ${device}`] : [], ...offload ? [`--offload ${offload}`] : [], "-o", "song.wav"])].join(" ");
+    return ["multimodal run", take.key, ...said(take.text, [...options, ...device ? [`--device ${device}`] : [], ...offload ? [`--offload ${offload}`] : [], ...threads ? [`--threads ${threads}`] : [], "-o", "song.wav"])].join(" ");
   }
   const body = {model: take.key, ...sentDevice(take), prompt: take.text, ...fields(m, take.set)};
   // The reply holds the sound as text. Windows has no jq: the whole reply is saved there.

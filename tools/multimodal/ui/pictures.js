@@ -1089,11 +1089,11 @@ async function edit(take) {
   $(take.cutout || take.kind === "upscale" ? "#go" : "#text")?.focus();
 }
 function cutoutCommand(take, view) {
-  const [{name}] = take.refs.image, {device} = sentDevice(take), out = `${name.replace(/\.[^.]*$/, "")}-${take.set.mask_only ? "mask" : "cutout"}.png`;
+  const [{name}] = take.refs.image, {device, threads} = sentDevice(take), out = `${name.replace(/\.[^.]*$/, "")}-${take.set.mask_only ? "mask" : "cutout"}.png`;
   const settings = Object.entries(take.set);
-  if (view === "Command") return ["multimodal run", take.key, quote(name), ...device ? [`--device ${device}`] : [], ...take.offload ? [`--offload ${take.offload}`] : [], ...settings.map(([field, v]) => `--set ${field}=${v}`), "-o", quote(out)].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, quote(name), ...device ? [`--device ${device}`] : [], ...take.offload ? [`--offload ${take.offload}`] : [], ...threads ? [`--threads ${threads}`] : [], ...settings.map(([field, v]) => `--set ${field}=${v}`), "-o", quote(out)].join(" ");
   const file = /[,;"]/.test(name) ? `image=@"${name.replace(/["\\]/g, "\\$&")}"` : `image=@${name}`; // as curl reads a form
-  return [`${curl()} ${location.origin}/v1/images/edits`, `-F model=${quote(take.key)}`, ...device ? [`-F device=${device}`] : [], ...settings.map(([field, v]) => `-F ${field}=${v}`), `-F ${quote(file)}`].join(" ");
+  return [`${curl()} ${location.origin}/v1/images/edits`, `-F model=${quote(take.key)}`, ...device ? [`-F device=${device}`] : [], ...threads ? [`-F threads=${threads}`] : [], ...settings.map(([field, v]) => `-F ${field}=${v}`), `-F ${quote(file)}`].join(" ");
 }
 export function pictureCommand(take, m, view) {
   if (take.cutout) return cutoutCommand(take, view);

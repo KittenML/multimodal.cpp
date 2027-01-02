@@ -319,7 +319,7 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
   const cut = manifest("birefnet-lite"), sent = [], before = {...globalThis};
   // It is never the model that a screen starts with or suggests.
   assert.ok(JSON.parse(app.match(/const WORDLESS = (\[[^\]]*\])/)[1]).includes(cut.id));
-  Object.assign(globalThis, {inCloud: () => false, sentDevice: () => ({device: "cuda:0"}), params: m => S.values[m.id]?.mask_only ? {mask_only: true} : {}, placed: (m, set) => ({name: m.name, set}), keyOf: id => id,
+  Object.assign(globalThis, {inCloud: () => false, sentDevice: take => ({device: "cuda:0", ...take.threads && {threads: take.threads}}), params: m => S.values[m.id]?.mask_only ? {mask_only: true} : {}, placed: (m, set) => ({name: m.name, set}), keyOf: id => id,
     quote: text => /^[\w.:-]+$/.test(text) ? text : `'${text}'`, curl: () => "curl", location: {origin: "http://127.0.0.1:8080"}, tool: name => name + " ",
     $: query => query === "#stage canvas" || query === "img" ? null : element, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name]?.default ?? "", createImageBitmap: async () => ({width: 300, height: 200}), manifest: async () => cut, keep: async () => {}, select() {},
     api: async (path, {body}) => { sent.push([path, body]); return {}; }, eventsOf: async function* () { yield {b64_json: "AA=="}; },
@@ -349,6 +349,8 @@ for (const getContext of [() => null, () => { throw Error("canvas unavailable");
   assert.equal(pictureCommand(mask, cut, "Command"), "multimodal run birefnet-lite cat.png --device cuda:0 --set mask_only=true -o cat-mask.png");
   assert.equal(pictureCommand(whole, cut, "Command"), "multimodal run birefnet-lite 'my dog.jpg' --device cuda:0 -o 'my dog-cutout.png'");
   assert.equal(pictureCommand(mask, cut, "API"), "curl http://127.0.0.1:8080/v1/images/edits -F model=birefnet-lite -F device=cuda:0 -F mask_only=true -F 'image=@cat.png'");
+  assert.match(pictureCommand({...mask, threads: 3}, cut, "Command"), / --threads 3 /);
+  assert.match(pictureCommand({...mask, threads: 3}, cut, "API"), / -F threads=3 /);
   assert.deepEqual([pictureTools(whole), pictureTools(mask)], ["edit video save ", "edit save "]);
   // A still picture made any other way offers it, while a model that removes backgrounds is there.
   Object.assign(globalThis, {WORDLESS: [cut.id], list: kind => [...S.models.values()].filter(m => m.kind === kind)});
