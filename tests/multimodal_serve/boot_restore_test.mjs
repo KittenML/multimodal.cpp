@@ -275,10 +275,11 @@ const licenseLabelSource = source.slice(source.indexOf("const licenseLabel ="), 
     {id: "en-hfc-26k", name: "en-hfc-26k", language: "en_US", status: "pending", blocker: "Tiny validation pending", devices: ["cpu"]},
     {id: "hfc-26k", name: "en-hfc-26k", language: "en_US", status: "pending", blocker: "Tiny validation pending", devices: ["cpu"]},
     {id: "heart-nano", name: "heartnano-f16", language: "en_US", status: "available", pulled: false, devices: ["cpu"]},
-    {id: "heart-nano-s", name: "heartnano-f16", language: "en_US", status: "available", pulled: false, devices: ["cpu"]}
+    {id: "heart-nano-s", name: "heartnano-f16", language: "en_US", status: "available", pulled: false, devices: ["cpu"]},
+    {id: "amy", name: "Amy", language: "en_US", status: "available", pulled: false, devices: ["cpu"]}
   ];
   const duplicateRender = makeRenderer(duplicateRows);
-  const [tiny, tinyAlias, heart, heartAlias] = duplicateRows.map(duplicateRender);
+  const [tiny, tinyAlias, heart, heartAlias, amy] = duplicateRows.map(duplicateRender);
   assert.match(tiny, /<b>en-hfc-26k<\/b>/); assert.match(tiny, /<small>en_US · cpu<\/small>/);
   assert.match(tinyAlias, /<b>en-hfc-26k<\/b>/); assert.match(tinyAlias, /<small>en_US · cpu · hfc-26k<\/small>/);
   for (const card of [tiny, tinyAlias]) {
@@ -288,9 +289,10 @@ const licenseLabelSource = source.slice(source.indexOf("const licenseLabel ="), 
   assert.match(heart, /<b>heartnano-f16<\/b>/); assert.match(heart, /<small>en_US · cpu · heart-nano<\/small>/);
   assert.match(heartAlias, /<b>heartnano-f16<\/b>/); assert.match(heartAlias, /<small>en_US · cpu · heart-nano-s<\/small>/);
   assert.match(heart, /data-voice="heart-nano"/); assert.match(heartAlias, /data-voice="heart-nano-s"/);
-  assert.match(heart, /data-sano-pull="heart-nano" aria-label="Download heart-nano">Download heartnano-f16<\/button>/);
-  assert.match(heartAlias, /data-sano-pull="heart-nano-s" aria-label="Download heart-nano-s">Download heartnano-f16<\/button>/);
+  assert.match(heart, /data-sano-pull="heart-nano" aria-label="Download heartnano-f16 \(heart-nano\)">Download heartnano-f16<\/button>/);
+  assert.match(heartAlias, /data-sano-pull="heart-nano-s" aria-label="Download heartnano-f16 \(heart-nano-s\)">Download heartnano-f16<\/button>/);
   for (const card of [heart, heartAlias]) assert.match(card, /License unverified/);
+  assert.match(amy, /data-sano-pull="amy" aria-label="Download Amy \(amy\)">Download Amy<\/button>/);
   assert.match(duplicateRender({id: "x<y", name: "Display", language: "en", devices: ["cpu"], status: "pending"}, 4), /x&lt;y/);
 }
 console.log("PASS Sano voice cards preserve labels and disambiguate duplicate IDs in details and accessible actions");
