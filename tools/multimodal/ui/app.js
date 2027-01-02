@@ -2636,7 +2636,9 @@ function howExample(m) {
 const howDialog = $("#how-model");
 function howLocalSano(entry, remote, device, key, example) {
   if (entry.id !== "sano" || remote) return {voiceArgs: "", example, blocked: ""};
-  const voice = sanoChosen(), request = sanoVoicePull(key, device, voice, sanoInventory ?? []);
+  const voice = sanoChosen();
+  if (voice === "amy") return {voiceArgs: "", example, blocked: ""};
+  const request = sanoVoicePull(key, device, voice, sanoInventory ?? []);
   if (!request) return {voiceArgs: "", example, blocked: sanoVoice(sanoInventory ?? [], voice)?.blocker || t("Not for this device")};
   const language = catalogVoiceLanguage(entry, voice);
   return {voiceArgs: request.voice ? ` --voice ${quote(request.voice)}` : "",

@@ -311,7 +311,7 @@ console.log("PASS Sano voice cards preserve labels and disambiguate duplicate ID
       voiceHelpers.sanoVoice, rows, () => false);
     return new Function("entry", "remote", "device", "key", "example", "sanoChosen", "sanoVoice", "sanoVoicePull", "sanoInventory", "catalogVoiceLanguage", "HELLO", "quote", "t",
       source.slice(helperStart, helperEnd) + "\nreturn howLocalSano(entry, remote, device, key, example);")(
-        {id}, remote, device, key, example, () => chosen, voiceHelpers.sanoVoice, voiceHelpers.sanoVoicePull,
+        {id}, remote, device, key, example, () => chosen === "default" ? "amy" : chosen, voiceHelpers.sanoVoice, voiceHelpers.sanoVoicePull,
         rows, catalogVoiceLanguage, HELLO, value => `'${value}'`, text => text);
   };
   const rows = [
@@ -324,6 +324,7 @@ console.log("PASS Sano voice cards preserve labels and disambiguate duplicate ID
     voiceArgs: " --voice 'fr'", example: `'${HELLO.fr}' -o speech.wav`, blocked: ""
   });
   assert.deepEqual(create(rows, "amy"), {voiceArgs: "", example: baseExample, blocked: ""});
+  assert.deepEqual(create([], "default"), {voiceArgs: "", example: baseExample, blocked: ""});
   assert.equal(create(rows, "pending").blocked, "Validation pending");
   assert.equal(create(rows, "gpu-only").blocked, "Not for this device");
   assert.deepEqual(create(rows, "fr", "kokoro", false, "cpu", "kokoro"), {voiceArgs: "", example: baseExample, blocked: ""});
