@@ -317,6 +317,38 @@ const licenseLabelSource = source.slice(source.indexOf("const licenseLabel ="), 
 }
 console.log("PASS Sano voice cards preserve labels and disambiguate duplicate IDs in details and accessible actions");
 
+// A pull refresh replaces each card while the voice search is open.
+{
+  const refreshCards = source.slice(source.indexOf("function syncSanoCards()"), source.indexOf("function drawVoices()"));
+  const filter = source.slice(source.indexOf("function filterVoices("), source.indexOf("const voiceLabel ="));
+  const inventory = [{id: "amy", name: "Amy"}, {id: "hfc", name: "HFC"}];
+  const cards = new Map();
+  function makeCard(row) {
+    const button = {dataset: {voice: row.id}, textContent: row.name, hidden: false};
+    const parent = {
+      hidden: false,
+      contains: () => false,
+      querySelector: () => button,
+      insertAdjacentHTML: (_position, replacement) => { parent.previousElementSibling = replacement; },
+      remove: () => cards.set(row.id, parent.previousElementSibling.querySelector("[data-voice]")),
+    };
+    button.parentElement = parent;
+    return parent;
+  }
+  for (const row of inventory) cards.set(row.id, makeCard(row).querySelector("[data-voice]"));
+  const count = {scrollIntoView() {}}, empty = {};
+  const voiceSearch = new Function("sanoInventory", "S", "document", "$$", "$", "sanoVoiceCard", "t",
+    refreshCards + filter + "\nreturn {syncSanoCards, filterVoices};")(
+    inventory, {model: "sano"}, {}, () => [...cards.values()], selector => selector === "#voice-count" ? count : empty,
+    makeCard, (message, matches, total) => message.replace("{0}", matches).replace("{1}", total));
+  voiceSearch.filterVoices("hfc");
+  voiceSearch.syncSanoCards();
+  assert.equal(cards.get("amy").parentElement.hidden, true);
+  assert.deepEqual([...cards.values()].filter(button => !button.hidden).map(button => button.dataset.voice), ["hfc"]);
+  assert.equal(count.textContent, "1 of 2 voices");
+}
+console.log("PASS Sano voice search keeps keyboard candidates filtered after a pull");
+
 // How to run keeps the selected local Sano voice and its native prompt in both commands.
 {
   const voiceStart = source.indexOf("const sanoFamily ="), voiceEnd = source.indexOf("// Plan before sending any speech", voiceStart);
