@@ -184,6 +184,10 @@ const LanesTable& LanesTable::builtin() {
     add("smart-turn", "amd", "smart-turn-ggml-rocm", "X", "fp32", "");
     add("smart-turn", "metal", "smart-turn-ggml-metal", "X", "fp32", "");
 #endif
+#if defined(MM_HAVE_MODEL_TINY_VOCA)
+    add("tiny-voca", "cpu-x86_64", "tiny-voca-ggml-cpu", "P", "fp32", "");
+    add("tiny-voca", "cpu-arm64", "tiny-voca-ggml-cpu", "P", "fp32", "");
+#endif
 #if defined(MM_HAVE_MODEL_AST_AUDIOSET)
     add("ast-audioset", "cpu-x86_64", "ast-audioset-ggml-cpu", "X", "fp32", "");
     add("ast-audioset", "cpu-arm64", "ast-audioset-ggml-cpu", "X", "fp32", "");

@@ -1,0 +1,52 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "tiny-voca",
+  "name": "tiny-voca",
+  "kind": "speech",
+  "runner": "tiny-voca",
+  "server_model": "tiny-voca",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/n4ze3m/tiny-voca/blob/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/LICENSE",
+  "aliases": [],
+  "tasks": ["tts"],
+  "features": {
+    "tts": "now",
+    "preset_voices": "now"
+  },
+  "inputs": {
+    "text": {"types": ["txt"], "main": true, "server": "input"}
+  },
+  "params": {
+    "voice": {"type": "enum", "values": ["F2", "M2"], "default": "F2", "flag": "--voice", "server": "voice"},
+    "language": {"type": "enum", "values": ["en"], "default": "en", "server": "language"},
+    "seed": {"type": "int", "min": 0, "max": 4294967295, "flag": "--seed", "server": "seed"},
+    "speed": {"type": "float", "min": 0.25, "max": 4.0, "default": 1.0, "server": "speed"},
+    "pitch_shift": {"type": "float", "default": 0.0, "server": "control.pitch_shift"},
+    "pitch_range": {"type": "float", "min": 0.0, "max": 3.0, "default": 1.0, "server": "control.pitch_range"}
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "pcm"],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu"],
+      "default_on": ["cpu"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "windows"],
+      "files": ["Tiny-Voca-GGUF/tiny-voca-f32.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "tiny-voca",
+        "backend": "multimodal",
+        "pack": "$file:Tiny-Voca-GGUF/tiny-voca-f32.gguf",
+        "revision": "5fe06641d0afecb3c04bc9faca2cf64d9b2b1600",
+        "dtype": "f32",
+        "quant": "none",
+        "options": {"threads": "$cpu_limit:quota:4"}
+      }
+    }
+  }
+}

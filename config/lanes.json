@@ -2,6 +2,8 @@
   "schema": "multimodal.lanes.v1",
   "notes": "One entry per (model, lane, mode). status: active | planned | skipped | disabled (skipped/disabled need a reason). tier: X (same precision as the registered reference) or P (labelled). evidence: public evidence for the selected backend, when available. Lane keys may identify a device family, a specific device, or * for any lane.",
   "entries": [
+    {"model": "tiny-voca", "lane": "cpu-x86_64", "mode": "default", "backend": "tiny-voca-ggml-cpu", "tier": "P", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "tiny-voca", "lane": "cpu-arm64", "mode": "default", "backend": "tiny-voca-ggml-cpu", "tier": "P", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "smart-turn", "lane": "cpu-x86_64", "mode": "default", "backend": "smart-turn-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "smart-turn", "lane": "cpu-arm64", "mode": "default", "backend": "smart-turn-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "smart-turn", "lane": "android-arm64", "mode": "default", "backend": "smart-turn-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
