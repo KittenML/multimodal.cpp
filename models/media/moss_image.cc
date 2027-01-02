@@ -842,8 +842,13 @@ MossImageOutput MossImage::generate(const MossImageRequest& r, const std::functi
   const int64_t columns = r.width / 16, rows = r.height / 16, image = columns * rows;
   const bool guided = r.guidance_scale != 1.0f;
   bool paired = false;
-#if defined(__linux__) && !defined(__ANDROID__)
-  paired = guided && m.pager && !m.gpu;
+#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
+  paired = guided && m.pager && !m.gpu &&
+           std::all_of(m.transformer.blocks.begin(), m.transformer.blocks.end(), [](const Block& block) {
+             const std::array matrices{block.q, block.k, block.v, block.o, block.up_gate, block.down};
+             return std::all_of(matrices.begin(), matrices.end(),
+                                [](const ggml_tensor* weight) { return weight->type == GGML_TYPE_F32; });
+           });
 #endif
   if (paired && std::getenv("MM_MOSS_PHASES"))
     std::fprintf(stderr, "moss-image computes both guidance branches while each paged block is resident\n");
