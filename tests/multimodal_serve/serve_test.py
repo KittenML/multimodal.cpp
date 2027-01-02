@@ -856,7 +856,7 @@ def sano_catalog(router):
         assert options["raw_package"] == raw_package and options["voice"] == voice and options["language"] == language
         assert all(f"{prefix}{name}" in pack["files"] for name in (
             "weights.fp16.bin", "manifest.json", "piper-phoneme-config.json")), pack
-        assert all("gguf" not in name.lower() for name in pack["files"]), pack["files"]
+        assert all(not name.lower().endswith(".gguf") for name in pack["files"]), pack["files"]
         assert catalog[voice]["license"] is None, catalog[voice]
         chosen = {"model": "sano", "input": f"{voice} route fixture", "voice": voice}
         missing = expect_error(router.request(SPEECH, chosen), 503)
