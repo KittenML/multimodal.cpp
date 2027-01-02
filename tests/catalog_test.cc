@@ -54,6 +54,14 @@ static void test_voice_packs(const mm::Model& sano) {
     }
   }
   require(marked_pending, "pending voice missing from fixture");
+  auto& base_entry = manifest["precisions"]["f32"];
+  const std::vector<std::string> cpu_files = {"SanoTTS-GGUF/amy/amy-f32.gguf", "SanoTTS-GGUF/amy/config.json",
+      "SanoTTS-GGUF/espeak/NOTICE.md", "SanoTTS-GGUF/espeak/espeak-ng-data.tar"};
+  const std::vector<std::string> cuda_files = {"SanoTTS-GGUF/cuda/sano-amy-f16.gguf",
+      "SanoTTS-GGUF/espeak/NOTICE.md", "SanoTTS-GGUF/espeak/espeak-ng-data.tar"};
+  base_entry["backend_file_sets"] = {
+      {"cpu-family", {{"backends", {"cpu", "rocm"}}, {"files", cpu_files}}},
+      {"cuda", {{"backends", {"cuda"}}, {"files", cuda_files}}}};
   auto& packs = manifest["precisions"]["f32"]["voice_packs"];
   const auto id_pack = packs.at("id"), vi_pack = packs.at("vi");
   packs = json::object();
@@ -83,6 +91,32 @@ static void test_voice_packs(const mm::Model& sano) {
 
   const auto& linux_sano = find(linux_catalog, "sano-amy");
   const auto& linux_base = linux_sano.precisions.at("f32");
+  const auto* cpu = mm::with_backend_files(linux_base, "cpu");
+  const auto* rocm = mm::with_backend_files(linux_base, "rocm");
+  const auto* cuda = mm::with_backend_files(linux_base, "cuda");
+  require(cpu && cpu == rocm && cuda && cuda != cpu && cpu->backend_file_set == "cpu-family" &&
+              cuda->backend_file_set == "cuda" && cpu->files == cpu_files && cuda->files == cuda_files &&
+              !mm::with_backend_files(linux_base, "metal") && mm::with_backend_files(*cpu, "rocm") == cpu &&
+              !mm::with_backend_files(*cpu, "cuda"),
+          "backend sets must project exact files and share stable identity for the same artifact set");
+  const auto* real_cpu = mm::with_backend_files(amy, "cpu");
+  require(real_cpu && real_cpu->backend_file_set == "f32" && real_cpu->files == cpu_files,
+          "the published Sano CPU selection must use the F32 pack and shared files");
+  require(mm::with_voice(linux_base, "amy") == &linux_base &&
+              mm::with_backend_files(*mm::with_voice(linux_base, "default"), "cpu") == cpu &&
+              mm::with_backend_files(*mm::with_voice(linux_base, "hfc"), "cpu") == mm::with_voice(linux_base, "hfc"),
+          "default aliases must stay compatible, and other voice packs must not inherit Amy sets");
+  const std::set<std::string> cpu_cached(cpu_files.begin(), cpu_files.end());
+  const std::set<std::string> cuda_cached(cuda_files.begin(), cuda_files.end());
+  auto combined = cpu_cached;
+  combined.insert(cuda_cached.begin(), cuda_cached.end());
+  require(mm::phone_precision_cached(*cpu, cpu_cached) && !mm::phone_precision_cached(*cuda, cpu_cached) &&
+              mm::phone_precision_cached(*cuda, cuda_cached) && !mm::phone_precision_cached(*cpu, cuda_cached) &&
+              mm::phone_precision_cached(*cpu, combined) && mm::phone_precision_cached(*cuda, combined),
+          "selected file projection must recognize its own and legacy combined inventories");
+  require(mm::runner_config(linux_sano, *cpu, "cpu", dir) == mm::runner_config(linux_sano, linux_base, "cpu", dir) &&
+              mm::runner_config(linux_sano, *cuda, "cuda", dir) == mm::runner_config(linux_sano, linux_base, "cuda", dir),
+          "a file projection must not alter runner configuration");
   require(linux_base.files == amy.files && linux_base.server_config == amy.server_config,
           "alternate voices must preserve the existing Amy assets and config");
   const auto* hfc = mm::with_voice(linux_base, "HFC");
@@ -131,6 +165,24 @@ static void test_voice_packs(const mm::Model& sano) {
   }
   require(voice_row(windows_show, "ar").find("fixture pending voice blocker") != std::string::npos,
           "an unimplemented voice must keep its catalog blocker");
+  const auto reject_sets = [&](const json& sets) {
+    auto invalid = manifest;
+    invalid["precisions"]["f32"]["backend_file_sets"] = sets;
+    { std::ofstream output(dir / "sano.json"); output << invalid.dump(); }
+    try { (void)mm::Catalog::load(dir); }
+    catch (const std::exception&) { return; }
+    throw std::runtime_error("invalid backend file sets were accepted");
+  };
+  auto invalid = base_entry.at("backend_file_sets");
+  invalid["cuda"]["files"].push_back("not-listed.gguf"); reject_sets(invalid);
+  invalid = base_entry.at("backend_file_sets"); invalid["cuda"]["backends"].push_back("cpu"); reject_sets(invalid);
+  invalid = base_entry.at("backend_file_sets"); invalid["cuda"]["backends"] = json::array(); reject_sets(invalid);
+  invalid = base_entry.at("backend_file_sets"); invalid["cuda"]["files"].push_back(cuda_files.front()); reject_sets(invalid);
+  invalid = base_entry.at("backend_file_sets"); invalid.erase("cuda"); reject_sets(invalid);
+  invalid = base_entry.at("backend_file_sets"); invalid["cuda"]["backends"] = {"metal"}; reject_sets(invalid);
+  invalid = base_entry.at("backend_file_sets"); invalid["cuda"]["files"] = json::array(); reject_sets(invalid);
+  invalid = base_entry.at("backend_file_sets"); invalid["cuda"]["files"] = cpu_files; reject_sets(invalid);
+  invalid = base_entry.at("backend_file_sets"); invalid["cuda"]["filez"] = cuda_files; reject_sets(invalid);
 }
 
 int main(int argc, char** argv) {

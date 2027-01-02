@@ -117,6 +117,79 @@ console.log("PASS a hidden tab keeps the server of a model run");
 }
 console.log("PASS only the page of a model run stays awake");
 
+// Amy pulls with different files keep independent progress and completion while sharing a logical model.
+{
+  const selector = "sano:f32", cpu = `${selector} --file-set cpu-family`, cuda = `${selector} --file-set cuda`;
+  const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>"));
+  const S = {pulls: {}, models: new Map(), kind: "speech", page: "create", model: "sano", speech: {}, runOn: {sano: "cpu"},
+    after: {key: cpu, kind: "speech", device: "cpu"}, sanoPullDevices: {}};
+  const stream = {}, calls = [];
+  const follow = new Function("S", "EventSource", "active", "progress", "refreshing", "refresh", "syncVoicePreviews",
+    "drawPulls", "syncSanoCards", "changingDevice", "jobOf", "ready", "speak", code + "\nreturn follow;")(
+    S, function () { return stream; }, row => row.state !== "done", () => {}, null, async () => {}, () => {},
+    () => {}, () => {}, () => false, () => cpu, () => true, () => calls.push("speech"));
+  const event = (download_id, state) => stream.onmessage({data: JSON.stringify({type: "pull", model: selector, download_id, state, done: 0})});
+  follow();
+  await event(cpu, "downloading");
+  await event(cuda, "queued");
+  assert.equal(S.pulls[cpu].state, "downloading");
+  assert.equal(S.pulls[cuda].state, "queued");
+  await event(cuda, "done");
+  assert.equal(S.after.key, cpu);
+  assert.deepEqual(calls, []);
+  await event(cpu, "done");
+  assert.equal(S.after, null);
+  assert.deepEqual(calls, ["speech"]);
+
+  // A reloaded page can cancel the server-owned CUDA download while the user is viewing CPU.
+  const pullCode = source.slice(source.indexOf("async function pull(key"), source.indexOf("async function unload("));
+  const requests = [];
+  S.pulls[cuda].state = "downloading";
+  const pull = new Function("S", "sanoInventory", "api", "active", "downloadKey", "drawPulls", pullCode + "\nreturn pull;")(
+    S, [], async (url, {body}) => {
+      requests.push({url, body});
+      return {json: async () => ({model: selector, download_id: cuda, state: "cancelling"})};
+    }, row => row?.state === "downloading", row => row.download_id ?? row.model, () => {});
+  await pull(cuda, true);
+  assert.deepEqual(requests, [{url: "/v1/models/pull/cancel", body: {model: selector, download_id: cuda}}]);
+  assert.equal(S.pulls[cuda].state, "cancelling");
+  assert.equal(S.pulls[cpu].state, "done");
+
+  const ordinary = {id: "other", precisions: [{id: "f32", download_id: "other:f32 --file-set cpu"}]};
+  S.models.set(ordinary.id, ordinary);
+  const chosen = ordinary.precisions[0];
+  const codeStart = source.indexOf("const jobOf =");
+  const jobOf = new Function(source.slice(codeStart, source.indexOf("\n};", codeStart) + 3) + "\nreturn jobOf;")();
+  const job = jobOf(ordinary.id, chosen);
+  assert.equal(job, chosen.download_id);
+  const starts = [];
+  const start = new Function("S", "sanoInventory", "api", "downloadKey", "drawPulls", "changingDevice", "agreed", pullCode + "\nreturn pull;")(
+    S, [], async (url, {body}) => {
+      starts.push({url, body});
+      return {json: async () => ({model: "other:f32", download_id: job, state: "queued", attempt: 1})};
+    }, row => row.download_id ?? row.model, () => {}, () => false, async () => true);
+  await start(job, false);
+  assert.deepEqual(starts, [{url: "/v1/models/pull", body: {model: "other:f32"}}]);
+  assert.equal(S.pulls[job].state, "queued");
+
+  const alternate = `${selector} --voice hfc`;
+  S.pulls[alternate] = {model: alternate, state: "done"};
+  S.sanoPullDevices[alternate] = "cpu";
+  const removeCode = source.slice(source.indexOf("async function remove(key)"), source.indexOf("const problem = error"));
+  const remove = new Function("S", "api", "tabs", "note", "t", "refresh", "drawPulls", "document", removeCode + "\nreturn remove;")(
+    S, async () => {}, null, () => {}, x => x, async () => {}, () => {}, {activeElement: {}});
+  await remove(selector);
+  assert.deepEqual(Object.keys(S.pulls), [job]);
+  assert.deepEqual(S.sanoPullDevices, {});
+
+  const anyHere = source.split("\n").find(line => line.startsWith("const anyHere ="));
+  const shouldSkipFirstSetup = new Function("S", `${anyHere}\nreturn anyHere();`);
+  assert.equal(shouldSkipFirstSetup(S), false);
+  S.models.set("sano", {id: "sano", pulled: false, backend_files_pulled: true});
+  assert.equal(shouldSkipFirstSetup(S), true);
+}
+console.log("PASS backend file sets keep independent progress, completion and cancellation");
+
 // Download and generate: with another task open when the download ends, nothing starts and the page says why.
 {
   const code = source.slice(source.indexOf("let events = null"), source.indexOf("const active = pull =>"));
@@ -324,6 +397,25 @@ console.log("PASS Sano script voice and rate planning");
   assert.match(renderCard(esc, x => x, voices.find(row => row.id === "amy")), /Installed Amy pack/);
   assert.match(renderCard(esc, x => x, scoped), /Teacher &#38; &#60;distilled&#62; attribution/);
   assert.match(renderCard(esc, x => x, voices.find(row => row.id === "hfc")), /License unverified/);
+
+  // A partitioned active download must keep its exact cancel key alongside the per-voice terms.
+  const renderActive = new Function("esc", "t", "row", `
+    const key = "sano:f32 --file-set cpu-family";
+    const S = {runOn: {sano: "cpu"}, sanoPullDevices: {}, pulls: {[key]: {state: "downloading"}}};
+    const TONES = 1, tagOf = () => "f32", sanoVoiceKey = () => "legacy";
+    const sanoChosen = () => "amy", sanoDevice = () => "cpu", sanoSupports = () => true;
+    const glyph = () => "", active = job => job?.state === "downloading";
+    const pulling = (id, job) => "progress:" + esc(id);
+    ${block}
+    ${cardBody}
+    return sanoVoiceCard({...row, status: "available", pulled: false, download_id: key}, 0);
+  `);
+  const activeAmy = renderActive(esc, x => x, voices.find(row => row.id === "amy"));
+  assert.match(activeAmy, /Installed Amy pack/);
+  assert.match(activeAmy, /data-cancel="sano:f32 --file-set cpu-family"/);
+  const activeHfc = renderActive(esc, x => x, voices.find(row => row.id === "hfc"));
+  assert.match(activeHfc, /License unverified/);
+  assert.match(activeHfc, /data-cancel="sano:f32 --file-set cpu-family"/);
 
   const start = source.indexOf("  const voiceLicense = selectedSanoLicense(model, remote);");
   const dock = source.slice(start, source.indexOf("  const hint =", start));

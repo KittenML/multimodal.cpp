@@ -180,7 +180,7 @@ class Router:
                  short_card=False, whisper_weights=False, visible=None,
                  converted_voice=None, earlier_voice=False, without_runners=(), several=False, virtual_mac=False, one_copies=False,
                  real=(), larger=None, two_precisions=False, streams=False, self_checked=False, no_invites=False,
-                 turbo=False, nvidia_card=False):
+                 turbo=False, nvidia_card=False, sano_backend_file_sets=False):
         self.cli = cli
         self.release = release
         self.state = state
@@ -533,6 +533,22 @@ class Router:
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
+        if sano_backend_file_sets:
+            # Keep the real Sano catalog and aliases, while replacing only Amy's files with two synthetic sets.
+            # `gpus=True` supplies a fake CUDA device. The queued CUDA job is cancelled before its file is opened.
+            path = self.catalog / "sano.json"
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            precision = manifest["precisions"]["f32"]
+            precision.pop("backend_platforms", None)
+            cpu_file, cuda_file = Mirror.asset, "SanoTTS-GGUF/fixture/cuda.gguf"
+            precision.update(
+                backends=["cpu", "cuda"], default_on=["cpu", "cuda"], files=[cpu_file, cuda_file],
+                backend_file_sets={
+                    "cpu": {"backends": ["cpu"], "files": [cpu_file]},
+                    "cuda": {"backends": ["cuda"], "files": [cuda_file]},
+                },
+            )
+            path.write_text(json.dumps(manifest), encoding="utf-8")
         self.port = port_for_later()
         self.log = self.state / "serve.log"
         self.start = {"env": env, "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0}
@@ -844,6 +860,67 @@ def sano_catalog(router):
     for option, name in (("raw_weights", "weights.fp16.bin"), ("raw_manifest", "manifest.json"),
                          ("raw_phonemes", "piper-phoneme-config.json")):
         assert Path(options[option]) == pack_dir / name, options
+
+
+def sano_backend_file_sets(router):
+    pull, cancel = "/v1/models/pull", "/v1/models/pull/cancel"
+    # Exercise the legacy model ID, its alias and the precision selector against the same CPU group.
+    cpu = expect_accepted(router.request(pull, {"model": "sano", "device": "cpu"}))
+    assert cpu["model"] == "sano:f32" and cpu["state"] in ("queued", "downloading"), cpu
+    eventually(lambda: router.mirror.ranges, "the CPU fixture pull did not reach the mirror")
+    alias = expect_accepted(router.request(pull, {"model": "sano-amy", "device": "cpu"}))
+    precision = expect_accepted(router.request(pull, {"model": "sano:f32", "device": "cpu"}))
+    assert (alias["model"], alias["download_id"], alias["attempt"]) == (
+        "sano:f32", cpu["download_id"], cpu["attempt"]), alias
+    assert (precision["model"], precision["download_id"], precision["attempt"]) == (
+        "sano:f32", cpu["download_id"], cpu["attempt"]), precision
+
+    cuda = expect_accepted(router.request(pull, {"model": "sano:f32", "device": "cuda"}))
+    assert cuda["model"] == cpu["model"] and cuda["download_id"] != cpu["download_id"], (cpu, cuda)
+    assert "--file-set cpu" in cpu["download_id"] and "--file-set cuda" in cuda["download_id"], (cpu, cuda)
+    stopped = expect_accepted(router.request(cancel, {"model": "sano-amy:f32", "download_id": cuda["download_id"]}))
+    assert (stopped["model"], stopped["download_id"], stopped["state"]) == (
+        "sano:f32", cuda["download_id"], "cancelled"), stopped
+
+    # The CPU stays active after the queued CUDA file set is cancelled by its exact ID.
+    assert cpu["download_id"] != stopped["download_id"]
+    router.mirror.flow.set()
+    connection = http.client.HTTPConnection("127.0.0.1", router.port, timeout=3)
+    connection.request("GET", "/v1/events")
+    response = connection.getresponse()
+    assert response.status == 200 and response.headers["Content-Type"].startswith("text/event-stream"), response.headers
+    terminal = {cpu["download_id"]: [], cuda["download_id"]: []}
+    deadline = time.monotonic() + 6
+    terminal_seen_at = None
+    try:
+        while time.monotonic() < deadline:
+            try:
+                line = response.readline()
+            except TimeoutError:
+                break
+            if not line:
+                break
+            if not line.startswith(b"data: "):
+                continue
+            event = json.loads(line[6:])
+            download_id = event.get("download_id")
+            if download_id in terminal and event.get("state") in ("done", "cancelled", "failed"):
+                terminal[download_id].append(event["state"])
+                if len(terminal[cpu["download_id"]]) and len(terminal[cuda["download_id"]]):
+                    terminal_seen_at = terminal_seen_at or time.monotonic()
+                    if time.monotonic() - terminal_seen_at >= 0.8:
+                        break
+    finally:
+        connection.close()
+    assert terminal == {cpu["download_id"]: ["done"], cuda["download_id"]: ["cancelled"]}, terminal
+    for device, job, pulled in (("cpu", cpu, True), ("cuda", cuda, False)):
+        listing = expect_ok(router.request(f"/v1/audio/voices?model=sano&device={device}"))
+        amy = next(entry for entry in listing["voices"] if entry["id"] == "amy")
+        assert (amy["status"], amy["pulled"], amy["download_id"]) == ("available", pulled, job["download_id"]), amy
+        models = expect_ok(router.request(f"/v1/models?device={device}"))["data"]
+        sano = next(entry for entry in models if entry["id"] == "sano")
+        assert sano["pulled"] == pulled and sano.get("backend_files_pulled", False) == (not pulled), sano
+    print("Sano CPU/CUDA file-set pulls, alias joining, exact-ID cancellation, and one terminal event per set passed")
 
 
 def routing(router):
@@ -7569,6 +7646,8 @@ def main():
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "sano_catalog": (sano_catalog, ["--models", "sano", "--device", "cpu"], {"real": ("sano",), "mirror": True}),
         "sano_first_setup": (sano_first_setup, ["--models", "sano", "--device", "cpu"], {"real": ("sano",)}),
+        "sano_backend_file_sets": (sano_backend_file_sets, ["--models", "sano"],
+                                   {"real": ("sano",), "gpus": True, "mirror": True, "sano_backend_file_sets": True}),
         "threads": (lambda router: threads(router, None), [], {"gpus": True, "streams": True}),
         "threads_served": (lambda router: threads(router, 1), ["--threads", "1"], {"gpus": True, "streams": True}),
         "threads_fixed": (threads_fixed, [], {"gpus": True, "turbo": True}),

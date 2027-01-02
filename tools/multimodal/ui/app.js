@@ -243,7 +243,12 @@ const prepareCommand = (m, p) => `multimodal pull ${keyOf(m.id)} --device ${plac
 const keyOf = id => `${id}:${tagOf(id)}`;
 const precisionOf = id => withEncoder(id, precisionAt(id, tagOf(id)));
 // The name that the server gives a download
-const jobOf = (id, p = precisionOf(id)) => { const key = `${id}:${p.id}${p.encoder ? "+" + p.encoder : ""}`; return id === "sano" ? sanoVoiceKey(key, sanoChosen()) : key; };
+const sanoJob = (model, voice) => sanoVoice(sanoInventory ?? [], voice)?.download_id ?? sanoVoiceKey(model, voice);
+const jobOf = (id, p = precisionOf(id)) => {
+  const selector = `${id}:${p.id}${p.encoder ? "+" + p.encoder : ""}`;
+  if (id === "sano" && sanoChosen() !== "amy") return sanoJob(selector, sanoChosen());
+  return p.download_id ?? selector;
+};
 const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes && Math.max(1, Math.round(bytes / 1e6))) + " MB";
 // One figure for a memory size in GB, the same wherever it is shown: one decimal below 10 GB, else whole.
 const gbFigure = n => n.toFixed(n < 10 ? 1 : 0);
@@ -463,10 +468,10 @@ function follow() {
     }
     if (event.type !== "pull") return;
     event.speed = speed(event);
-    const before = S.pulls[event.model];
-    S.pulls[event.model] = event;
+    const key = downloadKey(event), before = S.pulls[key];
+    S.pulls[key] = event;
     if (before?.state === event.state) return progress(event);
-    const asked = !active(event) && event.model === S.after?.key ? S.after : null; // read before the wait: a press during it is for the next try
+    const asked = !active(event) && key === S.after?.key ? S.after : null; // read before the wait: a press during it is for the next try
     if (asked) S.after = null;
     if (!active(event)) {
       await refreshing; await refresh(); // what is on disk changed, however it ended
@@ -474,12 +479,12 @@ function follow() {
     }
     drawPulls();
     if (S.model === "sano" && S.page === "create" && event.model.startsWith("sano:")) syncSanoCards();
-    if (event.state !== "done" || !asked && S.after?.key !== event.model) return;
+    if (event.state !== "done" || !asked && S.after?.key !== key) return;
     const request = asked || S.after;
-    if (S.after?.key === event.model) S.after = null;
+    if (S.after?.key === key) S.after = null;
     // Another task is open now than the one it was asked for on: nothing starts there, and it is said.
     if (request.kind && S.kind !== request.kind) return note(request.kind === "transcription" ? t("Download complete. Open Transcribe to continue.") : request.kind === "upscale" ? t("Download complete. Review your changes and press Upscale.") : t("Download complete. Review your changes and press Generate."));
-    if (S.job || !S.model || changingDevice(S.model) || jobOf(S.model) !== event.model || S.model === "sano" && !ready(S.model) || request.device !== undefined && request.device !== (S.runOn.sano ?? "")) return;
+    if (S.job || !S.model || changingDevice(S.model) || jobOf(S.model) !== key || S.model === "sano" && !ready(S.model) || request.device !== undefined && request.device !== (S.runOn.sano ?? "")) return;
     // What was asked for with the download was asked of this computer: it never starts in Cloud.
     if (S.kind === "transcription") { if (S.files.length && !S.files.cloud) useFiles(S.files); }
     else if (!S[S.kind].cloud) {
@@ -493,9 +498,11 @@ function follow() {
   };
 }
 const seen = {}; // by download: where it stood in the last few seconds
+const downloadKey = pull => pull.download_id ?? pull.model;
 function speed(pull, now = performance.now()) { // bytes in a second, once a second of it has been seen
-  if (pull.state !== "downloading" || pull.retrying) return void delete seen[pull.model];
-  const past = seen[pull.model] ??= [];
+  const key = downloadKey(pull);
+  if (pull.state !== "downloading" || pull.retrying) return void delete seen[key];
+  const past = seen[key] ??= [];
   past.push([now, pull.done]);
   while (past.length > 2 && past[1][0] <= now - 3000) past.shift();
   const [at, done] = past[0];
@@ -509,7 +516,7 @@ const pullProblem = ({error}) => error.code === "no_connection" ? {message: t("N
 const pulling = (key, job) => `<progress data-pull-of="${esc(key)}" value="${share(job)}" aria-label="${t("Download")}"></progress><span data-pull-of="${esc(key)}">${got(job)}</span>`;
 function progress(pull) {
   for (const el of $$("[data-pull-of]")) {
-    if (el.dataset.pullOf !== pull.model) continue;
+    if (el.dataset.pullOf !== downloadKey(pull)) continue;
     if (el.tagName === "PROGRESS") el.value = share(pull); else el.textContent = el.dataset.percent === undefined ? got(pull) : percent(pull);
   }
 }
@@ -537,7 +544,14 @@ async function agreed(id) {
 }
 async function pull(key, cancel) {
   S.refused = null;
-  const [baseKey, voice] = key.split(" --voice ");
+  const prior = S.pulls[key];
+  const row = (sanoInventory ?? []).find(entry => entry.download_id === key);
+  const target = S.models.get(key.split(":")[0]);
+  const partition = target?.precisions.find(precision => precision.download_id === key);
+  const requested = row ? sanoVoiceKey(`sano:${tagOf("sano")}`, row.id) : partition ? `${target.id}:${partition.id}` : key;
+  const selector = prior?.download_id === key ? prior.model : requested;
+  const partitioned = selector !== key;
+  const [baseKey, voice] = selector.split(" --voice ");
   const [name, settings] = baseKey.split(" --extras"), extras = settings === undefined ? undefined : settings ? JSON.parse(settings) : true;
   const [model, text_encoder] = name.split("+"), [id] = model.split(":");
   if (!cancel && changingDevice(id)) return;
@@ -548,17 +562,18 @@ async function pull(key, cancel) {
   const device = id === "sano" && cancel ? S.sanoPullDevices[key] : S.runOn[id];
   if (id === "sano" && !cancel) {
     if (!sanoVoicePull(model, device || sanoDevice(), voice, sanoInventory ?? [])) return;
-    if (active(S.pulls[key]) && (S.sanoPullDevices[key] ?? "") !== (device ?? "")) { note(t("Wait for the current task or download to finish before switching hardware.")); return; }
+    if (!partitioned && active(prior) && (S.sanoPullDevices[key] ?? "") !== (device ?? "")) { note(t("Wait for the current task or download to finish before switching hardware.")); return; }
     S.sanoPullDevices[key] = device ?? "";
   }
   try {
-    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...extras && {extras}, ...voice && {voice}, ...device && {device}}})).json(), now = S.pulls[key];
+    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model, ...text_encoder && {text_encoder}, ...extras && {extras}, ...voice && {voice}, ...device && {device}, ...cancel && partitioned && {download_id: key}}})).json();
+    const replyKey = downloadKey(reply), now = S.pulls[replyKey];
     // The event stream may already have reported something newer than this reply.
-    if (cancel ? active(now) : !(now?.attempt >= reply.attempt)) S.pulls[key] = reply;
+    if (cancel ? active(now) : !(now?.attempt >= reply.attempt)) S.pulls[replyKey] = reply;
   } catch (error) {
     if (cancel) return; // it had just ended
     if (S.after?.key === key) S.after = null;
-    S.pulls[key] = {model: key, state: "failed", error};
+    S.pulls[key] = {model: selector, ...partitioned && {download_id: key}, state: "failed", error};
   }
   drawPulls();
 }
@@ -575,7 +590,11 @@ async function remove(key) {
       await unload(key);
       await api(path, {method: "DELETE"});
     });
-    for (const job in S.pulls) if (job.split("+")[0] === key) delete S.pulls[job];
+    for (const [job, state] of Object.entries(S.pulls)) {
+      if (state.model.split(/\+| --/, 1)[0] !== key) continue;
+      delete S.pulls[job];
+      delete S.sanoPullDevices[job];
+    }
     tabs?.postMessage("models");
     note(t("Deleted {0}.", key));
   } catch (error) { S.refused = {key, error}; } // shown in the row of the model until that page is left
@@ -1984,7 +2003,8 @@ function drawDock() {
   showRecording();
   drawTarget();
   drawChosen();
-  const m = S.manifests[S.model], bar = $("#bar"), key = m && jobOf(m.id), job = m?.id === "sano" && (S.sanoPullDevices[key] ?? "") !== (S.runOn.sano ?? "") ? null : S.pulls[key];
+  const m = S.manifests[S.model], bar = $("#bar"), key = m && jobOf(m.id), pull = S.pulls[key];
+  const job = m?.id === "sano" && !pull?.download_id && (S.sanoPullDevices[key] ?? "") !== (S.runOn.sano ?? "") ? null : pull;
   drawLineMode(m);
   drawDesign(m);
   const invite = !S.computer || S.computer.cloud || cloud.url || S.speech.job || S.transcription.job || picturesBusy() || active(job) ? "" :
@@ -2122,7 +2142,8 @@ const voicePreviewButton = voice => {
 };
 function sanoVoiceCard(row, i) {
   const device = S.runOn.sano ?? "", supported = row.status === "available" && sanoSupports(row, sanoDevice());
-  const key = sanoVoiceKey(`sano:${tagOf("sano")}`, row.id), sameDevice = (S.sanoPullDevices[key] ?? "") === device, job = sameDevice && S.pulls[key];
+  const key = row.download_id ?? sanoVoiceKey(`sano:${tagOf("sano")}`, row.id);
+  const sameDevice = row.download_id || (S.sanoPullDevices[key] ?? "") === device, job = sameDevice && S.pulls[key];
   const label = row.name || row.id, license = sanoVoiceLicense(row);
   const detail = [row.language, ...(row.devices ?? [])].filter(Boolean).map(esc).join(" · ");
   const state = row.status === "pending" ? esc(row.blocker || t("Not for this device")) : !supported ? esc(row.blocker || t("Not for this device")) : "";
@@ -2700,7 +2721,7 @@ function encoders(m) {
 const pullsOf = id => Object.values(S.pulls).filter(pull => active(pull) && pull.model.split(":")[0] === id);
 function modelRow(m, good) {
   const tag = tagOf(m.id), key = keyOf(m.id), p = precisionOf(m.id), get = jobOf(m.id), job = S.pulls[get], k = esc(key);
-  const others = pullsOf(m.id).filter(pull => pull.model !== get).map(pull => `<div class="load"><span>${esc(pull.model.slice(m.id.length + 1).replace("+", ", ").replace(/ --extras.*/, `, ${t("extra files")}`))}</span>${pulling(pull.model, pull)}<button type="button" data-cancel="${esc(pull.model)}">${t("Cancel")}</button></div>`).join("");
+  const others = pullsOf(m.id).filter(pull => downloadKey(pull) !== get).map(pull => `<div class="load"><span>${esc(pull.model.slice(m.id.length + 1).replace("+", ", ").replace(/ --extras.*/, `, ${t("extra files")}`))}</span>${pulling(downloadKey(pull), pull)}<button type="button" data-cancel="${esc(downloadKey(pull))}">${t("Cancel")}</button></div>`).join("");
   const failed = S.refused?.key === key ? S.refused.error : job?.state === "failed" ? pullProblem(job) : null;
   const other = otherDevice(m), deviceHint = esc(other ? t("Choose {0} under Run on", deviceName(other)) : setupLabel(p));
   const part = !active(job) && !has(m.id, tag) && p.partial_bytes; // left by a download that stopped
@@ -2888,7 +2909,7 @@ const selectedSanoLicense = (m, remote = inCloud(m.id)) => {
 const licenseUse = (m, look = "dim") => m.license_use ? `<p class="${look}">${esc(t(m.license_use))}</p>` : "";
 const nonCommercialTag = m => m.license_terms === "noncommercial" ? ` <em class="tag">${t("Non-commercial")}</em>` : "";
 let setup = ""; // "first" while the screen of a new install is up, "asked" when it was opened from the hardware menu
-const anyHere = () => [...S.models.values()].some(m => m.pulled || m.voice_packs_pulled);
+const anyHere = () => [...S.models.values()].some(m => m.pulled || m.voice_packs_pulled || m.backend_files_pulled);
 // Without a press it opens only on a new install: no model downloaded, and the screen not skipped before.
 async function openSetup(asked) {
   if (!S.computer || !asked && (anyHere() || store.get("setup") || S.page !== "create")) return;
@@ -3411,7 +3432,7 @@ document.addEventListener("click", async event => {
   else if (d.save) { closeMenu("save"); save(current(), d.save); }
   else if (d.view) { S.view = d.view; openMenu("code"); }
   else if (d.menu) { if (S.menu === d.menu) closeMenu(d.menu); else if (d.menu !== "memory" || S.loaded) openMenu(d.menu); }
-  else if (d.sanoPull) { const key = sanoVoiceKey(`sano:${tagOf("sano")}`, d.sanoPull); await pull(key); syncSanoCards(); }
+  else if (d.sanoPull) { const key = sanoJob(`sano:${tagOf("sano")}`, d.sanoPull); await pull(key); syncSanoCards(); }
   else if (d.hear) hearVoice(S.manifests[S.model], button);
   else if (d.voice && blending(S.manifests[S.model])) { blendVoice(S.manifests[S.model], d.voice); drawDock(); drawCast(); drawSettings(); }
   else if (d.voice) {

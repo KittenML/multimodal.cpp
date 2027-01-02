@@ -27,6 +27,7 @@ struct DownloadOptions {
   std::string label;
   std::string license_url;
   std::string cache_key;
+  std::string legacy_cache_key;  // earlier combined record for a backend file set
   std::vector<std::string> sha256_sidecars;
   bool gated = false;
   bool progress = false;
